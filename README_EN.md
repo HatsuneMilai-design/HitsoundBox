@@ -5,7 +5,7 @@
 <h1>HitsoundBox</h1>
 
 <p>
-  <strong>Couldn't stand the ppy editor any longer, so I built an online editor tailored to my own workflow.</strong>
+  <strong>Couldn't stand the ppy editor any longer, so I built an online editor tailored to <a href="https://osu.ppy.sh/users/3045895">my</a> own workflow.</strong>
 </p>
 
 <p>
@@ -42,26 +42,25 @@
 
 ---
 
-**HitsoundBox** is an open-source toolkit built for *osu!* mappers and hitsounders, delivered as both an instant-access web app ([hitsoundbox.com](https://hitsoundbox.com)) and a native Windows desktop client. Whether you are browsing open-source drum/instrument samples, arranging beatmap hitsounds in detail, or hosting a live collaborative session with annotations and synced playback, everything runs in one unified workflow.
+**HitsoundBox** is an open-source toolkit built for *osu!* hitsounding and live collaboration, available as both an instant-access web app ([hitsoundbox.com](https://hitsoundbox.com)) and a Windows desktop client—combining an online sound library, sample workshop, custom hitsound editor, and real-time live sessions.
 
 ## Core Features
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎛️ Sound Library &amp; Instrument Workshop</h3>
+      <h3>🎛️ Sound Library &amp; Sample Workshop</h3>
       <ul>
-        <li>Built-in open-source drums, pianos, guitars, and strings with instant preview, category filtering, and search.</li>
-        <li>Custom sample uploads, waveform inspection, and cloud workshop organization for personal sound packs.</li>
-        <li>Integrated <strong>MIDI Piano Roll &amp; Export</strong> to assist pitched and melodic hitsound authoring.</li>
+        <li>Combines a community sound library with built-in open-source drums, pianos, guitars, and strings—browse, preview, and manage custom packs directly inside the editor.</li>
+        <li>Built-in sample modulation and waveform workshop with cloud project saving and one-click sound export.</li>
+        <li>Integrated <strong>MIDI Piano Roll &amp; Export</strong> for pitched arrangements and melodic hitsounding.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🎼 Beatmap Hitsound Editor</h3>
+      <h3>🎼 Custom Hitsound Workflow Editor</h3>
       <ul>
-        <li>Supports <code>.osz</code> and <code>.hsb</code> project import/export with a 60fps playfield, detailed timeline, and song overview bar.</li>
-        <li>Tailored for fast hitsounding: right-click quick toggles, radial sample-index wheel, and slider node controls.</li>
-        <li>Powered by <strong>Signalsmith Stretch</strong> for pitch-preserved rate preview during playback.</li>
+        <li>Streamlined for fast hitsounding: right-click quick sound toggles, a <strong>radial sample-index wheel</strong>, and an intuitive sample-file mapping panel without repetitive dialogs.</li>
+        <li>Supports <code>.osz</code> and dedicated <code>.hsb</code> project archives so you can edit beatmap hitsounds straight in your browser.</li>
       </ul>
     </td>
   </tr>
@@ -70,16 +69,15 @@
       <h3>📡 Real-Time Collaborative Live Mode</h3>
       <ul>
         <li>One-click short room links with guest viewing; hosts control edit, drawing, and chat permissions granularly.</li>
-        <li>Host-star <strong>WebRTC DataChannel</strong> mesh for low-latency cursors, selection highlights, and direct asset transfer.</li>
-        <li>Includes auto-fading playfield pen strokes, overview pin markers with follow mode, and a translucent chat overlay with clickable timestamps.</li>
+        <li>Host-star <strong>WebRTC DataChannel</strong> mesh for low-latency cursors, selection highlights, direct asset transfer, and beatmap mirror acceleration.</li>
+        <li>Includes auto-fading playfield pen strokes, overview pin markers with follow mode, and a translucent chat overlay.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>💻 Dual-Platform &amp; Desktop Enhancements</h3>
+      <h3>💻 Desktop Local Bridge &amp; OTA Updates</h3>
       <ul>
-        <li>Desktop (Tauri v2) and Web share core editor logic, unified UI primitives, and motion tokens.</li>
-        <li>Windows client bridges directly to your local <em>osu!</em> Songs &amp; Skins directories with bundled offline reference assets.</li>
-        <li>Supports lightweight frontend OTA updates alongside full native installer releases.</li>
+        <li>Windows desktop client (Tauri v2) bridges directly to your local <em>osu!</em> Songs &amp; Skins directories—no manual packing or re-importing needed.</li>
+        <li>Supports lightweight frontend OTA updates to stay up to date without frequent full-installer reinstalls.</li>
       </ul>
     </td>
   </tr>
@@ -90,18 +88,18 @@
 | Platform | Best For | Link |
 | :--- | :--- | :--- |
 | **Web App (PWA)** | Zero-install access for sample browsing, online hitsound editing, and live collaboration | [https://hitsoundbox.com](https://hitsoundbox.com) |
-| **Desktop (Windows)** | Direct local *osu!* beatmap/skin bridging, offline assets, and native performance | [GitHub Releases](https://github.com/lhm980815-design/HitsoundBox/releases) |
+| **Desktop (Windows)** | Direct local *osu!* Songs &amp; Skins directory bridging with offline-capable workflows | [GitHub Releases](https://github.com/lhm980815-design/HitsoundBox/releases) |
 
 <details>
 <summary><strong>Web vs. Windows Desktop Comparison</strong></summary>
 
 | Capability | Web App | Windows Desktop |
 | :--- | :---: | :---: |
-| Online sound library preview &amp; search | ✅ | ✅ |
-| <code>.osz</code> / <code>.hsb</code> import/export &amp; full hitsound editing | ✅ | ✅ |
+| Online sound library, sample workshop &amp; MIDI piano roll | ✅ | ✅ |
+| <code>.osz</code> / <code>.hsb</code> archives &amp; fast hitsound workflow | ✅ | ✅ |
 | Live collaboration (Host / Guest / WebRTC P2P) | ✅ | ✅ |
 | Local <em>osu!</em> Songs &amp; Skins directory bridge | — | ✅ |
-| Offline bundled reference sounds &amp; frontend OTA updates | — | ✅ |
+| Frontend OTA hot updates | — | ✅ |
 
 </details>
 

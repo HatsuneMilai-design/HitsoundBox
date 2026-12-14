@@ -5,7 +5,7 @@
 <h1>HitsoundBox</h1>
 
 <p>
-  <strong>因实在受不了ppy编辑器，所以自己开发了一个符合个人工作流的在线编辑器</strong>
+  <strong>因实在受不了ppy编辑器，所以自己开发了一个符合<a href=https://osu.ppy.sh/users/3045895>我</a>个人工作流的在线编辑器</strong>
 </p>
 
 <p>
@@ -42,7 +42,7 @@
 
 ---
 
-**HitsoundBox** 是一套专为 *osu!* 谱面制图与音效制作打造的开源工具集，提供开箱即用的网页端（[hitsoundbox.com](https://hitsoundbox.com)）与功能完整的 Windows 桌面客户端。无论你是寻找高质量免费鼓组/乐器采样、精细编排整张谱面的 Hitsound，还是与好友远程同屏看图、画笔标注与实时协作调音，都可以在同一套统一工作流中完成。
+**HitsoundBox** 是一套专为 *osu!* 音效制作与协同看图打造的开源工具，提供免安装网页端（[hitsoundbox.com](https://hitsoundbox.com)）与 Windows 桌面客户端，整合在线音效库、采样调制工坊、自定义 Hitsound 编辑器与实时协同直播。
 
 ## 核心特性
 
@@ -51,17 +51,16 @@
     <td width="50%" valign="top">
       <h3>🎛️ 音效库与乐器工坊</h3>
       <ul>
-        <li>内置精选开源鼓组、钢琴、吉他与弦乐采样，支持即点试听、分类筛选与关键词检索。</li>
-        <li>支持自定义采样上传、波形预览与云端工坊项目整理，快速构建专属音效包。</li>
-        <li>集成 <strong>MIDI 钢琴卷帘与导出</strong>，辅助音高编排与旋律向 Hitsound 制作。</li>
+        <li>聚合社区音效库与内置开源鼓组、钢琴、吉他、弦乐采样，在编辑器内即可直接挑选、试听与管理自定义采样包。</li>
+        <li>内置采样调制与波形处理工坊，支持云端保存工坊工程并一键导出成品音效。</li>
+        <li>集成 <strong>MIDI 钢琴卷帘与导出</strong>，方便音高编排与旋律向 Hitsound 制作。</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🎼 谱面音效编辑器</h3>
+      <h3>🎼 专属 Hitsound 工作流编辑器</h3>
       <ul>
-        <li>原生支持 <code>.osz</code> 与 <code>.hsb</code> 工程导入导出，提供 60fps Playfield、详细时间轴与整曲全览条。</li>
-        <li>针对高效配音打磨：右键快捷增删改音效、径向备用音效序号转盘、滑条节点精细控制。</li>
-        <li>内置 <strong>Signalsmith Stretch</strong> 音频引擎，支持变速不变调（Rate Pitch Preservation）试听。</li>
+        <li>针对高频配音痛点重构操作：右键快捷覆盖/切换音效、<strong>径向备用音效序号转盘</strong>与直观的音效文件映射面板，告别繁琐弹窗点选。</li>
+        <li>支持 <code>.osz</code> 与专属 <code>.hsb</code> 工程归档导入导出，打开浏览器即可直接编辑谱面音效。</li>
       </ul>
     </td>
   </tr>
@@ -69,17 +68,16 @@
     <td width="50%" valign="top">
       <h3>📡 实时协同直播模式</h3>
       <ul>
-        <li>一键生成房间短链，支持访客免登录观看；主播可细粒度开关编辑、画笔与聊天权限。</li>
-        <li>基于 <strong>WebRTC DataChannel（主机星型直连）</strong> 承载高频光标、选区高亮与音频/谱面资产传输。</li>
-        <li>配备游玩区自动消失画笔、时间轴成员标记与视角跟随、透明胶囊聊天室（支持时间戳点击跳转）。</li>
+        <li>一键生成房间短链，访客免登录即可观摩；主播可细粒度开关编辑、画笔与聊天权限。</li>
+        <li>基于 <strong>WebRTC DataChannel（主机星型直连）</strong> 承载高频光标、选区高亮与音频/谱面资产直传，并支持官网镜像加速拉取。</li>
+        <li>配备游玩区自动消失画笔、时间轴成员标记、视角跟随与透明胶囊聊天室。</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>💻 双端同步与桌面增强</h3>
+      <h3>💻 桌面端本地桥接与热更新</h3>
       <ul>
-        <li>桌面端（Tauri v2）与网页端共享核心编辑器逻辑与统一动效界面规范。</li>
-        <li>桌面端支持直接桥接本地 <em>osu!</em> 谱面库与皮肤目录，内置离线默认参考音效包。</li>
-        <li>支持轻量级前端 OTA 热更新与整壳自动更新，兼顾迭代速度与本地性能。</li>
+        <li>Windows 客户端（Tauri v2）可直接桥接本地 <em>osu!</em> Songs 与 Skins 目录，免去手动打包与导回步骤。</li>
+        <li>支持轻量级前端 OTA 热更新，无需频繁重装整壳即可同步最新功能。</li>
       </ul>
     </td>
   </tr>
@@ -89,19 +87,19 @@
 
 | 平台 | 适用场景 | 获取与访问 |
 | :--- | :--- | :--- |
-| **网页端（Web / PWA）** | 免安装即开即用，随时试听采样、在线编辑谱面或开启/加入协同直播 | [https://hitsoundbox.com](https://hitsoundbox.com) |
-| **桌面端（Windows）** | 需要直读本地 *osu!* 谱面库、调用本地皮肤资源与更高离线性能 | [GitHub Releases](https://github.com/lhm980815-design/HitsoundBox/releases) |
+| **网页端（Web / PWA）** | 免安装即开即用，在线挑选采样、编排谱面音效或开启协同直播 | [https://hitsoundbox.com](https://hitsoundbox.com) |
+| **桌面端（Windows）** | 需要直读本地 *osu!* Songs 谱面库与 Skins 目录的离线增强工作流 | [GitHub Releases](https://github.com/lhm980815-design/HitsoundBox/releases) |
 
 <details>
 <summary><strong>网页端 vs 桌面端能力对照</strong></summary>
 
 | 能力项 | 网页端 | Windows 桌面端 |
 | :--- | :---: | :---: |
-| 在线音效库试听与检索 | ✅ | ✅ |
-| <code>.osz</code> / <code>.hsb</code> 导入导出与完整音效编辑 | ✅ | ✅ |
+| 在线音效库、采样调制工坊与 MIDI 卷帘 | ✅ | ✅ |
+| <code>.osz</code> / <code>.hsb</code> 工程与快捷 Hitsound 工作流 | ✅ | ✅ |
 | 实时协同直播（主播 / 访客 / WebRTC P2P） | ✅ | ✅ |
-| 本地 <em>osu!</em> 歌曲库与皮肤目录直连桥接 | — | ✅ |
-| 离线内置默认参考音效与前端 OTA 热更新 | — | ✅ |
+| 本地 <em>osu!</em> Songs 与 Skins 目录直连桥接 | — | ✅ |
+| 前端 OTA 热更新 | — | ✅ |
 
 </details>
 
