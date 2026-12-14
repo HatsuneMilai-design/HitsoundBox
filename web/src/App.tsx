@@ -35,6 +35,7 @@ const ChangelogPage = lazy(() => import('./pages/ChangelogPage'))
 const WorkshopPage = lazy(() => import('./pages/WorkshopPage'))
 const ModQueuePage = lazy(() => import('./pages/ModQueuePage'))
 const DesktopDownloadPage = lazy(() => import('./pages/DesktopDownloadPage'))
+const LicensesPage = lazy(() => import('./pages/LicensesPage'))
 const DesktopLoginPage = lazy(() => import('./pages/DesktopLoginPage'))
 const LibraryDetailDialog = lazy(() => import('./components/LibraryDetailDialog'))
 const EditorTransferGate = lazy(() =>
@@ -179,6 +180,8 @@ function MainApp() {
             <ChangelogPage />
           ) : shownView === 'download' ? (
             <DesktopDownloadPage />
+          ) : shownView === 'licenses' ? (
+            <LicensesPage />
           ) : shownView === 'admin' ? (
             <AdminPage />
           ) : (

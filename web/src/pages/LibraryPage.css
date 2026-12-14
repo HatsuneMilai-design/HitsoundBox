@@ -448,8 +448,9 @@
   .home-page .redesigned-beatmap-tools { gap: 8px; }
   .home-page .redesigned-beatmap-action { width: 44px; height: 44px; }
   .home-page .redesigned-beatmap--home .redesigned-beatmap-comment-space { grid-row: 6; }
-  .home-footer { align-items: flex-start; font-size: 11px; }
-  .home-footer > div { display: block; }
+  .home-footer { align-items: flex-start; flex-wrap: wrap; font-size: 11px; }
+  .home-footer > div:first-child { display: block; }
+  .home-footer-actions { flex-wrap: wrap; gap: 8px; }
   .home-footer span { display: block; }
 }
 

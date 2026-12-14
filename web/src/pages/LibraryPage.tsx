@@ -11,7 +11,7 @@ import { BeatmapCard } from '@/components/BeatmapCard';
 import { SidebarHandle } from '@/components/ResizableSidebar';
 import { useSidebarWidth } from '@/lib/useSidebarWidth';
 import { useLibraryUrlState } from '@/lib/useLibraryUrlState';
-import { ArrowRight, ArrowUpRight, Download, FolderOpen, ChevronDown, Loader2, Monitor, Music2, X } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Download, FolderOpen, ChevronDown, Loader2, Monitor, Music2, Scale, X } from 'lucide-react';
 import { usePageReady } from '@/lib/pageTransition';
 import './LibraryPage.css';
 
@@ -261,6 +261,7 @@ export default function LibraryPage() {
             <div><strong>HitsoundBox</strong><span>每一个好声音，都值得被听见。</span></div>
             <div className="home-footer-actions">
               <button type="button" onClick={() => setView('download')}><Download size={14} />下载客户端</button>
+              <button type="button" onClick={() => setView('licenses')} data-testid="footer-licenses"><Scale size={14} />版权声明</button>
               <button type="button" onClick={() => setView('changelog')}>更新日志<ArrowUpRight size={14} /></button>
             </div>
           </footer>

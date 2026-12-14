@@ -52,7 +52,7 @@ const NEXT_COOKIE = 'osu_oauth_next';
  * 其他地址一律回首页，杜绝开放跳转。
  */
 const NEXT_PATH_RE =
-  /^\/(?:editor|me|changelog|workshop|download|newcomer-event|events(?:\/[a-z0-9_-]{4,64})?|mod-queue(?:\/[1-9]\d{0,11})?|l\/[a-z0-9]{4,12}|admin(?:\/(?:users|libraries|files|review|event-reviewers|reports|comments|settings|storage|backup|changelog|logs))?|user\/[1-9]\d{0,11})$/;
+  /^\/(?:editor|me|changelog|workshop|download|licenses|newcomer-event|events(?:\/[a-z0-9_-]{4,64})?|mod-queue(?:\/[1-9]\d{0,11})?|l\/[a-z0-9]{4,12}|admin(?:\/(?:users|libraries|files|review|event-reviewers|reports|comments|settings|storage|backup|changelog|logs))?|user\/[1-9]\d{0,11})$/;
 
 /** Only known local pages; discards unrelated query parameters. */
 export function safeNextPath(raw: string | null | undefined): string {

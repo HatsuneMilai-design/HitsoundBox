@@ -23,6 +23,15 @@ describe('routeFromPath（地址 → 页面）', () => {
     expect(loginUrlFor('/download')).toBe('/api/auth/osu?next=%2Fdownload');
   });
 
+  it('版权声明页 /licenses 规范化、标题与登录回跳一致', async () => {
+    const { loginUrlFor } = await import('@/lib/route');
+    expect(routeFromPath('/licenses')).toEqual({ view: 'licenses', viewUserId: null });
+    expect(routeFromPath('/LICENSES/')).toEqual({ view: 'licenses', viewUserId: null });
+    expect(pathForRoute({ view: 'licenses', viewUserId: null })).toBe('/licenses');
+    expect(titleForRoute({ view: 'licenses', viewUserId: null })).toBe('版权声明 - HitsoundBox');
+    expect(loginUrlFor('/licenses')).toBe('/api/auth/osu?next=%2Flicenses');
+  });
+
   it('更新日志独立路由、标题与登录回跳一致，旧后台日志不混入', async () => {
     const { loginUrlFor } = await import('@/lib/route');
     expect(routeFromPath('/changelog')).toEqual({ view:'changelog',viewUserId:null });

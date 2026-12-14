@@ -111,6 +111,15 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
       { heading: '在编辑器打开', text: '队列主点击「在编辑器打开」后会自动标记为已读并移入「已阅」选项卡，同时支持留下备注与通知投稿人。' },
     ],
   },
+  licenses: {
+    title: '版权声明 · 使用方法',
+    intro: '查看 HitsoundBox 原创开源许可、第三方依赖归属与全部原始授权文本。',
+    groups: ['分类概览', '原文查阅'],
+    sections: [
+      { heading: '分类概览', text: '按框架依赖、移植代码、服务端解码与桌面组件、字体图标及音频采样分门别类查看适用许可与署名要求。' },
+      { heading: '原文查阅', text: '下方「全部原始授权全文档案」完整收录仓库内全部许可证与来源声明原文，支持一键展开或复制纯文本。' },
+    ],
+  },
 };
 
 // eslint-disable-next-line react-refresh/only-export-components

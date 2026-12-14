@@ -71,6 +71,7 @@ const STATIC_PATHS: Record<Exclude<View, 'user' | 'admin' | 'modqueue'>, string>
   changelog: '/changelog',
   workshop: '/workshop',
   download: '/download',
+  licenses: '/licenses',
 };
 
 const PAGE_TITLES: Record<View, string> = {
@@ -83,6 +84,7 @@ const PAGE_TITLES: Record<View, string> = {
   workshop: '音效工坊',
   modqueue: '活动',
   download: '桌面客户端',
+  licenses: '版权声明',
 };
 
 const SITE = 'HitsoundBox';

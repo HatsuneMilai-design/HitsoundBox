@@ -26,7 +26,7 @@ export default function TopBar() {
   const user = useStore((s) => s.user);
   const logout = useStore((s) => s.logout);
   const view = useStore((s) => s.view);
-  const redesigned = view === 'library' || view === 'profile' || view === 'user' || view === 'changelog' || view === 'workshop' || view === 'modqueue' || view === 'download';
+  const redesigned = view === 'library' || view === 'profile' || view === 'user' || view === 'changelog' || view === 'workshop' || view === 'modqueue' || view === 'download' || view === 'licenses';
 
   const navBtn = adaptDevice
     ? 'min-h-10 whitespace-nowrap px-2 py-1.5 text-xs font-medium rounded-md text-zinc-400 hover:text-white hover:bg-[#28243c] transition-colors sm:min-h-0 sm:px-3'

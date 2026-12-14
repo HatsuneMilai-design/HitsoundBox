@@ -144,7 +144,7 @@ Unlicense. Specific non-MIT/Apache runtime notices:
 - Combo Numerals (`fonts/combo/ComboNumerals-Bold.{bin,_0.png}`):
   Generated from Nunito Bold (The Nunito Project Authors,
   https://github.com/google/fonts/tree/main/ofl/nunito) under SIL Open Font
-  License 1.1.
+  License 1.1 (see `combo-font/OFL.txt` and `combo-font/SOURCES.txt`).
 - Font Awesome 5 Free Solid Glyph (`fonts/lazer/FontAwesome-Solid_7.png`, U+F054):
   Font atlas sourced from `ppy/osu-framework` (MIT Licence);
   Font Awesome Free by Fonticons, Inc. — font files under SIL OFL 1.1,
