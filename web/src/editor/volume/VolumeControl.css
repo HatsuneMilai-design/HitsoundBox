@@ -1,0 +1,9 @@
+.editor-volume-trigger { display: none; }
+@media (hover: none) and (pointer: coarse) {
+  .editor-volume-overlay { max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .editor-volume-slider { touch-action: none; }
+  .editor-volume-trigger { display: flex; }
+  [data-testid="tool-rail"] .editor-volume-trigger { position: static; margin-top: 4px; }
+  .editor-volume-overlay { position: fixed; right: 8px; bottom: 8px; z-index: 90; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .editor-volume-slider { min-height: 28px; }
+}

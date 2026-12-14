@@ -1,0 +1,134 @@
+/* Floats over the stage (see DesktopShell.css): regular pages start below this 44px strip.
+   Every page shares the editor's merged-bar geometry so window controls never move between views. */
+.hsb-titlebar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  height: var(--hsb-merged-bar-h, 44px);
+  min-height: var(--hsb-merged-bar-h, 44px);
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Merged with the editor header: only the window controls remain, vertically centred in the
+   44px editor top bar; the header itself provides the drag surface. */
+.hsb-titlebar.is-merged {
+  left: auto;
+  height: var(--hsb-merged-bar-h, 44px);
+  min-height: 0;
+  align-items: center;
+  pointer-events: none;
+}
+
+.hsb-titlebar.is-merged .hsb-titlebar-controls {
+  pointer-events: auto;
+}
+
+
+.hsb-titlebar-drag {
+  flex: 1 1 auto;
+  height: 100%;
+}
+
+.hsb-titlebar-controls {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 2px;
+  padding-right: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.hsb-titlebar.is-maximized .hsb-titlebar-controls {
+  padding-right: 4px;
+}
+
+.hsb-win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 30px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #a5a0c0;
+  outline: none;
+  padding: 0;
+}
+
+.hsb-titlebar.is-inactive .hsb-win-btn {
+  color: #625b89;
+}
+
+.hsb-titlebar.has-anim .hsb-win-btn {
+  transition:
+    background-color 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hsb-win-btn svg {
+  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hsb-win-min:hover svg {
+  transform: translateY(0.45px);
+}
+
+.hsb-win-min:active svg {
+  transform: translateY(0.8px);
+}
+
+.hsb-win-max:hover svg {
+  transform: scale(1.045);
+}
+
+.hsb-win-max:active svg {
+  transform: scale(1.015);
+}
+
+.hsb-win-close:hover svg {
+  transform: scale(1.055);
+}
+
+.hsb-win-close:active svg {
+  transform: scale(1.02);
+}
+
+.hsb-win-min:hover,
+.hsb-win-max:hover {
+  background: #3a2131;
+  border-color: rgba(255, 102, 171, 0.42);
+  color: #ffd4e7;
+}
+
+.hsb-win-min:active,
+.hsb-win-max:active {
+  background: #502a42;
+  border-color: rgba(255, 102, 171, 0.7);
+  color: #ffffff;
+}
+
+.hsb-win-close {
+  width: 46px;
+}
+
+.hsb-win-close:hover {
+  background: #ff66ab;
+  border-color: rgba(255, 140, 192, 0.82);
+  color: #1b0d15;
+}
+
+.hsb-win-close:active {
+  background: #df4a8e;
+  border-color: #ff66ab;
+  color: #140910;
+}

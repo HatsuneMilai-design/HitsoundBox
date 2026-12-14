@@ -1,0 +1,65 @@
+[package]
+name = "hitsoundbox-desktop"
+version = "2026.12.15"
+description = "HitsoundBox lightweight desktop client (Tauri v2 + Rust)"
+authors = ["HitsoundBox"]
+edition = "2021"
+publish = false
+
+[lib]
+name = "hitsoundbox_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.2"
+http = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+md-5 = "0.10"
+minisign-verify = "0.3"
+semver = "1"
+percent-encoding = "2"
+rayon = "1"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2", "gzip", "deflate", "socks"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "fs", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+unicode-normalization = "0.1"
+url = "2"
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
+webview2-com = "0.39.1"
+windows-core = "0.62.2"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

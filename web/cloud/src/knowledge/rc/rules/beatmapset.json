@@ -1,0 +1,54 @@
+[
+  {
+    "id": "rc-beatmapset-single-audio",
+    "category": "Beatmapset",
+    "title": "全图集共用唯一主音频（Multiple Audio Disallowed）",
+    "severity": "Problem",
+    "mvCheck": "CheckMultipleAudio",
+    "keywords": ["audiofilename", "多音频", "主音频", "不同版本", "cut", "single audio"],
+    "summary": "同一张 Beatmapset 只能使用同一份主歌曲音频文件，各难度 AudioFilename 必须一致。",
+    "details": "不允许在同一个图集里用不同的音轨文件（如不同剪辑、纯伴奏 vs 人声版、大小写/文件名不一致的副本）作为各难度的 AudioFilename。若多份难度存在多音轨需求，必须拆成独立图集。",
+    "mvExample": "[Problem] Beatmapset: Multiple audio files are used across difficulties (Expected single AudioFilename).",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Beatmapset / Audio"
+  },
+  {
+    "id": "rc-beatmapset-min-length",
+    "category": "Beatmapset",
+    "title": "图集最短有效时长与完整映射要求",
+    "severity": "Problem",
+    "mvCheck": "CheckDrainTime / Song Representation",
+    "keywords": ["长度", "时长", "30秒", "drain time", "过短", "截断", "incomplete"],
+    "summary": "歌曲主体（尤其是各难度 Drain Time）通常不得短于 30 秒，且必须把整首歌或明确可收束的段落完整做完。",
+    "details": "不允许在歌曲中途无合理收尾突兀截断，也不能用超长空休息段凑数。短歌（TV Size / Short）即使总时长较短也需从头至曲末逻辑收束并保留完整结构。",
+    "mvExample": "[Problem] Spread: Drain time is less than 30 seconds, or beatmap ends abruptly mid-song.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Beatmapset / Song Length"
+  },
+  {
+    "id": "rc-beatmapset-unused-files",
+    "category": "Beatmapset",
+    "title": "禁止残留未引用的多余文件（Unused Files）",
+    "severity": "Warning",
+    "mvCheck": "CheckUnusedFiles",
+    "keywords": ["未使用", "多余文件", "垃圾文件", "unused", "osu", "残留", "备份"],
+    "summary": "图集包内所有音频、背景图、自定义音效、皮肤元素与故事板素材必须至少被一个难度或 .osb 实际引用。",
+    "details": "导出的 .osz 或本地目录里常残留旧背景、废弃 hitsound、备份副本（如 `bg_old.jpg`、`kick (1).wav`）或空文件，应全部清理后再送审，避免浪费下载体积并被 MV 报 Unused File。",
+    "mvExample": "[Warning] Files: Unused file \"old-bg.jpg\" in beatmapset folder.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Beatmapset / Folder Cleanliness"
+  },
+  {
+    "id": "rc-beatmapset-diff-naming-and-gd",
+    "category": "Beatmapset",
+    "title": "标准难度命名与客座难度（GD）归属标注",
+    "severity": "Warning",
+    "mvCheck": "CheckDiffName / CheckGuestDiff",
+    "keywords": ["难度名", "version", "gd", "guest difficulty", "命名", "collab"],
+    "summary": "低至中难度需体现清晰层级（如 Easy / Normal / Hard / Insane / Expert），客座难度通常应在难度名或 Tags 中明确客座谱师。",
+    "details": "若图集只有单一高难或多个同类难度，名字仍需能直观区分相对难度；客座难度（Guest Difficulty）标准做法是在 `[Metadata] Version` 中带有 `(映射者's Insane)` 或类似明确归属并在 `Tags` 中补充客座谱师名。",
+    "mvExample": "[Warning] Metadata: Guest difficulty creator should be credited in Version/Tags.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Beatmapset / Difficulty Naming"
+  }
+]

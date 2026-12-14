@@ -1,0 +1,31 @@
+{
+  "origin": "https://hitsoundbox.com",
+  "productionReads": [
+    "/sw.js",
+    "/",
+    "/manifest.webmanifest",
+    "/favicon.svg",
+    "/osu-cookie.svg",
+    "/editor",
+    "/assets/index-C5bq-pEa.js",
+    "/assets/react-C0PL-h0U.js",
+    "/assets/index-CmLWKyHB.css",
+    "/assets/EditorView-Cjp6a0RB.js",
+    "/assets/SoundLibraryPanel-DzEY0liX.js",
+    "/assets/library-BVxe36sZ.js",
+    "/assets/SoundLibraryPanel-Bp6MV_09.css",
+    "/assets/history-DEkRtISM.js",
+    "/assets/EditorView-B3iGqyV6.css",
+    "/fonts/venera/Venera-Bold.bin",
+    "/fonts/venera/Venera-Bold_0.png",
+    "/fonts/lazer/FontAwesome-Solid_7.png",
+    "/editor"
+  ],
+  "blockedWrites": [],
+  "checks": [
+    "Real production V22 worker installed and removed the injected V21 cache",
+    "V22 cache includes the current entry and editor bundles",
+    "Editor and desktop-import menu open offline from the V22 cache"
+  ],
+  "result": "passed"
+}

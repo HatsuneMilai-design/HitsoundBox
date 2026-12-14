@@ -1,0 +1,54 @@
+[
+  {
+    "id": "rc-resources-background-required",
+    "category": "Resources",
+    "title": "必须包含合规背景图（分辨率 <= 2560×1440，文件大小 <= 2.5 MB）",
+    "severity": "Problem",
+    "mvCheck": "CheckBgPresence / CheckBgResolution",
+    "keywords": ["背景", "background", "bg", "2560", "1440", "1920", "1080", "2.5mb", "分辨率", "宽高比"],
+    "summary": "每个难度都必须引用背景图；分辨率不得超过 2560×1440（且不应低于清晰可看基准如 1024×640），单张图片文件大小不得超过 2.5 MB。",
+    "details": "无背景图无法过审（除非使用规范纯 SB 替代且符合要求）。宽高比建议 16:9 / 16:10，至少能舒适覆盖标准桌面比例而不严重变形或过度模糊放大；JPEG 85–92 质量通常既清晰又能控制在 1.5–2.5 MB 内，避免几 MB 的未压缩 PNG。",
+    "mvExample": "[Problem] Resources: Background \"bg.png\" exceeds maximum resolution 2560x1440 (3840x2160) or is missing.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Resources / Background"
+  },
+  {
+    "id": "rc-resources-video",
+    "category": "Resources",
+    "title": "背景视频分辨率与体积限制（<= 1280×720 / <= 24 MB / 无音轨）",
+    "severity": "Problem",
+    "mvCheck": "CheckVideoResolution / CheckVideoAudio",
+    "keywords": ["视频", "video", "720p", "1280", "24mb", "音轨", "avi", "mp4"],
+    "summary": "如果图集包含视频，分辨率不得超过 1280×720（长宽比合理），体积应控制在 24 MB 左右以下，且不得内嵌多余音轨或导致音画明显不同步。",
+    "details": "osu! 客户端在播放视频时不会独立播放视频内音频（但携带音轨只会无谓增加体积，MV 会报警）。同时如果视频本身较暗且无静态 fallback 背景图，仍需为关闭视频的玩家配置合规静态背景。",
+    "mvExample": "[Warning] Resources: Video \"pv.mp4\" contains an audio track or exceeds 1280x720.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Resources / Video"
+  },
+  {
+    "id": "rc-resources-storyboard-widescreen",
+    "category": "Resources",
+    "title": "Storyboard（.osb / 内嵌事件）宽屏适配与可读性",
+    "severity": "Warning",
+    "mvCheck": "CheckStoryboard / CheckWidescreen",
+    "keywords": ["storyboard", "osb", "宽屏", "16:9", "前景", "遮挡", "背景暗度"],
+    "summary": "Storyboard 不应在 16:9 宽屏下两侧露出刺眼黑边截断，且不得在无法靠调暗隔离的前景层严重遮挡物件。",
+    "details": "传统 osu! 坐标系为 640×480（4:3），宽屏背景与动画延展区域是 x = -107 到 747；仅贴在 0..640 的宽元素会在宽屏端断层。另外 `.osb` 内引用的全部贴图必须存在且无冗余废弃素材。",
+    "mvExample": "[Warning] Resources: Storyboard elements appear unadapted for 16:9 widescreen or reference missing sprite.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Resources / Storyboard"
+  },
+  {
+    "id": "rc-resources-skin-elements",
+    "category": "Resources",
+    "title": "图集内嵌皮肤元素（Skin Elements）合规与清晰度",
+    "severity": "Warning",
+    "mvCheck": "CheckSkinFiles",
+    "keywords": ["皮肤", "skin", "followpoint", "hitcircle", "cursor", "内嵌皮肤"],
+    "summary": "图集夹带自定义皮肤贴图时（如 followpoint、sliderb、scorebar 等），不得破坏判定清晰度或覆盖关键玩法引导。",
+    "details": "禁止用全透明/极小圈或虚假命中光效误导玩家判断时机或大小（除非特殊豁免并经 BN 一致同意）；多出来不被使用的默认皮肤复制文件也会触发 Unused Files 警告。",
+    "mvExample": "[Warning] Files: Beatmapset includes skin elements — verify readability is preserved.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Resources / Skinning"
+  }
+]

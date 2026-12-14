@@ -1,0 +1,388 @@
+{
+  "ordinaryAudioPath": "/community/1/hitsounding_starter_pack/all%20purpose%20clap.wav",
+  "before": {
+    "checkedAt": "2026-10-10T04:14:06.934Z",
+    "workerVersionProvidedByDeployer": "7ceb08d1-da35-4fec-928f-2b9ceee6c49b",
+    "checks": [
+      {
+        "path": "/api/health",
+        "method": "GET",
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "contentLength": "11",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": null,
+        "etag": null,
+        "health": {
+          "ok": true
+        }
+      },
+      {
+        "path": "/api/libraries",
+        "method": "GET",
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "contentLength": "1128",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": null,
+        "etag": null,
+        "libraries": [
+          {
+            "id": 2,
+            "name": "官方音效库",
+            "owner": "osu!",
+            "isSystem": 1,
+            "count": 45
+          },
+          {
+            "id": 1,
+            "name": "Lasse 音效库",
+            "owner": "Lasse",
+            "isSystem": 0,
+            "count": 2442
+          }
+        ]
+      },
+      {
+        "path": "/api/settings",
+        "method": "GET",
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "contentLength": "125",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=300, s-maxage=300",
+        "etag": null,
+        "publicSettings": {
+          "uploadMaxMB": 100,
+          "allowedFormats": [
+            "wav",
+            "ogg",
+            "mp3"
+          ],
+          "commentsEnabled": true,
+          "ratingsEnabled": true,
+          "reviewMode": "reupload"
+        }
+      },
+      {
+        "path": "/",
+        "method": "GET",
+        "status": 200,
+        "contentType": "text/html",
+        "contentLength": "11556",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=0, must-revalidate",
+        "etag": "\"24af8b7cdf61d661ecee0e60ec14f619\"",
+        "htmlSha256": "9fb363763c4260492d1c0c030324db9fce459de1929e213198b27026a5e52918",
+        "scripts": [
+          "/assets/index-D8hW61DE.js"
+        ],
+        "preloadAssets": [
+          "/assets/react-B-OGmySU.js",
+          "/assets/wavesurfer-jpGGAabe.js"
+        ]
+      },
+      {
+        "path": "/static",
+        "method": "GET",
+        "status": 200,
+        "contentType": "text/html",
+        "contentLength": "11556",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=0, must-revalidate",
+        "etag": "\"24af8b7cdf61d661ecee0e60ec14f619\"",
+        "htmlSha256": "9fb363763c4260492d1c0c030324db9fce459de1929e213198b27026a5e52918",
+        "scripts": [
+          "/assets/index-D8hW61DE.js"
+        ],
+        "preloadAssets": [
+          "/assets/react-B-OGmySU.js",
+          "/assets/wavesurfer-jpGGAabe.js"
+        ]
+      },
+      {
+        "path": "/editor",
+        "method": "GET",
+        "status": 200,
+        "contentType": "text/html",
+        "contentLength": "11556",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=0, must-revalidate",
+        "etag": "\"24af8b7cdf61d661ecee0e60ec14f619\"",
+        "htmlSha256": "9fb363763c4260492d1c0c030324db9fce459de1929e213198b27026a5e52918",
+        "scripts": [
+          "/assets/index-D8hW61DE.js"
+        ],
+        "preloadAssets": [
+          "/assets/react-B-OGmySU.js",
+          "/assets/wavesurfer-jpGGAabe.js"
+        ]
+      },
+      {
+        "path": "/admin/users",
+        "method": "GET",
+        "status": 200,
+        "contentType": "text/html",
+        "contentLength": "11556",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=0, must-revalidate",
+        "etag": "\"24af8b7cdf61d661ecee0e60ec14f619\"",
+        "htmlSha256": "9fb363763c4260492d1c0c030324db9fce459de1929e213198b27026a5e52918",
+        "scripts": [
+          "/assets/index-D8hW61DE.js"
+        ],
+        "preloadAssets": [
+          "/assets/react-B-OGmySU.js",
+          "/assets/wavesurfer-jpGGAabe.js"
+        ]
+      }
+    ],
+    "assets": [
+      {
+        "path": "/assets/index-D8hW61DE.js",
+        "method": "HEAD",
+        "status": 200,
+        "contentType": "text/javascript",
+        "contentLength": null,
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=31536000, immutable",
+        "etag": "\"f1b0a1804624002a9ccda90d0b11b47d\""
+      },
+      {
+        "path": "/assets/react-B-OGmySU.js",
+        "method": "HEAD",
+        "status": 200,
+        "contentType": "text/javascript",
+        "contentLength": null,
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=31536000, immutable",
+        "etag": "\"0fedd3cec3dd10fbdbb33c824994bc0d\""
+      },
+      {
+        "path": "/assets/wavesurfer-jpGGAabe.js",
+        "method": "HEAD",
+        "status": 200,
+        "contentType": "text/javascript",
+        "contentLength": null,
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=31536000, immutable",
+        "etag": "\"6fdd5e33f0050bdd60b37a78d9df170d\""
+      }
+    ],
+    "audio": []
+  },
+  "after": {
+    "checkedAt": "2026-10-10T04:14:35.041Z",
+    "workerVersionProvidedByDeployer": "4b2fe150-f4d6-4eff-bc50-f8dff65cdd7c",
+    "checks": [
+      {
+        "path": "/api/health",
+        "method": "GET",
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "contentLength": "11",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": null,
+        "etag": null,
+        "health": {
+          "ok": true
+        }
+      },
+      {
+        "path": "/api/libraries",
+        "method": "GET",
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "contentLength": "1128",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": null,
+        "etag": null,
+        "libraries": [
+          {
+            "id": 2,
+            "name": "官方音效库",
+            "owner": "osu!",
+            "isSystem": 1,
+            "count": 45
+          },
+          {
+            "id": 1,
+            "name": "Lasse 音效库",
+            "owner": "Lasse",
+            "isSystem": 0,
+            "count": 2442
+          }
+        ]
+      },
+      {
+        "path": "/api/settings",
+        "method": "GET",
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "contentLength": "125",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=300, s-maxage=300",
+        "etag": null,
+        "publicSettings": {
+          "uploadMaxMB": 100,
+          "allowedFormats": [
+            "wav",
+            "ogg",
+            "mp3"
+          ],
+          "commentsEnabled": true,
+          "ratingsEnabled": true,
+          "reviewMode": "reupload"
+        }
+      },
+      {
+        "path": "/",
+        "method": "GET",
+        "status": 200,
+        "contentType": "text/html",
+        "contentLength": "11556",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=0, must-revalidate",
+        "etag": "\"24af8b7cdf61d661ecee0e60ec14f619\"",
+        "htmlSha256": "9fb363763c4260492d1c0c030324db9fce459de1929e213198b27026a5e52918",
+        "scripts": [
+          "/assets/index-D8hW61DE.js"
+        ],
+        "preloadAssets": [
+          "/assets/react-B-OGmySU.js",
+          "/assets/wavesurfer-jpGGAabe.js"
+        ]
+      },
+      {
+        "path": "/static",
+        "method": "GET",
+        "status": 200,
+        "contentType": "text/html",
+        "contentLength": "11556",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=0, must-revalidate",
+        "etag": "\"24af8b7cdf61d661ecee0e60ec14f619\"",
+        "htmlSha256": "9fb363763c4260492d1c0c030324db9fce459de1929e213198b27026a5e52918",
+        "scripts": [
+          "/assets/index-D8hW61DE.js"
+        ],
+        "preloadAssets": [
+          "/assets/react-B-OGmySU.js",
+          "/assets/wavesurfer-jpGGAabe.js"
+        ]
+      },
+      {
+        "path": "/editor",
+        "method": "GET",
+        "status": 200,
+        "contentType": "text/html",
+        "contentLength": "11556",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=0, must-revalidate",
+        "etag": "\"24af8b7cdf61d661ecee0e60ec14f619\"",
+        "htmlSha256": "9fb363763c4260492d1c0c030324db9fce459de1929e213198b27026a5e52918",
+        "scripts": [
+          "/assets/index-D8hW61DE.js"
+        ],
+        "preloadAssets": [
+          "/assets/react-B-OGmySU.js",
+          "/assets/wavesurfer-jpGGAabe.js"
+        ]
+      },
+      {
+        "path": "/admin/users",
+        "method": "GET",
+        "status": 200,
+        "contentType": "text/html",
+        "contentLength": "11556",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=0, must-revalidate",
+        "etag": "\"24af8b7cdf61d661ecee0e60ec14f619\"",
+        "htmlSha256": "9fb363763c4260492d1c0c030324db9fce459de1929e213198b27026a5e52918",
+        "scripts": [
+          "/assets/index-D8hW61DE.js"
+        ],
+        "preloadAssets": [
+          "/assets/react-B-OGmySU.js",
+          "/assets/wavesurfer-jpGGAabe.js"
+        ]
+      }
+    ],
+    "assets": [
+      {
+        "path": "/assets/index-D8hW61DE.js",
+        "method": "HEAD",
+        "status": 200,
+        "contentType": "text/javascript",
+        "contentLength": null,
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=31536000, immutable",
+        "etag": "\"f1b0a1804624002a9ccda90d0b11b47d\""
+      },
+      {
+        "path": "/assets/react-B-OGmySU.js",
+        "method": "HEAD",
+        "status": 200,
+        "contentType": "text/javascript",
+        "contentLength": null,
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=31536000, immutable",
+        "etag": "\"0fedd3cec3dd10fbdbb33c824994bc0d\""
+      },
+      {
+        "path": "/assets/wavesurfer-jpGGAabe.js",
+        "method": "HEAD",
+        "status": 200,
+        "contentType": "text/javascript",
+        "contentLength": null,
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=31536000, immutable",
+        "etag": "\"6fdd5e33f0050bdd60b37a78d9df170d\""
+      }
+    ],
+    "audio": [
+      {
+        "path": "/samples/official/v2/normal/hitnormal.wav",
+        "method": "HEAD",
+        "status": 200,
+        "contentType": "audio/wav",
+        "contentLength": null,
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=86400",
+        "etag": "\"0a18566104f9f6207c88064d23dce09b\""
+      },
+      {
+        "path": "/community/1/hitsounding_starter_pack/all%20purpose%20clap.wav",
+        "method": "HEAD",
+        "status": 200,
+        "contentType": "audio/wav",
+        "contentLength": "83719",
+        "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        "nosniff": "nosniff",
+        "cacheControl": "public, max-age=86400, stale-while-revalidate=604800",
+        "etag": "\"8c5152e72a7f87a9d490e304b521d838\""
+      }
+    ]
+  }
+}

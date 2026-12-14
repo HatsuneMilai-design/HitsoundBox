@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "aoci": {
+        "type": "local",
+        "command": [
+          "F:/AI/所有项目/Hitsoundbox客户端/.aoci/install/aoci.exe",
+          "--repo",
+          "F:/AI/所有项目/Hitsoundbox客户端",
+          "mcp"
+        ]
+      }
+    }
+  }
+}

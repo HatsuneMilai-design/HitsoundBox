@@ -1,0 +1,53 @@
+name: Published Windows upgrade
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-published-upgrade.yml'
+      - 'desktop/scripts/test-windows-upgrade.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    strategy:
+      matrix:
+        include:
+          - previous: '1.1.4'
+            next: '1.1.5'
+          - previous: '1.1.5'
+            next: '1.1.6'
+          - previous: '1.1.6'
+            next: '1.1.7'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Upgrade between the two published installers
+        shell: pwsh
+        env:
+          PREVIOUS_VERSION: ${{ matrix.previous }}
+          NEXT_VERSION: ${{ matrix.next }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releases = [ordered]@{
+            '1.1.4' = '3573578913d8e142bbd2662dc5cf420669df02ad5390c47cdfa3a597f2bc2122'
+            '1.1.5' = '9fdb85c11ffbcadab687e674f6f853682b2f4da9e0169ccf70b9796c3918f535'
+            '1.1.6' = 'ef71f4aed1de88a1f124ca8a40543c12d7e3325f26cbaa1899700f194be50523'
+            '1.1.7' = 'fd0010bf311c8f89b716cff71425bfd8a7881edd431bed932d7a086f910c83cb'
+          }
+          foreach ($version in $env:PREVIOUS_VERSION, $env:NEXT_VERSION) {
+            $file = Join-Path $env:RUNNER_TEMP "$version.exe"
+            Invoke-WebRequest -Uri "https://hitsoundbox.com/api/desktop/download/v$version/HitsoundBox_${version}_x64-setup.exe" -OutFile $file -TimeoutSec 90
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $releases[$version]) { throw "Unexpected installer for $version." }
+          }
+          $result = Join-Path $env:RUNNER_TEMP 'upgrade-result.json'
+          try {
+            ./desktop/scripts/test-windows-upgrade.ps1 -FromInstaller (Join-Path $env:RUNNER_TEMP "$env:PREVIOUS_VERSION.exe") -FromVersion $env:PREVIOUS_VERSION -ToInstaller (Join-Path $env:RUNNER_TEMP "$env:NEXT_VERSION.exe") -ToVersion $env:NEXT_VERSION -ResultFile $result
+          } finally {
+            if (Test-Path -LiteralPath $result) { Get-Content -LiteralPath $result }
+          }

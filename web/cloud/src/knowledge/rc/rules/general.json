@@ -1,0 +1,54 @@
+[
+  {
+    "id": "rc-general-cup",
+    "category": "General",
+    "title": "内容使用许可（Content Usage Permissions, CUP）",
+    "severity": "Problem",
+    "mvCheck": "CheckAudioUsage / CUP",
+    "keywords": ["版权", "许可", "授权", "featured artist", "fa", "cup", "dmca", "音乐权限"],
+    "summary": "图集内所有音频、图片、视频及故事板素材均需符合 osu! 内容使用许可，禁止使用版权受限或被封禁艺人的未授权作品。",
+    "details": "优先推荐使用 osu! Featured Artists 授权曲目、开源/CC 许可素材或明确获得原作者授权的作品。禁止包含偷盗、未经授权的商业付费音频剪辑或明确拒绝进入 osu! 曲库的艺人作品；Remix/Cover 同样需尊重原曲与翻唱者的版权边界。",
+    "mvExample": "[Problem] General: 确认音频或背景素材来源合法且未触及版权受限列表。",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - General Rules / Content Usage Permissions"
+  },
+  {
+    "id": "rc-general-nsfw-and-conduct",
+    "category": "General",
+    "title": "禁止不良内容与恶意误导元素",
+    "severity": "Problem",
+    "mvCheck": "Explicit Content / Visual Appropriateness",
+    "keywords": ["nsfw", "色情", "血腥", "仇恨", "违规背景", "闪屏", "光敏"],
+    "summary": "图集背景、歌词、视频、Storyboard 与难度名禁止包含露骨色情、过度血腥暴力、仇恨言论、骚扰或蓄意恶意遮挡视野的内容。",
+    "details": "过度暴露或暗示过强的插画需要打码或更换（含可选背景与 Storyboard 贴图）；剧烈高频黑白闪烁可能触发光敏反应，需大幅减弱或加警告并避免影响读图。难度名和标签不得包含侮辱、恶意引战或误导性词汇。",
+    "mvExample": "[Problem] Resources: 检查背景图与 Storyboard 贴图是否存在未处理的暴露、血腥或有害闪烁画面。",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - General Rules / Content Guidelines"
+  },
+  {
+    "id": "rc-general-readability-and-fairness",
+    "category": "General",
+    "title": "可玩性与公平读图底线（禁止不可读恶意设计）",
+    "severity": "Problem",
+    "mvCheck": "Gameplay Readability",
+    "keywords": ["可读性", "readability", "遮挡", "玩法", "不可玩", "fairness", "故意恶心"],
+    "summary": "所有难度必须保持合理的可玩性与可读性，禁止出现完全违背节奏直觉或靠视觉陷阱造成无解掉血的设计。",
+    "details": "Storyboard、背景暗度（若无法靠玩家 Background Dim 完全隔离的 SB 前景）、Combo 配色、极端隐身/超高速 SV 突变或恶意 2B/伪重叠都不应导致正常玩家无法通过合理练习读懂谱面。",
+    "mvExample": "[Warning] Compose: 确认 Storyboard 前景或极限变速未实质性破坏正常读图与可过关性。",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - General Rules / Playability"
+  },
+  {
+    "id": "rc-general-qualification-workflow",
+    "category": "General",
+    "title": "STD 上架（Ranked）提名与 Mod 流程要点",
+    "severity": "Info",
+    "mvCheck": "BN / QAT Workflow",
+    "keywords": ["rank", "ranked", "bn", "qat", "nomination", "qualified", "过审", "流程"],
+    "summary": "标准图集提交 Ranked 需先通过完整互查/Mod 修复全部 Problem 级问题，再由两位 Beatmap Nominator（BN）提名进入 Qualified 观察期。",
+    "details": "提交给 BN 前建议先用 MapsetVerifier 清除全部红标 Problem，并逐条核查黄标 Warning（尤其是 Metadata、Drain Time Spread、Audio 码率与 Hitsound 完整性）。Qualified 期间（通常 7 天）若被指出实质 RC 违规会被打回修复。",
+    "mvExample": "[Info] General: 确认全套难点零 Problem、Warning 均有充分依据后再发起 BN 申请。",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Ranking Process"
+  }
+]

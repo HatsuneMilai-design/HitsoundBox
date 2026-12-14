@@ -1,0 +1,411 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, Plus, RefreshCw, Sparkles } from 'lucide-react';
+import {
+  Button,
+  EmptyState,
+  ErrorBanner,
+  Input,
+  LoadingSpinner,
+  SurfaceCard,
+} from '../../components/ui';
+import {
+  buildRedLineSyncPlan,
+  buildTimingPointUpdate,
+  clampBpm,
+  type TimingLinkedObjectLike,
+  type TimingObjectTimeChange,
+  type TimingPointRowLike,
+} from './timingPanelModel';
+import { TimingAnalyzerClient } from './timingAnalyzerClient';
+import type {
+  AnalyzerAudioBufferLike,
+  TimingAnalysisResult,
+} from './timingAnalyzerTypes';
+
+export interface TimingAnalyzerPanelProps {
+  visible: boolean;
+  rows: readonly TimingPointRowLike[];
+  hitObjects?: readonly TimingLinkedObjectLike[];
+  selectedRedRow: TimingPointRowLike | null;
+  getAudioBuffer?: () => AnalyzerAudioBufferLike | null;
+  audioGeneration?: number;
+  audioOffsetMs?: number;
+  readOnly?: boolean;
+  onAddRedTiming: (
+    timeMs: number,
+    bpm: number,
+    preserveSv: boolean,
+  ) => TimingPointRowLike | null | void;
+  onUpdateRedTiming: (
+    updates: readonly { before: TimingPointRowLike; after: TimingPointRowLike }[],
+    label: string,
+    objectChanges?: readonly TimingObjectTimeChange[],
+  ) => void;
+}
+
+function formatBpm3(bpm: number): string {
+  return bpm.toFixed(3);
+}
+
+export function TimingAnalyzerPanel({
+  visible,
+  rows,
+  hitObjects = [],
+  selectedRedRow,
+  getAudioBuffer,
+  audioGeneration = 0,
+  audioOffsetMs = 0,
+  readOnly = false,
+  onAddRedTiming,
+  onUpdateRedTiming,
+}: TimingAnalyzerPanelProps) {
+  const redRows = useMemo(
+    () => rows.filter((r) => r.uninherited).sort((a, b) => a.time - b.time),
+    [rows],
+  );
+  const targetRedRow = selectedRedRow ?? redRows[0] ?? null;
+  const targetRowStillValid = targetRedRow !== null && rows.includes(targetRedRow);
+
+  const [bpmInput, setBpmInput] = useState('');
+  const [offsetInput, setOffsetInput] = useState('');
+  const [detectedExactBpm, setDetectedExactBpm] = useState<number | null>(null);
+
+  const [analyzing, setAnalyzing] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [stageText, setStageText] = useState('准备分析...');
+  const [result, setResult] = useState<TimingAnalysisResult | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [actionHint, setActionHint] = useState<string | null>(null);
+
+  const clientRef = useRef<TimingAnalyzerClient | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const runSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      clientRef.current?.dispose();
+      clientRef.current = null;
+    };
+  }, []);
+
+  const [trackedAudioGen, setTrackedAudioGen] = useState(audioGeneration);
+  if (trackedAudioGen !== audioGeneration) {
+    setTrackedAudioGen(audioGeneration);
+    setAnalyzing(false);
+    setProgress(0);
+    setResult(null);
+    setBpmInput('');
+    setOffsetInput('');
+    setDetectedExactBpm(null);
+    setErrorText(null);
+    setActionHint(null);
+  }
+
+  // 音轨变化时取消进行中的分析并清理状态。
+  useEffect(() => {
+    runSeqRef.current++;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    clientRef.current?.cancel();
+  }, [audioGeneration]);
+
+  const audioBuffer = getAudioBuffer?.() ?? null;
+  const hasAudio = audioBuffer !== null && audioBuffer.duration > 0;
+
+  const runAnalysis = async () => {
+    const buffer = getAudioBuffer?.() ?? null;
+    if (!buffer || buffer.duration <= 0) {
+      setErrorText('请先加载谱面音频后再开始测 BPM。');
+      return;
+    }
+
+    const seq = ++runSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    if (!clientRef.current) clientRef.current = new TimingAnalyzerClient();
+    const client = clientRef.current;
+
+    setAnalyzing(true);
+    setErrorText(null);
+    setActionHint(null);
+    setProgress(0);
+    setStageText('正在测算 BPM 与 Offset...');
+
+    try {
+      const res = await client.analyze(buffer, `gen-${audioGeneration}`, {
+        mode: 'auto',
+        audioOffsetMs,
+        signal: controller.signal,
+        onProgress: (p: number, stage: string) => {
+          if (seq !== runSeqRef.current) return;
+          setProgress(p);
+          setStageText(stage);
+        },
+      });
+
+      if (seq !== runSeqRef.current || controller.signal.aborted) return;
+      setResult(res);
+      setProgress(1);
+      if (res.status !== 'insufficient') {
+        const detectedBpm = res.bpm ?? res.approximateBpm;
+        const detectedOffset = res.suggestedOffsetMs;
+        setDetectedExactBpm(detectedBpm);
+        setBpmInput(detectedBpm !== null ? formatBpm3(detectedBpm) : '');
+        setOffsetInput(detectedOffset !== null ? String(Math.round(detectedOffset)) : '');
+      }
+    } catch (err) {
+      if (seq !== runSeqRef.current || controller.signal.aborted) return;
+      setErrorText(err instanceof Error ? err.message : '音频测速分析失败');
+    } finally {
+      if (seq === runSeqRef.current) {
+        setAnalyzing(false);
+      }
+    }
+  };
+
+  const parsedBpm = Number(bpmInput);
+  const parsedOffset = Number(offsetInput);
+  const hasValidInputs =
+    bpmInput.trim() !== '' &&
+    offsetInput.trim() !== '' &&
+    Number.isFinite(parsedBpm) &&
+    parsedBpm >= 1 &&
+    parsedBpm <= 10000 &&
+    Number.isFinite(parsedOffset);
+
+  const effectiveBpm = hasValidInputs
+    ? detectedExactBpm !== null && bpmInput.trim() === formatBpm3(detectedExactBpm)
+      ? detectedExactBpm
+      : clampBpm(parsedBpm)
+    : null;
+  const roundedOffset = hasValidInputs ? Math.round(parsedOffset) : 0;
+
+  const handleApplyToCurrentRed = (syncLinked: boolean) => {
+    if (readOnly) {
+      setActionHint('当前处于只读状态，禁止写入时间点。');
+      return;
+    }
+    if (!hasValidInputs || effectiveBpm === null) {
+      setActionHint('请输入有效的 BPM（1 – 10000）与 Offset。');
+      return;
+    }
+    if (!targetRedRow || !rows.includes(targetRedRow)) {
+      setActionHint('目标红线已变更或不存在。');
+      return;
+    }
+    const upd = buildTimingPointUpdate(targetRedRow, {
+      time: roundedOffset,
+      bpm: effectiveBpm,
+    });
+    if (!upd) {
+      setActionHint('当前红线与输入数值一致，无需修改。');
+      return;
+    }
+    if (syncLinked) {
+      const plan = buildRedLineSyncPlan(rows, hitObjects, upd.before, upd.after);
+      onUpdateRedTiming(
+        [upd, ...plan.greenUpdates],
+        '应用测速结果',
+        plan.objectChanges.length > 0 ? plan.objectChanges : undefined,
+      );
+      setActionHint(`已应用到红线并对齐时间轴：${formatBpm3(effectiveBpm)} BPM @ ${roundedOffset}ms`);
+      return;
+    }
+    onUpdateRedTiming([upd], '应用测速结果');
+    setActionHint(`已应用到当前红线：${formatBpm3(effectiveBpm)} BPM @ ${roundedOffset}ms`);
+  };
+
+  const handleCreateNewRed = () => {
+    if (readOnly) {
+      setActionHint('当前处于只读状态，禁止写入时间点。');
+      return;
+    }
+    if (!hasValidInputs || effectiveBpm === null) {
+      setActionHint('请输入有效的 BPM（1 – 10000）与 Offset。');
+      return;
+    }
+    const created = onAddRedTiming(roundedOffset, effectiveBpm, false);
+    if (created) {
+      setActionHint(`已新建红线：${formatBpm3(effectiveBpm)} BPM @ ${roundedOffset}ms`);
+    }
+  };
+
+  if (!visible) return null;
+
+  return (
+    <div
+      className="osu-scroll flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3 text-xs"
+      data-testid="timing-analyzer-panel"
+    >
+      <SurfaceCard className="flex flex-col gap-2 rounded-lg border border-[#2b2842] bg-[#171527] p-2.5">
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            disabled={!hasAudio || analyzing}
+            onClick={() => void runAnalysis()}
+            className="h-7 flex-1 bg-[#ff66ab] text-xs font-medium text-white hover:bg-[#ff66ab]/90"
+            data-testid="ta-run-btn"
+          >
+            {analyzing ? (
+              <>
+                <RefreshCw size={12} className="animate-spin" aria-hidden="true" />
+                分析中 {Math.round(progress * 100)}%
+              </>
+            ) : (
+              <>
+                <Sparkles size={12} aria-hidden="true" />
+                开始测 BPM
+              </>
+            )}
+          </Button>
+          {analyzing && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 border-[#2b2842] bg-[#1b192e] px-2.5 text-[11px]"
+              onClick={() => {
+                runSeqRef.current++;
+                abortRef.current?.abort();
+                clientRef.current?.cancel();
+                setAnalyzing(false);
+              }}
+              data-testid="ta-cancel-btn"
+            >
+              取消
+            </Button>
+          )}
+        </div>
+
+        {analyzing && (
+          <div className="flex items-center justify-between text-[11px] text-zinc-400" data-testid="ta-progress">
+            <LoadingSpinner size={13} label={stageText} />
+            <span className="tabular-nums">{Math.round(progress * 100)}%</span>
+          </div>
+        )}
+      </SurfaceCard>
+
+      {errorText && (
+        <ErrorBanner message={errorText} data-testid="ta-error" />
+      )}
+
+      {!hasAudio ? (
+        <EmptyState
+          icon={<Activity size={18} aria-hidden="true" />}
+          title="尚未加载音频"
+          description="导入 .osz 或音频文件后，即可一键测算 BPM 与 Offset。"
+          className="py-8"
+          data-testid="ta-no-audio"
+        />
+      ) : !result && !analyzing ? (
+        <EmptyState
+          icon={<Activity size={18} aria-hidden="true" />}
+          title="准备就绪"
+          description="点击上方按钮自动测算音频的 BPM 与 Offset。"
+          className="py-7"
+          data-testid="ta-idle"
+        />
+      ) : result ? (
+        result.status === 'insufficient' ? (
+          <ErrorBanner
+            message={result.reason || '音频过短、静音或缺乏稳定节拍，无法测定可靠 Timing。'}
+            data-testid="ta-insufficient"
+          />
+        ) : (
+          <SurfaceCard
+            className="flex flex-col gap-3 rounded-lg border border-[#2b2842] bg-[#171527] p-3"
+            data-testid="ta-result-card"
+          >
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-zinc-400">BPM</span>
+                <Input
+                  type="number"
+                  step="0.001"
+                  min={1}
+                  max={10000}
+                  value={bpmInput}
+                  onChange={(e) => {
+                    setBpmInput(e.target.value);
+                    setActionHint(null);
+                  }}
+                  className="h-8 border-[#2b2842] bg-[#12101e] px-2.5 font-mono text-sm font-semibold tabular-nums text-[#ffb3d1]"
+                  data-testid="ta-result-bpm"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] text-zinc-400">Offset (ms)</span>
+                <Input
+                  type="number"
+                  step="1"
+                  value={offsetInput}
+                  onChange={(e) => {
+                    setOffsetInput(e.target.value);
+                    setActionHint(null);
+                  }}
+                  className="h-8 border-[#2b2842] bg-[#12101e] px-2.5 font-mono text-sm font-semibold tabular-nums text-zinc-100"
+                  data-testid="ta-result-offset"
+                />
+              </label>
+            </div>
+
+            {readOnly && (
+              <ErrorBanner
+                message="当前处于协作只读状态，禁止写入时间点。"
+                data-testid="ta-readonly-notice"
+              />
+            )}
+
+            {targetRowStillValid ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={readOnly || !hasValidInputs}
+                  onClick={() => handleApplyToCurrentRed(false)}
+                  className="h-7 flex-1 border-[#2b2842] bg-[#1b192e] text-[11px]"
+                  data-testid="ta-apply-update"
+                >
+                  应用到当前红线
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={readOnly || !hasValidInputs}
+                  onClick={() => handleApplyToCurrentRed(true)}
+                  className="h-7 flex-1 bg-[#ff66ab] text-[11px] font-medium text-white hover:bg-[#ff66ab]/90"
+                  data-testid="ta-apply-update-sync"
+                >
+                  应用并对齐绿线和物件
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                disabled={readOnly || !hasValidInputs}
+                onClick={handleCreateNewRed}
+                className="h-7 w-full bg-[#ff66ab] text-[11px] font-medium text-white hover:bg-[#ff66ab]/90"
+                data-testid="ta-apply-create"
+              >
+                <Plus size={12} aria-hidden="true" />
+                新建红线
+              </Button>
+            )}
+
+            {actionHint && (
+              <div className="text-[11px] text-zinc-300" data-testid="ta-action-hint">
+                {actionHint}
+              </div>
+            )}
+          </SurfaceCard>
+        )
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,42 @@
+[
+  {
+    "Path": "/",
+    "Status": 200,
+    "Type": "text/html",
+    "Bytes": 11556,
+    "SHA256": "9FB363763C4260492D1C0C030324DB9FCE459DE1929E213198B27026A5E52918",
+    "PageLike": true
+  },
+  {
+    "Path": "/audio-probe.html",
+    "Status": 200,
+    "Type": "text/html",
+    "Bytes": 11556,
+    "SHA256": "9FB363763C4260492D1C0C030324DB9FCE459DE1929E213198B27026A5E52918",
+    "PageLike": true
+  },
+  {
+    "Path": "/stretch-probe.html",
+    "Status": 200,
+    "Type": "text/html",
+    "Bytes": 11556,
+    "SHA256": "9FB363763C4260492D1C0C030324DB9FCE459DE1929E213198B27026A5E52918",
+    "PageLike": true
+  },
+  {
+    "Path": "/tmp-phase9/MIMI%20-%20Slowly%20Night.osz",
+    "Status": 200,
+    "Type": "text/html",
+    "Bytes": 11556,
+    "SHA256": "9FB363763C4260492D1C0C030324DB9FCE459DE1929E213198B27026A5E52918",
+    "PageLike": true
+  },
+  {
+    "Path": "/.env",
+    "Status": 200,
+    "Type": "text/html",
+    "Bytes": 11556,
+    "SHA256": "9FB363763C4260492D1C0C030324DB9FCE459DE1929E213198B27026A5E52918",
+    "PageLike": true
+  }
+]

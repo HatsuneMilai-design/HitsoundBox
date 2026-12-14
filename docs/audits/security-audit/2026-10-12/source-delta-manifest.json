@@ -1,0 +1,19 @@
+{
+  "head": "c4bde17f29f1b0262e46ab0e41161a123caf0745",
+  "snapshotRoot": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\12\\01a130c9-d28e-7610-9119-806db8c41fc5\\deepsec-runtime\\source-delta",
+  "reason": "Concurrent accuracy-display work changed tracked sources during this audit; preserve original snapshot and separately scan changed/new files.",
+  "files": [
+    {
+      "path": "cloud/scripts/smoke.mjs",
+      "size": 265404,
+      "sha256": "a9df8c6d2040a69318e5a965790db51bdd0e5619d4b383fa1537a6b5abc2a056",
+      "change": "modified"
+    },
+    {
+      "path": "src/lib/formatAccuracy.ts",
+      "size": 265,
+      "sha256": "66a393f3196d0ca30a285138fce986dc003760e83103953cc25eee4f352ee21b",
+      "change": "new"
+    }
+  ]
+}

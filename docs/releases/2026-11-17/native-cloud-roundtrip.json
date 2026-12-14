@@ -1,0 +1,14 @@
+{
+  "name": "HSB Desktop Cloud Smoke 1eae5d09f093",
+  "manifestSha256": "f11ac19d2be788a7dea83437e3f685047cef77d6cd1a01fe82b3d790d0b0b0a3",
+  "assets": [
+    {
+      "name": "hitcircle.png",
+      "sha": "6f3c23a7d348ac61527153db32323d86ad00f2f3d447437559b38bf8a7c17267"
+    },
+    {
+      "name": "normal-hitnormal.wav",
+      "sha": "7b1e966dcbe549e5311bfbebddf23465a1bbd25d2d52a05f8bb9b373a544291c"
+    }
+  ]
+}

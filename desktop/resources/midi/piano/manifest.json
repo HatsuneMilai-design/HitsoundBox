@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "id": "piano",
+  "license": "CC0-1.0",
+  "author": "Gonzalo / Roberto / FreePats",
+  "source": "https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html (UprightPianoKW-SFZ-20220221.7z)",
+  "samples": [
+    {
+      "file": "A0vH.mp3",
+      "rootNote": 21,
+      "layer": "single",
+      "bytes": 97846,
+      "sha256": "87e6b56cfa49677f0efdb8203a396205b3a4a755c29fd4bc8b14a4d45098fd7c"
+    },
+    {
+      "file": "D#1vH.mp3",
+      "rootNote": 27,
+      "layer": "single",
+      "bytes": 97846,
+      "sha256": "be2f73ce8c57d9a3cc3d96b49bf6b6fdf4f3dd08f9f7065d3519b14732ca4ea7"
+    },
+    {
+      "file": "A1vH.mp3",
+      "rootNote": 33,
+      "layer": "single",
+      "bytes": 97846,
+      "sha256": "284677e925e412bdd497bfaf7dd4283fcf276eaa3a71a71e470a046e9dd46acb"
+    },
+    {
+      "file": "D#2vH.mp3",
+      "rootNote": 39,
+      "layer": "single",
+      "bytes": 97846,
+      "sha256": "b3b89b4415bbb16e88b9f9e6c831f4fd82595aae586cc17676ae54d606c8fd95"
+    },
+    {
+      "file": "B2vH.mp3",
+      "rootNote": 47,
+      "layer": "single",
+      "bytes": 97846,
+      "sha256": "b5ac0fbe3fd3aff9bcb98c67bdef76e7205db85fbd6e91e913c746b7ca66ab7a"
+    },
+    {
+      "file": "F#3vH.mp3",
+      "rootNote": 54,
+      "layer": "single",
+      "bytes": 97846,
+      "sha256": "73aa3d5da270099ddefc52a99d337ef15170632957681b6de12d9a9edcf55e74"
+    },
+    {
+      "file": "D#4vH.mp3",
+      "rootNote": 63,
+      "layer": "single",
+      "bytes": 97846,
+      "sha256": "5e1e81c46be410ed295169ac8c1788b345a14e9f878f7ac6969267f3393fd7c2"
+    },
+    {
+      "file": "A4vH.mp3",
+      "rootNote": 69,
+      "layer": "single",
+      "bytes": 72769,
+      "sha256": "864919dcf0fa05890892124a39791b9d690971ca5c9d348f3f96f1b6b33f5a59"
+    },
+    {
+      "file": "D#5vH.mp3",
+      "rootNote": 75,
+      "layer": "single",
+      "bytes": 77157,
+      "sha256": "ce7e35a767d726ccd4f6ed75e3d186c44a3d82a95de94324e0fc75ab6fa52e8a"
+    },
+    {
+      "file": "A5vH.mp3",
+      "rootNote": 81,
+      "layer": "single",
+      "bytes": 69634,
+      "sha256": "ec52f6b448c723f3a71b443cd1a37d98ac0a4840fcb7109cfeffd16c11f23990"
+    },
+    {
+      "file": "D#6vH.mp3",
+      "rootNote": 87,
+      "layer": "single",
+      "bytes": 45810,
+      "sha256": "45f6e33e6f2ba037e0a2b1e86c06514c5d2929e92815fafb1b652f5868cf31e4"
+    },
+    {
+      "file": "A6vH.mp3",
+      "rootNote": 93,
+      "layer": "single",
+      "bytes": 31391,
+      "sha256": "eb00cec05201fbe413af520cc5cf3e1e192d4afe7ebfef9da1f85341db35588c"
+    },
+    {
+      "file": "D#7vH.mp3",
+      "rootNote": 99,
+      "layer": "single",
+      "bytes": 18852,
+      "sha256": "72858e5bee52ac1e2bb09535160f05c35e500f532ae673eeb85588e8366ac087"
+    },
+    {
+      "file": "A7vH.mp3",
+      "rootNote": 105,
+      "layer": "single",
+      "bytes": 23240,
+      "sha256": "b6ae41fc71ca73589ca7379a73c29eafee9a3ee9c6cbccd793f1875dd2802aec"
+    },
+    {
+      "file": "C8vH.mp3",
+      "rootNote": 108,
+      "layer": "single",
+      "bytes": 18225,
+      "sha256": "73897d802505acf5a44be8959c7f5cc31555758080f1550ef03f56392b752db9"
+    }
+  ]
+}

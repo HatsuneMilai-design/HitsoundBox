@@ -1,0 +1,76 @@
+{
+  "checkedAt": "2026-10-10T06:11:09.473Z",
+  "workerVersionProvidedByDeployer": "9ce9466f-c0dd-4645-aa6e-c3d8bf38746a",
+  "checks": [
+    {
+      "path": "/api/health",
+      "method": "GET",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff",
+      "health": {
+        "ok": true
+      }
+    },
+    {
+      "path": "/",
+      "method": "GET",
+      "status": 200,
+      "contentType": "text/html",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff",
+      "htmlSha256": "ba4dd097a125c46aee78a0eb08ae262e648b1d382774a010802637ecd02ed3de",
+      "scripts": [
+        "/assets/index-DIhH9fpw.js"
+      ],
+      "preloads": [
+        "/assets/react-B-OGmySU.js",
+        "/assets/wavesurfer-jpGGAabe.js"
+      ]
+    },
+    {
+      "path": "/editor",
+      "method": "GET",
+      "status": 200,
+      "contentType": "text/html",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff",
+      "htmlSha256": "ba4dd097a125c46aee78a0eb08ae262e648b1d382774a010802637ecd02ed3de",
+      "scripts": [
+        "/assets/index-DIhH9fpw.js"
+      ],
+      "preloads": [
+        "/assets/react-B-OGmySU.js",
+        "/assets/wavesurfer-jpGGAabe.js"
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "path": "/assets/index-DIhH9fpw.js",
+      "method": "HEAD",
+      "status": 200,
+      "contentType": "text/javascript",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff"
+    },
+    {
+      "path": "/assets/react-B-OGmySU.js",
+      "method": "HEAD",
+      "status": 200,
+      "contentType": "text/javascript",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff"
+    },
+    {
+      "path": "/assets/wavesurfer-jpGGAabe.js",
+      "method": "HEAD",
+      "status": 200,
+      "contentType": "text/javascript",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff"
+    }
+  ],
+  "note": "仅保存公开页面与白名单响应字段，不携带登录凭据。HTTP不返回Worker版本ID。"
+}

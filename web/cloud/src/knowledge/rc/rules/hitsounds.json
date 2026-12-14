@@ -1,0 +1,41 @@
+[
+  {
+    "id": "rc-hitsounds-audible-feedback",
+    "category": "HitSounds",
+    "title": "打击音效可听反馈与合理音量边界（5% 轻音 vs 纯静音）",
+    "severity": "Warning",
+    "mvCheck": "CheckHitSounds / CheckSilentHitSounds",
+    "keywords": ["hitsound", "音效", "音量", "5%", "静音", "silent", "feedback", "可听"],
+    "summary": "玩家主动点击的物件必须能听到足够清楚的打击反馈，不得用纯静音（0B / 空声或极微小听不见的音效）彻底取消关键交互音；常规 5% 低音量在作图细节/收尾等场景常见且可接受，但不应全曲全程几乎听不见。",
+    "details": "1）把 normal/whistle/clap/finish 替换成无声 blank .wav 来故意消音是违规（会被 MV 报 Silent hitsound 问题）；2）滑条同时把 slidertick 与 sliderslide 都做成完全无声通常也违反反馈规则；3）编辑器局部控制点设为 5% 左右轻音量作氛围弱音非常常见，不要当成错报，仅在整曲主交互音全被压到听不见或存在 0B/静音 WAV 文件时才需排查。",
+    "mvExample": "[Warning] HitSounds: Audio sample \"soft-hitclap2.wav\" appears silent (Peak <= 1) or has 0 bytes.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Audio Feedback & HitSounds"
+  },
+  {
+    "id": "rc-hitsounds-sample-quality-and-latency",
+    "category": "HitSounds",
+    "title": "自定义音效采样格式、音质、爆音与前置延迟检查",
+    "severity": "Warning",
+    "mvCheck": "CheckAudioLatency / CheckSampleFormat",
+    "keywords": ["采样", "wav", "ogg", "延迟", "latency", "爆音", "clipping", "44100", "48000"],
+    "summary": "自定义 hitsound 文件优先用 WAV（44.1 kHz / 16-bit PCM）或高质量短 OGG，主动点击音效前 5 ms 内应达到可听峰值，避免明显前置空白或严重削波破音。",
+    "details": "若自定义打击音效前面自带几十毫秒空白，玩家打中圈后声音会明显拖慢半拍；而官方允许使用 44 字节标准空头 WAV 作为有意静音占位（如静音 sliderslide/slidertick），仅在主动点击物件被错误设为纯静音或 0B 损坏文件时才需排查。",
+    "mvExample": "[Warning] HitSounds: Custom sample \"normal-hitnormal3.wav\" has ~35 ms delay before audible peak or is 0 bytes.",
+    "updatedAt": "2026-11-30",
+    "source": "MapsetVerifier / Audio & HitSounds"
+  },
+  {
+    "id": "rc-hitsounds-references-and-consistency",
+    "category": "HitSounds",
+    "title": "自定义采样编号引用完整与多难度音效一致性",
+    "severity": "Warning",
+    "mvCheck": "CheckMissingSamples / CheckHsConsistency",
+    "keywords": ["customindex", "自定义序号", "漏音", "missing sample", "多难度音效", "一致性"],
+    "summary": "TimingPoint 或物件中填写的 CustomIndex >= 2 / 指定 Filename 应在图集包中有对应音频文件，且同拍多难度的重音（Clap / Finish / Whistle）原则上应与乐曲保持对应。",
+    "details": "如果绿线设置了 sampleIndex=2（对应 soft-hitnormal2.wav）但包内漏掉了文件，客户端会静默回退默认皮肤导致听感突兀；客座/低高难之间重要重音拍尽量相互参照，不得完全随机混乱配置。",
+    "mvExample": "[Warning] HitSounds: Object references \"soft-hitfinish3.wav\" (index 3), which is missing or differs from other difficulties.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - HitSounds / Consistency"
+  }
+]

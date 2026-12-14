@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=5" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#0b0b11" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>HitsoundBox</title>
+    <style>
+      /*
+       * 页面跳转加载动画（2026-10-09 用户要求「贴合项目主题、要炫酷、扁平化、整个过程要丝滑」）。
+       * 扁平化：纯色 + 硬边几何，不用渐变 / 阴影 / 发光 / 模糊（tests/pageLoaderAssets.test.ts 守着）。
+       * osu! 打击圆：白色缩圈收拢 → 打中时圆弹一下、白片一闪、两圈声波环炸开（粉 = hitsound、青 = finish）；
+       * 外圈慢转的点线环（spinner）、反转的双色弧、圆里跳动的音频柱、下方随节拍流动的三色频谱、来回滑动的进度条。
+       * 纯 CSS（CSP 不允许内联脚本）；src/lib/pageTransition.ts 切 data-phase：
+       * entering / holding = 淡入盖住，leaving = 中心放大淡出 + 整层淡出，idle = 隐藏且动画暂停。
+       * 第一帧 data-phase="holding" 盖住首次加载；脚本没接管（没打 data-js）时 20s 后自己隐藏。
+       */
+      html,
+      body {
+        background: #0b0b11;
+      }
+      #page-loader {
+        --pl-enter:220ms;
+        --pl-leave:360ms;
+        --pk: #ff66ab;
+        --cy: #66ccff;
+        --vi: #a78bfa;
+        --beat: 1.2s;
+        position: fixed;
+        inset: 0;
+        z-index: 2147483000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        background: #0b0b11;
+        color: #fff;
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition:
+          opacity var(--pl-leave) cubic-bezier(0.4, 0, 0.2, 1),
+          visibility 0s linear var(--pl-leave);
+      }
+      #page-loader[data-phase='entering'],
+      #page-loader[data-phase='holding'] {
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+        transition:
+          opacity var(--pl-enter) cubic-bezier(0.2, 0, 0, 1),
+          visibility 0s;
+      }
+      #page-loader[data-phase='idle'],
+      #page-loader[data-phase='idle'] * {
+        animation-play-state: paused !important;
+      }
+      #page-loader:not([data-js]) {
+        animation: pl-failsafe 0.5s ease 20s forwards;
+      }
+      @keyframes pl-failsafe {
+        to {
+          opacity: 0;
+          visibility: hidden;
+        }
+      }
+
+      /* 中心整体：进场从略小长到原大，退场放大淡出（像镜头推进到页面里） */
+      #page-loader .pl-core {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 28px;
+        transform: scale(0.92);
+        opacity: 0;
+        transition:
+          transform var(--pl-leave) cubic-bezier(0.4, 0, 0.2, 1),
+          opacity var(--pl-leave) ease;
+      }
+      #page-loader[data-phase='entering'] .pl-core,
+      #page-loader[data-phase='holding'] .pl-core {
+        transform: none;
+        opacity: 1;
+        transition:
+          transform calc(var(--pl-enter) + 200ms) cubic-bezier(0.2, 0, 0, 1),
+          opacity var(--pl-enter) ease;
+      }
+      #page-loader[data-phase='leaving'] .pl-core {
+        transform: scale(1.14);
+        opacity: 0;
+      }
+
+      /* 打击圆舞台 */
+      #page-loader .pl-stage {
+        position: relative;
+        width: 200px;
+        height: 200px;
+        display: grid;
+        place-items: center;
+      }
+      #page-loader .pl-stage > * {
+        position: absolute;
+        box-sizing: border-box;
+        border-radius: 50%;
+      }
+      #page-loader .pl-pulse {
+        width: 148px;
+        height: 148px;
+        background: #17121f;
+        animation: pl-pulse var(--beat) cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+        animation-delay: calc(var(--beat) * -0.15);
+      }
+      #page-loader .pl-ticks {
+        width: 190px;
+        height: 190px;
+        border: 3px dotted var(--pk);
+        opacity: 0.5;
+        animation: pl-spin 10s linear infinite;
+      }
+      #page-loader .pl-ring {
+        width: 168px;
+        height: 168px;
+        border: 3px solid transparent;
+        border-top-color: var(--cy);
+        border-bottom-color: var(--pk);
+        animation: pl-spin 1.8s linear infinite reverse;
+      }
+      #page-loader .pl-ripple {
+        width: 92px;
+        height: 92px;
+        border: 3px solid var(--pk);
+        opacity: 0;
+        animation: pl-ripple var(--beat) cubic-bezier(0.1, 0.7, 0.3, 1) infinite;
+        animation-delay: calc(var(--beat) * -0.15);
+      }
+      #page-loader .pl-ripple.pl-b {
+        border: 2px solid var(--cy);
+        animation-name: pl-ripple-b;
+        animation-delay: calc(var(--beat) * -0.15 + 90ms);
+      }
+      #page-loader .pl-approach {
+        width: 92px;
+        height: 92px;
+        border: 3px solid #fff;
+        animation: pl-approach var(--beat) linear infinite;
+      }
+      #page-loader .pl-circle {
+        width: 92px;
+        height: 92px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        border: 5px solid #fff;
+        background: var(--pk);
+        animation: pl-hit var(--beat) cubic-bezier(0.3, 0, 0.2, 1) infinite;
+      }
+      #page-loader .pl-circle i {
+        width: 5px;
+        height: 34px;
+        border-radius: 3px;
+        background: #fff;
+        animation: pl-bar 0.6s ease-in-out infinite alternate;
+        animation-delay: calc(var(--i) * -110ms);
+      }
+      #page-loader .pl-flash {
+        width: 92px;
+        height: 92px;
+        background: #fff;
+        opacity: 0;
+        animation: pl-flash var(--beat) ease-out infinite;
+      }
+
+      /* 三色频谱 */
+      #page-loader .pl-eq {
+        display: flex;
+        align-items: flex-end;
+        gap: 4px;
+        height: 30px;
+      }
+      #page-loader .pl-eq i {
+        width: 4px;
+        height: 100%;
+        border-radius: 2px;
+        background: var(--pk);
+        transform-origin: 50% 100%;
+        transform: scaleY(0.25);
+        animation: pl-eq var(--beat) ease-in-out infinite;
+        animation-delay: calc(var(--i) * -75ms);
+      }
+      #page-loader .pl-eq i:nth-child(3n + 2) {
+        background: var(--vi);
+      }
+      #page-loader .pl-eq i:nth-child(3n) {
+        background: var(--cy);
+      }
+      #page-loader .pl-title {
+        margin-top: -12px;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.32em;
+        text-transform: uppercase;
+        color: #6b6b80;
+      }
+      #page-loader .pl-title b {
+        color: var(--pk);
+      }
+      #page-loader .pl-progress {
+        position: relative;
+        margin-top: -16px;
+        width: 128px;
+        height: 3px;
+        border-radius: 2px;
+        background: #1f1f2a;
+        overflow: hidden;
+      }
+      #page-loader .pl-progress::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 40px;
+        border-radius: 2px;
+        background: var(--pk);
+        animation: pl-slide 0.9s ease-in-out infinite alternate;
+      }
+      #page-loader .pl-sr {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+
+      @keyframes pl-approach {
+        0% {
+          transform: scale(2.6);
+          opacity: 0;
+        }
+        18% {
+          opacity: 1;
+        }
+        85% {
+          transform: scale(1);
+          opacity: 1;
+        }
+        86%,
+        100% {
+          transform: scale(1);
+          opacity: 0;
+        }
+      }
+      @keyframes pl-hit {
+        0%,
+        84% {
+          transform: scale(1);
+        }
+        90% {
+          transform: scale(1.1);
+        }
+        100% {
+          transform: scale(1);
+        }
+      }
+      @keyframes pl-flash {
+        0%,
+        84% {
+          opacity: 0;
+        }
+        87% {
+          opacity: 0.6;
+        }
+        100% {
+          opacity: 0;
+        }
+      }
+      @keyframes pl-ripple {
+        0% {
+          transform: scale(1);
+          opacity: 1;
+        }
+        100% {
+          transform: scale(2.1);
+          opacity: 0;
+        }
+      }
+      @keyframes pl-ripple-b {
+        0% {
+          transform: scale(1);
+          opacity: 1;
+        }
+        100% {
+          transform: scale(2.7);
+          opacity: 0;
+        }
+      }
+      @keyframes pl-pulse {
+        0% {
+          transform: scale(1.08);
+        }
+        100% {
+          transform: scale(0.92);
+        }
+      }
+      @keyframes pl-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @keyframes pl-bar {
+        from {
+          transform: scaleY(0.3);
+        }
+        to {
+          transform: scaleY(1);
+        }
+      }
+      @keyframes pl-eq {
+        0%,
+        100% {
+          transform: scaleY(0.22);
+        }
+        18% {
+          transform: scaleY(1);
+        }
+        42% {
+          transform: scaleY(0.45);
+        }
+        66% {
+          transform: scaleY(0.78);
+        }
+      }
+      @keyframes pl-slide {
+        to {
+          transform: translateX(88px);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #page-loader .pl-approach,
+        #page-loader .pl-ripple,
+        #page-loader .pl-flash {
+          animation: none;
+          opacity: 0;
+        }
+        #page-loader .pl-ticks,
+        #page-loader .pl-ring,
+        #page-loader .pl-pulse,
+        #page-loader .pl-circle {
+          animation: none;
+        }
+        #page-loader .pl-circle i,
+        #page-loader .pl-eq i,
+        #page-loader .pl-progress::after {
+          animation-duration: 2.4s;
+        }
+      }
+    </style>
+    <script type="module" crossorigin src="/assets/index-CTgex85J.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/react-C0PL-h0U.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-BF6irtYv.css">
+  </head>
+  <body>
+    <div id="page-loader" data-phase="holding" role="status" aria-live="polite">
+      <div class="pl-core" aria-hidden="true">
+        <div class="pl-stage">
+          <div class="pl-pulse"></div>
+          <div class="pl-ticks"></div>
+          <div class="pl-ring"></div>
+          <div class="pl-ripple"></div>
+          <div class="pl-ripple pl-b"></div>
+          <div class="pl-approach"></div>
+          <div class="pl-circle">
+            <i style="--i: 0"></i><i style="--i: 2"></i><i style="--i: 4"></i><i style="--i: 1"></i><i style="--i: 3"></i>
+          </div>
+          <div class="pl-flash"></div>
+        </div>
+        <div class="pl-eq">
+          <i style="--i: 0"></i><i style="--i: 1"></i><i style="--i: 2"></i><i style="--i: 3"></i><i style="--i: 4"></i><i style="--i: 5"></i><i style="--i: 6"></i><i style="--i: 7"></i><i style="--i: 8"></i><i style="--i: 9"></i><i style="--i: 10"></i><i style="--i: 11"></i><i style="--i: 12"></i><i style="--i: 13"></i><i style="--i: 14"></i><i style="--i: 15"></i>
+        </div>
+        <div class="pl-title"><b>osu!</b> Sound Library</div>
+        <div class="pl-progress"></div>
+      </div>
+      <span class="pl-sr">加载中…</span>
+    </div>
+    <div id="root"></div>
+  </body>
+</html>

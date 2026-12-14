@@ -1,0 +1,241 @@
+{
+  "version": "2.1.0",
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "DeepSec",
+          "rules": [
+            {
+              "id": "sast_information_leakage_error_details",
+              "shortDescription": {
+                "text": "Raw error details are returned to a client."
+              }
+            },
+            {
+              "id": "hardcoded_secret_assignment",
+              "shortDescription": {
+                "text": "Sensitive value is assigned a literal."
+              }
+            },
+            {
+              "id": "sast_sql_template_interpolation",
+              "shortDescription": {
+                "text": "SQL query uses template interpolation."
+              }
+            },
+            {
+              "id": "sast_sql_string_concat",
+              "shortDescription": {
+                "text": "SQL query is built with string concatenation."
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "sast_information_leakage_error_details",
+          "level": "warning",
+          "message": {
+            "text": "Raw error details are returned to a client."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\cloud\\.smoke\\probe-reader.mjs"
+                },
+                "region": {
+                  "startLine": 66,
+                  "startColumn": 28
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "hardcoded_secret_assignment",
+          "level": "error",
+          "message": {
+            "text": "Sensitive value is assigned a literal."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\cloud\\scripts\\smoke.mjs"
+                },
+                "region": {
+                  "startLine": 123,
+                  "startColumn": 28
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "hardcoded_secret_assignment",
+          "level": "error",
+          "message": {
+            "text": "Sensitive value is assigned a literal."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\cloud\\scripts\\smoke.mjs"
+                },
+                "region": {
+                  "startLine": 163,
+                  "startColumn": 7
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "sast_information_leakage_error_details",
+          "level": "warning",
+          "message": {
+            "text": "Raw error details are returned to a client."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\cloud\\scripts\\smoke.mjs"
+                },
+                "region": {
+                  "startLine": 980,
+                  "startColumn": 18
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "sast_information_leakage_error_details",
+          "level": "warning",
+          "message": {
+            "text": "Raw error details are returned to a client."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\cloud\\scripts\\smoke.mjs"
+                },
+                "region": {
+                  "startLine": 984,
+                  "startColumn": 20
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "sast_information_leakage_error_details",
+          "level": "warning",
+          "message": {
+            "text": "Raw error details are returned to a client."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\cloud\\scripts\\smoke.mjs"
+                },
+                "region": {
+                  "startLine": 991,
+                  "startColumn": 22
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "sast_sql_template_interpolation",
+          "level": "error",
+          "message": {
+            "text": "SQL query uses template interpolation."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\cloud\\src\\db.ts"
+                },
+                "region": {
+                  "startLine": 486,
+                  "startColumn": 11
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "sast_sql_string_concat",
+          "level": "error",
+          "message": {
+            "text": "SQL query is built with string concatenation."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\cloud\\src\\db.ts"
+                },
+                "region": {
+                  "startLine": 717,
+                  "startColumn": 11
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "sast_sql_template_interpolation",
+          "level": "error",
+          "message": {
+            "text": "SQL query uses template interpolation."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\cloud\\src\\libraryClassification.ts"
+                },
+                "region": {
+                  "startLine": 8,
+                  "startColumn": 7
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "sast_information_leakage_error_details",
+          "level": "warning",
+          "message": {
+            "text": "Raw error details are returned to a client."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source\\src\\editor\\cloud\\cloudApi.ts"
+                },
+                "region": {
+                  "startLine": 58,
+                  "startColumn": 25
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

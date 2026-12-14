@@ -1,0 +1,67 @@
+[
+  {
+    "id": "rc-std-compose-offscreen",
+    "category": "Compose",
+    "title": "禁止任何物件或滑条路径超出 4:3 游戏区域（Offscreen）",
+    "severity": "Problem",
+    "mvCheck": "CheckOffscreenObjects",
+    "keywords": ["超屏", "offscreen", "4:3", "playfield", "越界", "圆圈", "滑条"],
+    "summary": "所有圆圈、滑条（含整条滑条身体、尾部与外缘边框）必须完整保留在 4:3 标准画面内（512×384 逻辑画布延伸边缘之内，不能裁切到屏幕外）。",
+    "details": "在 16:9 编辑器画布里很容易不小心把高半径（小 CS 数字）圆圈或宽曲线滑条锚点拖进 4:3 边框外。一旦 4:3 分辨率玩家无法看到或点不到完整判定圈，属于直接阻断过审的 Problem。",
+    "mvExample": "[Problem] Compose: Hit object at 01:14:220 (32) goes offscreen in 4:3 aspect ratio.",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Ruleset Specific / Offscreen"
+  },
+  {
+    "id": "rc-std-compose-overlap",
+    "category": "Compose",
+    "title": "禁止同时间同坐标重叠物件与未处理堆叠（Coincident Overlap / 2B）",
+    "severity": "Problem",
+    "mvCheck": "CheckSimultaneousObjects / CheckObscuredReverse",
+    "keywords": ["重叠", "overlap", "2b", "同位同时", "双押", "滑条遮挡", "折返"],
+    "summary": "STD 严禁两个物件处于同一时间位置（同时出现 2B 在标准 Rank 模式禁止，除非已明确淘汰的极罕见规则外均禁止）；同时滑条折返箭头不得被后续物件完全挡住导致读不出折返。",
+    "details": "最常见的失误是编辑时误粘贴或拖动导致两个圆圈几乎在同一毫秒、同一坐标重叠；或者是滑条结束后刚回折的箭头被紧跟的圆圈严严实实盖死。应检查并删去多余物件或拉开空间距离。",
+    "mvExample": "[Problem] Compose: Concurrent hit objects at 00:54:800 (12, 13) overlap in time.",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Overlapping & Concurrent Objects"
+  },
+  {
+    "id": "rc-std-compose-unsnapped",
+    "category": "Compose",
+    "title": "物件与滑条尾必须对齐合法节拍细分（Unsnapped Objects）",
+    "severity": "Problem",
+    "mvCheck": "CheckUnsnapped",
+    "keywords": ["unsnapped", "脱节拍", "没对齐", "snap", "1/1", "1/2", "1/3", "1/4", "1/6", "1/8", "1/16", "滑条尾"],
+    "summary": "所有圆圈、滑条头、折返点、滑条尾与转盘起止时间都必须严格对齐合法 Beat Divisor（常见 1/1、1/2、1/3、1/4、1/6、1/8、1/12、1/16），1–2 ms 偏移误差即属 Problem。",
+    "details": "低难度通常限制更高（如 Easy 主要使用 1/1–1/2 极少 1/4，Normal 主用 1/1–1/4）。若原曲某段不是常规细分而需要局部重定红线，务必校准红线而非把物件拖离节拍线（常见 Ctrl+Shift+A / Resnap 检查）。",
+    "mvExample": "[Problem] Compose: Object at 00:38:142 (18) is unsnapped by 3 ms (expected 1/4 snap).",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Snapping"
+  },
+  {
+    "id": "rc-std-compose-spinner",
+    "category": "Compose",
+    "title": "转盘（Spinner）最短持续时间与收尾恢复时间（Auto 1000 Bonus）",
+    "severity": "Problem",
+    "mvCheck": "CheckSpinnerLength / CheckSpinnerRecovery",
+    "keywords": ["spinner", "转盘", "1000", "auto", "太短", "recovery", "收尾时间"],
+    "summary": "每个转盘的持续时长必须足够让 Auto mod 转出至少 1000 加分（随 OD 提升要求更长）；且转盘结束到下一个物件之间需留出足够缓冲（一般 >= 1 拍或视 BPM/难度而定）。",
+    "details": "在低 BPM 下哪怕看起来像一整拍的转盘，如果 OD 较高（如 OD 8–9），可能仍不足以让玩家或 Auto 刷出 1000 分。另外转盘前也不应无缝贴死在前一个物件结束毫秒，以免完全没空间起手。",
+    "mvExample": "[Problem] Compose: Spinner at 01:55:100 - 01:55:720 is too short for Auto to reach 1000 bonus score.",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Spinners"
+  },
+  {
+    "id": "rc-std-compose-combo-and-sliders",
+    "category": "Compose",
+    "title": "New Combo 节奏与换色、滑条形状清晰度规范",
+    "severity": "Warning",
+    "mvCheck": "CheckComboLength / CheckSliderShape",
+    "keywords": ["new combo", "换色", "combo长度", "滑条", "畸形滑条", "reverse arrow"],
+    "summary": "单组 Combo 数字一般按乐句切分，不宜过长（如低难度 > 10–12 或高难度通篇 > 20–30 无明显乐理理由）；禁止不可读的剧烈自交打结畸形滑条或极短看不出方向的微缩滑条。",
+    "details": "Easy 难度通常建议每个 Combo 不超过 4–8 个物件、每逢新小节/新乐句换 Combo；极短滑条长度若比圆圈直径还短且方向不可辨识，往往影响读图或被建议改圆圈/拉长路径。",
+    "mvExample": "[Warning] Compose: Combo starting at 00:22:000 spans 24 objects without a New Combo.",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Combos & Sliders"
+  }
+]

@@ -1,0 +1,279 @@
+/* ── 1. Full custom theme cursor (main pointer, hover, text, pressed) ──────────────────────── */
+html[data-custom-cursor="true"],
+html[data-custom-cursor="true"] * {
+  cursor: var(--hsb-cursor-default, default) !important;
+}
+
+html[data-custom-cursor="true"] :where(
+  button,
+  a,
+  [role="button"],
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"],
+  input[type="button"],
+  input[type="submit"],
+  input[type="reset"],
+  input[type="file"],
+  input[type="color"],
+  input[type="image"],
+  select,
+  label,
+  [data-interactive],
+  [data-hsb-cursor="pointer"]
+),
+html[data-custom-cursor="true"] :where(
+  button,
+  a,
+  [role="button"],
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"],
+  input[type="button"],
+  input[type="submit"],
+  input[type="reset"],
+  input[type="file"],
+  input[type="color"],
+  input[type="image"],
+  select,
+  label,
+  [data-interactive],
+  [data-hsb-cursor="pointer"]
+) * {
+  cursor: var(--hsb-cursor-hover, pointer) !important;
+}
+
+html[data-custom-cursor="true"] :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="color"]):not([type="image"]),
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""],
+  [contenteditable="plaintext-only"],
+  [data-hsb-cursor="text"]
+),
+html[data-custom-cursor="true"] :where(
+  [contenteditable="true"],
+  [contenteditable=""],
+  [contenteditable="plaintext-only"],
+  [data-hsb-cursor="text"]
+) * {
+  cursor: var(--hsb-cursor-text, text) !important;
+}
+
+/* Native drag/resize fallback when theme cursor is ON but custom drag cursors are OFF */
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"]) :where(
+  .cursor-col-resize,
+  .cursor-ew-resize,
+  .dock-divider,
+  .dock-edge-e,
+  .dock-edge-w,
+  [data-hsb-cursor="ew-resize"]
+) {
+  cursor: ew-resize !important;
+}
+
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"]) :where(
+  .cursor-row-resize,
+  .cursor-ns-resize,
+  .dock-edge-n,
+  .dock-edge-s,
+  [data-hsb-cursor="ns-resize"]
+) {
+  cursor: ns-resize !important;
+}
+
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"]) :where(
+  .cursor-nwse-resize,
+  .dock-edge-nw,
+  .dock-edge-se,
+  [data-hsb-cursor="nwse-resize"]
+) {
+  cursor: nwse-resize !important;
+}
+
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"]) :where(
+  .cursor-nesw-resize,
+  .dock-edge-ne,
+  .dock-edge-sw,
+  [data-hsb-cursor="nesw-resize"]
+) {
+  cursor: nesw-resize !important;
+}
+
+html[data-custom-cursor="true"] :where(
+  .editor-panel-header,
+  .cursor-grab,
+  [data-hsb-cursor="grab"]
+) {
+  cursor: var(--hsb-cursor-grab, default) !important;
+}
+
+html[data-custom-cursor="true"] :where(
+  .editor-panel-header:active,
+  .cursor-grabbing,
+  [data-hsb-cursor="grabbing"]
+) {
+  cursor: var(--hsb-cursor-grabbing, default) !important;
+}
+
+html[data-custom-cursor="true"] :where(
+  .editor-panel-header > button,
+  .editor-panel-header > button *
+) {
+  cursor: var(--hsb-cursor-hover, pointer) !important;
+}
+
+html:not([data-custom-cursor="true"]) :where(
+  .editor-panel-header,
+  .editor-panel-header:active,
+  .cursor-grab,
+  .cursor-grabbing,
+  [data-hsb-cursor="grab"],
+  [data-hsb-cursor="grabbing"]
+) {
+  cursor: default !important;
+}
+
+html:not([data-custom-cursor="true"]) :where(
+  .editor-panel-header > button,
+  .editor-panel-header > button *
+) {
+  cursor: pointer !important;
+}
+
+html[data-custom-cursor="true"][data-custom-cursor-pressed="true"]:not([data-hsb-drag-cursor]),
+html[data-custom-cursor="true"][data-custom-cursor-pressed="true"]:not([data-hsb-drag-cursor]) * {
+  cursor: var(--hsb-cursor-pressed, default) !important;
+}
+
+html[data-custom-cursor="true"][data-custom-cursor-pressed="true"]:not([data-hsb-drag-cursor]) :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="color"]):not([type="image"]),
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""],
+  [contenteditable="plaintext-only"],
+  [data-hsb-cursor="text"]
+),
+html[data-custom-cursor="true"][data-custom-cursor-pressed="true"]:not([data-hsb-drag-cursor]) :where(
+  [contenteditable="true"],
+  [contenteditable=""],
+  [contenteditable="plaintext-only"],
+  [data-hsb-cursor="text"]
+) * {
+  cursor: var(--hsb-cursor-text-pressed, text) !important;
+}
+
+/* ── 2. Custom pink osu!lazer drag/resize cursors on hover handles ─────────────────────────── */
+html[data-custom-drag-cursor="true"] :where(
+  .cursor-col-resize,
+  .cursor-ew-resize,
+  .dock-divider,
+  .dock-edge-e,
+  .dock-edge-w,
+  [data-hsb-cursor="ew-resize"]
+) {
+  cursor: var(--hsb-cursor-ew, ew-resize) !important;
+}
+
+html[data-custom-drag-cursor="true"] :where(
+  .cursor-row-resize,
+  .cursor-ns-resize,
+  .dock-edge-n,
+  .dock-edge-s,
+  [data-hsb-cursor="ns-resize"]
+) {
+  cursor: var(--hsb-cursor-ns, ns-resize) !important;
+}
+
+html[data-custom-drag-cursor="true"] :where(
+  .cursor-nwse-resize,
+  .dock-edge-nw,
+  .dock-edge-se,
+  [data-hsb-cursor="nwse-resize"]
+) {
+  cursor: var(--hsb-cursor-nwse, nwse-resize) !important;
+}
+
+html[data-custom-drag-cursor="true"] :where(
+  .cursor-nesw-resize,
+  .dock-edge-ne,
+  .dock-edge-sw,
+  [data-hsb-cursor="nesw-resize"]
+) {
+  cursor: var(--hsb-cursor-nesw, nesw-resize) !important;
+}
+
+/* ── 3. Active global drag cursor lock (highest priority while dragging) ────────────────────── */
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="ew-resize"],
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="ew-resize"] * {
+  cursor: var(--hsb-cursor-ew-active, ew-resize) !important;
+}
+
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="ns-resize"],
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="ns-resize"] * {
+  cursor: var(--hsb-cursor-ns-active, ns-resize) !important;
+}
+
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="nwse-resize"],
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="nwse-resize"] * {
+  cursor: var(--hsb-cursor-nwse-active, nwse-resize) !important;
+}
+
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="nesw-resize"],
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="nesw-resize"] * {
+  cursor: var(--hsb-cursor-nesw-active, nesw-resize) !important;
+}
+
+html[data-custom-cursor="true"][data-hsb-drag-cursor="grab"],
+html[data-custom-cursor="true"][data-hsb-drag-cursor="grab"] * {
+  cursor: var(--hsb-cursor-grab, default) !important;
+}
+
+html[data-custom-cursor="true"][data-hsb-drag-cursor="grabbing"],
+html[data-custom-cursor="true"][data-hsb-drag-cursor="grabbing"] * {
+  cursor: var(--hsb-cursor-grabbing, default) !important;
+}
+
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="ew-resize"],
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="ew-resize"] * {
+  cursor: ew-resize !important;
+}
+
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="ns-resize"],
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="ns-resize"] * {
+  cursor: ns-resize !important;
+}
+
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nwse-resize"],
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nwse-resize"] * {
+  cursor: nwse-resize !important;
+}
+
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nesw-resize"],
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nesw-resize"] * {
+  cursor: nesw-resize !important;
+}
+
+html:not([data-custom-cursor="true"])[data-hsb-drag-cursor="grab"],
+html:not([data-custom-cursor="true"])[data-hsb-drag-cursor="grab"] *,
+html:not([data-custom-cursor="true"])[data-hsb-drag-cursor="grabbing"],
+html:not([data-custom-cursor="true"])[data-hsb-drag-cursor="grabbing"] * {
+  cursor: default !important;
+}
+
+/* ── 4. Click ripple canvas overlay ────────────────────────────────────────────────────────── */
+.hsb-custom-cursor-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483500;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.hsb-cursor-ripples {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}

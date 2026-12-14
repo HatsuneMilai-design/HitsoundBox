@@ -1,0 +1,1252 @@
+{
+  "originalRoot": "F:\\KimiData\\kimi\\tasks\\2026-09-29\\20-02-11-60974c33\\osu-sound-library",
+  "snapshotRoot": "C:\\Users\\<user>\\.codex\\visualizations\\2026\\10\\10\\01a12363-a6a7-7c52-96ae-e608b89b56da\\deepsec-runtime\\source",
+  "source": "git-tracked working-tree bytes; default DeepSec source filter; tests/vendor/generated excluded",
+  "files": [
+    {
+      "path": "cloud/.smoke/probe-reader.mjs",
+      "size": 3101,
+      "sha256": "10e25606ef0a40ec557a95122d69c74b19dddce5172a1ee6bca429c793d8c5da"
+    },
+    {
+      "path": "cloud/.smoke/probe.mjs",
+      "size": 5358,
+      "sha256": "0e5ae8ab87eee9d500300e656cac21f0de849934dcb19b8811ee2c5dfa402416"
+    },
+    {
+      "path": "cloud/.smoke/run-probe.mjs",
+      "size": 7055,
+      "sha256": "186fe076087b0a8ff925ca68c347c083f40b22a2a7840f9e24dbc7f139b88991"
+    },
+    {
+      "path": "cloud/.smoke/stub-crypto.mjs",
+      "size": 374,
+      "sha256": "f4d5df3354b3c827f2e90719618369e7dabcf5e7914f899f4a5e31a30dbbb56c"
+    },
+    {
+      "path": "cloud/.smoke/stub-fs.mjs",
+      "size": 277,
+      "sha256": "7f14acb06c915c39b3f3fbe31b1ed6eaf13f538c3d36162502d449eccb3973e1"
+    },
+    {
+      "path": "cloud/.smoke/stub-path.mjs",
+      "size": 602,
+      "sha256": "3e3b5d961f99d544fee33a7fb67c61f10c01f0676a653c648c162b5de1ee6432"
+    },
+    {
+      "path": "cloud/package.json",
+      "size": 889,
+      "sha256": "b9748e261f24c071be955f958610bec85cc21240e03313d2c1560c75051f98bf"
+    },
+    {
+      "path": "cloud/relay-vercel/api/exchange.js",
+      "size": 2986,
+      "sha256": "0582639d5b823e26b66f6c416893c0b7cdfb9602d5d6cd0dfdec55c560411645"
+    },
+    {
+      "path": "cloud/relay-vercel/vercel.json",
+      "size": 118,
+      "sha256": "ab2cd48af0f2445fe8be68dae403f03a9f78307ef5b111553fd748b9c32548ce"
+    },
+    {
+      "path": "cloud/relay/osu-exchange-relay.mjs",
+      "size": 4706,
+      "sha256": "62a7008602cc4337240c7a8aaa67e492c2ed8fb4992f9c82fd9bb86dd586e661"
+    },
+    {
+      "path": "cloud/scripts/build.mjs",
+      "size": 6771,
+      "sha256": "0edce09ac703d654c2876a59750bc8c2af0b89e2c6e87dd9f2f9a9d69d2b4ff9"
+    },
+    {
+      "path": "cloud/scripts/migrate-db.mjs",
+      "size": 3875,
+      "sha256": "0ffa704ffcdce420adc87b48a2b6cdd280e2e7e134e219ae75e45a4c450db55d"
+    },
+    {
+      "path": "cloud/scripts/put-secret.cjs",
+      "size": 2451,
+      "sha256": "ff291268cb882f70f1a8e48c1245d1f76d18bf7263dbb357b6fcdfdf39695243"
+    },
+    {
+      "path": "cloud/scripts/smoke.mjs",
+      "size": 195261,
+      "sha256": "80120f983d01b8fb1c96c7c8900023154b723482cbab5ec1dfa955c0f604af84"
+    },
+    {
+      "path": "cloud/scripts/stubs/crypto.mjs",
+      "size": 374,
+      "sha256": "f4d5df3354b3c827f2e90719618369e7dabcf5e7914f899f4a5e31a30dbbb56c"
+    },
+    {
+      "path": "cloud/scripts/stubs/fs.mjs",
+      "size": 277,
+      "sha256": "7f14acb06c915c39b3f3fbe31b1ed6eaf13f538c3d36162502d449eccb3973e1"
+    },
+    {
+      "path": "cloud/scripts/stubs/path.mjs",
+      "size": 602,
+      "sha256": "3e3b5d961f99d544fee33a7fb67c61f10c01f0676a653c648c162b5de1ee6432"
+    },
+    {
+      "path": "cloud/scripts/upload-sounds.mjs",
+      "size": 6673,
+      "sha256": "ecd252a3557150ed360ac6c0fe8b2d9c98d29ec18b2eb1605d2a1cea19a53d4d"
+    },
+    {
+      "path": "cloud/src/admin.ts",
+      "size": 8223,
+      "sha256": "eb8112eb5b694b18e395795e010f16f3824ecb75a10f3b49f8731f523515a197"
+    },
+    {
+      "path": "cloud/src/adminOps.ts",
+      "size": 44904,
+      "sha256": "6c8aa2774db5f02d5c0d38593fdf2a1239da549bb7dc88c6ed6114ebf0684363"
+    },
+    {
+      "path": "cloud/src/archiveReader.ts",
+      "size": 18530,
+      "sha256": "41d69f3c46a792dfa9feaa8f24b430164aab50d57a01c1b4a469c04ae37b03ab"
+    },
+    {
+      "path": "cloud/src/audioProbe.ts",
+      "size": 6179,
+      "sha256": "496257fc55b9b08e67338d90dfded7c17b0eb5f603553c194bde8c70fb8cc73f"
+    },
+    {
+      "path": "cloud/src/auth.ts",
+      "size": 18140,
+      "sha256": "948a28b43c88634c93be708b444c868355a875a66fb05706ac16cb4e5cc69e58"
+    },
+    {
+      "path": "cloud/src/beatmapInfo.ts",
+      "size": 8206,
+      "sha256": "c955362a7ec5bbff8311cf245cc9a72096ff16bd8de7f899f53130a45ce3b744"
+    },
+    {
+      "path": "cloud/src/db.ts",
+      "size": 42920,
+      "sha256": "c50062d107522fa29a96a7e90e712fd201f6f21ee324554748f8684c9a2d4dda"
+    },
+    {
+      "path": "cloud/src/edgeCache.ts",
+      "size": 2163,
+      "sha256": "69e70bcb1adb5c521d63c721da0c295ded6baa78a1f56453c823fdd7aaa6db7c"
+    },
+    {
+      "path": "cloud/src/editorSaves.ts",
+      "size": 16711,
+      "sha256": "b0c213bcba2f993929847e193483c6074889bcbaeac46c561325bc3b081e2d1f"
+    },
+    {
+      "path": "cloud/src/env.ts",
+      "size": 2707,
+      "sha256": "0d9b74ff8ce7b67dcde1abb63d9253a2760d6e8c751ee36da74eade286eaa534"
+    },
+    {
+      "path": "cloud/src/fileCounts.ts",
+      "size": 4088,
+      "sha256": "9567244e71e4f42b1680567c8aeadf8457d425d049d637f5bb55c6dc862f0001"
+    },
+    {
+      "path": "cloud/src/guards.ts",
+      "size": 6049,
+      "sha256": "a557c688986133ba04c493871b01817e537364f79f88fee4f185db961620e0a1"
+    },
+    {
+      "path": "cloud/src/hotQueries.ts",
+      "size": 2552,
+      "sha256": "81fab92cfe130212191018892b7308150f8a52d97f06e2e0e3a3883ad8c2e894"
+    },
+    {
+      "path": "cloud/src/libraries.ts",
+      "size": 18026,
+      "sha256": "42267273ebb3f70dfe3fea9b773864bd53d11f9626f7bcda59242c3287a3e35f"
+    },
+    {
+      "path": "cloud/src/libraryClassification.ts",
+      "size": 5282,
+      "sha256": "73878c99285637c4562a06ef3872438da19c83a626ced06df9c40351d6e9fccb"
+    },
+    {
+      "path": "cloud/src/libraryStorage.ts",
+      "size": 2086,
+      "sha256": "f7f60ff78cc349dd4c194a7e0751fd743d227dfa34117d958f7d5240018d1816"
+    },
+    {
+      "path": "cloud/src/listingDiff.ts",
+      "size": 1047,
+      "sha256": "16369c32698297a3b8b2aaeda0ceb87a927ff39cf5fb3292bc8aecc133128821"
+    },
+    {
+      "path": "cloud/src/quota.ts",
+      "size": 5297,
+      "sha256": "589e0518d4032dee2f97b99d205a285fdc67d527571fe4f8fcd15e5099445f18"
+    },
+    {
+      "path": "cloud/src/r2.ts",
+      "size": 1845,
+      "sha256": "61d6183f0c345c2c4634b4966a6ca14fe08e19f2f193626a8c46d3bdb37b2042"
+    },
+    {
+      "path": "cloud/src/rateLimit.ts",
+      "size": 3359,
+      "sha256": "a8cf8366bc94e0e0caa6c415f6f5de8f3257402f612e5ce4b531f765b806cc05"
+    },
+    {
+      "path": "cloud/src/recs.ts",
+      "size": 3891,
+      "sha256": "5593bdcb3829be7f32e7aedc8c588c69fe634fc0dc4d9037f1fa6acbeb4a96e4"
+    },
+    {
+      "path": "cloud/src/schemaOnce.ts",
+      "size": 1513,
+      "sha256": "f2e16ff51278eedcecacd1d076bbe619a3ece0b455b9174a23546984df113d98"
+    },
+    {
+      "path": "cloud/src/search.ts",
+      "size": 8836,
+      "sha256": "2544444b443e4b86c705e570f44fe2756a0c820ddbc380ec2d0d1f3cae549273"
+    },
+    {
+      "path": "cloud/src/securityHeaders.ts",
+      "size": 3299,
+      "sha256": "8d744fc097898ddfffd9edabd9fdfe053f0f51530a3291e956523fa682676624"
+    },
+    {
+      "path": "cloud/src/settings.ts",
+      "size": 6854,
+      "sha256": "dc8699f8adb9be4f988725818a89f63d686feaf104b57f9ec9549b593068594c"
+    },
+    {
+      "path": "cloud/src/social.ts",
+      "size": 17746,
+      "sha256": "16add83f5b379ed95f3b1f78035e08808cbdf9fc6cfef29f0cb14af18da9eedb"
+    },
+    {
+      "path": "cloud/src/uploads.ts",
+      "size": 28785,
+      "sha256": "77b0295fc6f8625f3794c39bd2c2675581c7517418c41cf451b75d776aaf5f7e"
+    },
+    {
+      "path": "cloud/src/wasm-modules.d.ts",
+      "size": 354,
+      "sha256": "facb4c0d995ebc3bbdefc4ba71ebb794d2bcf24800b7afd3bf82bdd62bca7f93"
+    },
+    {
+      "path": "cloud/src/worker.ts",
+      "size": 44199,
+      "sha256": "d18f3b07c4c0f5c487cfb2d83530b0bf83981dd0bf61a830f8a1382f69ce331a"
+    },
+    {
+      "path": "cloud/src/zipDownload.ts",
+      "size": 3180,
+      "sha256": "fd0464dad49d1e389ac91f579851eade5ab9d697e6154fd9b44523da168c5f73"
+    },
+    {
+      "path": "cloud/src/zipGuard.ts",
+      "size": 6893,
+      "sha256": "14adbcb832d840808862616517c026a5bc1cc479b8b759e86282fce1c231ddc9"
+    },
+    {
+      "path": "cloud/src/zipReader.ts",
+      "size": 5333,
+      "sha256": "7678744d9c25e29e0cd57cf99737bdbe09fba17ec58def50236cb939f99f84eb"
+    },
+    {
+      "path": "cloud/tsconfig.json",
+      "size": 322,
+      "sha256": "3b1f0c402604c384a60608020438c31af1696a0bf9b25147fb29225731668ed0"
+    },
+    {
+      "path": "cloud/wrangler-run.cjs",
+      "size": 495,
+      "sha256": "0b602ac39190a6799983a9761044002927c2110429905be97c5e07109b6d6b1b"
+    },
+    {
+      "path": "components.json",
+      "size": 461,
+      "sha256": "22643b642f17cd817ec94d8439a272dac28119af0aebf8219a96ac1c2f4c61dd"
+    },
+    {
+      "path": "eslint.config.js",
+      "size": 616,
+      "sha256": "4efe97b16d1200fac0eaf07aa00930a8668b1f96a0be1891ace8c1e712ff0ccb"
+    },
+    {
+      "path": "package.json",
+      "size": 2116,
+      "sha256": "42ebc4cffb767abb194e674d1c4097afb9db81570fc6c5db6d8ec3e55724799f"
+    },
+    {
+      "path": "postcss.config.js",
+      "size": 69,
+      "sha256": "3fc8d1c13ad963bbf7da04d59024d38cc2ad14563b36afd71bc8b43c7148dd25"
+    },
+    {
+      "path": "scripts/dev-seed.mjs",
+      "size": 4697,
+      "sha256": "f6c267f45efd331ba584df1c0a7fe209d75f231f66c168405dc8afed8d57b6db"
+    },
+    {
+      "path": "scripts/dev.mjs",
+      "size": 2658,
+      "sha256": "b21cdf2f9d3f6afc0469145e68b200a8bff06ca64e1c9c5014ef6801cef9e342"
+    },
+    {
+      "path": "scripts/devOnlyAssets.ts",
+      "size": 2148,
+      "sha256": "8b7d5ae3ae08c09dc17aaf7b298c358d1f57f3efdc9dc9a29ae3a9570d1f50f7"
+    },
+    {
+      "path": "scripts/headersFile.ts",
+      "size": 926,
+      "sha256": "dd127e27666cb9e6a0df54a83410c7b610970c19e03f38ba3c96e1ec272b3657"
+    },
+    {
+      "path": "scripts/make-phase9-test-osz.mjs",
+      "size": 6838,
+      "sha256": "fd74018a751577eb7babdddd33fe2ac86830a9dff0a6e1da6c02a0e64eab08ec"
+    },
+    {
+      "path": "scripts/scan-sounds.mjs",
+      "size": 6372,
+      "sha256": "58eb8288192028c49f8b80404083bf83feb99d67b8ad9a4b572830c9180f0821"
+    },
+    {
+      "path": "sounds.config.json",
+      "size": 48,
+      "sha256": "b37ea020fe5a1135472cf5b369fbc064798a6394190032eed8d303ddb4ea15cf"
+    },
+    {
+      "path": "src/App.tsx",
+      "size": 4916,
+      "sha256": "2ab46a7368aae32fe3c7a2e03c3780738751f5f93913a2d16fa4d55af1a749f7"
+    },
+    {
+      "path": "src/components/BeatmapCard.tsx",
+      "size": 6542,
+      "sha256": "522036f8a16b92b9045fa7f8b9ee93c378f1e8c0d66bb32e58759b02f5dd4c4c"
+    },
+    {
+      "path": "src/components/CategoryTree.tsx",
+      "size": 28601,
+      "sha256": "f8d4943d2b6438645c274e6c4ff97b90884f43766d8484505819d61b24641aa3"
+    },
+    {
+      "path": "src/components/CompareBar.tsx",
+      "size": 6347,
+      "sha256": "0b425421d328df77fe0d308b039c69c09b9475ac02088a6e71f232193c9fa93f"
+    },
+    {
+      "path": "src/components/HelpButton.tsx",
+      "size": 9028,
+      "sha256": "6e0c658addd2f88769b1fc8d3889fd9cc06a655e51043e01f6db89a46533cf75"
+    },
+    {
+      "path": "src/components/ReportButton.tsx",
+      "size": 4123,
+      "sha256": "bcc260694497cb0ecf827adaf3e2fb370409fb369fe45cba288c37a72e803616"
+    },
+    {
+      "path": "src/components/ResizableSidebar.tsx",
+      "size": 4469,
+      "sha256": "d5aefa442e17ceb2f917bc818827e0a2842e869969d32f2e2d35eebdca5ec6f7"
+    },
+    {
+      "path": "src/components/SoundCard.tsx",
+      "size": 9988,
+      "sha256": "80e0c027d3fbac3c7a22168c74397b0c2998f5ccfacb818e4696fa92ae675a5a"
+    },
+    {
+      "path": "src/components/SoundList.tsx",
+      "size": 8585,
+      "sha256": "1936ae75ad461cef51e2690ef09db380bae7f13844b1e1a9555fa61a9ca9b6d6"
+    },
+    {
+      "path": "src/components/SparkChart.tsx",
+      "size": 2032,
+      "sha256": "e039f8cba6f086eeb44c82205f5cc36c56e4d78779b06aed8faad5ef859d2b94"
+    },
+    {
+      "path": "src/components/TopBar.tsx",
+      "size": 6064,
+      "sha256": "e89141c6674ec9036c68b894a2711b461863a9c569e0602ce7cc738484430657"
+    },
+    {
+      "path": "src/components/UploadLibraryButton.tsx",
+      "size": 19598,
+      "sha256": "5383ca2d9bde7f9229c67d9d9c364805c11593f3f35f13580346c5ec0feb6330"
+    },
+    {
+      "path": "src/components/VersionsDialog.tsx",
+      "size": 10314,
+      "sha256": "9b9c508bfbe22431490249bd8bd6710a13738ec967ec6ab701b40a59d63c1d41"
+    },
+    {
+      "path": "src/components/admin/AdminFiles.tsx",
+      "size": 10524,
+      "sha256": "d7c92de9aaf2f349415a412d8f56a1b0e358d98bfc464faf1db05f54648bed37"
+    },
+    {
+      "path": "src/components/admin/AdminLibraries.tsx",
+      "size": 9520,
+      "sha256": "5cf2e0828e0a4d6ea96feafca3635970afea2bff9e58924b1e41e0e8c3ba689f"
+    },
+    {
+      "path": "src/components/admin/AdminModeration.tsx",
+      "size": 17592,
+      "sha256": "b54ff349c7a7b81dd2c6cd2b3d69899d5ce44bef21ef7718972285ec55ea4ac7"
+    },
+    {
+      "path": "src/components/admin/AdminSystem.tsx",
+      "size": 15073,
+      "sha256": "333e79ffe0207f8bcb6385a1c7409cd25b41cf2b8068c6c56f19426e430f3c2c"
+    },
+    {
+      "path": "src/components/social/NotificationBell.tsx",
+      "size": 5941,
+      "sha256": "1b4252c8bd9ddeca5621499a71cdbe71da2fad520f10346d7823ef738cd52d11"
+    },
+    {
+      "path": "src/components/social/widgets.tsx",
+      "size": 6893,
+      "sha256": "ae364077d4e061a5714d4b3ee1f74e3236e6530873029f41fe56b60251f29091"
+    },
+    {
+      "path": "src/components/tutorial/Tutorial.tsx",
+      "size": 17746,
+      "sha256": "7264a28ae062c203a3ec76a65b44edd844cd4ead29cf8a4ca96acd349d8c1019"
+    },
+    {
+      "path": "src/components/tutorial/TutorialGate.tsx",
+      "size": 2003,
+      "sha256": "efefe205cfb65deddccc973d5165d3b9333087a059e1fe58cf13354272a2220e"
+    },
+    {
+      "path": "src/components/ui/alert-dialog.tsx",
+      "size": 3850,
+      "sha256": "683cf8b6c3b0c29fb0e31f36e8c7794c63ab5b7ab431f7441ea2d478bbf9fe41"
+    },
+    {
+      "path": "src/components/ui/avatar.tsx",
+      "size": 1083,
+      "sha256": "e637ab3522c01631eac2e456588ef301314e2bb7940ebf7cd96e698a868d47bc"
+    },
+    {
+      "path": "src/components/ui/badge.tsx",
+      "size": 1633,
+      "sha256": "e7455feb113b38c59456ba29a9ec264b5ffa1daae8883866332ad637ffd57c31"
+    },
+    {
+      "path": "src/components/ui/button.tsx",
+      "size": 2220,
+      "sha256": "24f3abe812fc334dea0a0946d84379eb9dddf6d30a362940b04839902bb168b4"
+    },
+    {
+      "path": "src/components/ui/checkbox.tsx",
+      "size": 1221,
+      "sha256": "e8b71485f96fadfa87abde6853e7f9409272edece3477a1ddac26827141858c1"
+    },
+    {
+      "path": "src/components/ui/dialog.tsx",
+      "size": 3984,
+      "sha256": "f7d97c94e31b12c18445d7cc9efb2e0b56b2b93dfdab6257bce8fbd87ab61283"
+    },
+    {
+      "path": "src/components/ui/dropdown-menu.tsx",
+      "size": 8384,
+      "sha256": "878b07ee94ac69ff7d4f7eacb4436cef46106243513c849a1f35f1e56eb69a36"
+    },
+    {
+      "path": "src/components/ui/hover-card.tsx",
+      "size": 1532,
+      "sha256": "031f6a309d87c8e42a2282fccc277dde75e373de8c93dad881582c9dc13e05d0"
+    },
+    {
+      "path": "src/components/ui/input.tsx",
+      "size": 964,
+      "sha256": "98075480cedd6be4dfafe613f02423f4546514a2315147d015e01a594137b967"
+    },
+    {
+      "path": "src/components/ui/label.tsx",
+      "size": 611,
+      "sha256": "9ec42c8a57e82311118b794318409ee02b2cebfa49ba6cce8457cff6448cd471"
+    },
+    {
+      "path": "src/components/ui/radio-group.tsx",
+      "size": 1468,
+      "sha256": "83b55b9827231ba4e6cb55b89fcc41d8b469b02cdd69567e6313641ecf83b95f"
+    },
+    {
+      "path": "src/components/ui/scroll-area.tsx",
+      "size": 1647,
+      "sha256": "398654514c3e40efb0b91cbf679c75e692d9f8581fcb0c23ffc41913dd82302f"
+    },
+    {
+      "path": "src/components/ui/select.tsx",
+      "size": 6301,
+      "sha256": "cb700a2ed3468cbab8836b6429fab35d805e7128b8138f923be6e2621c3607eb"
+    },
+    {
+      "path": "src/components/ui/slider.tsx",
+      "size": 1994,
+      "sha256": "cd6853caace910a0f069afd6d53a6301fc5a5440b4c57d82cf195f9412403bc6"
+    },
+    {
+      "path": "src/components/ui/sonner.tsx",
+      "size": 912,
+      "sha256": "10cb5734b202c3ec581c7699a47673225c23443633bd321a9b2a6d867a8316d2"
+    },
+    {
+      "path": "src/components/ui/switch.tsx",
+      "size": 1179,
+      "sha256": "2cbb49c2e93cd361b427ed6ad67a0bd13ef556e22a831a22384e1c8d72ae88ec"
+    },
+    {
+      "path": "src/components/ui/tabs.tsx",
+      "size": 1971,
+      "sha256": "cd9c4fa7d1a30029a97fd9516c14b7a58aec97fd667ab6e378ea21e3a0073c16"
+    },
+    {
+      "path": "src/components/ui/textarea.tsx",
+      "size": 740,
+      "sha256": "19f932aea862c931e9c9f168e865532d7bc83b19b8969f03f913f440e22a9b21"
+    },
+    {
+      "path": "src/editor/AddSampleDialog.tsx",
+      "size": 7349,
+      "sha256": "06f2a557a743621db4b449aa34fe71732b87a1e8cd68a851791ce11a69897d2c"
+    },
+    {
+      "path": "src/editor/BeatmapSamplesPanel.tsx",
+      "size": 9467,
+      "sha256": "0187009cafe7a19894afa190bd60c08f91fc5edc09fbebdffc27ec2bc292071c"
+    },
+    {
+      "path": "src/editor/BottomTimeLabel.tsx",
+      "size": 736,
+      "sha256": "bc3134d592b5addef5ba6fc1a080450a703c37e71d2304e79d146de5a6d728dc"
+    },
+    {
+      "path": "src/editor/EditorHelpDialog.tsx",
+      "size": 6628,
+      "sha256": "54b9000090e9de138bb6261102b81473cd96f2c6d4463d4190ac1c73f0c8de98"
+    },
+    {
+      "path": "src/editor/EditorMenuBar.tsx",
+      "size": 6663,
+      "sha256": "91066237e0880e5c63cbf7e52a61ae48e9f3475923519bd664a0765215a74fe9"
+    },
+    {
+      "path": "src/editor/EditorView.tsx",
+      "size": 132238,
+      "sha256": "77011f408314b6df655ba099ac0c6cdd59129fecaed6ada26ce194237986bbb8"
+    },
+    {
+      "path": "src/editor/HitsoundPanel.tsx",
+      "size": 16083,
+      "sha256": "64e4e0bef88909749d9ef9c8d29bcf0480878c9babaf59ecf7600f28f3adb8fa"
+    },
+    {
+      "path": "src/editor/LeaveDialog.tsx",
+      "size": 3063,
+      "sha256": "46e33db969e98c2a18f11bcb06262feac6c58a4d14ebb225ca58d9f913f494ad"
+    },
+    {
+      "path": "src/editor/QuickTimingAdd.tsx",
+      "size": 4491,
+      "sha256": "0f135a35523ce1817d1ba8591ed0b89666ca3a2bd2dfde0bba6d1de2732b1883"
+    },
+    {
+      "path": "src/editor/ShortcutsPanel.tsx",
+      "size": 10402,
+      "sha256": "b397c34a39dbf16b51efbc323c1f3285d385282e5345dc507b196b465aab3065"
+    },
+    {
+      "path": "src/editor/SoundLibraryPanel.tsx",
+      "size": 22280,
+      "sha256": "33d5fcc4c3954390dc0c55e811fa1634c8c5e0cfc00cd65aa069dab74aeb06c3"
+    },
+    {
+      "path": "src/editor/TimingPointPopover.tsx",
+      "size": 8707,
+      "sha256": "6afc2c9d98b241584a33dcf0e2831935a057018c7695fc67f8f7f027cd8a6d84"
+    },
+    {
+      "path": "src/editor/VirtualList.tsx",
+      "size": 1854,
+      "sha256": "b4051e28e6abeca141527b7aa5017cc983ca41da4ea9772cff77aff543a9a358"
+    },
+    {
+      "path": "src/editor/additionIcons.tsx",
+      "size": 3809,
+      "sha256": "3e090aad6ed6c3876342153a42542fd7cc9a81c66dcb203bf5b9c529c9bc0555"
+    },
+    {
+      "path": "src/editor/audio/audioClock.ts",
+      "size": 6674,
+      "sha256": "c41af5af0bbaa9e03a477d16d770bb9872ac715d8e26f332f74e56d7bdc0c673"
+    },
+    {
+      "path": "src/editor/audio/debugAudio.ts",
+      "size": 8850,
+      "sha256": "cd767697322fb1787089e4c3a8c7e7210e49bfada74262208b8426e62def18d0"
+    },
+    {
+      "path": "src/editor/audio/demoTrack.ts",
+      "size": 1458,
+      "sha256": "705b0a0588b7a90c3727fbca398aec0eef813cabdc8dbb39380eefb990621bc1"
+    },
+    {
+      "path": "src/editor/audio/heardClock.ts",
+      "size": 11660,
+      "sha256": "a551d57d93b576ce146cd0e9eb3f8e0f04c6dec344d6ef0e621c1d2d92e61a74"
+    },
+    {
+      "path": "src/editor/audio/interpolatingClock.ts",
+      "size": 4063,
+      "sha256": "13d7be4eff216f9cd3177e690ddd75749231e150f845583166f56c7be2954bdd"
+    },
+    {
+      "path": "src/editor/audio/outputBus.ts",
+      "size": 7401,
+      "sha256": "9172ee98e7e3e3de4a9b6de4bff3f78114abd898d15eafc7a488cb116feb98a7"
+    },
+    {
+      "path": "src/editor/audio/timeStretch.ts",
+      "size": 11128,
+      "sha256": "e44e8706716e5bca3dec050776b335697797ca1d1a86d6a93b9a6282fe8acd82"
+    },
+    {
+      "path": "src/editor/audio/trackPlayer.ts",
+      "size": 14709,
+      "sha256": "e62f6982cbac54dbf02ec2cd03fe0b707bac141efabe851fca127722ffee2ed3"
+    },
+    {
+      "path": "src/editor/audio/waveform.ts",
+      "size": 5285,
+      "sha256": "5f536af9b14d5d23762f279d4595bd52c4b05d11831a7dcfbac80c0b1f8b5d01"
+    },
+    {
+      "path": "src/editor/beatmap/combo.ts",
+      "size": 2268,
+      "sha256": "47140eaff411d079d069dfdc512d4646fd6f6e90152e465538548b8a0980c8da"
+    },
+    {
+      "path": "src/editor/beatmap/controlPoints.ts",
+      "size": 7758,
+      "sha256": "7007f8cebe1b22813bdfb32c5d64b312d481e737ce6442142b6a8cf4b61916be"
+    },
+    {
+      "path": "src/editor/beatmap/difficultySet.ts",
+      "size": 4722,
+      "sha256": "6f0aa8ac9471cee40508c7d7f0d0d9e10f6d796a1531c56b05abd58e67d95899"
+    },
+    {
+      "path": "src/editor/beatmap/editorBeatmap.ts",
+      "size": 14141,
+      "sha256": "a7b3890e3cda7e79ebfbc618711c865f60f6652e7aecc303b28abcd57941b4df"
+    },
+    {
+      "path": "src/editor/beatmap/types.ts",
+      "size": 7829,
+      "sha256": "f881ea1541887bda31fe7f64ad20ed91c39b6c8a9b78a98ce6c8f830324c646f"
+    },
+    {
+      "path": "src/editor/cloud/cloudApi.ts",
+      "size": 3430,
+      "sha256": "e8c0c9d4ad5d50ea4caa44ee833418b9480a0533a2059ffd0eb83314229e90f6"
+    },
+    {
+      "path": "src/editor/cloud/cloudBundle.ts",
+      "size": 8690,
+      "sha256": "31279c34ed6d79f824899ac289787b6e41ef405d3492d72c2b30337a22040899"
+    },
+    {
+      "path": "src/editor/core/difficulty.ts",
+      "size": 3473,
+      "sha256": "237e19eec8964d7d44b69d05d8175fc9ab89d0ecdcf13b0687bc8851ba7f598f"
+    },
+    {
+      "path": "src/editor/core/editorClock.ts",
+      "size": 2622,
+      "sha256": "db1aa49ca5726ed0f56393fc4687f2884470fcdcd68097d256741f3513ed1238"
+    },
+    {
+      "path": "src/editor/core/formatTime.ts",
+      "size": 401,
+      "sha256": "f888a72ad5f33d814fd4243e3672284a9b422c1d10740975436b4f24103750ce"
+    },
+    {
+      "path": "src/editor/core/frameGate.ts",
+      "size": 1277,
+      "sha256": "23111d1769a6693c202c7250491f6ac12adf3fc7d6d7bddd49cb4e9a1f59ad39"
+    },
+    {
+      "path": "src/editor/core/selection.ts",
+      "size": 2703,
+      "sha256": "59dc07eabb28284d9596bffbaa57c507ec06c34f9b4438b5c51af652522c0f40"
+    },
+    {
+      "path": "src/editor/core/stacking.ts",
+      "size": 7521,
+      "sha256": "471691169efafc70456ba3dc82e74b1088127f6ed4dcf1bc0b112d841cef7146"
+    },
+    {
+      "path": "src/editor/core/valueStore.ts",
+      "size": 867,
+      "sha256": "8cc9cf73e5715c7dcc0fead84dd68835c0716ec2125ed9bf780aaccea099147d"
+    },
+    {
+      "path": "src/editor/editorPageReady.ts",
+      "size": 797,
+      "sha256": "cf7af50db8db2963b5ab3424fbe055d599e17974e52e4d2217fec26cce57c4bb"
+    },
+    {
+      "path": "src/editor/export/osuWriter.ts",
+      "size": 14169,
+      "sha256": "014809c9ef89d65e634a489c602a9e65bb8adfb0cfbfba95818fdd2cc896465a"
+    },
+    {
+      "path": "src/editor/export/oszExport.ts",
+      "size": 12024,
+      "sha256": "f26e72fba3027df4fa0999b1c03f831ffa4603c15f4b7ab2ea64b3e29fb5b403"
+    },
+    {
+      "path": "src/editor/featurePrefs.ts",
+      "size": 1433,
+      "sha256": "5087577fde5f6d26c58f63a47e8a97c3554f2372122f5a27fc9dc139ea0b987b"
+    },
+    {
+      "path": "src/editor/helpContent.ts",
+      "size": 7841,
+      "sha256": "155e6e8ce82a18333faae2c4056c0bafbf1603889712d852c589f16cd9e1b5ce"
+    },
+    {
+      "path": "src/editor/history/commands.ts",
+      "size": 9733,
+      "sha256": "2d7c05647dae3660cdb82c8750ab18f268cab6e62b290a709c9ba881c66ff883"
+    },
+    {
+      "path": "src/editor/history/history.ts",
+      "size": 4941,
+      "sha256": "d04079bd7c4a1a2d5a8975ef8e75bd445ee5ed0756b62b3deac2ee56c6e1d940"
+    },
+    {
+      "path": "src/editor/hitsound/addSample.ts",
+      "size": 4511,
+      "sha256": "27444b9c69260692eed58788f82f3f6bcff632fb723e32e525b7c49472315b9a"
+    },
+    {
+      "path": "src/editor/hitsound/audition.ts",
+      "size": 4887,
+      "sha256": "d7717a6ae01c487677ba943c8817e6231da1c0c9e36337563c0eef2cc81ecd94"
+    },
+    {
+      "path": "src/editor/hitsound/beatmapSamples.ts",
+      "size": 2867,
+      "sha256": "aea0571d808c632a08b565a5610b1ca2260008d314148fdc0699565a09d589cc"
+    },
+    {
+      "path": "src/editor/hitsound/eventTable.ts",
+      "size": 13550,
+      "sha256": "38b6d1f12391e1eb3db84d279d8f44d1de82fc45655e00a82f7cb45c2ae01b8f"
+    },
+    {
+      "path": "src/editor/hitsound/hitsoundClipboard.ts",
+      "size": 2288,
+      "sha256": "5220ac004299d6595084a8c7111c43ff8749e68272ab908d3b1317cc8dae5d0e"
+    },
+    {
+      "path": "src/editor/hitsound/libraryBinding.ts",
+      "size": 4190,
+      "sha256": "650e639553003269517daee841bfd6381810946c54faf6321614221b81c6643d"
+    },
+    {
+      "path": "src/editor/hitsound/nodeFocus.ts",
+      "size": 5458,
+      "sha256": "c5a9e53c0a158ebd4b52c06261e6cf777fad1ba8eed3309fa8e83653cdde2ae4"
+    },
+    {
+      "path": "src/editor/hitsound/quickHitsound.ts",
+      "size": 6602,
+      "sha256": "428a0d07190499a3994128ffb95ebc85cfd0ad2e5bb76d6c2c9f2f5be9cf65a2"
+    },
+    {
+      "path": "src/editor/hitsound/rebindMode.ts",
+      "size": 1109,
+      "sha256": "a9ee1a0eb38caf28b8aa643e1f9bc327d11d482315f7105e2df78d99e0aa0fc3"
+    },
+    {
+      "path": "src/editor/hitsound/sampleCache.ts",
+      "size": 13065,
+      "sha256": "27eeb99562cd0edea24ba7d1b142a9deca8ea477cec2fa5e27ba6d9a79582ac7"
+    },
+    {
+      "path": "src/editor/hitsound/sampleGroups.ts",
+      "size": 3715,
+      "sha256": "b37a3736fa7419e42d79b82b15eae25b8b281707c29b71adcddd60f7856ba6c5"
+    },
+    {
+      "path": "src/editor/hitsound/sampleIndexOps.ts",
+      "size": 6825,
+      "sha256": "22214917ebc0671dba4920d2dac22db2f79839c6135a9d8075558eeb41119b45"
+    },
+    {
+      "path": "src/editor/hitsound/samplePoints.ts",
+      "size": 3498,
+      "sha256": "469b90be9366cd350b694dd070d447b032b2e2555e7747bb2c9b7aacaa88f784"
+    },
+    {
+      "path": "src/editor/hitsound/sampleResolver.ts",
+      "size": 7112,
+      "sha256": "666baf3f30e5468ec78d2209500d50b0373ae8b9d31da344fab2cc911cc336b8"
+    },
+    {
+      "path": "src/editor/hitsound/scheduler.ts",
+      "size": 7518,
+      "sha256": "ec93dd52c70b009c49377e706a911e4c62d7852eb9c6be47b667270f29c7c7de"
+    },
+    {
+      "path": "src/editor/hitsound/selectionState.ts",
+      "size": 3420,
+      "sha256": "635ed308a319fee9c21c2c26b19379e2cdbeab05b74e3d985784c5b37c1bbb9c"
+    },
+    {
+      "path": "src/editor/hitsound/slideLoop.ts",
+      "size": 23881,
+      "sha256": "0af2c4583eb881f040952debc84c044576cafe2c066ba3140b5753f220af40ff"
+    },
+    {
+      "path": "src/editor/hitsound/soundEditOps.ts",
+      "size": 12531,
+      "sha256": "7f9fedc2e7bed17cd762fb588e6ccdedbf9ba4998ef2e66ea0b7b2e7b3a8a058"
+    },
+    {
+      "path": "src/editor/import/fileNames.ts",
+      "size": 406,
+      "sha256": "ea521273c6f3060fa8a0948f8d3d37c7a25e51b3cfb878bb0015c271773febbd"
+    },
+    {
+      "path": "src/editor/import/osuParser.ts",
+      "size": 33179,
+      "sha256": "c2f3e0483f76d899d1b57e3ab8d5ed6e9b21c738be4d65f068476f0d8e16aae6"
+    },
+    {
+      "path": "src/editor/import/oszImport.ts",
+      "size": 21240,
+      "sha256": "c32284da391550f6b5155056fe63ac49170cf978bc7d5fa3c0a59d3a3fc74bb7"
+    },
+    {
+      "path": "src/editor/input/browserShortcutGuard.ts",
+      "size": 3851,
+      "sha256": "d1c0b3268668eb4e6bea8b1b69781517f323396dc730887d3b5aaee3a208906f"
+    },
+    {
+      "path": "src/editor/input/clipboard.ts",
+      "size": 3499,
+      "sha256": "d2c8965718f998a6c8447495d695a8b1523a949dd5bfa7acc9ef5291a50cf5ef"
+    },
+    {
+      "path": "src/editor/input/shortcutManager.ts",
+      "size": 25634,
+      "sha256": "0f5ade9f050fab55b9d3e53b9c6e3ad33aa755d6f0e0ab8b331f813432a204c7"
+    },
+    {
+      "path": "src/editor/input/tools.ts",
+      "size": 13261,
+      "sha256": "d82bfee8c1abea3ac4037e48befaa29b8d2d89acb541d45d7cf2c9554381cbf2"
+    },
+    {
+      "path": "src/editor/input/wheelSeek.ts",
+      "size": 5765,
+      "sha256": "0b87a8fd76904bc13f77029c22c4d36e4f0ff0704d656c394302ac53f7586968"
+    },
+    {
+      "path": "src/editor/layout/DockWorkspace.tsx",
+      "size": 17813,
+      "sha256": "cd8c0d22d56962427ebb5ba9c0ed757c7f6eb4939add17ddaab411046edf4794"
+    },
+    {
+      "path": "src/editor/layout/FooterDock.tsx",
+      "size": 3800,
+      "sha256": "d7e1b492c9fe48e007233fe9d619805d72d9a6ab49075613d7be5d196d580a99"
+    },
+    {
+      "path": "src/editor/layout/TimelineRow.tsx",
+      "size": 2702,
+      "sha256": "dafd7ed9fd6d7e01c1419fb74f0e9fac3ea7b77bdb5b924db99c2af8ae51ca66"
+    },
+    {
+      "path": "src/editor/layout/panelLayout.ts",
+      "size": 15560,
+      "sha256": "760b6e4defba6befe7b0fa8e3ac40a12c8487816b1e8a43e955ab65045ede4bb"
+    },
+    {
+      "path": "src/editor/layout/pointerDrag.ts",
+      "size": 1002,
+      "sha256": "eaf2f94c735c4dbb19e88329372284f2f30e3c2f89495995dcd89cd2894c3d7e"
+    },
+    {
+      "path": "src/editor/libraryTree.ts",
+      "size": 1115,
+      "sha256": "d196bff2cb64d1d4803745b1014d51466c3d285710a848133f652f57451b1614"
+    },
+    {
+      "path": "src/editor/objects/hitObject.ts",
+      "size": 5649,
+      "sha256": "7adbc6829f86f62869059bce1498eba828ccf1acb29951005a1b245dfce050a8"
+    },
+    {
+      "path": "src/editor/objects/sliderEvents.ts",
+      "size": 5768,
+      "sha256": "280ba55a6b3adfec2e4827d58d642feb05edc56c1eb8019f458385b829538ae8"
+    },
+    {
+      "path": "src/editor/objects/sliderPath.ts",
+      "size": 23242,
+      "sha256": "bac7d4b73925eda6b68c1b9f6091d0ac69bc67c2679ea6acf5647bcc9d3bf181"
+    },
+    {
+      "path": "src/editor/persistence/difficultySwitch.ts",
+      "size": 2260,
+      "sha256": "3329d1b850cf23fd3a8d14e703b13cd78aa11e8776c9558a3a00395c2eb8e0c6"
+    },
+    {
+      "path": "src/editor/persistence/localCache.ts",
+      "size": 4251,
+      "sha256": "aa15ad6e32869a4d328a50514d5ed19d3233673821635847d33d85cdeca51520"
+    },
+    {
+      "path": "src/editor/persistence/localStore.ts",
+      "size": 18410,
+      "sha256": "020d793db686402cb404d25249ba26da5b6191ffd590fa4633dc8e8625257d79"
+    },
+    {
+      "path": "src/editor/persistence/projectFile.ts",
+      "size": 5098,
+      "sha256": "4c666f384c22507f7baf7042b508f55994bf9a2dfbe5bbb735cdc07b5ce22c1d"
+    },
+    {
+      "path": "src/editor/persistence/sampleMap.ts",
+      "size": 2083,
+      "sha256": "9db82819b2c66741b9c9700b95a8d22bae3a808b1bd186792688955029191e69"
+    },
+    {
+      "path": "src/editor/playfield/PlayfieldCanvas.ts",
+      "size": 15935,
+      "sha256": "d7900fc730e150469e97225396944a0d73f29a64d87ad62b33237e1890a0749d"
+    },
+    {
+      "path": "src/editor/playfield/derivedState.ts",
+      "size": 9449,
+      "sha256": "8aa8d97f71afb4f46a8706ad58b4d0fef9e5b05666d6f1cd5535e922696ee9e8"
+    },
+    {
+      "path": "src/editor/playfield/interaction.ts",
+      "size": 9420,
+      "sha256": "029a6112a36a4ac7e3d58b3bd1b06e1dc40390ef37088be0627b20535690b44a"
+    },
+    {
+      "path": "src/editor/playfield/numberFont.ts",
+      "size": 9404,
+      "sha256": "3525a9c03058d6aab0b8fb6f06019cfa1b83f9ac175cbe1a554dd86278009302"
+    },
+    {
+      "path": "src/editor/playfield/objectRenderer.ts",
+      "size": 36603,
+      "sha256": "43ad1c47cd7b15882370856677ed7ad08abf7655479d35f1d3c4513adbe74f3f"
+    },
+    {
+      "path": "src/editor/playfield/objectSkin.ts",
+      "size": 2875,
+      "sha256": "2960c821619216592ae5815ac87f3054678946069b6175696e9f0f0ae11f2d9f"
+    },
+    {
+      "path": "src/editor/playfield/sliderBody.ts",
+      "size": 6066,
+      "sha256": "2346ada99e0173385844894a3c82180186e9392117cb024d473ae03efee53791"
+    },
+    {
+      "path": "src/editor/playfield/sliderParts.ts",
+      "size": 8041,
+      "sha256": "0a7df390d693b19c77b999974fbf82c6ba928e8afa05b91d9b9fd3dc066b2eb8"
+    },
+    {
+      "path": "src/editor/playfield/sliderTick.ts",
+      "size": 3491,
+      "sha256": "514380efa39ad50d1b1c430fc5ef2301c273d7eb374a4544dabc7579d53eb3d4"
+    },
+    {
+      "path": "src/editor/timeline/OverviewCanvas.ts",
+      "size": 9347,
+      "sha256": "2d98ca57c6c829a9853031e97cae4650345ae3e6a0daf30ac4858d7b3710462e"
+    },
+    {
+      "path": "src/editor/timeline/TimelineCanvas.ts",
+      "size": 41169,
+      "sha256": "fad819fa5d7fbbbdfed476544f707a611f46e80f37ce4f1adad46ee21b5ee5cf"
+    },
+    {
+      "path": "src/editor/timeline/followClock.ts",
+      "size": 1316,
+      "sha256": "c4eceea8eb7bb7be2adff9d881c9f9fd58c6bad9103e9d91256d24c774100300"
+    },
+    {
+      "path": "src/editor/timeline/grid.ts",
+      "size": 6203,
+      "sha256": "aaef2ac8a15d84e8729c3a0c373ec3e2daaaddc60b596e75ed767e769b66fcc3"
+    },
+    {
+      "path": "src/editor/timeline/lanes.ts",
+      "size": 5648,
+      "sha256": "5199ffa490297192f40f4a0a87b8c1f1800647baccd7d87d63bfd7c4ef591a74"
+    },
+    {
+      "path": "src/editor/timeline/objectRowRender.ts",
+      "size": 7676,
+      "sha256": "932f255213016571bdd712aa2240ff0ff613b6c331f4a860d4e590793310b5d3"
+    },
+    {
+      "path": "src/editor/timeline/overviewMapping.ts",
+      "size": 1441,
+      "sha256": "6452048efd135c81bade8ba9bdc8d564bf3050b3a941f0aa17b51916fbd16c2d"
+    },
+    {
+      "path": "src/editor/timeline/quickTiming.ts",
+      "size": 8252,
+      "sha256": "5f900ff5d35dc99f26ba832f2c23d9d2fca32c5803f6435be16837b115ef4b26"
+    },
+    {
+      "path": "src/editor/timeline/timingMarkers.ts",
+      "size": 9527,
+      "sha256": "867cb23ec969c53d0699e427132d37726f9a3bc45a220a429b603bd3b00748cf"
+    },
+    {
+      "path": "src/editor/timeline/timingMarks.ts",
+      "size": 5236,
+      "sha256": "de5c903a8dd456f073980f463c5ed07c9d6ce8f42b852fd63eae7a5835be4a56"
+    },
+    {
+      "path": "src/editor/timeline/viewport.ts",
+      "size": 4077,
+      "sha256": "be4d5fbc5231e7ac6d340149bfddc941752b16fd5062d85ce459f6d38d307ea3"
+    },
+    {
+      "path": "src/editor/timingPopoverPlacement.ts",
+      "size": 2567,
+      "sha256": "f74927962008c16d960b76bc90173227982523002f3ac63003854186f3d2a632"
+    },
+    {
+      "path": "src/editor/toolbarLayout.ts",
+      "size": 10887,
+      "sha256": "f4c6db38cc679e64cb5fb644c8abf5f7931ae48fb1520db6b702cb5a75c55329"
+    },
+    {
+      "path": "src/editor/useImportExport.ts",
+      "size": 15727,
+      "sha256": "885d225579678c744842a0da3ab730943f2f344765f2f9d605aaec584f09ba25"
+    },
+    {
+      "path": "src/editor/useProjectOps.ts",
+      "size": 17164,
+      "sha256": "57c8fb97adf50e4a313b35bc91c6c459fb6a71dd1c1d6c2bc004d1f5f8eaa437"
+    },
+    {
+      "path": "src/editor/virtualWindow.ts",
+      "size": 1452,
+      "sha256": "a59e0229c8e816d91aef582a47a7e15f7de0431df70d6c84d7b7ab91b8fdc97b"
+    },
+    {
+      "path": "src/editor/volume/VolumeControl.tsx",
+      "size": 12205,
+      "sha256": "fc7911e43bdb0af0b445df2da3b49040c7d4c77d41f460f2543780e88e0dc6a9"
+    },
+    {
+      "path": "src/editor/volume/volumeModel.ts",
+      "size": 4699,
+      "sha256": "a0b16f931e8fbc5169a52fc6ebd9c5832e78e4156adc8e8d0a6d2b538830cc13"
+    },
+    {
+      "path": "src/lib/api.ts",
+      "size": 19078,
+      "sha256": "dd048983a23cfc5fae8653b2159f006b0995e4b632a8809c6a01748eae48780e"
+    },
+    {
+      "path": "src/lib/archives.ts",
+      "size": 506,
+      "sha256": "360e46958de53652a080b16ea5c8c209e775802d5cd48bad0bb1dcca1dc0ff5a"
+    },
+    {
+      "path": "src/lib/audio/analysis.ts",
+      "size": 2689,
+      "sha256": "374470baf5a02fc769680d105e935d0274f2c8d42a0d59d9fa2cc763c558c5ed"
+    },
+    {
+      "path": "src/lib/audio/audition.ts",
+      "size": 4159,
+      "sha256": "b31812907e236c4a8d582b857dfda889b054e53cd4ab086fa87d544ded2d7093"
+    },
+    {
+      "path": "src/lib/audio/peaksCache.ts",
+      "size": 3040,
+      "sha256": "f0766ab9fb36e1b7abcabc29c96b4a2e4b120a227269a5705dd1ff95621d9219"
+    },
+    {
+      "path": "src/lib/audioCache.ts",
+      "size": 3139,
+      "sha256": "96e4a2361d60b16736d46ee7231b4ae6855ce6fdde7eb7e3beb2feb0f56f2ced"
+    },
+    {
+      "path": "src/lib/beatmapPreview.ts",
+      "size": 2025,
+      "sha256": "d6b953e7d2f51b598cf7a9d6330028318ccdf91289df6f2042d35418992b475f"
+    },
+    {
+      "path": "src/lib/cachedJson.ts",
+      "size": 2010,
+      "sha256": "d3b3e5fb15a53e1485fc5a75b3ac12ac569eff6caa91f8721d50ff753823b106"
+    },
+    {
+      "path": "src/lib/format.ts",
+      "size": 682,
+      "sha256": "1a3f3ae3608f0e1fc128568c41211128e491048da32bbb036448b177d84bdd24"
+    },
+    {
+      "path": "src/lib/leaveGuard.ts",
+      "size": 1080,
+      "sha256": "2bb4f8459055abca4de3f60dfbb93816bf7e7caccc3fbb373dc47be1edf2b4cf"
+    },
+    {
+      "path": "src/lib/officialStable.ts",
+      "size": 5906,
+      "sha256": "459de60110dafe0c22118c6d6209de194b31c748e912ed87ebaa9b246200a1e6"
+    },
+    {
+      "path": "src/lib/pageTransition.ts",
+      "size": 7099,
+      "sha256": "cbff2515e1e573a73f4a0b91d3337c883e2490bda7effe33fe69a32500d29fac"
+    },
+    {
+      "path": "src/lib/playStats.ts",
+      "size": 2588,
+      "sha256": "91468035687ffe349084afcc9fe853e4112eb629c2470e123aeaa977c7c1adf3"
+    },
+    {
+      "path": "src/lib/route.ts",
+      "size": 4161,
+      "sha256": "6bf4fea0b241973c074cc283cc057a9e38e2a5372a0fb2764e683d5d9cdde0c3"
+    },
+    {
+      "path": "src/lib/signedIn.ts",
+      "size": 973,
+      "sha256": "9e03b5c7c30e58f5d5272b56f2db633d9631ce4ce1d4eb9aace59ec6be1e4992"
+    },
+    {
+      "path": "src/lib/sounds/soundLibraryService.ts",
+      "size": 12213,
+      "sha256": "f10b9b538ca876d549dc385564bb6ef02409b3a26f22608ed8341d3d4e4f19b4"
+    },
+    {
+      "path": "src/lib/sounds/userLibraryTree.ts",
+      "size": 2197,
+      "sha256": "681187bb91b3bcc2600f21c1377c715b7b16172ac77e0b77ba027e64ee03db75"
+    },
+    {
+      "path": "src/lib/tutorial.ts",
+      "size": 7128,
+      "sha256": "e8464f56afed225b1db756d25771c953f5ce5ba07f3991be0b2a78950937709f"
+    },
+    {
+      "path": "src/lib/useMediaQuery.ts",
+      "size": 930,
+      "sha256": "96411bb8ca1d35e2b9329f989701e91fae0ce2162b386c0f195ddad7a1b57d5f"
+    },
+    {
+      "path": "src/lib/usePresence.ts",
+      "size": 2077,
+      "sha256": "8735174b0ef51f158d52596e619a94d09aeab3d6bd96ca160e70864e14888085"
+    },
+    {
+      "path": "src/lib/usePublicSettings.ts",
+      "size": 598,
+      "sha256": "17db907f843c4f9f23bd9e9832f8aa190521c3e3fc20c9d72d68b99a66428267"
+    },
+    {
+      "path": "src/lib/utils.ts",
+      "size": 166,
+      "sha256": "7c8c3dfc0cdd370d44932828eb067ef771c8fe7996693221d5d4b90af6d54f2d"
+    },
+    {
+      "path": "src/main.tsx",
+      "size": 230,
+      "sha256": "6e9e5807fcbd48b75a96db5cbef36c996262196be42e6d4760dc86babbe61ad2"
+    },
+    {
+      "path": "src/pages/AdminPage.tsx",
+      "size": 22956,
+      "sha256": "4b176d556d8ee7b2105d6d2b758bd76758a27553cbac7a0e7fb571b126e1bd77"
+    },
+    {
+      "path": "src/pages/CommunityPage.tsx",
+      "size": 17474,
+      "sha256": "22b22b5aed5140a0a2eee20d415d39ff2b61b03265fb003b86eeb257bfa5bca6"
+    },
+    {
+      "path": "src/pages/LibraryPage.tsx",
+      "size": 5551,
+      "sha256": "4defa680ad486dec4ae52422f5c0e6ca34f40da9f278b2e250d579529b2bf7da"
+    },
+    {
+      "path": "src/pages/ProfilePage.tsx",
+      "size": 21408,
+      "sha256": "abc3aa78198c7aa7d810ed2076f0f61c4698590e27da87cedbe4caa623b4c5d9"
+    },
+    {
+      "path": "src/pages/UserProfilePage.tsx",
+      "size": 7708,
+      "sha256": "2265e5d7686190c292cea18779a9241f495e4bac4eb7317c4aea49f144113655"
+    },
+    {
+      "path": "src/store.ts",
+      "size": 11938,
+      "sha256": "af81bb0c747c4e0f49bfc8fb8c189499b1d6396e012f2b04fb36952d55b46d57"
+    },
+    {
+      "path": "src/types.ts",
+      "size": 10351,
+      "sha256": "b9b9ba33a84aaaa4d68133dfc92b4aecc9ea99a9af321614046daa907b6a8c59"
+    },
+    {
+      "path": "src/types/signalsmith-stretch.d.ts",
+      "size": 376,
+      "sha256": "485cc210ebdf9a6b7c970adfad22078bf8428330e3cc7dfb7aac9a8b0fac7361"
+    },
+    {
+      "path": "tsconfig.app.json",
+      "size": 815,
+      "sha256": "6adc7ebeabae8e2f7280cacce1778b40a51743c240ffd7733b2efd4eb017c53a"
+    },
+    {
+      "path": "tsconfig.json",
+      "size": 232,
+      "sha256": "a389bfb0309454cd0828a3c4a7431e56c3d6f50a70e648613fd0f51ae300057c"
+    },
+    {
+      "path": "tsconfig.node.json",
+      "size": 653,
+      "sha256": "c3dd0fb522feba3596713f51b95bd53d781d845d24aedbfa2ac093d8b39c5120"
+    },
+    {
+      "path": "vite.config.ts",
+      "size": 2633,
+      "sha256": "ef10eb5af36c8eedcf60b9d601f64f12b29ffc1bf44fd11802c6b22d02bd712d"
+    },
+    {
+      "path": "vitest.config.ts",
+      "size": 255,
+      "sha256": "bd1dff89fa3bb7054379b4eed06a8c2573eba5e12512339781c8b2b44ea1f227"
+    }
+  ]
+}

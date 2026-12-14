@@ -1,0 +1,11 @@
+Combo Numerals (`ComboNumerals-Bold.bin` + `ComboNumerals-Bold_0.png`)
+Generated from Nunito Bold (weight 700) via `scripts/generate-combo-numerals.py`.
+
+Source font: Nunito (`Nunito[wght].ttf`, stored locally as `scripts/fonts/Nunito-Bold.ttf`)
+Upstream URL: https://raw.githubusercontent.com/google/fonts/main/ofl/nunito/Nunito%5Bwght%5D.ttf
+License: SIL Open Font License 1.1 (reproduced in `OFL.txt`)
+
+SHA-256 digests:
+- `scripts/fonts/Nunito-Bold.ttf`: bb55a5ca5c2042335b3991af27c4d0705d0ef41cac6164ac737fd8f2a1e85207
+- `public/fonts/combo/ComboNumerals-Bold.bin`: 265112b206a2128dd73fd2d2d03b8eac9434366b8d264bccba23269aad3fcaf2
+- `public/fonts/combo/ComboNumerals-Bold_0.png`: ad7db383211a5c640496784b31f4f547e6d1398e1fa7ad857c194aeaedd46338

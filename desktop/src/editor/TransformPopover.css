@@ -1,0 +1,53 @@
+.editor-transform-toolbar {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  width: var(--toolbar-width, 432px);
+  height: 56px;
+  box-sizing: border-box;
+  padding: 8px 9px;
+  border: 1px solid #443f68;
+  border-radius: 13px;
+  background: rgba(27, 28, 41, .97);
+  box-shadow: 0 9px 26px rgba(0, 0, 0, .5);
+  color: #ececf4;
+  container: editor-transform / inline-size;
+}
+.editor-transform-toolbar__control { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; padding: 0 7px; }
+.editor-transform-toolbar__control + .editor-transform-toolbar__control { border-left: 1px solid #3a365a; }
+.editor-transform-toolbar__control > label { flex-shrink: 0; font-size: 12px; color: #ccc9e3; white-space: nowrap; }
+.editor-transform-toolbar__range { appearance: none; flex: 0 0 54px; width: 54px; height: 30px; margin: 0; border: 0; border-radius: 4px; background: transparent; cursor: ew-resize; touch-action: none; }
+.editor-transform-toolbar__number { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 52px; width: 52px; height: 30px; gap: 1px; padding: 0 6px; border: 1px solid #3e3960; border-radius: 7px; background: #12131e; box-sizing: border-box; }
+.editor-transform-toolbar__number:focus-within { border-color: #ff66ab; }
+.editor-transform-toolbar__number > input { appearance: textfield; width: 34px; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: #ececf4; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+.editor-transform-toolbar__number > input::-webkit-inner-spin-button,
+.editor-transform-toolbar__number > input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.editor-transform-toolbar__number > span { color: #938eb4; font-size: 11px; }
+.editor-transform-toolbar__button { display: flex; align-items: center; justify-content: center; flex: 0 0 29px; width: 29px; height: 30px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: #afacc8; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 100ms ease; }
+.editor-transform-toolbar__button:hover:not(:disabled) { background: #332f4e; color: #fff; }
+.editor-transform-toolbar__button:active:not(:disabled) { transform: scale(0.92); filter: brightness(0.94); }
+.editor-transform-toolbar__button:disabled { cursor: default; opacity: .4; }
+.editor-transform-toolbar__close { margin-left: 1px; border-left: 1px solid #3a365a; border-radius: 0 7px 7px 0; }
+.editor-transform-toolbar__button:focus-visible,
+.editor-transform-toolbar__range:focus-visible { outline: 2px solid #ff66ab; outline-offset: 3px; }
+@container editor-transform (max-width: 390px) {
+  .editor-transform-toolbar__control { gap: 5px; padding: 0 5px; }
+  .editor-transform-toolbar__range { flex-basis: 38px; width: 38px; }
+  .editor-transform-toolbar__number { flex-basis: 47px; width: 47px; padding: 0 5px; }
+  .editor-transform-toolbar__number > input { width: 29px; }
+  .editor-transform-toolbar__button { flex-basis: 25px; width: 25px; }
+}
+@container editor-transform (max-width: 320px) {
+  .editor-transform-toolbar__control > label { display: none; }
+  .editor-transform-toolbar__range { flex-shrink: 1; min-width: 18px; }
+  .editor-transform-toolbar__control { gap: 4px; padding: 0 4px; }
+}
+
+/* ── lazer 视觉（2026-11-25）：磨砂悬浮胶囊与发光滑杆 ───────────────── */
+.editor-transform-toolbar { border-color: var(--hsb-line-glass, rgb(200 190 255 / 12%)); border-radius: 14px; background: var(--hsb-glass-strong, rgb(20 18 34 / 92%)); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); box-shadow: var(--hsb-shadow-pop); }
+.editor-transform-toolbar__control + .editor-transform-toolbar__control, .editor-transform-toolbar__close { border-left-color: var(--hsb-line-glass, rgb(200 190 255 / 10%)); }
+.editor-transform-toolbar__number { border-color: var(--hsb-line-glass, rgb(200 190 255 / 11%)); background: rgb(10 9 20 / 55%); }
+.editor-transform-toolbar__number:focus-within { border-color: rgb(255 102 171 / 60%); box-shadow: var(--hsb-ring); }
+.editor-transform-toolbar__button:hover:not(:disabled) { background: rgb(255 255 255 / 8%); }
+@media (prefers-reduced-transparency: reduce) { .editor-transform-toolbar { background: #1a172b; -webkit-backdrop-filter: none; backdrop-filter: none; } }

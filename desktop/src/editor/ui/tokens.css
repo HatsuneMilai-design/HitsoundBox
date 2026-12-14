@@ -1,0 +1,50 @@
+/* Match LibraryPage / ChangelogPage neutrals and the site's osu! pink.
+   Scoped aliases keep editor modules independently adjustable. */
+.editor-view, .editor-app-menu {
+  --ed-bg: #0f0e19;
+  --ed-surface: #1a172b;
+  --ed-raised: #232136;
+  --ed-hover: #29263f;
+  --ed-input: #12111f;
+  --ed-canvas: #0b0b11;
+  --ed-line: #312d4c;
+  --ed-line-soft: #2a2740;
+  --ed-line-strong: #4c476b;
+  --ed-text: #f5f3f7;
+  --ed-muted: #a5a0c0;
+  --ed-subtle: #7972a1;
+  --ed-accent: #ff66ab;
+  --ed-accent-hover: #ff8fc0;
+  --ed-accent-text: #ffb4d5;
+  --ed-accent-soft: #36232f;
+  --ed-accent-line: #ff66ab70;
+  --ed-on-accent: #251522;
+  --ed-success: #8ce0c4;
+  --ed-success-soft: #20362f;
+  --ed-success-line: #3b6658;
+  --ed-warning: #f0ce89;
+  --ed-warning-soft: #383125;
+  --ed-warning-line: #776039;
+  --ed-radius-panel: 10px;
+  --ed-radius-control: 6px;
+  --ed-gap: 8px;
+  --ed-panel-header: 38px;
+  --ed-font: 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+  --ed-mono: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+  font-family: var(--ed-font);
+  color: var(--ed-text);
+  background: var(--ed-bg);
+  color-scheme: dark;
+}
+.editor-view :where(button, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--ed-accent);
+  outline-offset: 2px;
+}
+.editor-view :where(button) { -webkit-tap-highlight-color: transparent; }
+.editor-view :where([data-wheel-scroll], [data-panel-host], [data-testid='tool-rail']) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ed-line-strong) transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .editor-view *, .editor-view *::before, .editor-view *::after, .editor-app-menu { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}

@@ -1,0 +1,29 @@
+.workshop-projects-trigger { display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:8px 14px; min-height:38px; border:1px solid var(--wk-line); background:var(--wk-raised); border-radius:8px; font-size:12px; }
+.workshop-projects-dialog { width:min(640px,calc(100vw - 28px)); max-height:85dvh; overflow-y:auto; background:#201d35; border-color:#373354; color:#f4eff6; }
+.workshop-projects-dialog input[type=file] { display:none; }
+.workshop-projects-dialog :is(button,a) { display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:8px 11px; min-height:36px; background:#29263f; border:1px solid #373354; border-radius:7px; font-size:12px; cursor:pointer; }
+.workshop-projects-dialog button:disabled { opacity:.4; cursor:not-allowed; }
+.workshop-projects-dialog :is(button,a):focus-visible { outline:2px solid #ff91bd; outline-offset:2px; }
+.workshop-projects-dialog p { font-size:12px; line-height:1.7; color:#aaa6c4; }
+.workshop-projects-actions,.workshop-projects-bottom { display:flex; flex-wrap:wrap; gap:8px; }
+.workshop-projects-list { display:flex; flex-direction:column; gap:8px; }
+.workshop-projects-list>div,.workshop-projects-list article { display:flex; align-items:center; gap:8px; }
+.workshop-projects-list>div { justify-content:space-between; font-size:13px; }
+.workshop-projects-list article { padding:12px; background:#161324; border:1px solid #373354; border-radius:8px; }
+.workshop-projects-list article>span { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+.workshop-projects-list article strong { font-size:12px; overflow:hidden; text-overflow:ellipsis; }
+.workshop-projects-list small { font-size:10px; color:#aaa6c4; }
+.workshop-projects-confirm { padding:14px; background:#3b2838; border:1px solid #6e405b; border-radius:9px; font-size:13px; }
+.workshop-projects-confirm button { margin-right:8px; }
+.workshop-projects-dialog .workshop-projects-error { color:#ffadbd; }
+.workshop-projects-dialog .workshop-projects-success { color:#99d5be; }
+.workshop-projects-bottom { justify-content:flex-end; }
+
+/* ── lazer 视觉（2026-11-25）：磨砂工程弹窗与列表项 ───────────────── */
+:root .workshop-projects-dialog { border-color: var(--hsb-line-glass, rgb(200 190 255 / 11%)); border-radius: 16px; background: var(--hsb-glass-strong, rgb(20 18 34 / 92%)); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); box-shadow: var(--hsb-shadow-pop); }
+:root .workshop-projects-dialog :is(button, a) { border-color: transparent; border-radius: 9px; background: rgb(255 255 255 / 5%); box-shadow: inset 0 0 0 1px var(--hsb-line-glass, rgb(200 190 255 / 11%)); transition: background-color 150ms ease, box-shadow 150ms ease, transform 100ms ease, filter 120ms ease; }
+:root .workshop-projects-dialog :is(button, a):hover:not(:disabled) { background: rgb(255 255 255 / 9%); box-shadow: inset 0 0 0 1px rgb(255 102 171 / 30%); }
+:root .workshop-projects-dialog :is(button, a):active:not(:disabled) { transform: scale(0.97); filter: brightness(0.94); }
+:root .workshop-projects-list article { border-color: var(--hsb-line-glass, rgb(200 190 255 / 10%)); border-radius: 12px; background: rgb(10 9 20 / 50%); }
+.workshop-projects-confirm { border-color: rgb(255 102 171 / 32%); border-radius: 12px; background: var(--hsb-grad-soft, rgb(255 102 171 / 14%)); }
+@media (prefers-reduced-transparency: reduce) { :root .workshop-projects-dialog { background: #1a172b; -webkit-backdrop-filter: none; backdrop-filter: none; } }

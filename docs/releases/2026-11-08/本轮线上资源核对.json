@@ -1,0 +1,30 @@
+[
+  {
+    "path": "/assets/index-CTgex85J.js",
+    "status": 200,
+    "bytes": 429454,
+    "sha256": "541A953D16B13603EAE07936EE2FE0B98D02EEBDEC669B46F16CC1BE5F4ADBAF",
+    "matches": true
+  },
+  {
+    "path": "/assets/react-C0PL-h0U.js",
+    "status": 200,
+    "bytes": 215982,
+    "sha256": "46222AB6ECFD33072B962B71FF15D23392730F35C1A19C3737B859ECE9E6666A",
+    "matches": true
+  },
+  {
+    "path": "/assets/index-BF6irtYv.css",
+    "status": 200,
+    "bytes": 136085,
+    "sha256": "1CBB8D2EAB292F8BFC0A8AF87701FA5D4232CE906385565ECE9942C11ED25145",
+    "matches": true
+  },
+  {
+    "path": "/sw.js",
+    "status": 200,
+    "bytes": 2343,
+    "sha256": "69FE425EF9921E2460724640896E9BA29E2C7F916ECEFA1C57EB22B3E1331355",
+    "matches": true
+  }
+]

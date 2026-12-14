@@ -1,0 +1,9 @@
+# AOCI MCP server installed by aoci init for this project.
+# Codex loads .codex/config.toml only for trusted projects. If prompted when
+# opening this repository for the first time, review the project and grant trust.
+[mcp_servers.aoci]
+command = "F:/AI/所有项目/Hitsoundbox客户端/.aoci/install/aoci.exe"
+args = ["--repo", "F:/AI/所有项目/Hitsoundbox客户端", "mcp"]
+
+[mcp_servers.aoci.tools.aoci_maintain]
+approval_mode = "approve"

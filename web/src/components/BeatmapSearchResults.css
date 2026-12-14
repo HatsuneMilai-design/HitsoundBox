@@ -1,0 +1,50 @@
+.beatmap-search-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); align-items: start; align-content: start; grid-auto-rows: max-content; gap: 14px; padding: 5px 2px 12px; }
+.beatmap-search-item { width: 100%; max-width: 360px; min-width: 0; height: auto; align-self: start; display: flex; flex-direction: column; gap: 8px; }
+/* Search rows use content height; the home card's 100% body height must not feed back into a flex/grid row. */
+.beatmap-search-item > .beatmap-card { height: auto; min-height: 0; flex: 0 0 auto; }
+.beatmap-search-item .redesigned-beatmap-body { height: auto; min-height: 0; }
+.beatmap-search-item .redesigned-beatmap-content { flex: 0 0 auto; }
+.beatmap-search-item .redesigned-beatmap-comment-space:empty { min-height: 0; padding: 0; margin: 0; }
+.beatmap-search-metadata { padding: 0 6px 8px; min-width: 0; }
+.beatmap-search-label { margin-bottom: 6px; color: #a5a0c0; font-size: 10px; line-height: 16px; }
+.beatmap-search-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.beatmap-search-tags > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; padding: 2px 7px; border: 1px solid #312d4c; border-radius: 6px; font-size: 10px; line-height: 16px; color: #c6c3d7; background: #1a172b; }
+.beatmap-search-tags > .beatmap-search-genre { color: #ff9bc7; border-color: #ff66ab40; background: #36232f; }
+.beatmap-search-pending { padding-top: 4px; color: #a5a0c0; font-size: 10px; line-height: 16px; }
+.beatmap-search-more { width: 100%; margin: 2px 0 12px; min-height: 36px; padding: 8px; border: 1px solid #312d4c; border-radius: 8px; color: #c6c3d7; font-size: 11px; }
+.beatmap-search-more:hover { border-color: #ff66ab70; color: #ff9bc7; }
+.beatmap-search-more:focus-visible { outline: 2px solid #ff66ab; outline-offset: 2px; }
+.beatmap-search-more:disabled { opacity: .5; cursor: wait; }
+.beatmap-search-error { padding: 4px 0; color: #c6c3d7; font-size: 11px; line-height: 18px; }
+.beatmap-search-error p { margin: 0 0 6px; }
+.beatmap-search-retry { margin-bottom: 4px; }
+@media (pointer: coarse) { .beatmap-search-more { min-height: 44px; } }
+/* Keep official classifications visible with the current homepage's fixed result panel. */
+.home-page .beatmap-search-item .redesigned-beatmap--home .redesigned-beatmap-cover { height: 112px; }
+.home-page .beatmap-search-item .redesigned-beatmap--home .redesigned-beatmap-content { padding: 12px; gap: 6px 0; }
+.home-page .beatmap-search-item .redesigned-beatmap--home .redesigned-beatmap-comment-space:empty { display: none; }
+
+.official-beatmap-search-section { min-width: 0; margin-top: 10px; padding: 10px 0 4px; border-top: 1px solid #312d4c; }
+.official-beatmap-search-heading { padding: 0 6px 7px; font-size: 11px; line-height: 18px; font-weight: 600; color: #c6c3d7; }
+.official-beatmap-search-notice { display: flex; align-items: center; gap: 6px; margin: 0; padding: 6px; font-size: 11px; line-height: 18px; color: #a5a0c0; }
+.official-beatmap-status { color: #c6c3d7; }
+
+.beatmap-search-group-nav { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; gap: 6px; padding: 7px 2px; background: #12111f; }
+.beatmap-search-group-nav button { min-height: 32px; padding: 5px 9px; border: 1px solid #312d4c; border-radius: 6px; font-size: 11px; line-height: 18px; color: #c6c3d7; }
+.beatmap-search-group-nav button:hover { border-color: #ff66ab70; color: #ff9bc7; }
+.beatmap-search-group-nav button:focus-visible { outline: 2px solid #ff66ab; outline-offset: 2px; }
+.local-search-results-section, .official-beatmap-search-section { scroll-margin-top: 48px; }
+@media (pointer: coarse) { .beatmap-search-group-nav button { min-height: 44px; } }
+
+
+/* ── lazer 视觉（2026-11-25）：细光边标签、渐变曲风标签、磨砂分组导航 ───────────────── */
+.beatmap-search-tags > span { border-color: var(--hsb-line-glass); background: rgb(255 255 255 / 4%); }
+.beatmap-search-tags > .beatmap-search-genre { color: var(--hsb-accent-text); border-color: rgb(255 102 171 / 26%); background: var(--hsb-grad-soft); }
+.beatmap-search-more { border-color: transparent; background: rgb(255 255 255 / 5%); box-shadow: inset 0 0 0 1px var(--hsb-line-glass); transition: background-color 150ms ease, box-shadow 150ms ease, color 150ms ease, transform 100ms ease; }
+.beatmap-search-more:hover:not(:disabled) { border-color: transparent; background: rgb(255 255 255 / 8%); box-shadow: inset 0 0 0 1px rgb(255 102 171 / 35%); }
+.beatmap-search-more:active:not(:disabled) { transform: scale(0.98); background: rgb(255 255 255 / 12%); }
+.official-beatmap-search-section { border-top-color: var(--hsb-line-glass); }
+.beatmap-search-group-nav { background: var(--hsb-glass-strong); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); }
+.beatmap-search-group-nav button { border-color: var(--hsb-line-glass); background: rgb(255 255 255 / 4%); transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease, transform 100ms ease; }
+.beatmap-search-group-nav button:hover:not(:disabled) { border-color: rgb(255 102 171 / 40%); background: rgb(255 102 171 / 10%); }
+.beatmap-search-group-nav button:active:not(:disabled) { transform: scale(0.97); }

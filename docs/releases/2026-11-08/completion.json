@@ -1,0 +1,97 @@
+{
+  "result": "released-and-verified",
+  "recordedAt": "2026-11-08T02:03:38.309Z",
+  "releasedAtUtc": "2026-11-08T01:57:10.560671Z",
+  "releasedAtBeijing": "2026-11-08 09:57:10",
+  "origin": "https://hitsoundbox.com",
+  "sourceCommit": "a63c53b1512e82ba92d9beefc475b1b6e6312006",
+  "sourceTree": "24c0d147b830a1f97d4f84821a701cb88e0ca715",
+  "branch": "codex/circle-timeline-body-release",
+  "currentWorker": "2f65b36c-b035-4894-b297-0ea98f808b59",
+  "deploymentId": "7f97a3a0-ba16-490a-9dea-075c56899ed9",
+  "percentage": 100,
+  "previousCompatibleWorker": "e3944099-0712-4150-846a-f497b5bea67f",
+  "checks": {
+    "tests": {
+      "suites": 329,
+      "passed": 4448
+    },
+    "lint": true,
+    "appNodeCloudTypes": true,
+    "buildPublicAssets": 4019,
+    "buildArtifacts": 4060,
+    "dryRun": true,
+    "backendReusedTests": 218,
+    "backendTestsNewlyExecuted": 0,
+    "local": {
+      "cases": 16,
+      "frames": 64,
+      "playback": 4,
+      "pwa": 1
+    },
+    "production": {
+      "cases": 4,
+      "frames": 16,
+      "playback": 2,
+      "pwa": 1
+    },
+    "http": {
+      "requests": 65,
+      "resources": 52
+    }
+  },
+  "changelog": {
+    "before": 251,
+    "after": 252,
+    "previousEntriesUnchanged": true
+  },
+  "pwa": {
+    "before": 20,
+    "after": 21,
+    "oldCacheCleanup": true,
+    "offlineShellAndLocalMap": true
+  },
+  "font": "Same original Venera assets and number layout as the previously published version; no font or size policy changed in this release.",
+  "scope": "Original flat skin retained; default circles slightly wider than bodies at ratio1.02. Timeline changes slider BODY only, sharing the playfield straight-path material with rounded caps. Timeline body caps stay inside unchanged node circles.",
+  "limits": [
+    "No whole-lazer skin/GPU pixel identity claim.",
+    "Production browser API requests use explicit anonymous local fixtures and all business writes are blocked; separate production HTTP checks exercise ordinary public read endpoints.",
+    "Backend unchanged and workerd218 evidence is reused, not rerun.",
+    "Private original skins/OSK/OSZ and private screenshots are not backed up or deployed."
+  ],
+  "sourceBackup": {
+    "startedAt": "2026-11-08T01:47:37.840Z",
+    "repository": "lhm980815-design/osu-sound-library",
+    "private": true,
+    "sourceCommit": "a63c53b1512e82ba92d9beefc475b1b6e6312006",
+    "atomic": true,
+    "forced": false,
+    "before": {
+      "refs/heads/master": "c91977313bb3841abf408d0e9ad3429be6f691dc"
+    },
+    "after": {
+      "refs/heads/codex/circle-timeline-body-release": "a63c53b1512e82ba92d9beefc475b1b6e6312006",
+      "refs/heads/master": "a63c53b1512e82ba92d9beefc475b1b6e6312006"
+    },
+    "master": "a63c53b1512e82ba92d9beefc475b1b6e6312006",
+    "branch": "a63c53b1512e82ba92d9beefc475b1b6e6312006",
+    "result": "passed",
+    "finishedAt": "2026-11-08T01:47:44.202Z"
+  },
+  "sourceAuthorization": {
+    "recordedAt": "2026-11-08T01:42:41.326Z",
+    "request": "那就发布",
+    "scope": "Circle/body ratio1.02 and shared straight timeline slider BODY only; original flat skin and published font retained",
+    "backupAuthorization": "Existing explicit user authorization to back up source and release records in the private repository persists; no original skins, OSK/OSZ or private screenshots included",
+    "origin": "https://hitsoundbox.com",
+    "freeTier": true
+  },
+  "failuresRetained": [
+    "git-stage-initial-failure.json",
+    "local-browser/prior-runs/"
+  ],
+  "productionBusinessWrites": 0,
+  "productionLoginUploadCloudSave": false,
+  "freeTierUnchanged": true,
+  "formalWorkspace": "C:/Users/<user>/.codex/worktrees/shared-sound-release/osu-sound-library"
+}

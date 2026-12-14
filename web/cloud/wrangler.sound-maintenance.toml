@@ -1,0 +1,19 @@
+# Temporary authenticated remote-dev control plane, intentionally targeting the production data.
+# Never deploy this config. No routes, cron, OAuth, assets, or public workers.dev endpoint.
+name = "osu-sound-library-sound-maintenance"
+main = "maintenance-dist/worker.mjs"
+compatibility_date = "2026-09-20"
+workers_dev = false
+preview_urls = false
+[dev]
+ip = "127.0.0.1"
+local_protocol = "http"
+[[d1_databases]]
+binding = "DB"
+database_name = "osl-db"
+database_id = "9070f2c2-afa5-4c92-a4ec-c06bda785de4"
+preview_database_id = "9070f2c2-afa5-4c92-a4ec-c06bda785de4"
+[[r2_buckets]]
+binding = "SOUNDS"
+bucket_name = "osl-sounds"
+preview_bucket_name = "osl-sounds"

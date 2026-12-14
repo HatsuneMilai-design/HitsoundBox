@@ -1,0 +1,239 @@
+{
+  "checkedAt": "2026-10-10 05:54:23 UTC",
+  "scope": {
+    "database": "osl-db",
+    "period": "1d",
+    "sort": "reads DESC",
+    "limit": 25,
+    "baselineCommit": "3de99cd",
+    "productionVersion": "4b2fe150-f4d6-4eff-bc50-f8dff65cdd7c",
+    "note": "仅所选SQL组的分析快照，非完整每日用量，分析可能延迟；查询参数为问号，无凭据。"
+  },
+  "queries": [
+    {
+      "query": "SELECT * FROM library_files WHERE library_id = ? ORDER BY path",
+      "avgRowsRead": 2443,
+      "totalRowsRead": 34202,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 10.19832857142857,
+      "numberOfTimesRun": 14
+    },
+    {
+      "query": "SELECT f.filename, f.path, f.category, f.format, f.size, f.duration,\n                 COALESCE(fs.plays, 0) AS plays, COALESCE(fs.downloads, 0) AS downloads,\n                 (SELECT GROUP_CONCAT(ft2.tag) FROM file_tags ft2\n                   WHERE ft2.library_id = f.library_id AND ft2.path = f.path) AS tags,\n                 l.id AS libraryId, l.library_name AS libraryName, l.is_system AS official,\n                 u.username AS ownerName, u.avatar AS ownerAvatar, u.osu_id AS ownerOsuId\n          FROM library_files f\n          JOIN libraries l ON l.id = f.library_id\n          JOIN users u ON u.id = l.owner_id\n          LEFT JOIN file_stats fs ON fs.library_id = f.library_id AND fs.path = f.path\n          WHERE ((l.visibility = 'public' AND (l.is_system = 1 OR l.verification_status IN ('verified','approved')) AND (l.status IS NULL OR l.status != 'hidden')) OR l.owner_id = ?) AND (lower(f.filename) LIKE lower(?) ESCAPE '\\'\n    OR EXISTS (SELECT 1 FROM file_tags ft\n               WHERE ft.library_id = f.library_id AND ft.path = f.path\n                 AND ft.tag LIKE lower(?) ESCAPE '\\'))\n          ORDER BY l.is_system DESC, lower(f.filename) LIMIT ?",
+      "avgRowsRead": 2500,
+      "totalRowsRead": 2500,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 1.6042,
+      "numberOfTimesRun": 1
+    },
+    {
+      "query": "SELECT 1 AS ok FROM library_files WHERE library_id = ? AND path = ?",
+      "avgRowsRead": 2,
+      "totalRowsRead": 1364,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.1465300586510264,
+      "numberOfTimesRun": 682
+    },
+    {
+      "query": "SELECT u.*, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?",
+      "avgRowsRead": 2,
+      "totalRowsRead": 1028,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.2679671206225681,
+      "numberOfTimesRun": 514
+    },
+    {
+      "query": "SELECT * FROM libraries WHERE id = ?",
+      "avgRowsRead": 1,
+      "totalRowsRead": 415,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.17328939759036147,
+      "numberOfTimesRun": 415
+    },
+    {
+      "query": "\n  SELECT l.*, u.username AS owner_username, u.avatar AS owner_avatar, u.osu_id AS owner_osu_id,\n         COALESCE((SELECT c.n FROM library_file_counts c WHERE c.library_id = l.id), 0) AS file_count,\n         (SELECT COUNT(*) FROM favorites fv\n           WHERE fv.target_type = 'library' AND fv.target_id = CAST(l.id AS TEXT)) AS favorite_count,\n         (SELECT AVG(rt.score) FROM ratings rt WHERE rt.library_id = l.id) AS avg_rating,\n         (SELECT COUNT(*) FROM ratings rt2 WHERE rt2.library_id = l.id) AS rating_count,\n         COALESCE((SELECT ls.downloads FROM library_stats ls WHERE ls.library_id = l.id), 0) AS downloads\n  FROM libraries l JOIN users u ON u.id = l.owner_id WHERE l.visibility = 'public' AND (l.is_system = 1 OR l.verification_status IN ('verified','approved')) AND (l.status IS NULL OR l.status != 'hidden' OR l.owner_id = ?) ORDER BY l.is_system DESC, l.created_at DESC, l.id DESC",
+      "avgRowsRead": 6,
+      "totalRowsRead": 400,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.6655423728813559,
+      "numberOfTimesRun": 59
+    },
+    {
+      "query": "INSERT INTO library_files (library_id, filename, path, category, format, size, duration)\n      SELECT (SELECT id FROM libraries WHERE is_system = 1 AND owner_id = (SELECT id FROM users WHERE osu_id IS NULL AND is_system_user = 1 AND username = 'osu!' ORDER BY id LIMIT ?) ORDER BY id LIMIT 1), 'sliderslide.wav', '__stable__/normal/sliderslide.wav', 'osu!stable官方音效/Normal/sliderslide', 'wav', 223744, NULL\n      WHERE NOT EXISTS (SELECT 1 FROM library_files WHERE library_id = (SELECT id FROM libraries WHERE is_system = 1 AND owner_id = (SELECT id FROM users WHERE osu_id IS NULL AND is_system_user = 1 AND username = 'osu!' ORDER BY id LIMIT 1) ORDER BY id LIMIT 1) AND path = '__stable__/normal/sliderslide.wav')",
+      "avgRowsRead": 10,
+      "totalRowsRead": 210,
+      "avgRowsWritten": 4,
+      "totalRowsWritten": 84,
+      "avgDurationMs": 0.20470000000000002,
+      "numberOfTimesRun": 21
+    },
+    {
+      "query": "INSERT INTO libraries (owner_id, library_name, visibility, is_system, source_type, verification_status)\n   SELECT (SELECT id FROM users WHERE osu_id IS NULL AND is_system_user = 1 AND username = 'osu!' ORDER BY id LIMIT ?), '官方音效库', 'public', 1, 'original', 'verified'\n   WHERE NOT EXISTS (SELECT 1 FROM libraries WHERE id = (SELECT id FROM libraries WHERE is_system = 1 AND owner_id = (SELECT id FROM users WHERE osu_id IS NULL AND is_system_user = 1 AND username = 'osu!' ORDER BY id LIMIT 1) ORDER BY id LIMIT 1))",
+      "avgRowsRead": 4,
+      "totalRowsRead": 84,
+      "avgRowsWritten": 1,
+      "totalRowsWritten": 21,
+      "avgDurationMs": 0.2253,
+      "numberOfTimesRun": 21
+    },
+    {
+      "query": "INSERT INTO library_files (library_id, filename, path, category, format, size, duration)\n      SELECT (SELECT id FROM libraries WHERE is_system = 1 AND owner_id = (SELECT id FROM users WHERE osu_id IS NULL AND is_system_user = 1 AND username = 'osu!' ORDER BY id LIMIT ?) ORDER BY id LIMIT 1), 'count2s.wav', '__stable__/countdown/count2s.wav', 'osu!stable官方音效/倒计时/count2s', 'wav', 25992, NULL\n      WHERE NOT EXISTS (SELECT 1 FROM library_files WHERE library_id = (SELECT id FROM libraries WHERE is_system = 1 AND owner_id = (SELECT id FROM users WHERE osu_id IS NULL AND is_system_user = 1 AND username = 'osu!' ORDER BY id LIMIT 1) ORDER BY id LIMIT 1) AND path = '__stable__/countdown/count2s.wav')",
+      "avgRowsRead": 10,
+      "totalRowsRead": 80,
+      "avgRowsWritten": 4,
+      "totalRowsWritten": 32,
+      "avgDurationMs": 0.2061,
+      "numberOfTimesRun": 8
+    },
+    {
+      "query": "SELECT v FROM schema_meta WHERE key = ?",
+      "avgRowsRead": 1,
+      "totalRowsRead": 62,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.28676129032258063,
+      "numberOfTimesRun": 62
+    },
+    {
+      "query": "SELECT u.username, u.osu_id, u.avatar, u.profile_url, u.is_system_user,\n                 (SELECT COUNT(*) FROM libraries l\n                   WHERE l.owner_id = u.id AND (l.visibility = 'public' OR u.id = ?))\n                   AS library_count\n          FROM users u\n          WHERE u.osu_id IS NOT NULL AND (lower(u.username) LIKE lower(?) ESCAPE '\\'\n          )\n          ORDER BY u.is_system_user DESC, lower(u.username) LIMIT ?",
+      "avgRowsRead": 5,
+      "totalRowsRead": 45,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.26170000000000004,
+      "numberOfTimesRun": 9
+    },
+    {
+      "query": "SELECT r.*, u.username AS owner_username, u.avatar AS owner_avatar\n  FROM beatmap_recommendations r JOIN users u ON u.id = r.user_id ORDER BY r.created_at DESC, r.id DESC",
+      "avgRowsRead": 3,
+      "totalRowsRead": 30,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.37890999999999997,
+      "numberOfTimesRun": 10
+    },
+    {
+      "query": "SELECT l.id, l.library_name, l.cover_image, l.version, l.is_system,\n            u.username AS owner_username, u.osu_id AS owner_osu_id,\n            COALESCE((SELECT c.n FROM library_file_counts c WHERE c.library_id = l.id), 0) AS file_count,\n            COALESCE((SELECT COUNT(*) FROM favorites fv\n              WHERE fv.target_type = 'library' AND fv.target_id = CAST(l.id AS TEXT)\n                AND fv.created_at >= datetime('now', '-7 days')), 0)\n          + COALESCE((SELECT COUNT(*) FROM comments c\n              WHERE c.library_id = l.id AND c.status = 'visible'\n                AND c.created_at >= datetime('now', '-7 days')), 0) AS week_score\n     FROM libraries l JOIN users u ON u.id = l.owner_id\n     WHERE l.visibility = 'public' AND (l.is_system = 1 OR l.verification_status IN ('verified','approved'))\n     ORDER BY week_score DESC, l.id DESC\n     LIMIT ?",
+      "avgRowsRead": 4,
+      "totalRowsRead": 24,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.4760166666666667,
+      "numberOfTimesRun": 6
+    },
+    {
+      "query": "INSERT INTO library_files (library_id, filename, path, category, format, size, duration)\n      SELECT (SELECT id FROM libraries WHERE is_system = 1 AND owner_id = (SELECT id FROM users WHERE osu_id IS NULL AND is_system_user = 1 AND username = 'osu!' ORDER BY id LIMIT ?) ORDER BY id LIMIT 1), 'sectionpass.mp3', '__stable__/other/sectionpass.mp3', 'osu!stable官方音效/其他/sectionpass', 'mp3', 27144, NULL\n      WHERE NOT EXISTS (SELECT 1 FROM library_files WHERE library_id = (SELECT id FROM libraries WHERE is_system = 1 AND owner_id = (SELECT id FROM users WHERE osu_id IS NULL AND is_system_user = 1 AND username = 'osu!' ORDER BY id LIMIT 1) ORDER BY id LIMIT 1) AND path = '__stable__/other/sectionpass.mp3')",
+      "avgRowsRead": 10,
+      "totalRowsRead": 20,
+      "avgRowsWritten": 4,
+      "totalRowsWritten": 8,
+      "avgDurationMs": 0.1655,
+      "numberOfTimesRun": 2
+    },
+    {
+      "query": "SELECT bytes FROM editor_usage WHERE user_id = ?",
+      "avgRowsRead": 1,
+      "totalRowsRead": 19,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.30891052631578947,
+      "numberOfTimesRun": 19
+    },
+    {
+      "query": "SELECT l.id, l.library_name, l.cover_image, l.version, l.is_system,\n            u.username AS owner_username, u.osu_id AS owner_osu_id,\n            COALESCE((SELECT c.n FROM library_file_counts c WHERE c.library_id = l.id), 0) AS file_count,\n            COALESCE((SELECT COUNT(*) FROM ratings r WHERE r.library_id = l.id), 0) AS rating_count,\n            (SELECT AVG(r2.score) FROM ratings r2 WHERE r2.library_id = l.id) AS avg_rating,\n            COALESCE((SELECT ls.downloads FROM library_stats ls WHERE ls.library_id = l.id), 0) AS downloads,\n            COALESCE((SELECT COUNT(*) FROM favorites fv\n              WHERE fv.target_type = 'library' AND fv.target_id = CAST(l.id AS TEXT)), 0) AS favorite_count\n     FROM libraries l JOIN users u ON u.id = l.owner_id\n     WHERE l.visibility = 'public' AND (l.is_system = 1 OR l.verification_status IN ('verified','approved'))\n     ORDER BY (rating_count * COALESCE(avg_rating, 0) + downloads * 2 + favorite_count) DESC,\n              l.id DESC\n     LIMIT ?",
+      "avgRowsRead": 6,
+      "totalRowsRead": 18,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.6829666666666666,
+      "numberOfTimesRun": 3
+    },
+    {
+      "query": "SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+      "avgRowsRead": 1,
+      "totalRowsRead": 18,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.3927777777777777,
+      "numberOfTimesRun": 18
+    },
+    {
+      "query": "SELECT * FROM favorites WHERE user_id = ? ORDER BY created_at DESC, id DESC",
+      "avgRowsRead": 1,
+      "totalRowsRead": 17,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.2147176470588235,
+      "numberOfTimesRun": 17
+    },
+    {
+      "query": "SELECT downloads FROM library_stats WHERE library_id = ?",
+      "avgRowsRead": 1,
+      "totalRowsRead": 16,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.15731250000000002,
+      "numberOfTimesRun": 16
+    },
+    {
+      "query": "SELECT * FROM users WHERE id = ?",
+      "avgRowsRead": 1,
+      "totalRowsRead": 15,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.31826666666666664,
+      "numberOfTimesRun": 15
+    },
+    {
+      "query": "SELECT v FROM schema_meta WHERE key = 'library-classification'",
+      "avgRowsRead": 1,
+      "totalRowsRead": 13,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.1938769230769231,
+      "numberOfTimesRun": 13
+    },
+    {
+      "query": "SELECT * FROM users WHERE osu_id = ?",
+      "avgRowsRead": 1,
+      "totalRowsRead": 8,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.2429,
+      "numberOfTimesRun": 8
+    },
+    {
+      "query": "SELECT l.*, COALESCE((SELECT c.n FROM library_file_counts c WHERE c.library_id = l.id), 0) AS file_count\n     FROM libraries l\n     WHERE l.owner_id = ? AND l.visibility = 'public' AND (l.is_system = 1 OR l.verification_status IN ('verified','approved')) AND (l.status IS NULL OR l.status != 'hidden')\n     ORDER BY l.is_system DESC, l.created_at DESC",
+      "avgRowsRead": 4,
+      "totalRowsRead": 8,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.3208,
+      "numberOfTimesRun": 2
+    },
+    {
+      "query": "SELECT path, tag FROM file_tags WHERE library_id = ? ORDER BY tag",
+      "avgRowsRead": 1,
+      "totalRowsRead": 8,
+      "avgRowsWritten": 0,
+      "totalRowsWritten": 0,
+      "avgDurationMs": 0.21033749999999998,
+      "numberOfTimesRun": 8
+    },
+    {
+      "query": "INSERT INTO file_stats (library_id, path, downloads) VALUES (?, ?, ?)\n       ON CONFLICT(library_id, path) DO UPDATE SET downloads = downloads + ?",
+      "avgRowsRead": 1,
+      "totalRowsRead": 6,
+      "avgRowsWritten": 1,
+      "totalRowsWritten": 6,
+      "avgDurationMs": 0.2521,
+      "numberOfTimesRun": 6
+    }
+  ]
+}

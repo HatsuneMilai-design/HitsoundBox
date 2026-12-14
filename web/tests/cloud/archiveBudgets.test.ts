@@ -1,0 +1,132 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- 小型 R2 / WASM 夹具。 */
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { deflateSync, gzipSync, zipSync } from 'fflate';
+import { extractZipEntry, readZipEntries } from '../../cloud/src/zipReader';
+import { installBoundedOutputFs } from '../../cloud/src/boundedWasmFs';
+import { ArchiveOutputBudget } from '../../cloud/src/archiveBudget';
+
+function zipMember(data: Uint8Array, declared = data.length) {
+  const raw = deflateSync(data);
+  const bytes = new Uint8Array(30 + raw.length);
+  bytes.set([0x50, 0x4b, 0x03, 0x04]);
+  bytes.set(raw, 30);
+  const bucket = {
+    head: async () => ({ size: bytes.length }),
+    get: async (_key: string, options: any = {}) => {
+      const range = options.range;
+      const part = range ? bytes.subarray(range.offset, range.offset + range.length) : bytes;
+      return { size: part.length, body: new Response(part).body, arrayBuffer: async () => part.slice().buffer };
+    },
+  } as any;
+  const gzip = gzipSync(data);
+  const crc32 = new DataView(gzip.buffer, gzip.byteOffset + gzip.byteLength - 8, 4).getUint32(0, true);
+  return { bucket, entry: { name: 'ok.wav', dir: false, size: declared, compressed: raw.length, method: 8, crc32, localOffset: 0 } };
+}
+
+describe('actual archive output budgets', () => {
+  it('rejects ZIP output larger than the central-directory declaration before accepting bytes', async () => {
+    const { bucket, entry } = zipMember(new Uint8Array(64).fill(65), 1);
+    await expect(extractZipEntry(bucket, 'pack.zip', entry)).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('keeps normal ZIP decoding byte exact with a small budget', async () => {
+    const data = new Uint8Array([1, 2, 3, 4, 5]);
+    const { bucket, entry } = zipMember(data);
+    await expect(extractZipEntry(bucket, 'pack.zip', entry, 5)).resolves.toEqual(data);
+    await expect(extractZipEntry(bucket, 'pack.zip', entry, 4)).rejects.toMatchObject({ status: 422 });
+  });
+  it('rejects a length-preserving ZIP checksum mismatch', async () => {
+    const { bucket, entry } = zipMember(new Uint8Array([1,2,3]));
+    await expect(extractZipEntry(bucket, 'pack.zip', {...entry, crc32: entry.crc32 ^ 1})).rejects.toMatchObject({status:422});
+  });
+  it('checks the central CRC for store and deflate including the empty store entry', async()=>{
+    for(const level of [0,6] as const) for(const input of [new Uint8Array([1,2,3,4]),new Uint8Array()]){
+      const zip=zipSync({'clip.wav':input},{level});
+      const bucket={head:async()=>({size:zip.length}),get:async(_k:string,{range}:any)=>{
+        const part=zip.slice(range.offset,range.offset+range.length);return {body:new Response(part).body,arrayBuffer:async()=>part.buffer};
+      }} as any;
+      const [entry]=await readZipEntries(bucket,'zip');
+      await expect(extractZipEntry(bucket,'zip',entry)).resolves.toEqual(input);
+      const cd=Buffer.from(zip).indexOf(Buffer.from([0x50,0x4b,1,2]));zip[cd+16]^=1;
+      const [bad]=await readZipEntries(bucket,'zip');
+      await expect(extractZipEntry(bucket,'zip',bad)).rejects.toThrow(/CRC32/);
+    }
+  });
+
+  it('cancels a stream once its actual byte budget is exceeded', async () => {
+    const { readBoundedStream } = await import('../../cloud/src/archiveBudget');
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new Uint8Array(4)); c.enqueue(new Uint8Array(4)); },
+      cancel() { cancelled = true; },
+    });
+    await expect(readBoundedStream(stream as any, 5)).rejects.toMatchObject({ status: 422 });
+    expect(cancelled).toBe(true);
+  });
+
+  it('does not allocate according to a forged gzip ISIZE', async () => {
+    const { decodeGzip } = await import('../../cloud/src/archiveBudget');
+    const data = new Uint8Array(64).fill(65);
+    const gzip = gzipSync(data);
+    gzip.fill(255, gzip.length - 4);
+    await expect(decodeGzip(new Response(gzip).body as any, 16)).rejects.toMatchObject({ status: 422 });
+    await expect(decodeGzip(new Response(gzipSync(data)).body as any, 64)).resolves.toEqual(data);
+  });
+
+  it('bounds bzip2 before RLE output growth and preserves the normal fixture', async () => {
+    const { decodeBzip2 } = await import('../../cloud/src/boundedBzip2');
+    const bytes = new Uint8Array(readFileSync('cloud/.fixtures/pack.tar.bz2'));
+    expect(() => decodeBzip2(bytes, 512)).toThrow(/预算|上限/);
+    expect(decodeBzip2(bytes, 32768)).toEqual(new Uint8Array(readFileSync('cloud/.fixtures/pack.tar')));
+    expect(() => decodeBzip2(bytes.subarray(0, bytes.length - 8), 32768)).toThrow();
+    // Python bz2.compress(bytes(range(256)) * 2): includes the full byte alphabet.
+    const alphabet = new Uint8Array(Buffer.from('QlpoOTFBWSZTWS9yhSYAAAD/////////////////////////////////////////////sAFgACqqoCYCYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAkwAEwABMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEmAAmAAJgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB/UBQJA0EQV/yDIOhCEoUhaGP/Q1DkPRBEUSRNFEVRZF0YRlGkbRxHUeR9IEhSJI0kSVJknShKUqStLEtS5L0wTFMkzTRNU2TdOE5TpO08T1Pk/UBQVCUNRFFUZR1IUlSlLUxTVOU9UFRVJU1UVVVlXVhWVaVtXFdV5X1gWFYljWRZVmWdaFpWpa1sW1blvXBcVyXNdF1XZd14Xlel7XxfV+X9gGBYJg2EYVhmHYhiWKYtjGNY5j2QZFkmTZRlWWZdmGZZpm2cZ1nmfaBoWiaNpGlaZp2oalqmraxrWua9sGxbJs20bVtm3bhuW6btvG9b5v3AcFwnDcRxXGcdyHJcpy3Mc1znPdB0XSdN1HVdZ13Ydl2nbdx3Xed94HheJ43keV5nneh6Xqet7Hte573wfF8nzfR9X2fd+H5fp+38f1/hdyRThQkC9yhSYA=', 'base64'));
+    expect(decodeBzip2(alphabet, 512)).toEqual(Uint8Array.from({ length:512 }, (_,i) => i % 256));
+  });
+
+  it('gives every generated WASM memory a hard maximum without changing source binaries', async () => {
+    const { limitWasmMemory } = await import('../../cloud/scripts/wasmMemory.mjs');
+    for (const name of ['unrar', '7zz', 'xz']) {
+      const bytes = new Uint8Array(readFileSync(`cloud/wasm/${name}.wasm`));
+      const limited = limitWasmMemory(bytes, 512);
+      expect(WebAssembly.validate(limited)).toBe(true);
+      expect(limited).not.toEqual(bytes);
+    }
+    // Tiny exported memory: initial 1 page, no maximum.
+    const tiny = new Uint8Array([0,97,115,109,1,0,0,0,5,3,1,0,1,7,10,1,6,109,101,109,111,114,121,2,0]);
+    const instance = await WebAssembly.instantiate(limitWasmMemory(tiny, 2));
+    const memory = instance.instance.exports.memory as WebAssembly.Memory;
+    expect(memory.grow(1)).toBe(1);
+    expect(() => memory.grow(1)).toThrow(RangeError);
+    expect(() => limitWasmMemory(tiny, 0)).toThrow();
+  });
+
+  it('rejects alternate MEMFS output and truncate paths before growing storage', () => {
+    const ops: any = { write() { throw new Error('unguarded write'); }, mmap() {}, msync() {} };
+    const nodeOps: any = { setattr(n: any, attr: any) { n.usedBytes = attr.size; } };
+    const node: any = { path: '/out/a.wav', stream_ops: ops, node_ops: nodeOps, usedBytes: 0, contents: null };
+    const fs: any = { writeFile() {}, lookupPath() { return { node }; }, unlink() {}, getPath(n: any) { return n.path; } };
+    const budget = new ArchiveOutputBudget(8, 8);
+    const output = installBoundedOutputFs(fs, 8, budget);
+    output.select('/out/a.wav', 8);
+    expect(ops.write({ node }, new Uint8Array(4), 0, 4, 0)).toBe(4);
+    expect(node.contents.length).toBe(4);
+    expect(() => ops.write({ node }, new Uint8Array(5), 0, 5, 4)).toThrow(/预算/);
+    expect(() => nodeOps.setattr(node, { size: 9 })).toThrow(/预算/);
+    expect(() => ops.mmap({ node })).toThrow(/映射/);
+    node.path = '/in/pack.7z';
+    expect(() => ops.write({ node }, new Uint8Array(1), 0, 1, 0)).toThrow(/路径/);
+    expect(node.usedBytes).toBe(4);
+    output.restore();
+  });
+
+  it('counts cumulative actual output across entries without resetting on file changes', () => {
+    const budget = new ArchiveOutputBudget(7, 7);
+    budget.consume(4);
+    expect(() => budget.consume(4)).toThrow(/预算/);
+    expect(budget.used).toBe(4);
+    budget.consume(3);
+    expect(budget.used).toBe(7);
+  });
+});

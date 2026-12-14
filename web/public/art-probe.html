@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8" />
+<title>物件美术探针</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0b11; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #label { position: fixed; left: 8px; top: 6px; color: #d4d4d8; font: 12px/1.4 monospace; background: rgba(0,0,0,.55); padding: 2px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="label"></div>
+<script type="module">
+// 开发专用：用真实 objectRenderer 把典型物件放大画在谱面背景上，供美术迭代对比截图。
+// 参数：?t=毫秒（场景时间）&mode=gameplay|editor&zoom=倍数&cx=&cy=（osu!px 视图中心）&bg=0|1&dim=0..1
+import { EditorBeatmap } from '/src/editor/beatmap/editorBeatmap';
+import { parseOsu } from '/src/editor/import/osuParser';
+import { unzipOsz } from '/src/editor/import/oszImport';
+import { EditorDerivedState } from '/src/editor/playfield/derivedState';
+import { drawDerivedObject } from '/src/editor/playfield/objectRenderer';
+import { SliderBodyCache } from '/src/editor/playfield/sliderBody';
+import { loadComboNumberFont } from '/src/editor/playfield/numberFont';
+
+const q = new URLSearchParams(location.search);
+const T = Number(q.get('t') ?? 1900);
+const mode = q.get('mode') ?? 'gameplay';
+const zoom = Number(q.get('zoom') ?? 1);
+const cx = Number(q.get('cx') ?? 256);
+const cy = Number(q.get('cy') ?? 192);
+const showBg = q.get('bg') !== '0';
+const dim = Number(q.get('dim') ?? 0.25);
+
+const osu = [
+  'osu file format v14', '', '[General]', 'AudioFilename: a.mp3', 'Mode: 0', '',
+  '[Metadata]', 'Title:Art', 'Artist:Probe', 'Creator:x', 'Version:Art', '',
+  '[Difficulty]', 'HPDrainRate:5', 'CircleSize:4', 'OverallDifficulty:8', 'ApproachRate:9', 'SliderMultiplier:1.6', 'SliderTickRate:2', '',
+  '[TimingPoints]', '0,500,4,2,1,70,1,0', '',
+  '[HitObjects]',
+  // combo 1：两个圈 + 折返滑条
+  '70,90,1500,5,0,0:0:0:0:',
+  '150,70,1750,1,0,0:0:0:0:',
+  '230,100,2000,2,0,L|400:100,2,160',
+  // combo 2：曲线滑条 + 圈
+  '80,250,3000,6,0,B|170:180|260:300|350:230,1,300',
+  '440,280,3750,1,0,0:0:0:0:',
+  // combo 3 / 4：单圈各一，用来看四种 combo 色
+  '440,170,4000,5,0,0:0:0:0:',
+  '360,330,4250,5,0,0:0:0:0:',
+  '256,192,4600,12,0,6600,0:0:0:0:',
+  '',
+].join('\n');
+
+const beatmap = new EditorBeatmap(parseOsu(osu).data);
+const derived = new EditorDerivedState(beatmap);
+const bodyCache = new SliderBodyCache();
+const numberFont = await loadComboNumberFont();
+
+let bgImg = null;
+if (showBg) {
+  try {
+    const buf = await (await fetch('/tmp-phase9/MIMI - Slowly Night.osz')).arrayBuffer();
+    const arch = unzipOsz(new Uint8Array(buf));
+    const blob = new Blob([arch.entries['bg.jpg']]);
+    bgImg = await createImageBitmap(blob);
+  } catch { bgImg = null; }
+}
+
+const canvas = document.getElementById('c');
+const dpr = window.devicePixelRatio || 1;
+canvas.width = innerWidth * dpr;
+canvas.height = innerHeight * dpr;
+const ctx = canvas.getContext('2d');
+const w = innerWidth, h = innerHeight;
+
+ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+ctx.fillStyle = '#0b0b11';
+ctx.fillRect(0, 0, w, h);
+if (bgImg) {
+  const s = Math.max(w / bgImg.width, h / bgImg.height);
+  ctx.drawImage(bgImg, (w - bgImg.width * s) / 2, (h - bgImg.height * s) / 2, bgImg.width * s, bgImg.height * s);
+  ctx.fillStyle = `rgba(0,0,0,${dim})`;
+  ctx.fillRect(0, 0, w, h);
+}
+
+const base = Math.min(w / 512, h / 384) * 0.92;
+const scale = base * zoom;
+const ox = w / 2 - cx * scale, oy = h / 2 - cy * scale;
+ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
+ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+ctx.lineWidth = 1 / scale;
+ctx.strokeRect(0, 0, 512, 384);
+
+const params = {
+  ctx, time: T, preempt: derived.preempt, fadeIn: derived.fadeIn, radius: derived.circleRadius, scale: derived.circleScale,
+  bodyCache, mode, numberFont,
+  comboColourOf: (o) => beatmap.comboColourOf(o),
+  comboNumberOf: (o) => { const i = beatmap.comboInfoOf(o); return i ? i.indexInCurrentCombo + 1 : undefined; },
+  beatAt: (t) => { const tp = beatmap.controlPoints.timingPointAt(t); return { time: tp.time, beatLength: tp.beatLength }; },
+};
+for (const d of derived.visibleAt(T, mode)) drawDerivedObject(params, d);
+document.getElementById('label').textContent = `t=${T} mode=${mode} zoom=${zoom} preempt=${derived.preempt.toFixed(0)}`;
+window.__probeDone = true;
+</script>
+</body>
+</html>

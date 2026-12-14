@@ -1,0 +1,56 @@
+.editor-view .editor-transport { display: flex; min-height: 68px; align-items: center; flex-shrink: 0; gap: 16px; padding: 10px 62px 10px 18px; border-top: 1px solid var(--ed-line); background: var(--ed-surface); transition: background-color .2s ease-out, border-color .2s ease-out; }
+.editor-time-readout { flex-shrink: 0; transition: opacity .2s ease-out; }
+.editor-view [data-testid='bottom-time'] { font-family: var(--ed-mono); color: var(--ed-text); font-size: 13px; letter-spacing: -.4px; }
+.editor-overview-slot { position: relative; min-width: 80px; flex: 1; overflow: visible; border: 1px solid var(--ed-line); border-radius: 5px; background: var(--ed-input); transition: background-color .2s ease-out, border-color .2s ease-out; }
+.editor-overview-slot > [data-testid='overview-host'] { overflow: hidden; border-radius: 4px; transition: opacity .2s ease-out; }
+.editor-view .editor-transport-controls { display: flex; flex-shrink: 0; align-items: center; gap: 8px; transition: opacity .2s ease-out; }
+.editor-view [data-testid='footer-dock'][data-autohide]:not([data-revealed]) .editor-transport { background: transparent; border-top-color: transparent; }
+.editor-view [data-testid='footer-dock'][data-autohide]:not([data-revealed]) .editor-overview-slot { background: transparent; border-color: transparent; }
+.editor-view [data-testid='footer-dock'][data-autohide]:not([data-revealed]) .editor-time-readout,
+.editor-view [data-testid='footer-dock'][data-autohide]:not([data-revealed]) .editor-transport-controls,
+.editor-view [data-testid='footer-dock'][data-autohide]:not([data-revealed]) .editor-overview-slot > [data-testid='overview-host'] { opacity: 0; }
+.editor-view .editor-transport-controls > button { display: inline-flex; height: 38px; min-width: 0; align-items: center; justify-content: center; gap: 7px; padding: 0 12px; border: 1px solid var(--ed-line); border-radius: 7px; background: var(--ed-raised); color: var(--ed-muted); font-size: 12px; white-space: nowrap; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, transform 100ms ease, filter 120ms ease; }
+.editor-view .editor-transport-controls > button:hover:not(:disabled) { background: var(--ed-hover); color: var(--ed-text); }
+.editor-view .editor-transport-controls > button:active:not(:disabled) { transform: scale(0.97); filter: brightness(0.94); }
+.editor-view .editor-transport-controls > .editor-play-button { min-width: 82px; border-color: var(--ed-accent); background: var(--ed-accent); color: var(--ed-on-accent); font-weight: 650; }
+.editor-view .editor-transport-controls > .editor-play-button:hover:not(:disabled) { background: var(--ed-accent-hover); color: var(--ed-on-accent); }
+.editor-rate-group { display: flex; align-items: center; padding: 3px; margin-inline: 4px; border: 1px solid var(--ed-line); border-radius: 7px; background: var(--ed-input); }
+.editor-rate-group > button { height: 30px; min-width: 41px; padding: 0 7px; border-radius: 4px; color: var(--ed-muted); font-size: 11px; font-variant-numeric: tabular-nums; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 100ms ease; }
+.editor-rate-group > button:hover:not(:disabled) { background: var(--ed-raised); }
+.editor-rate-group > button:active:not(:disabled) { transform: scale(0.96); }
+.editor-rate-group > button[aria-pressed='true'] { background: var(--ed-raised); color: var(--ed-text); box-shadow: inset 0 0 0 1px var(--ed-line-strong); }
+.editor-view .editor-transport-controls > .editor-loop-button[aria-pressed='true'] { color: var(--ed-accent-text); border-color: var(--ed-accent-line); background: var(--ed-accent-soft); }
+.editor-view .anim-menu, .editor-view .anim-dialog { border-color: var(--ed-line-strong); border-radius: 11px; background: var(--ed-surface); color: var(--ed-text); box-shadow: 0 16px 52px #0007; }
+.editor-view .anim-menu { padding: 6px; }
+.editor-view .anim-menu [role^='menuitem'] { border-radius: 5px; color: var(--ed-text); transition: background-color 120ms ease; }
+.editor-view .anim-menu [role^='menuitem']:hover:not(:disabled) { background: var(--ed-raised); }
+.editor-view .anim-menu [role^='menuitem']:active:not(:disabled) { background: var(--ed-accent-soft); }
+.editor-view .anim-dialog :where(input:not([type='checkbox']):not([type='range']), select, textarea) { border-color: var(--ed-line); border-radius: 5px; background: var(--ed-input); color: var(--ed-text); }
+.editor-view .anim-dialog :where(button) { transition: filter 120ms ease, transform 100ms ease, background-color 140ms ease, border-color 140ms ease; }
+.editor-view .anim-dialog :where(button):not(:disabled):hover { filter: brightness(1.12); }
+.editor-view .anim-dialog :where(button):not(:disabled):active { transform: scale(0.97); filter: brightness(0.94); }
+.editor-view .anim-dialog { outline-color: var(--ed-accent); }
+@media (max-width: 1220px) {
+  .editor-view .editor-transport { gap: 8px; padding-left: 12px; }
+  .editor-view .editor-transport-controls { gap: 5px; }
+  .editor-view .editor-transport-controls > button { padding-inline: 9px; }
+  .editor-view [data-testid='bottom-time'] { font-size: 11px; }
+}
+@media (hover: none) and (pointer: coarse) {
+  .editor-view .editor-transport { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; min-height: 0; padding: 8px 12px; }
+  .editor-view .editor-transport-controls { grid-column: 1 / -1; justify-content: center; gap: 6px; }
+  .editor-view .editor-transport-controls > button { min-height: 42px; padding-inline: 10px; }
+  .editor-rate-group > button { height: 36px; min-width: 38px; }
+  .editor-view .editor-transport-controls > .editor-play-button { min-width: 70px; }
+  .editor-overview-slot { min-width: 0; }
+}
+@media (hover: none) and (pointer: coarse) and (max-width: 480px) {
+  .editor-view .editor-transport { padding: 6px; gap: 6px; }
+  .editor-view .editor-transport-controls { display: flex; gap: 4px; }
+  .editor-view .editor-transport-controls > button { padding-inline: 7px; font-size: 10px; }
+  .editor-view .editor-transport-controls > .editor-play-button { min-width: 58px; }
+  .editor-view .editor-stop-button > span { display: none; }
+  .editor-rate-group { margin: 0; padding: 2px; flex: 1; }
+  .editor-rate-group > button { flex: 1; min-width: 0; padding-inline: 4px; font-size: 10px; }
+  .editor-view .editor-loop-button { gap: 4px; }
+}

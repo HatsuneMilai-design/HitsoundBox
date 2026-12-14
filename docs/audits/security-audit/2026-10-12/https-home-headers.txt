@@ -1,0 +1,18 @@
+HTTP/1.1 200 OK
+Date: Mon, 12 Oct 2026 15:51:42 GMT
+Content-Type: text/html
+Connection: keep-alive
+CF-Cache-Status: HIT
+Cache-Control: public, max-age=0, must-revalidate
+ETag: "89242b8b76c0804091e8819e78cd6d0e"
+content-security-policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+referrer-policy: strict-origin-when-cross-origin
+x-content-type-options: nosniff
+x-frame-options: DENY
+Report-To: {"group":"cf-nel","max_age":604800,"endpoints":[{"url":"https://a.nel.cloudflare.com/report/v4?s=eGLIJsj7SCk24C2OG%2F2iMAL8kdeFl7xcaqfXxa%2BRi3Sgf9iGSH9EPS6MvnU4LDo9oTYL43T3%2B3GMApWK26JrLD%2Fg9N6WCkFjhB%2FhZNU%2FrH2ciG3thYY%2FlEMPSgDyC2vsJM8%3D"}]}
+Nel: {"report_to":"cf-nel","success_fraction":0.0,"max_age":604800}
+Server: cloudflare
+CF-RAY: a497447ccd06e17a-SEA
+alt-svc: h3=":443"; ma=86400
+

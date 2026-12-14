@@ -1,0 +1,129 @@
+{
+  "phase": "after",
+  "productionStaticRequests": [
+    "/editor",
+    "/assets/index-C5bq-pEa.js",
+    "/assets/react-C0PL-h0U.js",
+    "/assets/index-CmLWKyHB.css",
+    "/assets/EditorView-Cjp6a0RB.js",
+    "/assets/SoundLibraryPanel-DzEY0liX.js",
+    "/assets/library-BVxe36sZ.js",
+    "/assets/SoundLibraryPanel-Bp6MV_09.css",
+    "/assets/history-DEkRtISM.js",
+    "/assets/EditorView-B3iGqyV6.css",
+    "/osu-cookie.svg",
+    "/fonts/venera/Venera-Bold.bin",
+    "/fonts/venera/Venera-Bold_0.png",
+    "/fonts/lazer/FontAwesome-Solid_7.png",
+    "/samples/official/v2/normal/hitnormal.wav",
+    "/samples/official/v2/soft/hitwhistle.wav",
+    "/samples/official/v2/soft/hitnormal.wav",
+    "/samples/official/v2/drum/hitfinish.wav",
+    "/samples/official/v2/drum/hitnormal.wav",
+    "/samples/official/v2/soft/hitclap.wav",
+    "/samples/official/v2/spinner/spinnerspin.wav",
+    "/samples/official/v2/normal/sliderslide.wav",
+    "/samples/official/v2/soft/sliderwhistle.wav",
+    "/assets/SignalsmithStretch-CAZ2mKM8.js",
+    "/osu-bridge.cmd"
+  ],
+  "checks": [
+    "Empty editor disables the open-in-osu action",
+    "Editing changed the map while its explicit IndexedDB snapshot still contains original hit objects",
+    "The action commits the explicit save and sends the edited OSZ to the bridge",
+    "The fallback links to the Windows companion and the browser fetched the packaged bytes",
+    "Retry closes the fallback and hands off the saved map after the bridge comes online",
+    "Unavailable bridge offers the saved OSZ for manual download"
+  ],
+  "bridgeCalls": [
+    {
+      "method": "GET",
+      "path": "/status",
+      "available": true,
+      "savedBeforeRequest": [
+        [
+          0,
+          4000,
+          4500,
+          5000,
+          5600
+        ]
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/open",
+      "available": true,
+      "savedBeforeRequest": [
+        [
+          0,
+          4000,
+          4500,
+          5000,
+          5600
+        ]
+      ],
+      "contentType": "application/x-osu-archive",
+      "sentTimes": [
+        0,
+        4000,
+        4500,
+        5000,
+        5600
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/status",
+      "available": false
+    },
+    {
+      "method": "GET",
+      "path": "/status",
+      "available": true,
+      "savedBeforeRequest": [
+        [
+          4000,
+          4500,
+          5000,
+          5600
+        ]
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/open",
+      "available": true,
+      "savedBeforeRequest": [
+        [
+          4000,
+          4500,
+          5000,
+          5600
+        ]
+      ],
+      "contentType": "application/x-osu-archive",
+      "sentTimes": [
+        4000,
+        4500,
+        5000,
+        5600
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/status",
+      "available": false
+    }
+  ],
+  "browserErrors": [],
+  "browserConsole": [
+    "Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092' violates the following Content Security Policy directive: \"script-src 'self' 'wasm-unsafe-eval' blob:\". Note that 'script-src-elem' was not explicitly set, so 'script-src' is used as a fallback. The action has been blocked.",
+    "Service Worker registration blocked by Playwright",
+    "Failed to load resource: net::ERR_FAILED",
+    "Failed to load resource: net::ERR_FAILED"
+  ],
+  "external": [],
+  "appWrites": [],
+  "failure": null
+}

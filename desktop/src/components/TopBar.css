@@ -1,0 +1,64 @@
+/* 公共页导航沿用首页视觉；仅新日志入口在极窄屏缩短文字，不改变原按钮。 */
+.site-topbar-changelog-short { display: none; }
+@media (max-width: 767px) { .site-topbar-workshop-full { display: none; } }
+/* 窄屏保留统一声波标识，字标让位给导航与账号入口。 */
+@media (max-width: 767px) {
+  .site-topbar-brand > [data-brand-wordmark] { display: none; }
+}
+@media (max-width: 340px) {
+  .site-topbar-changelog-full { display: none; }
+  .site-topbar-changelog-short { display: inline; }
+}
+.site-topbar { background: #1a172b; border-color: transparent; backdrop-filter: none; }
+.site-topbar .site-topbar-inner { max-width: var(--hsb-page-max-width, 1520px); width: calc(100% - var(--hsb-page-gutter, 48px)); padding: 0; gap: 16px; }
+.site-topbar .site-topbar-brand { flex-shrink: 0; }
+.site-topbar .site-topbar-brand > div { box-shadow: none; }
+.site-topbar .site-topbar-brand > span { font-size: 13px; letter-spacing: 0; }
+.site-topbar .site-topbar-brand > span > span { color: #f5f3f7; }
+.site-topbar nav { margin-left: 32px; gap: 8px; }
+.site-topbar nav button { color: #a5a0c0; border-radius: 8px; font-size: 12px; padding: 6px 12px; }
+.site-topbar nav button[aria-current="page"] { color: #ff8fc0; background: #36232f; }
+.site-topbar .site-topbar-volume { width: 124px; margin-right: 8px; }
+.site-topbar .site-topbar-upload > button { height: 40px; border: 0; border-radius: 10px; background: #232136; color: #f5f3f7; box-shadow: none; padding-inline: 16px; }
+.site-topbar .site-topbar-upload > button:hover { background: #312d4c; }
+.site-topbar .site-topbar-account { padding: 0; }
+.site-topbar .site-topbar-account > span:last-child:not([data-slot="avatar"]) { display: none; }
+.site-topbar .site-topbar-account [data-slot="avatar"] { width: 28px; height: 28px; border-color: #ff66ab80; }
+@media (max-width: 767px) {
+  .site-topbar .site-topbar-inner { width: calc(100% - 32px); gap: 8px; }
+  .site-topbar .site-topbar-brand > span { display: none; }
+  .site-topbar nav { margin-left: 0; gap: 0; }
+  .site-topbar nav button { padding-inline: 8px; }
+  .site-topbar .site-topbar-volume { display: flex; width: 24px; margin: 0; }
+  .site-topbar .site-topbar-volume > [data-slot="slider"] { display: none; }
+}
+@media (max-width: 420px) {
+  .site-topbar .site-topbar-inner { gap: 4px; }
+  .site-topbar nav button { padding-inline: 6px; font-size: 11px; }
+  .site-topbar .site-topbar-upload > button { padding-inline: 8px; }
+}
+
+@media (hover: none) and (pointer: coarse) and (max-width: 340px) {
+  .site-topbar-inner { gap: 2px; }
+  .site-topbar-account { padding-inline: 2px; }
+  .site-topbar .site-topbar-inner { gap: 2px; }
+  .site-topbar-inner nav button { padding-inline: 4px; }
+}
+
+
+/* ── lazer 视觉（2026-11-25）：磨砂玻璃顶栏、渐变当前页、细光边按钮 ───────────────── */
+.site-topbar { border-color: transparent; border-bottom-color: var(--hsb-line-glass); background: var(--hsb-glass-strong); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); box-shadow: 0 10px 30px -18px rgb(0 0 0 / 80%); }
+.site-topbar nav button { transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 100ms ease; }
+.site-topbar nav button:hover { background: rgb(255 255 255 / 5%); color: #f5f3fb; }
+.site-topbar nav button:active:not(:disabled) { transform: scale(0.97); }
+.site-topbar nav button[aria-current="page"] { color: var(--hsb-accent-text); background: var(--hsb-grad-soft); box-shadow: inset 0 0 0 1px rgb(255 102 171 / 26%), 0 6px 18px -10px rgb(255 102 171 / 60%); }
+.site-topbar .site-topbar-upload > button { background: rgb(255 255 255 / 5%); box-shadow: inset 0 0 0 1px var(--hsb-line-glass); transition: background-color 150ms ease, box-shadow 150ms ease, transform 100ms ease; }
+.site-topbar .site-topbar-upload > button:hover { background: rgb(255 255 255 / 9%); box-shadow: inset 0 0 0 1px rgb(255 102 171 / 30%); }
+.site-topbar .site-topbar-upload > button:active:not(:disabled) { transform: scale(0.97); }
+.site-topbar .site-topbar-account { transition: background-color 150ms ease, transform 100ms ease; }
+.site-topbar .site-topbar-account:hover,
+.site-topbar .site-topbar-account[data-state="open"] { background: rgb(255 255 255 / 7%); }
+.site-topbar .site-topbar-account:active:not(:disabled) { transform: scale(0.97); }
+.site-topbar .site-topbar-account [data-slot="avatar"] { border-color: transparent; box-shadow: 0 0 0 1.5px #ff66ab, 0 0 10px -2px rgb(255 102 171 / 70%); transition: box-shadow 150ms ease; }
+.site-topbar .site-topbar-account:hover [data-slot="avatar"],
+.site-topbar .site-topbar-account[data-state="open"] [data-slot="avatar"] { box-shadow: 0 0 0 2px #ff85bd, 0 0 14px rgb(255 102 171 / 85%); }

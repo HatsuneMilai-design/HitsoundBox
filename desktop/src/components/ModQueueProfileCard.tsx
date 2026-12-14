@@ -1,0 +1,101 @@
+import { useEffect, useState } from 'react';
+import { ListMusic, ArrowRight } from 'lucide-react';
+import { useStore } from '@/store';
+import { fetchModQueueByUserApi, type ModQueueSummary } from '@/lib/modQueueApi';
+import { useSiteEvents } from '@/lib/siteEvents';
+
+interface ModQueueProfileCardProps {
+  osuId: number;
+  isOwnProfile?: boolean;
+}
+
+/** 个人主页 / 他人主页侧栏展示的 Mod Queue 快捷卡片。 */
+export function ModQueueProfileCard({ osuId, isOwnProfile = false }: ModQueueProfileCardProps) {
+  const openModQueue = useStore((s) => s.openModQueue);
+  const [state, setState] = useState<{ osuId: number; queue: ModQueueSummary | null; loaded: boolean }>({
+    osuId,
+    queue: null,
+    loaded: false,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchModQueueByUserApi(osuId)
+      .then((res) => {
+        if (!cancelled) setState({ osuId, queue: res.queue, loaded: true });
+      })
+      .catch(() => {
+        if (!cancelled) setState({ osuId, queue: null, loaded: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [osuId]);
+
+  useSiteEvents(['mod_queues'], () => {
+    void fetchModQueueByUserApi(osuId)
+      .then((res) => setState({ osuId, queue: res.queue, loaded: true }))
+      .catch(() => { /* keep existing card state */ });
+  });
+
+  const current = state.osuId === osuId ? state : null;
+  if (!current?.loaded) return null;
+  const q = current.queue;
+
+  if (!q) {
+    if (!isOwnProfile) return null;
+    return (
+      <section className="profile-panel" aria-label="我的 Mod Queue">
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <h2 className="profile-panel-title flex items-center gap-1.5 m-0">
+            <ListMusic size={15} className="text-[#FF66AB]" />
+            Mod Queue
+          </h2>
+          <span className="rounded-full bg-[#232136] px-2 py-0.5 text-[11px] text-zinc-400">未开通</span>
+        </div>
+        <button
+          type="button"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#FF66AB] px-3 py-2 text-xs font-semibold text-[#24141e] hover:bg-[#ff8cbe] active:scale-[0.98] transition-all cursor-pointer"
+          onClick={() => openModQueue(null)}
+        >
+          前往开通 Mod Queue <ArrowRight size={14} />
+        </button>
+      </section>
+    );
+  }
+
+  return (
+    <section className="profile-panel" aria-label="Mod Queue">
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <h2 className="profile-panel-title flex items-center gap-1.5 m-0 truncate" title={q.name}>
+          <ListMusic size={15} className="text-[#FF66AB] shrink-0" />
+          <span className="truncate">{q.name}</span>
+        </h2>
+        <span
+          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+            q.isOpen ? 'bg-[#122c27] text-[#6ee7b7]' : 'bg-[#232136] text-zinc-400'
+          }`}
+        >
+          {q.isOpen ? '开启中' : '已关闭'}
+        </span>
+      </div>
+      {q.description ? (
+        <p className="text-xs text-zinc-400 leading-relaxed line-clamp-2 mb-2.5">{q.description}</p>
+      ) : (
+        <p className="text-xs text-zinc-500 italic mb-2.5">暂无队列简介</p>
+      )}
+      <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-3">
+        <span>待阅 {q.pendingCount} / {q.maxPending}</span>
+        <span>已阅 {q.readCount}</span>
+      </div>
+      <button
+        type="button"
+        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#312d4c] bg-[#232136] px-3 py-2 text-xs font-medium text-zinc-100 hover:border-[#ff66ab] hover:bg-[#2b1f2a] hover:text-[#ffb4d5] active:scale-[0.98] transition-all cursor-pointer"
+        onClick={() => openModQueue(q.owner.osuId)}
+      >
+        {isOwnProfile ? '管理我的队列' : q.isOpen ? '进入队列 / 投稿' : '查看队列'}
+        <ArrowRight size={14} />
+      </button>
+    </section>
+  );
+}

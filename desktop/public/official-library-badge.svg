@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Default Hitsound Library">
+  <circle cx="32" cy="32" r="30" fill="#2c1d2b" stroke="#ff66aa" stroke-width="3.5"/>
+  <circle cx="32" cy="32" r="22.5" fill="none" stroke="#ffadd3" stroke-width="1.5" stroke-opacity="0.55"/>
+  <circle cx="32" cy="32" r="14" fill="#ff66aa" fill-opacity="0.22" stroke="#ffffff" stroke-width="2.5"/>
+  <circle cx="32" cy="32" r="5" fill="#ffffff"/>
+</svg>

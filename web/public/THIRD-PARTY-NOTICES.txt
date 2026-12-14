@@ -1,0 +1,174 @@
+HitsoundBox Third-Party Notices and Attributions
+==================================================
+
+HitsoundBox original source code and original artwork are licensed under the
+MIT License (see `LICENSE`). All third-party software components, ported code,
+fonts, audio samples, and reference assets included in or used by this project
+remain governed by their respective licenses and terms below.
+
+------------------------------------------------------------------------
+1. Core Frameworks & Frontend Dependencies
+------------------------------------------------------------------------
+- Tauri v2 & Official Plugins (tauri, tauri-plugin-dialog, tauri-plugin-opener,
+  tauri-plugin-process, tauri-plugin-single-instance, tauri-plugin-updater):
+  Apache-2.0 OR MIT (Copyright (c) 2017 - Present Tauri Apps Contributors).
+- React, React DOM, Vite, Tailwind CSS, Zustand, Radix UI, Sonner, fflate, idb,
+  music-metadata, tailwind-merge, class-variance-authority, clsx:
+  Respectively under MIT / Apache-2.0 / ISC / BSD permissive licenses as
+  declared in `desktop/package-lock.json` and `web/package-lock.json`.
+- Signalsmith Stretch (WASM / AudioWorklet time-stretch):
+  MIT License
+  Copyright (c) 2022 Geraint Luff / Signalsmith Audio Ltd.
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+- Lucide Icons (`lucide-react` 0.562.0):
+  ISC License (Copyright (c) for portions of Lucide are held by Cole Bemis
+  2013-2023 as part of Feather (MIT). All other copyright (c) for Lucide are
+  held by Lucide Contributors 2025).
+
+------------------------------------------------------------------------
+2. Rust Dependencies (Desktop Client)
+------------------------------------------------------------------------
+Most Rust crates in `desktop/src-tauri/Cargo.lock` are licensed under MIT,
+Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0, CC0-1.0, or
+Unlicense. Specific non-MIT/Apache runtime notices:
+
+- `option-ext` 0.2.0 (transitive dependency via `tauri` -> `dirs` -> `dirs-sys`):
+  Mozilla Public License Version 2.0 (MPL-2.0).
+  In accordance with MPL-2.0 Section 3.2, the Source Code Form of `option-ext`
+  is available at: https://crates.io/crates/option-ext and
+  https://github.com/soc/option-ext
+- Unicode Data & ICU4X crates (`icu_collections`, `icu_locale_core`,
+  `icu_normalizer`, `icu_normalizer_data`, `icu_properties`,
+  `icu_properties_data`, `icu_provider`, `litemap`, `potential_utf`, `tinystr`,
+  `writeable`, `yoke`, `zerofrom`, `zerotrie`, `zerovec`):
+  Unicode-3.0 (Unicode License Agreement - Data Files and Software).
+  `unicode-ident` 1.0.27 & `unicode-normalization` 0.1.26:
+  (MIT OR Apache-2.0) AND Unicode-3.0.
+- `webpki-roots` 1.0.12 (Mozilla root certificate data):
+  Community Data License Agreement - Permissive - Version 2.0
+  (CDLA-Permissive-2.0, https://cdla.dev/permissive-2-0/).
+- `ring` 0.17.14:
+  Apache-2.0 AND ISC (incorporates code derived from BoringSSL and once_cell;
+  original notices retained in crate source).
+- `encoding_rs` 0.8.44:
+  (Apache-2.0 OR MIT) AND BSD-3-Clause (contains specifications/data with
+  Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft)).
+- `zlib-rs` 0.6.8, `foldhash` 0.2.0:
+  Zlib License.
+- `rusqlite` 0.41.1 / `libsqlite3-sys` 0.39.1:
+  MIT License (bundled SQLite C amalgamation is in the Public Domain).
+
+------------------------------------------------------------------------
+3. Desktop Packaging & Platform Components
+------------------------------------------------------------------------
+- Microsoft Edge WebView2 Runtime & Loader (`webview2-com-sys` 0.39.1):
+  Rust bindings (`webview2-com` / `webview2-com-sys`) are MIT licensed.
+  The statically linked `WebView2LoaderStatic.lib` and on-demand WebView2
+  Runtime bootstrapper are proprietary components of Microsoft Corporation
+  redistributed/used under the Microsoft Edge WebView2 SDK license terms.
+- NSIS (Nullsoft Scriptable Install System, Windows installer):
+  Zlib/libpng-style license for core NSIS, with LZMA compression module
+  under Common Public License 1.0 (CPL-1.0) with the official NSIS special
+  linking exception (https://nsis.sourceforge.io/Docs/AppendixI.html).
+
+------------------------------------------------------------------------
+4. Ported & Adapted Third-Party Source Code
+------------------------------------------------------------------------
+- Editor gameplay/beatmap logic ported from `ppy/osu` and `ppy/osu-framework`
+  (including slider path approximation, slider event generation, stacking,
+  follow-circle easing, interpolating framed clock, and sample point lookup):
+  MIT Licence
+  Copyright (c) ppy Pty Ltd <contact@ppy.sh>
+  https://github.com/ppy/osu
+  https://github.com/ppy/osu-framework
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+- `web/cloud/src/boundedBzip2.ts`:
+  Adapted from `bz2` 1.0.1 (SheetJS LLC), MIT License
+  Copyright 2019 SheetJS LLC.
+
+------------------------------------------------------------------------
+5. Server-Side Archive Decoders (Cloudflare Worker: `web/cloud/`)
+------------------------------------------------------------------------
+- `xz-decompress` 0.2.3 (`xz.wasm`):
+  Based on `xzwasm` (Copyright Steve Sanderson, MIT License), `walloc`
+  (Copyright (c) 2020 Igalia, S.L., MIT License), and `xz-embedded` by
+  Lasse Collin and Igor Pavlov (Public Domain).
+- `7z-wasm` 1.2.0 (`7zz.wasm` & `7zz.*.js`):
+  GNU LGPL-2.1-or-later + unRAR restriction
+  (7-Zip Copyright (C) 1999-2015 Igor Pavlov).
+  Original unRAR code is copyright Alexander Roshal and carries the unRAR
+  restriction prohibiting use of the unRAR sources to re-create the proprietary
+  RAR compression algorithm or develop a RAR (WinRAR) compatible archiver.
+  Full terms: `web/cloud/node_modules/7z-wasm/License.txt` and
+  `web/cloud/node_modules/7z-wasm/unRarLicense.txt`.
+- `node-unrar-js` 2.0.2 (`unrar.wasm`):
+  JavaScript adoption layer under MIT License (Copyright (c) 2017 Jianrong Yu).
+  Compiled `unrar.wasm` is built from RARLAB official C++ UnRAR library
+  (`unrarsrc-6.1.7`), governed by the Alexander L. Roshal unRAR freeware
+  license: freeware for decompressing RAR archives; cannot be used to
+  re-create the RAR compression algorithm or develop a RAR (WinRAR) compatible
+  archiver; modified unRAR sources/binaries must retain this restriction
+  notice in documentation and source comments.
+
+------------------------------------------------------------------------
+6. Bundled Fonts, Icons, Audio Samples & Reference Assets
+------------------------------------------------------------------------
+- Combo Numerals (`fonts/combo/ComboNumerals-Bold.{bin,_0.png}`):
+  Generated from Nunito Bold (The Nunito Project Authors,
+  https://github.com/google/fonts/tree/main/ofl/nunito) under SIL Open Font
+  License 1.1.
+- Font Awesome 5 Free Solid Glyph (`fonts/lazer/FontAwesome-Solid_7.png`, U+F054):
+  Font atlas sourced from `ppy/osu-framework` (MIT Licence);
+  Font Awesome Free by Fonticons, Inc. — font files under SIL OFL 1.1,
+  icons under CC BY 4.0 (see `fonts/lazer/SOURCES.txt`,
+  `fonts/lazer/FontAwesome-LICENSE.txt`, `fonts/lazer/osu-framework-LICENCE.txt`).
+- Workshop Drum Samples (`samples/drums/`):
+  * Black Pearl & Red Zeppelin (Glen MacArthur / AVL Drumkits):
+    CC-BY-SA 3.0 Unported (https://creativecommons.org/licenses/by-sa/3.0/).
+    Adaptations and exported derivatives must retain attribution and be shared
+    under CC-BY-SA 3.0.
+  * Gogodze Phu Vol II (Karoryfer Lecolds / Karoryfer Samples):
+    CC0 1.0 Universal.
+  See `samples/drums/SOURCES.txt` for details.
+- Workshop Instrument Samples (`samples/instruments/`) & MIDI Piano (`midi/piano/`):
+  * KW Upright Piano (Gonzalo / Roberto / FreePats): CC0 1.0 Universal.
+  * Spanish Classical Guitar (Roberto / FreePats): CC0 1.0 Universal.
+  * Black And Green Guitars (Brian Wood / Karoryfer Samples): CC0 1.0 Universal.
+  * VSCO 2 CE Violin (Sam Gossner / Versilian Studios): CC0 1.0 Universal.
+  * MIDI Piano (`midi/piano/*.mp3`): transcoded from FreePats UprightPianoKW
+    (Gonzalo / Roberto / FreePats, CC0 1.0 Universal).
+  See `samples/instruments/SOURCES.txt` and `midi/piano/LICENSE.txt`.
+- Bundled Default Reference Hitsounds (`samples/official/v2/` / `resources/official/`):
+  45 reference audio files extracted from the osu!stable default skin
+  (`emersion/osu-skin-default`). These files remain the property of their
+  respective copyright holders and are NOT open-source or CC0 assets; they
+  are included solely as default reference preview sounds in this free,
+  non-commercial community tool.

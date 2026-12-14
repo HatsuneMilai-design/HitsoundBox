@@ -1,0 +1,104 @@
+{
+  "origin": "https://hitsoundbox.com",
+  "productionReads": [
+    "/",
+    "/manifest.webmanifest",
+    "/favicon.svg",
+    "/osu-cookie.svg",
+    "/",
+    "/manifest.webmanifest",
+    "/favicon.svg",
+    "/osu-cookie.svg",
+    "/editor",
+    "/assets/index-CTgex85J.js",
+    "/assets/react-C0PL-h0U.js",
+    "/assets/index-BF6irtYv.css",
+    "/assets/EditorView-Co-Wc7Ho.js",
+    "/assets/SoundLibraryPanel-CFjzAI_E.js",
+    "/assets/library-vtHabZIO.js",
+    "/assets/SoundLibraryPanel-Bp6MV_09.css",
+    "/assets/history---aunf19.js",
+    "/assets/EditorView-B3iGqyV6.css",
+    "/fonts/venera/Venera-Bold.bin",
+    "/fonts/venera/Venera-Bold_0.png",
+    "/fonts/lazer/FontAwesome-Solid_7.png",
+    "/",
+    "/manifest.webmanifest",
+    "/favicon.svg",
+    "/osu-cookie.svg",
+    "/editor"
+  ],
+  "blockedWrites": [],
+  "checks": [
+    "Activated old v22 and opened its menu using exact formerly deployed assets",
+    "Existing browser adopted the withdrawal worker and removed v22",
+    "Updated existing client has no desktop-open menu entry online",
+    "Updated existing client no longer shows the withdrawn action offline"
+  ],
+  "controllerChanges": {
+    "changes": 1,
+    "old": "redundant",
+    "current": "activated",
+    "seen": [
+      {
+        "old": "activated",
+        "current": "activated",
+        "changed": false,
+        "changes": 0,
+        "cache": [
+          "osl-pwa-v22"
+        ]
+      },
+      {
+        "old": "redundant",
+        "current": "activating",
+        "changed": true,
+        "changes": 1,
+        "cache": [
+          "osl-pwa-v22",
+          "osl-pwa-v21"
+        ]
+      },
+      {
+        "old": "redundant",
+        "current": "activating",
+        "changed": true,
+        "changes": 1,
+        "cache": [
+          "osl-pwa-v22",
+          "osl-pwa-v21"
+        ]
+      },
+      {
+        "old": "redundant",
+        "current": "activating",
+        "changed": true,
+        "changes": 1,
+        "cache": [
+          "osl-pwa-v22",
+          "osl-pwa-v21"
+        ]
+      },
+      {
+        "old": "redundant",
+        "current": "activating",
+        "changed": true,
+        "changes": 1,
+        "cache": [
+          "osl-pwa-v22",
+          "osl-pwa-v21"
+        ]
+      },
+      {
+        "old": "redundant",
+        "current": "activated",
+        "changed": true,
+        "changes": 1,
+        "cache": [
+          "osl-pwa-v21"
+        ]
+      }
+    ]
+  },
+  "result": "passed"
+}

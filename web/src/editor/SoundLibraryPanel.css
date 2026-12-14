@@ -1,0 +1,127 @@
+/* 编辑器与工坊的站内音效库共用最新素材架配色，仅在面板内部生效。 */
+.editor-sound-library {
+  --sls-bg: #201d35;
+  --sls-surface: #29263f;
+  --sls-line: #373354;
+  --sls-text: #f4eff6;
+  --sls-muted: #aaa6c4;
+  --sls-accent: #ff91bd;
+  --sls-soft: #3b2838;
+  --sls-accent-hover: color-mix(in srgb, var(--sls-accent) 8%, transparent);
+  --sls-accent-line: color-mix(in srgb, var(--sls-accent) 22%, transparent);
+  --sls-accent-fill: color-mix(in srgb, var(--sls-accent) 7%, transparent);
+  --sls-bound: #58c1ff;
+  --sls-bound-bg: #58c1ff15;
+  background: var(--sls-bg);
+  color: var(--sls-text);
+}
+.editor-sound-library .sls-search-bar { gap: 6px; padding: 8px 10px; }
+.editor-sound-library .sls-search-bar input { height: 32px; padding-left: 30px; padding-right: 26px; border: 1px solid var(--sls-line); border-radius: 8px; background: var(--sls-surface); color: var(--sls-text); font-size: 12px; }
+.editor-sound-library .sls-search-bar input::placeholder { color: var(--sls-muted); }
+.editor-sound-library .sls-search-bar > .relative > svg { left: 10px; width: 13px; height: 13px; color: var(--sls-muted); }
+.editor-sound-library .sls-search-bar > button { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border: 1px solid var(--sls-line); border-radius: 8px; background: var(--sls-surface); color: var(--sls-muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 100ms ease; }
+.editor-sound-library .sls-search-bar > button:active:not(:disabled) { transform: scale(0.95); }
+.editor-sound-library .sls-search-bar > button svg { width: 13px; height: 13px; }
+.editor-sound-library .sls-tree-content { padding: 2px 8px 10px; scrollbar-gutter: stable; }
+
+/* 根库槽位（40px / 46px）与子行严格对齐 VirtualList 变高，避免内容溢出叠穿。 */
+.editor-sound-library .sls-tree-slot { height: 100%; box-sizing: border-box; position: relative; display: flex; align-items: flex-end; }
+.editor-sound-library .sls-tree-slot.is-first-root { padding: 2px 0; }
+.editor-sound-library .sls-tree-slot.is-root-group { padding: 8px 0 2px; }
+.editor-sound-library .sls-tree-slot.is-root-group::before { content: ''; position: absolute; top: 3px; left: 4px; right: 4px; height: 1px; background: rgb(200 190 255 / 7%); pointer-events: none; }
+
+.editor-sound-library .sls-tree-row { display: flex; align-items: center; position: relative; width: 100%; min-width: 0; box-sizing: border-box; border-radius: 6px; cursor: pointer; color: var(--sls-muted); transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 100ms ease; }
+.editor-sound-library .sls-tree-row:hover { background: var(--sls-soft); color: var(--sls-text); }
+.editor-sound-library .sls-tree-row:active { transform: scale(0.992); }
+.editor-sound-library .sls-tree-row:focus-visible,
+.editor-sound-library .sls-tree-entry:focus-visible,
+.editor-sound-library button:focus-visible { outline: 2px solid var(--sls-accent); outline-offset: -2px; }
+
+.editor-sound-library .sls-tree-node { height: 36px; min-height: 0; padding: 0 10px 0 6px; gap: 8px; border-radius: 9px; border: 1px solid rgb(200 190 255 / 8%); background: rgb(255 255 255 / 3.5%); font-size: 12.5px; font-weight: 600; color: var(--sls-text); }
+.editor-sound-library .sls-tree-node:hover { background: rgb(255 255 255 / 7%); border-color: rgb(200 190 255 / 15%); }
+
+.editor-sound-library .sls-tree-avatar { width: 24px; height: 24px; flex-shrink: 0; border: 1px solid rgb(255 255 255 / 12%); }
+.editor-sound-library .sls-tree-avatar [data-slot='avatar-fallback'] { background: var(--sls-soft); color: var(--sls-accent); font-size: 11px; font-weight: 600; }
+.editor-sound-library .sls-tree-chevron { display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex-shrink: 0; color: var(--sls-muted); opacity: 0.78; }
+.editor-sound-library .sls-tree-end { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 4px; }
+
+.editor-sound-library .sls-tree-folder { height: 28px; min-height: 0; margin: 1px 0; padding-right: 10px; gap: 6px; font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--sls-text) 82%, var(--sls-muted)); }
+.editor-sound-library .sls-tree-folder[data-open='true'] { color: var(--sls-text); }
+.editor-sound-library .sls-folder-icon { flex-shrink: 0; color: var(--sls-muted); opacity: 0.85; }
+.editor-sound-library .sls-tree-folder[data-open='true'] .sls-folder-icon { color: color-mix(in srgb, var(--sls-accent) 68%, var(--sls-muted)); opacity: 1; }
+
+.editor-sound-library .sls-indent-guide { position: absolute; top: 0; bottom: 0; width: 1px; background: rgb(200 190 255 / 9%); pointer-events: none; }
+
+.editor-sound-library .sls-tree-status-wrap { position: relative; display: flex; align-items: center; height: 30px; box-sizing: border-box; }
+.editor-sound-library .sls-tree-loading,
+.editor-sound-library .sls-tree-retry { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px 0 0; font-size: 11px; color: var(--sls-muted); background: transparent; border: 0; }
+.editor-sound-library .sls-tree-retry { color: var(--sls-accent); cursor: pointer; transition: opacity 120ms ease, transform 100ms ease; }
+.editor-sound-library .sls-tree-retry:hover { text-decoration: underline; }
+.editor-sound-library .sls-tree-retry:active { opacity: 0.8; transform: scale(0.97); }
+
+/* 两处音效库共用鼓组条目的双行卡片；所有尺寸与虚拟列表58px严格对应。 */
+.editor-sound-library .sls-entry-row { display: flex; align-items: center; height: 58px; min-width: 0; gap: 8px; padding: 0 4px; overflow: hidden; border-radius: 6px; }
+.editor-sound-library .sls-entry-row:hover,
+.editor-sound-library .sls-entry-row:focus-within { background: var(--sls-soft); }
+.editor-sound-library .sls-entry-play,
+.editor-sound-library .sls-entry-add,
+.editor-sound-library .sls-entry-edit { display: grid; place-items: center; width: 28px; height: 34px; flex-shrink: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--sls-accent); cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 100ms ease; }
+.editor-sound-library .sls-entry-add { color: var(--sls-muted); }
+.editor-sound-library .sls-entry-add:hover { color: var(--sls-text); }
+.editor-sound-library .sls-entry-row button:hover:not(:disabled) { background: var(--sls-accent-hover); }
+.editor-sound-library .sls-entry-row button:active:not(:disabled) { transform: scale(0.94); }
+.editor-sound-library .sls-entry-label { flex: 1; min-width: 0; }
+.editor-sound-library .sls-entry-label strong,
+.editor-sound-library .sls-entry-label > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-sound-library .sls-entry-label strong { font-size: 11px; font-weight: 500; color: var(--sls-text); }
+.editor-sound-library .sls-entry-label > span { margin-top: 5px; font-size: 9px; line-height: 1.4; color: var(--sls-muted); font-variant-numeric: tabular-nums; }
+.editor-sound-library .sls-entry-bound { flex-shrink: 0; max-width: 42px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; padding: 2px 4px; background: var(--sls-bound-bg); color: var(--sls-bound); font-size: 9px; font-variant-numeric: tabular-nums; }
+.editor-sound-library .sls-entry-bind { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 4px; min-height: 30px; padding: 0 7px; border: 1px solid var(--sls-accent-line); border-radius: 5px; background: var(--sls-accent-fill); color: var(--sls-accent); font-size: 10px; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, filter 120ms ease, transform 100ms ease; }
+.editor-sound-library .sls-entry-bind:hover:not(:disabled) { border-color: var(--sls-accent); filter: brightness(1.1); }
+
+/* 清除TSX布局工具类里的旧中性色，面板内状态与搜索控件统一跟随素材架token。 */
+.editor-sound-library .sls-muted { color: var(--sls-muted); }
+.editor-sound-library .sls-text-hover:hover { color: var(--sls-text); }
+.editor-sound-library .sls-control { cursor: pointer; color: var(--sls-muted); }
+.editor-sound-library .sls-search-bar > button:hover:not(:disabled) { background: var(--sls-soft); color: var(--sls-text); }
+.editor-sound-library .sls-search-clear { color: var(--sls-muted); cursor: pointer; transition: color 120ms ease, opacity 100ms ease; }
+.editor-sound-library .sls-search-clear:hover { color: var(--sls-text); }
+.editor-sound-library .sls-search-clear:active { opacity: 0.75; }
+.editor-sound-library .sls-search-bar input:focus-visible { outline: 2px solid var(--sls-accent); outline-offset: -1px; }
+
+/* ── lazer 视觉（2026-11-25）：内嵌音效架细光边与渐变选中态 ───────────────── */
+.editor-sound-library { --sls-line: rgb(200 190 255 / 10%); --sls-soft: rgb(255 102 171 / 14%); background: transparent; }
+.editor-sound-library .sls-search-bar input, .editor-sound-library .sls-search-bar > button { border-color: rgb(200 190 255 / 11%); background: rgb(10 9 20 / 55%); transition: border-color 150ms ease, box-shadow 150ms ease; }
+.editor-sound-library .sls-search-bar input:focus { outline: none; border-color: rgb(255 102 171 / 60%); box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%)); }
+.editor-sound-library .sls-tree-row:hover, .editor-sound-library .sls-entry-row:hover, .editor-sound-library .sls-entry-row:focus-within { background: rgb(255 255 255 / 5%); }
+
+/* FL Studio 风格单目录树：树内紧凑音效行（与 TREE_ROW_HEIGHTS.entry = 28px 严格对齐） */
+.editor-sound-library .sls-tree-entry { display: flex; align-items: center; position: relative; height: 26px; margin: 1px 0; min-width: 0; gap: 5px; padding-right: 6px; box-sizing: border-box; border-radius: 6px; cursor: grab; transition: background-color 120ms ease; }
+.editor-sound-library .sls-tree-entry:active { cursor: grabbing; }
+.editor-sound-library .sls-tree-entry:hover,
+.editor-sound-library .sls-tree-entry:focus-within { background: rgb(255 255 255 / 6%); }
+.editor-sound-library .sls-tree-entry-play { display: grid; place-items: center; width: 20px; height: 20px; flex-shrink: 0; padding: 0; border: 0; border-radius: 4px; background: transparent; color: color-mix(in srgb, var(--sls-accent) 80%, var(--sls-muted)); cursor: pointer; transition: color 120ms ease, background-color 120ms ease, transform 100ms ease; }
+.editor-sound-library .sls-tree-entry:hover .sls-tree-entry-play,
+.editor-sound-library .sls-tree-entry-play:hover { color: var(--sls-accent); }
+.editor-sound-library .sls-tree-entry-play:hover { background: var(--sls-accent-hover); }
+.editor-sound-library .sls-tree-entry-play:active { transform: scale(0.9); }
+.editor-sound-library .sls-tree-entry-action { display: grid; place-items: center; width: 22px; height: 22px; flex-shrink: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--sls-muted); opacity: 0.45; cursor: pointer; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease, transform 100ms ease; }
+.editor-sound-library .sls-tree-entry:hover .sls-tree-entry-action,
+.editor-sound-library .sls-tree-entry:focus-within .sls-tree-entry-action { opacity: 1; color: var(--sls-text); }
+.editor-sound-library .sls-tree-entry-action:hover { background: var(--sls-accent-hover); color: var(--sls-accent); }
+.editor-sound-library .sls-tree-entry-action:active { transform: scale(0.9); }
+.editor-sound-library .sls-tree-entry-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 1.25; color: var(--sls-text); cursor: pointer; }
+.editor-sound-library .sls-tree-entry-meta { flex-shrink: 0; font-size: 9.5px; color: var(--sls-muted); opacity: 0.72; font-variant-numeric: tabular-nums; }
+
+@media (hover: none), (pointer: coarse) {
+  .editor-sound-library .sls-tree-entry-play,
+  .editor-sound-library .sls-tree-entry-action { width: 24px; height: 24px; }
+  .editor-sound-library .sls-tree-entry-action { opacity: 0.9; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editor-sound-library .sls-tree-row,
+  .editor-sound-library .sls-tree-entry,
+  .editor-sound-library .sls-tree-entry-play,
+  .editor-sound-library .sls-tree-entry-action { transition: none; }
+}

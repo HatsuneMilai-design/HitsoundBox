@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<pre id="out">probing…</pre>
+<script>
+(async () => {
+  const out = (s) => (document.getElementById('out').textContent += s + '\n');
+  const resp = await fetch('/tmp-phase9/audio-probe-mimi.mp3');
+  const bytes = await resp.arrayBuffer();
+  const ctx = new OfflineAudioContext(2, 44100, 44100);
+  const buf = await ctx.decodeAudioData(bytes.slice(0));
+  const sr = buf.sampleRate;
+  const ch = buf.getChannelData(0);
+  // 10ms 窗 RMS，0..1000ms
+  const w = Math.round(sr * 0.01);
+  let peakAll = 0;
+  const env = [];
+  for (let b = 0; b < 100; b++) {
+    let s = 0;
+    const o = b * w;
+    for (let i = o; i < o + w; i++) s += ch[i] * ch[i];
+    env.push(Math.sqrt(s / w));
+    if (env[b] > peakAll) peakAll = env[b];
+  }
+  out('10ms 窗 RMS（0..1000ms），峰值 = ' + peakAll.toFixed(4));
+  let line = '';
+  for (let b = 0; b < 100; b++) {
+    const e = env[b];
+    const bar = '#'.repeat(Math.round((e / peakAll) * 40));
+    line += `${String(b * 10).padStart(4)}ms ${e.toFixed(4)} ${bar}\n`;
+  }
+  out(line);
+})();
+</script>

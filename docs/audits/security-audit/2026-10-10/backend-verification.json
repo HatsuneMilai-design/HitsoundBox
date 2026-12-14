@@ -1,0 +1,32 @@
+[
+  {
+    "check": "multipart accepts bytes beyond declared size and configured cap before completion",
+    "declaredBytes": 1,
+    "uploadCapBytes": 1048576,
+    "personalCapBytes": 1048576,
+    "sentBytes": 2097152,
+    "status": 200,
+    "responseKeys": [
+      "partNumber",
+      "etag"
+    ]
+  },
+  {
+    "check": "multipart bytes not counted in personal storage",
+    "cachedUsedBytes": 0
+  },
+  {
+    "check": "known key and uploadId allow another authenticated user to append part (known accepted L4)",
+    "status": 200
+  },
+  {
+    "check": "cross-site Origin rejected",
+    "status": 403
+  },
+  {
+    "check": "suspended admin is barred from admin API but can delete another users comment",
+    "adminApiStatus": 403,
+    "deleteCommentStatus": 200,
+    "commentDeleted": true
+  }
+]

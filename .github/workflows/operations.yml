@@ -1,0 +1,62 @@
+name: HitsoundBox operations
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        type: choice
+        required: true
+        options: [monitor, usage, archive]
+# No paid scheduled jobs. Keep manual cloud runs opt-in and isolated from local operations.
+permissions:
+  contents: read
+jobs:
+  operations:
+    if: vars.OPS_ALLOW_MANUAL_RUN == 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ops-${{ inputs.task }}
+      cancel-in-progress: false
+    timeout-minutes: 15
+    env:
+      TASK: ${{ inputs.task }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: web/cloud
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - if: env.TASK == 'monitor'
+        env:
+          OPS_AUDIO_PATH: ${{ vars.OPS_AUDIO_PATH }}
+        run: node web/cloud/scripts/ops-monitor.mjs
+      - if: env.TASK == 'usage'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ANALYTICS_TOKEN: ${{ secrets.ANALYTICS_TOKEN }}
+          WORKER_BUDGET: ${{ vars.WORKER_BUDGET }}
+        run: node web/cloud/scripts/ops-monitor.mjs usage
+      - if: env.TASK == 'archive'
+        run: |
+          npm ci --prefix web/cloud --ignore-scripts
+          python -m pip install boto3==1.40.45
+      - if: env.TASK == 'archive'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
+          SOURCE_KEY_ID: ${{ secrets.SOURCE_KEY_ID }}
+          SOURCE_SECRET: ${{ secrets.SOURCE_SECRET }}
+          VAULT_KEY_ID: ${{ secrets.VAULT_KEY_ID }}
+          VAULT_SECRET: ${{ secrets.VAULT_SECRET }}
+          R2_BUDGET_BYTES: ${{ vars.R2_BUDGET_BYTES }}
+          D1_BUDGET_BYTES: ${{ vars.D1_BUDGET_BYTES }}
+        run: python web/cloud/scripts/ops_archive.py
+      - if: failure()
+        env:
+          OPS_WEBHOOK: ${{ secrets.OPS_WEBHOOK }}
+        run: |
+          if [ -n "$OPS_WEBHOOK" ]; then
+            curl --proto '=https' --max-time 10 -fsS -o /dev/null -H 'Content-Type: application/json' \
+              --data "{\"service\":\"HitsoundBox\",\"failed\":\"$TASK\",\"run\":\"$GITHUB_RUN_ID\"}" "$OPS_WEBHOOK"
+          fi

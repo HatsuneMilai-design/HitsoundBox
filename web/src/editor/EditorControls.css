@@ -1,0 +1,38 @@
+@media (hover: none) and (pointer: coarse) {
+.editor-menu-trigger { white-space: nowrap; }
+.editor-menubar { min-width: 0; flex-wrap: wrap; }
+.editor-viewport-popup {
+  position: fixed;
+  left: -9999px;
+  z-index: 80;
+  box-sizing: border-box;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  touch-action: pan-y;
+}
+.editor-viewport-popup button { min-height: 36px; }
+.editor-viewport-popup [role="menuitem"],
+.editor-viewport-popup [role="menuitemcheckbox"] { height: auto; padding-block: 8px; }
+.editor-viewport-popup [role="menuitem"] > span,
+.editor-viewport-popup [role="menuitemcheckbox"] > span { min-width: 0; }
+.editor-viewport-popup[data-side="above"] { transform-origin: bottom left; }
+  .editor-menu-trigger { min-height: 40px; }
+  .editor-viewport-popup button { min-height: 44px; }
+}
+
+@media (hover: none) and (pointer: coarse) and (max-width: 640px) {
+  .editor-main-header { column-gap: 6px; row-gap: 6px; padding-inline: 8px; }
+  .editor-menubar { order: 2; flex: 1 0 100%; justify-content: space-between; gap: 4px; }
+  .editor-menubar > div { min-width: 0; flex: 1; }
+  .editor-menu-trigger { width: 100%; justify-content: center; gap: 2px; padding-inline: 4px; }
+}
+@media (hover: none) and (pointer: coarse) and (max-height: 540px) and (min-width: 560px) {
+  .editor-main-header { column-gap: 6px; row-gap: 4px; padding-inline: 8px; }
+  .editor-menubar { order: 0; flex: 0 0 auto; flex-wrap: nowrap; justify-content: initial; gap: 2px; }
+  .editor-menubar > div { flex: initial; }
+  .editor-menu-trigger { width: auto; padding-inline: 6px; gap: 2px; }
+  .editor-main-header [data-testid="editor-back-btn"] { padding-inline: 8px; white-space: nowrap; }
+}

@@ -1,0 +1,41 @@
+[
+  {
+    "id": "rc-metadata-romanization-and-unicode",
+    "category": "Metadata",
+    "title": "Title / Artist 罗马音与 Unicode 对照规范",
+    "severity": "Problem",
+    "mvCheck": "CheckMetadata / CheckRomanisation",
+    "keywords": ["metadata", "元数据", "title", "artist", "罗马音", "romanised", "unicode", "日文", "中文"],
+    "summary": "Artist 与 Title（非 Unicode 字段）必须用英文或正确罗马音拼写；Unicode 字段填歌曲官方原文字样（含日/中/韩等），二者不可互填混乱或机器直译出错。",
+    "details": "常见规则：日文罗马音按 osu! 罗马音惯例书写（如 ou/oo、wa/wo）；FEAT/feat.、vs. 等联名格式需统一且与官方发行信息一致；纯英文原名歌则 Romanised 与 Unicode 保持相同即可，不可在 Romanised 字段直接出现非拉丁字符。",
+    "mvExample": "[Problem] Metadata: Romanised Artist/Title contains non-ASCII characters or mismatches official romanisation.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Metadata / Romanisation"
+  },
+  {
+    "id": "rc-metadata-source-and-tags",
+    "category": "Metadata",
+    "title": "Source 来源准确性与 Tags 搜索关键词规范",
+    "severity": "Warning",
+    "mvCheck": "CheckSource / CheckTags",
+    "keywords": ["source", "tags", "标签", "来源", "动画", "游戏", "东方", "vocaloid", "关键词"],
+    "summary": "来自动画、游戏、影视或特定企划的乐曲必须在 Source 填入官方作品名；Tags 应涵盖原文字段、别名、流派、语言、特色标签与客座谱师。",
+    "details": "若非衍生作品，Source 留空即可，不要乱填厂牌或作者名；Tags 不得堆砌与乐曲完全无关的误导词（例如蹭热门图关键词或塞无关谱师名），多个词汇用空格分隔。",
+    "mvExample": "[Warning] Metadata: Tags missing Unicode title/artist or anime/game franchise references.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Metadata / Source & Tags"
+  },
+  {
+    "id": "rc-metadata-consistency-across-diffs",
+    "category": "Metadata",
+    "title": "全图集各难度 Metadata 严格一致",
+    "severity": "Problem",
+    "mvCheck": "CheckDiffInconsistency",
+    "keywords": ["元数据不一致", "inconsistency", "tags不同", "title不一致", "source不一致"],
+    "summary": "同一图集内所有 .osu 的 Artist、ArtistUnicode、Title、TitleUnicode、Creator、Source、Tags 必须逐字符一致。",
+    "details": "多人合作（GD / Collab）最常在某个难度漏同步一条 Tag 或空格导致 Metadata 不统一。任何一处差异都会触发 MapsetVerifier 的红色 Inconsistency Problem，必须全部统一（仅 Version、BeatmapID 与难度独有参数各自独立）。",
+    "mvExample": "[Problem] Metadata: Inconsistent \"Tags\" across difficulties (\"Diff A\" vs \"Diff B\").",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Metadata / Consistency"
+  }
+]

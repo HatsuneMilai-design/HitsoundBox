@@ -1,0 +1,54 @@
+[
+  {
+    "id": "rc-std-settings-bounds",
+    "category": "Settings",
+    "title": "osu!standard 各难度 CS / AR / OD / HP 参数建议区间",
+    "severity": "Warning",
+    "mvCheck": "CheckDiffSettings",
+    "keywords": ["cs", "ar", "od", "hp", "settings", "easy", "normal", "hard", "insane", "expert", "上限"],
+    "summary": "STD 各难度的 CircleSize(CS)、ApproachRate(AR)、OverallDifficulty(OD)、HPDrainRate(HP) 应与难度定位匹配，不可低难配过高 AR/CS/OD 或超高 CS（如 >7）。",
+    "details": "典型参考（MV / STD RC 区间）：Easy 一般 CS<=4 / AR<=5 / OD<=3 / HP<=3；Normal 一般 CS<=5 / AR<=6 / OD<=5 / HP<=5；Hard 一般 CS<=5 / AR 6–8 / OD 5–7 / HP 4–6；Insane 常见 CS 3.5–5 / AR 8–9.3 / OD 7–8.5 / HP 5–7；Expert 及以上可至 AR 9–10 / OD 8–9.5，但 CS 一般控制在 <= 6（除非极特殊精密玩法且可控）。",
+    "mvExample": "[Warning] Settings: AR 8 is unusually high for a Normal difficulty (expected <= 6).",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Difficulty Settings"
+  },
+  {
+    "id": "rc-std-settings-slider-params",
+    "category": "Settings",
+    "title": "SliderMultiplier 与 SliderTickRate 合理取值",
+    "severity": "Warning",
+    "mvCheck": "CheckSliderParams",
+    "keywords": ["slidermultiplier", "slidertickrate", "tick", "滑条速度", "sm"],
+    "summary": "基础滑条倍率（SliderMultiplier）与 Tick 频率（SliderTickRate）需与难度定位和节拍细分一致。",
+    "details": "Easy 常用 SliderMultiplier <= 1.4（避免新手完全滑不住），Normal <= 1.6；SliderTickRate 常见为 1、2、3 或 4（如三连/六连节奏可设 3，常规设 1 或 2）。极端超高倍率导致整段长条变成瞬移抽搐时，通常需调低或用绿线局部微调。",
+    "mvExample": "[Warning] Settings: SliderTickRate 1.5 does not align cleanly with standard musical divisions.",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Slider Settings"
+  },
+  {
+    "id": "rc-std-settings-stack-leniency",
+    "category": "Settings",
+    "title": "低难度 Stack Leniency 堆叠宽容度设定",
+    "severity": "Warning",
+    "mvCheck": "CheckStackLeniency",
+    "keywords": ["stack", "stackleniency", "堆叠", "easy", "normal", "重叠视觉"],
+    "summary": "Easy 与 Normal 等低难度若同位置出现重复节拍物件，必须留出充足 Stack Leniency（常见 >= 0.7）确保清晰错开堆叠而不让新手误判为单圈。",
+    "details": "当 StackLeniency 设为 0 或过小值时，多个位于相同坐标的物件会完全重合渲染成一个圆，导致玩家不知道下面还有几个物件。除非全图刻意完全避免同点连击，否则不应把 StackLeniency 设为 0。",
+    "mvExample": "[Warning] Settings: StackLeniency is 0 while overlapping objects appear in Normal difficulty.",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Stack Leniency"
+  },
+  {
+    "id": "rc-std-settings-combo-colours",
+    "category": "Settings",
+    "title": "Combo 颜色数量与背景高对比可读性",
+    "severity": "Warning",
+    "mvCheck": "CheckComboColours",
+    "keywords": ["combo", "颜色", "colours", "配色", "对比度", "单色"],
+    "summary": "每个难度应使用至少 2 种自定义的对比明显的 Combo 颜色（未设自定义颜色则走皮肤默认），且明暗度需能从背景（即便 Background Dim 较浅时）清晰分辨。",
+    "details": "禁止自定义只留 1 个单色 Combo（会导致换 Combo 无任何视觉反馈），也不宜把所有 Combo 颜色调成过暗（如接近纯黑）导致低亮度背景 Dim 下直接隐身。",
+    "mvExample": "[Warning] Settings: Only 1 custom combo colour is defined; use at least 2 distinct colours or rely on default skin.",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Combo Colours"
+  }
+]

@@ -1,0 +1,32 @@
+name: Rust dependency advisories
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '19 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install RustSec cargo-audit 0.23.0
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'cargo-audit.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'rustsec'
+          Invoke-WebRequest -Uri 'https://github.com/RustSec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-pc-windows-msvc-v0.23.0.zip' -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne 'aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4') {
+            throw 'RustSec archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          Join-Path $destination 'cargo-audit-x86_64-pc-windows-msvc-v0.23.0' >> $env:GITHUB_PATH
+      - run: python desktop/scripts/test-audit-rust-dependencies.py
+      - run: python desktop/scripts/audit-rust-dependencies.py

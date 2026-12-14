@@ -1,0 +1,71 @@
+import { readFileSync } from 'node:fs';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { CollapsePanel } from '../../packages/shared/src/components/ui/motion';
+
+const repoRoot = new URL('../../', import.meta.url);
+
+describe('全站统一动效层 motion.css 双端一致与护栏', () => {
+  const desktopMotion = readFileSync(new URL('desktop/src/styles/motion.css', repoRoot), 'utf8');
+  const webMotion = readFileSync(new URL('web/src/styles/motion.css', repoRoot), 'utf8');
+  const sharedMotion = readFileSync(new URL('packages/shared/src/styles/motion.css', repoRoot), 'utf8');
+  const desktopLazer = readFileSync(new URL('desktop/src/styles/lazer.css', repoRoot), 'utf8');
+  const webLazer = readFileSync(new URL('web/src/styles/lazer.css', repoRoot), 'utf8');
+  const webVite = readFileSync(new URL('web/vite.config.ts', repoRoot), 'utf8');
+  const desktopVite = readFileSync(new URL('desktop/vite.config.ts', repoRoot), 'utf8');
+
+  it('双端 motion.css 保持完全一致并由 lazer.css 引入', () => {
+    expect(desktopMotion).toBe(webMotion);
+    expect(webMotion).toContain("@import '../../../packages/shared/src/styles/motion.css';");
+    expect(desktopLazer).toContain("@import './motion.css';");
+    expect(webLazer).toContain("@import './motion.css';");
+  });
+
+  it('入场关键帧终点恢复 transform: none，避免永久包含块劫持页面内 position: fixed 遮罩', () => {
+    const keyframeMatch = /@keyframes\s+hsb-motion-fade-up\s*\{([\s\S]*?\}\s*)\}/.exec(sharedMotion);
+    expect(keyframeMatch).not.toBeNull();
+    const toBlock = /\bto\s*\{([\s\S]*?)\}/.exec(keyframeMatch![1]);
+    expect(toBlock).not.toBeNull();
+    expect(toBlock![1]).toMatch(/transform:\s*none\s*;/);
+    expect(toBlock![1]).not.toContain('translate3d');
+  });
+
+  it('卡片发光规则同步排除虚拟列表 .hsb-bml-list *，且折叠与入场动画严格遵守 data-motion=none、减弱动态与性能模式', () => {
+    // 提取所有 :where(...hsb-motion-card...) 选择器块，确保每个都排除 .hsb-bml-list *
+    const cardSelectors = sharedMotion.match(/:where\(\s*\.hsb-motion-card[\s\S]*?\):not\([^)]*\)/g) ?? [];
+    expect(cardSelectors.length).toBeGreaterThanOrEqual(3);
+    for (const sel of cardSelectors) {
+      expect(sel).toContain('.hsb-bml-list *');
+    }
+    expect(sharedMotion).toMatch(/\.hsb-motion-collapse\[data-motion='none'\][\s\S]*?transition:\s*none/);
+    expect(sharedMotion).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.hsb-motion-collapse[\s\S]*?transition:\s*none/);
+    expect(sharedMotion).toMatch(/:root\[data-performance-mode='true'\][\s\S]*?animation:\s*none/);
+  });
+
+  it('CollapsePanel 关闭态挂载 inert 防止隐藏控件进入 Tab 顺序，展开态移除 inert', () => {
+    const closedHtml = renderToStaticMarkup(
+      createElement(CollapsePanel, { open: false, disableMotion: true }, createElement('button', null, 'hidden')),
+    );
+    const openHtml = renderToStaticMarkup(
+      createElement(CollapsePanel, { open: true }, createElement('button', null, 'shown')),
+    );
+    expect(closedHtml).toContain('inert=""');
+    expect(closedHtml).toContain('data-motion="none"');
+    expect(openHtml).not.toContain('inert');
+  });
+
+  it('双端 Vite manualChunks 将共享 UI 原语归入 app-core，防止 editor-midi 反向吞并导致首屏预加载编辑器', () => {
+    expect(webVite).toContain('/components/ui/');
+    expect(desktopVite).toContain('/components/ui/');
+  });
+
+  it('verify-ui-library AST 门禁拦截裸调 confirm/globalThis.prompt、静态 spread range 与 shared/ui 非豁免文件，同时放行局部同名函数', async () => {
+    const { scanUiSourceViolations } = await import('../../scripts/verify-ui-library.mjs');
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `confirm('del'); globalThis.prompt('name');`)).toHaveLength(2);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const confirm = (x: string) => true; confirm('ok');`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `export const X = () => <input {...{ type: 'range' }} />;`)).toHaveLength(1);
+    expect(scanUiSourceViolations('packages/shared/src/components/ui/button.tsx', `window.alert('no'); export const R = () => <input type="range" />;`)).toHaveLength(2);
+    expect(scanUiSourceViolations('packages/shared/src/components/ui/hsb-slider-view.tsx', `export const R = () => <input type="range" />;`)).toHaveLength(0);
+  });
+});

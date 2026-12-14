@@ -1,0 +1,6 @@
+FontAwesome5 Free Solid U+F054 (ChevronRight), unchanged font atlas from osu-framework 2026.1030.0.
+Source: https://github.com/ppy/osu-framework/tree/f05a31a9d82972e9b752060370ec17df17bdabda/osu.Framework/Resources/Fonts/FontAwesome5
+Atlas: FontAwesome-Solid_7.png (SHA-256 902a76166d69cb9de4438b7a911d04c153a18e6d83daecf817906f7c64f42868).
+Glyph rectangle: x=742, y=696, width=49, height=81.
+Font Awesome by Fonticons, Inc.; font licence SIL OFL 1.1 and icon licence CC BY 4.0 are reproduced in FontAwesome-LICENSE.txt.
+osu-framework MIT licence reproduced in osu-framework-LICENCE.txt.

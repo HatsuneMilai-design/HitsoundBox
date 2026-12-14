@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "aoci": {
+      "command": "F:/AI/所有项目/Hitsoundbox客户端/.aoci/install/aoci.exe",
+      "args": [
+        "--repo",
+        "F:/AI/所有项目/Hitsoundbox客户端",
+        "mcp"
+      ]
+    }
+  }
+}

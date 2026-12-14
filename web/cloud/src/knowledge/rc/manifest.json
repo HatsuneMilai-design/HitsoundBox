@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "mode": "osu!standard",
+  "lastReviewed": "2026-11-30",
+  "sources": [
+    {
+      "name": "osu! Ranking Criteria (General & osu!standard)",
+      "url": "https://osu.ppy.sh/wiki/en/Ranking_Criteria"
+    },
+    {
+      "name": "osu! Wiki Ranking Criteria / osu!",
+      "url": "https://osu.ppy.sh/wiki/en/Ranking_Criteria/osu%21"
+    },
+    {
+      "name": "MapsetVerifier / MapsetChecks (Naxesss)",
+      "url": "https://github.com/Naxesss/MapsetVerifier"
+    }
+  ]
+}

@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8" />
+<title>time-stretch 时间对齐探针（burst 位置 vs 期望）</title>
+<style>
+  body { background: #101018; color: #d4d4d8; font: 13px/1.6 monospace; padding: 16px; }
+  h1 { font-size: 16px; color: #f4f4f5; }
+  #log { white-space: pre-wrap; background: #181820; border: 1px solid #27272a; border-radius: 8px; padding: 12px; margin-top: 12px; }
+  .pass { color: #4ade80; } .fail { color: #f87171; }
+</style>
+</head>
+<body>
+<h1>time-stretch 时间对齐探针：30ms burst 在输出中的实际位置 vs 期望位置</h1>
+<div id="log">running…</div>
+<script type="module">
+import { TrackPlayer } from '/src/editor/audio/trackPlayer';
+
+const logEl = document.getElementById('log');
+logEl.textContent = '';
+function log(msg, cls) {
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  logEl.appendChild(line);
+}
+
+const SR = 44100;
+
+/** 2s 静音 + t=1.0s 处 30ms Hann 包络 3kHz burst。 */
+function makeSignal() {
+  const x = new Float32Array(SR * 2);
+  const t0 = 1.0, dur = 0.03;
+  const n0 = Math.round(t0 * SR), n1 = n0 + Math.round(dur * SR);
+  for (let i = n0; i < n1; i++) {
+    const p = (i - n0) / (n1 - n0);
+    const w = 0.5 * (1 - Math.cos(2 * Math.PI * p));
+    x[i] = 0.9 * w * Math.sin(2 * Math.PI * 3000 * (i / SR));
+  }
+  return x;
+}
+
+function encodeWavMono(samples, sampleRate) {
+  const n = samples.length;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const wstr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  wstr(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); wstr(8, 'WAVE');
+  wstr(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  wstr(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+  return buf;
+}
+
+/** 能量包络（5ms 窗 RMS）质心位置（ms）。 */
+function envelopeCentroidMs(data, sr) {
+  const w = Math.round(sr * 0.005);
+  let best = 0, bestI = 0;
+  const env = new Float32Array(Math.ceil(data.length / w));
+  for (let b = 0; b < env.length; b++) {
+    let s = 0;
+    const o = b * w;
+    for (let i = o; i < Math.min(o + w, data.length); i++) s += data[i] * data[i];
+    env[b] = Math.sqrt(s / w);
+    if (env[b] > best) { best = env[b]; bestI = b; }
+  }
+  if (best < 1e-4) return null;
+  let num = 0, den = 0;
+  for (let b = Math.max(0, bestI - 10); b < Math.min(env.length, bestI + 11); b++) {
+    num += b * env[b]; den += env[b];
+  }
+  return (num / den) * (w / sr) * 1000;
+}
+
+function report(name, centroidMs, expectMs) {
+  if (centroidMs === null) { log(`${name}：无信号（渲染静默）`, 'fail'); return null; }
+  const off = centroidMs - expectMs;
+  const ok = Math.abs(off) < 10;
+  log(`${name}：burst 质心 ${centroidMs.toFixed(1)}ms，期望 ${expectMs.toFixed(1)}ms，偏移 ${off >= 0 ? '+' : ''}${off.toFixed(1)}ms → ${ok ? 'PASS' : 'FAIL（>10ms）'}`, ok ? 'pass' : 'fail');
+  return off;
+}
+
+/** 裸 lib（无 TrackPlayer）：start(0, offsetS=1.0, undefined, rate) → burst 期望在输出 0ms。 */
+async function probeRawLib(rate) {
+  const tone = makeSignal();
+  const offCtx = new OfflineAudioContext(1, Math.round(1.5 / rate * SR), SR);
+  const mod = await import('/node_modules/signalsmith-stretch/SignalsmithStretch.mjs');
+  const node = await mod.default(offCtx, { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+  node.connect(offCtx.destination);
+  await node.addBuffers([tone]);
+  const latency = await node.latency();
+  node.start(0, 1.0, undefined, rate);
+  await new Promise((r) => setTimeout(r, 500));
+  const rendered = await offCtx.startRendering();
+  const c = envelopeCentroidMs(rendered.getChannelData(0), SR);
+  log(`  （裸lib latency()=${latency.toFixed(4)}s）`);
+  return report(`裸lib @${rate} 从 1.0s 起播`, c, 15);
+}
+
+/** TrackPlayer 真实链路：seek(1000) → play @rate → burst 期望在输出 0ms。 */
+async function probePlayerSeek(rate) {
+  const wav = encodeWavMono(makeSignal(), SR);
+  const offCtx = new OfflineAudioContext(1, Math.round(1.5 / rate * SR), SR);
+  const player = new TrackPlayer({ context: offCtx });
+  await player.load(wav.slice(0));
+  const t0 = performance.now();
+  while (player.timeStretchState !== 'ready' && player.timeStretchState !== 'failed') {
+    if (performance.now() - t0 > 15000) throw new Error('stretch 预备超时');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  player.setRate(rate);
+  player.seek(1000);
+  player.play();
+  await new Promise((r) => setTimeout(r, 500));
+  const rendered = await offCtx.startRendering();
+  const state = player.timeStretchState;
+  const c = envelopeCentroidMs(rendered.getChannelData(0), SR);
+  player.dispose();
+  log(`  （state=${state}）`);
+  return report(`TrackPlayer @${rate} seek(1000) 起播`, c, 15);
+}
+
+/** TrackPlayer 从 0 起播 @rate：burst（输入 1000ms）期望在输出 1000ms。 */
+async function probePlayerFromZero(rate) {
+  const wav = encodeWavMono(makeSignal(), SR);
+  const offCtx = new OfflineAudioContext(1, Math.round(1.5 / rate * SR + SR * 0.2), SR);
+  const player = new TrackPlayer({ context: offCtx });
+  await player.load(wav.slice(0));
+  const t0 = performance.now();
+  while (player.timeStretchState !== 'ready' && player.timeStretchState !== 'failed') {
+    if (performance.now() - t0 > 15000) throw new Error('stretch 预备超时');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  player.setRate(rate);
+  player.play();
+  await new Promise((r) => setTimeout(r, 500));
+  const rendered = await offCtx.startRendering();
+  const state = player.timeStretchState;
+  const c = envelopeCentroidMs(rendered.getChannelData(0), SR);
+  player.dispose();
+  log(`  （state=${state}）`);
+  return report(`TrackPlayer @${rate} 从 0 起播`, c, 1015);
+}
+
+try {
+  log('—— A. 裸 lib（signalsmith-stretch 直连，无封装）——');
+  await probeRawLib(0.5);
+  await probeRawLib(2.0);
+  log('—— B. TrackPlayer seek(1000) 起播 ——');
+  await probePlayerSeek(0.5);
+  await probePlayerSeek(2.0);
+  log('—— C. TrackPlayer 从 0 起播 ——');
+  await probePlayerFromZero(0.5);
+  await probePlayerFromZero(0.25);
+  await probePlayerFromZero(2.0);
+  log('—— 完成 ——');
+} catch (e) {
+  log(`失败：${e.message}`, 'fail');
+  console.error(e);
+}
+</script>
+</body>
+</html>

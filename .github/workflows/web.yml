@@ -1,0 +1,30 @@
+name: Web and Worker
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: desktop/.node-version
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            web/cloud/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm ci --prefix web/cloud
+      - run: npm run verify:shared
+      - run: npm run verify:web
+      - run: npm run verify:cloud
+      - run: node --test web/cloud/scripts/test-audit-production-cache.mjs
+      - run: python -B web/cloud/scripts/test-audit-legacy-snapshots.py
+      - shell: pwsh
+        run: ./web/cloud/relay/test-relay-service.ps1

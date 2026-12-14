@@ -1,0 +1,28 @@
+[
+  {
+    "id": "rc-std-spread-drain-time",
+    "category": "Spread",
+    "title": "osu!standard Drain Time 与最低难度分布门槛",
+    "severity": "Problem",
+    "mvCheck": "CheckSpread / CheckLowestDiff",
+    "keywords": ["spread", "分布", "drain", "2:30", "3:15", "4:00", "最低难度", "easy", "normal", "hard", "insane"],
+    "summary": "STD 图集需按最短 Drain Time 满足难度分布下限：最短 Drain < 2:30 至少要做到 Normal 或更低；2:30–3:15 最低至 Hard；3:15–4:00 最低至 Insane；>= 4:00 豁免最低难度限制。",
+    "details": "注意判定标准是图集内所有难度中的最短 Drain Time（扣除 Break 休息段后的净时长）。例如最短 Drain 为 2:10（<2:30）的图集只做了 Hard + Insane + Extra 会直接因缺少 Normal/Easy 而卡死。",
+    "mvExample": "[Problem] Spread: Lowest difficulty \"Hard\" is too difficult for shortest drain time 02:10 (requires Normal or lower under 02:30).",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Spread / Drain Time"
+  },
+  {
+    "id": "rc-std-spread-progression",
+    "category": "Spread",
+    "title": "STD 难度梯度平滑递增（禁止难度断层）",
+    "severity": "Problem",
+    "mvCheck": "CheckDifficultyProgression",
+    "keywords": ["梯度", "断层", "跳级", "progression", "星数差距", "easy到insane"],
+    "summary": "图集内各难度从低到高必须平滑递增，不允许在中间缺档跳过（如从 Easy 直接跳到 Hard，或从 Normal 跳到 Expert）。",
+    "details": "在标准 4 档梯度 Easy -> Normal -> Hard -> Insane 中，只要包含某两档就应填补其间过渡；例如不能只有 Easy 和 Hard 而无 Normal。此外同一档次内（尤其是较低难度）相邻两张图的难度差也不宜过于悬殊，避免新人找不到合适台阶。",
+    "mvExample": "[Problem] Spread: Difficulty progression gap between \"Easy\" (1.4*) and \"Hard\" (3.8*) requires an intermediate Normal.",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Spread / Progression"
+  }
+]

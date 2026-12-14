@@ -1,0 +1,96 @@
+# Cloudflare Worker 配置 — osu-sound-library
+# 阶段 2：只读端点 + auth/社交/社区写操作 + 静态资产 + SPA fallback
+name = "osu-sound-library"
+# 自定义构建（scripts/build.mjs）：多格式解压库需要 esbuild 补丁 + wasm 走
+# CompiledWasm 规则，wrangler 内置打包做不到。main 指向构建产物。
+main = "dist-out/worker.mjs"
+compatibility_date = "2026-09-20"
+# 2026-10-13 用户要求停用旧域；正式入口仅保留 hitsoundbox.com。
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "hitsoundbox.com", custom_domain = true }]
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[build]
+command = "node scripts/build.mjs"
+
+# wasm 解压内核（unrar/7zz/xz）→ 预编译 WebAssembly.Module
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+
+# 前端构建产物（仓库根目录 npm run build 生成的 dist/）
+# run_worker_first（2026-10-09 省额度：原来是 true，每个 JS / CSS / 字体 / 图片请求都先进 Worker，全部计入
+# 每日 10 万次请求）：改为只让这些前缀先进 Worker，其余由平台直接托管（不计数、不限量）。
+# 四个前缀一个都不能少——/api/* 少了，地址栏导航类请求（点击登录跳转 /api/auth/osu、OAuth 回调）会被
+# SPA fallback 抢先返回 index.html，登录链路直接断掉；音频流前缀少了会回 index.html。
+# 静态资源的安全头 / 长缓存由构建写出的 dist/_headers 提供（cloud/src/securityHeaders.ts，tests/wranglerAssets.test.ts 守护）。
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/sounds/*", "/sounds-extra/*", "/community/*"]
+
+# Workers Logs（2026-10-08 安全自检跟进）：留存 console 日志——内部错误（guards.internalError）、限流计数失败、
+# 登录回调异常等，事后可在 Cloudflare 后台 Workers → osu-sound-library → Logs 查询（免费额度 20 万条 / 天，保留 3 天）。
+[observability]
+enabled = true
+
+# D1 数据库：先执行 `wrangler d1 create osl-db`，把返回的 database_id 回填到这里
+[[d1_databases]]
+binding = "DB"
+database_name = "osl-db"
+database_id = "9070f2c2-afa5-4c92-a4ec-c06bda785de4"
+migrations_dir = "migrations"
+
+# R2 音频文件桶（key 约定见 DESIGN.md）
+[[r2_buckets]]
+binding = "SOUNDS"
+bucket_name = "osl-sounds"
+
+# Optional private archive, created separately. Never expose as a public asset.
+# [[r2_buckets]]
+# binding = "OPS_VAULT"
+# bucket_name = "osl-private-backups"
+
+# 协同直播房间 SQLite Durable Object（兼容 Cloudflare Workers 免费版与 WebSocket Hibernation）
+[[durable_objects.bindings]]
+name = "LIVE_ROOMS"
+class_name = "LiveRoomDO"
+
+# 全站实时失效广播 SQLite Durable Object
+[[durable_objects.bindings]]
+name = "SITE_EVENTS"
+class_name = "SiteEventsDO"
+
+[[durable_objects.bindings]]
+name = "LIBRARY_ZIP_PARTS"
+class_name = "LibraryZipPartDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LiveRoomDO"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SiteEventsDO"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["LibraryZipPartDO"]
+
+[vars]
+# 逗号分隔的管理员 osu_id 列表（对应原 osu-oauth.config.json 的 adminOsuIds 别名）
+ADMIN_OSU_IDS = ""
+# 逗号分隔的超级管理员 osu_id 列表（对应原 OSU_SUPER_ADMINS 环境变量）
+OSU_SUPER_ADMINS = "3045895"
+# osu! OAuth（client secret 已通过 wrangler secret put 配置为机密）
+OSU_CLIENT_ID = "70202"
+OSU_REDIRECT_URI = "https://hitsoundbox.com/api/auth/osu/callback"
+# 注意：OSU_MOCK_AUTH 只允许本地 wrangler dev 临时使用，绝不写进本文件（公网会暴露假登录）
+# 限流（2026-10-08 安全自检 M1）：D1 固定窗口计数，默认 写 60 / 内容创建 10 / 播放计数 10 次每分钟（2026-10-09 前端攒批后一次请求最多 30 条）/ 编辑器文件上传 600，
+# 在代码里（rateLimit.ts）；需要调整时在这里加 RATE_LIMIT_WRITE / RATE_LIMIT_CONTENT / RATE_LIMIT_PLAY / RATE_LIMIT_EDITOR。
+# 边缘缓存（2026-10-09，edgeCache.ts）：官方音效流 / 官方索引 / 公开设置进 Cache API；EDGE_CACHE = "off" 关闭。
+# 曾用的 Workers Rate Limiting 绑定线上实测不生效（3.4 倍超额仍全放行），已移除。

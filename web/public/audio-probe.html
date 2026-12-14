@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<pre id="out">probing…</pre>
+<script>
+(async () => {
+  const out = (s) => (document.getElementById('out').textContent += s + '\n');
+  try {
+    const resp = await fetch('/tmp-phase9/audio-probe-mimi.mp3');
+    const bytes = await resp.arrayBuffer();
+    const ctx = new OfflineAudioContext(2, 44100, 44100);
+    const buf = await ctx.decodeAudioData(bytes.slice(0));
+    out('sampleRate = ' + buf.sampleRate);
+    out('buffer.length = ' + buf.length + ' samples');
+    out('buffer.duration = ' + buf.duration.toFixed(6) + ' s');
+    const expected = 6241 * 1152;
+    out('expected (6241 frames x 1152) = ' + expected);
+    out('trimmed = ' + (expected - buf.length) + ' samples = ' + ((expected - buf.length) / buf.sampleRate * 1000).toFixed(2) + ' ms');
+  } catch (e) {
+    out('ERROR: ' + (e && e.message ? e.message : String(e)));
+  }
+})();
+</script>
+<script>
+(() => {
+  const out = (s) => (document.getElementById('out').textContent += s + '\n');
+  const ctx = new AudioContext();
+  out('—— 输出延迟 ——');
+  out('AudioContext.outputLatency = ' + (ctx.outputLatency * 1000).toFixed(2) + ' ms');
+  out('AudioContext.baseLatency = ' + (ctx.baseLatency * 1000).toFixed(2) + ' ms');
+  out('AudioContext.sampleRate = ' + ctx.sampleRate);
+})();
+</script>

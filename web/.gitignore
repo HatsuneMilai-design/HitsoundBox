@@ -1,0 +1,76 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.claude/
+.playwright-cli/
+*.mp4
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# wrangler files
+.wrangler
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+
+# 本地运行数据与构建/迁移产物（不入库）
+data/
+!/src/data/
+/src/data/*
+!/src/data/changelog.ts
+dist-out/
+cloud/dist-dev/
+cloud/migrate-out/
+publish/cloudflared.exe
+
+# Phase 9/10 浏览器实测临时产物（scripts/make-phase9-test-osz.mjs 可再生）
+public/tmp-phase9/
+
+# 中继本机密钥与运行时文件（2026-10-08 安全自检 C1）
+cloud/relay/relay.env
+cloud/relay/cloudflared.exe
+cloud/relay/current-url.txt
+cloud/relay/*.log
+
+# smoke 每次运行生成的打包产物（2026-10-08 安全自检 L7：不入库）
+cloud/.smoke/worker.mjs
+cloud/.smoke/worker-local.mjs
+cloud/.smoke/guards.mjs
+cloud/.smoke/hotQueries.mjs
+cloud/.smoke/*.bundle.mjs
+cloud/.smoke/wasm/
+# 原生预算回归的临时打包产物（探针源码另行跟踪）。
+cloud/.smoke/archive-budgets/
+# 每次 smoke／本地演练生成的子目录（.smoke 根下脚本仍跟踪）。
+cloud/.smoke/*/
+
+# Generated shared-sound verification and temporary maintenance bundle
+cloud/maintenance-dist/
+cloud/.shared-sounds-smoke/
+
+# AOCI agent host integration (machine-bound; do not commit)
+.mcp.json
+.mcp.json.backup.*
+.codex/config.toml
+.codex/config.toml.backup.*
+AGENTS.md.backup.*

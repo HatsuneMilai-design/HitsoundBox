@@ -1,0 +1,31 @@
+# Build & toolchain artifacts
+build/
+.desktop-build/
+artifacts/
+.tools/
+.wrangler/
+dist/
+dist-out/
+dist-dev/
+node_modules/
+src-tauri/target/
+desktop/src-tauri/target/
+src-tauri/gen/
+mcp/node_modules/
+mcp/.test-output/
+
+# Secrets & local runtime state
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.smoke/
+*.tsbuildinfo
+
+# AOCI runtime cache (managed outside git)
+.aoci/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

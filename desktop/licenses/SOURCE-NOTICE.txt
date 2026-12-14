@@ -1,0 +1,24 @@
+HitsoundBox Desktop Client (Tauri v2 + TypeScript + Rust)
+Third-Party Notices & Bundled Resource Attribution
+==================================================
+
+For the complete third-party notice inventory (including full ported-code,
+MPL-2.0, Unicode-3.0, CDLA-Permissive-2.0, WebView2, and NSIS notices),
+see `THIRD-PARTY-NOTICES.txt` in this directory and at the repository root.
+
+1. Runtime & Application Framework
+- Tauri v2 (Apache-2.0 / MIT): desktop window shell, IPC, opener/dialog/single-instance plugins, and NSIS bundling.
+- Microsoft Edge WebView2 Runtime & Loader: Runtime is provided by Windows or downloaded on demand via the official WebView2 bootstrapper; `WebView2LoaderStatic.lib` (proprietary Microsoft WebView2 SDK component via MIT-licensed `webview2-com-sys`) is statically linked into the Windows binary.
+- Rust crates (declared in `src-tauri/Cargo.toml` and locked in `src-tauri/Cargo.lock`): Axum, Tokio, Reqwest, Rusqlite (bundled SQLite public domain), Rayon, Zip, Image, Windows-sys, Serde, etc. Most crates use MIT / Apache-2.0 / BSD / Zlib / ISC; notable additional notices include `option-ext` (MPL-2.0, source at https://crates.io/crates/option-ext), ICU4X/Unicode crates (Unicode-3.0), `webpki-roots` (CDLA-Permissive-2.0), `ring` (Apache-2.0 AND ISC), and `encoding_rs` ((Apache-2.0 OR MIT) AND BSD-3-Clause, WHATWG).
+- Frontend packages (declared in `package.json` and locked in `package-lock.json`): React 19, Vite 7, Tailwind CSS, Zustand, Radix UI, Lucide React, Signalsmith Stretch WASM (MIT, Copyright (c) 2022 Geraint Luff / Signalsmith Audio Ltd.), fflate, Sonner, etc.
+- Ported editor logic from `ppy/osu` and `ppy/osu-framework`: MIT Licence, Copyright (c) ppy Pty Ltd <contact@ppy.sh> (see `licenses/lazer-fonts/osu-framework-LICENCE.txt` and `THIRD-PARTY-NOTICES.txt`).
+
+2. Bundled Offline Assets & Attributions
+- Default reference hitsounds (`resources/official/`): 45 reference audio files from the osu!stable default skin (`emersion/osu-skin-default`), retained solely as non-commercial reference sounds for offline editing/preview; these files remain the property of their respective copyright holders and are NOT open-source or CC0 assets.
+- On-demand / bundled drum & instrument samples (`resources/samples/` & `resources/midi/`): see `licenses/samples/drums/SOURCES.txt`, `licenses/samples/instruments/SOURCES.txt`, and `resources/midi/piano/manifest.json` for per-pack CC0-1.0 / CC-BY-SA-3.0 licenses and attribution.
+- Lucide UI icons: ISC license (see `licenses/Lucide/LICENSE` and `licenses/Lucide/source.json`).
+- HitsoundBox original artwork & combo numerals (`fonts/combo/ComboNumerals-Bold.*`, `official-library-badge.svg`, `site-library-badge.svg`, mascot & app icons): MIT License (see `licenses/HitsoundBox-artwork/source.json`).
+- Lazer chevron font atlas (`lazer-fonts`): see `licenses/lazer-fonts/SOURCES.txt`, `FontAwesome-LICENSE.txt` (SIL OFL 1.1 / CC BY 4.0), and `osu-framework-LICENCE.txt` (MIT).
+
+3. Removed Legacy Components
+- Qt 6, FFmpeg, Inno Setup, the separate WinMM MIDI helper, and the commercial Venera font assets are no longer linked, built, or shipped.

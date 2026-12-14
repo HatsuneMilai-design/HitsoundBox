@@ -1,0 +1,126 @@
+{
+  "tool": "DeepSec 0.2.0",
+  "head": "11ed3f29523180cc0716d11d78f483b94f3aec42",
+  "sourceFiles": 307,
+  "remoteLlmUsed": false,
+  "rawFindings": 11,
+  "rawSeverities": {
+    "medium": 6,
+    "critical": 2,
+    "high": 3
+  },
+  "confirmedToolFindings": 0,
+  "supplementalFindings": 2,
+  "triage": [
+    {
+      "id": "ds_cc584ab1ed654ed62116",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "cloud/.smoke/probe-reader.mjs",
+      "reportedLine": 67,
+      "actualLine": 67,
+      "decision": "false_positive",
+      "reason": "本机 Miniflare 探针返回固定 unknown fixture 文案，不是内部异常泄露；该入口不参与正式构建。"
+    },
+    {
+      "id": "ds_189eba38d86439e8a194",
+      "reportedSeverity": "critical",
+      "rule": "hardcoded_secret_assignment",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 133,
+      "actualLine": 133,
+      "decision": "false_positive",
+      "reason": "OAuth stub 固定测试 token，请求由 Miniflare outboundService 拦截，无真实授权能力。"
+    },
+    {
+      "id": "ds_19ab526c5c823c8e9e41",
+      "reportedSeverity": "critical",
+      "rule": "hardcoded_secret_assignment",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 189,
+      "actualLine": 189,
+      "decision": "false_positive",
+      "reason": "Miniflare 绑定中的假 client secret，配套 stub-client-id 与测试回调，不是真实凭据。"
+    },
+    {
+      "id": "ds_97f69e78607605a73f5e",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 1047,
+      "actualLine": 1048,
+      "decision": "false_positive",
+      "reason": "实际1048行读取响应断言固定请先登录文案；并非服务端返回内部异常。"
+    },
+    {
+      "id": "ds_83c5b39c664e23c39132",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 1051,
+      "actualLine": 1052,
+      "decision": "false_positive",
+      "reason": "实际1052行读取响应断言固定需要管理员权限文案。"
+    },
+    {
+      "id": "ds_fad2c9185bd83b23f1f9",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 1058,
+      "actualLine": 1059,
+      "decision": "false_positive",
+      "reason": "实际1059行读取响应断言固定需要超级管理员权限文案。"
+    },
+    {
+      "id": "ds_187d7de305bb95c0cf00",
+      "reportedSeverity": "high",
+      "rule": "sast_sql_template_interpolation",
+      "file": "cloud/src/db.ts",
+      "reportedLine": 479,
+      "actualLine": 479,
+      "decision": "false_positive",
+      "reason": "拼接固定SQL结构；query/ownerId/viewerId进入args，经all()的prepare/bind绑定，用户值不参与SQL字符串。"
+    },
+    {
+      "id": "ds_dff10f8f9fb6ceadb046",
+      "reportedSeverity": "high",
+      "rule": "sast_sql_string_concat",
+      "file": "cloud/src/db.ts",
+      "reportedLine": 760,
+      "actualLine": 760,
+      "decision": "false_positive",
+      "reason": "仅追加固定AND target_type = ?；userId/type均作为绑定参数。"
+    },
+    {
+      "id": "ds_c73c8a48a34eee780119",
+      "reportedSeverity": "high",
+      "rule": "sast_sql_template_interpolation",
+      "file": "cloud/src/libraryClassification.ts",
+      "reportedLine": 8,
+      "actualLine": 8,
+      "decision": "false_positive",
+      "reason": "officialOwner来自上一行固定SQL子查询，无请求输入。"
+    },
+    {
+      "id": "ds_6aaa2d11b78ecf4f9325",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "src/editor/cloud/cloudApi.ts",
+      "reportedLine": 58,
+      "actualLine": 58,
+      "decision": "false_positive",
+      "reason": "浏览器客户端读取后端JSON错误并构造本地异常，不是服务端泄露点。"
+    },
+    {
+      "id": "ds_6fafbae707e6b5000872",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "src/editor/cloud/transferApi.ts",
+      "reportedLine": 38,
+      "actualLine": 38,
+      "decision": "false_positive",
+      "reason": "浏览器客户端读取后端JSON错误；规则误判数据读取方向。"
+    }
+  ]
+}

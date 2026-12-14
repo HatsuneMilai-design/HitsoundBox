@@ -1,0 +1,326 @@
+/*
+ * AppSelect（原生 <select> 的主题化替代）样式，2026-11-25 lazer 视觉统一。
+ * 触发器基础样式放在 components 层：调用方 className 里的 Tailwind 工具类（utilities 层）
+ * 和页面 CSS（未分层）都能覆盖它；默认外观与 preflight 后的原生 select 一致（无边框、透明底）。
+ */
+
+@layer components {
+  .hsb-select-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+  }
+  .hsb-select-trigger:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+  .hsb-select-trigger:focus-visible {
+    outline: 2px solid var(--hsb-accent, #ff66ab);
+    outline-offset: 2px;
+  }
+  .hsb-select-trigger:active:not(:disabled) {
+    filter: brightness(0.94);
+  }
+}
+
+.hsb-select-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: inherit;
+  pointer-events: none;
+}
+.hsb-select-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  opacity: 0.6;
+  pointer-events: none;
+  transition: transform 160ms var(--hsb-ease, ease), opacity 160ms ease;
+}
+.hsb-select-trigger:hover .hsb-select-icon { opacity: 0.9; }
+.hsb-select-trigger[data-state='open'] .hsb-select-icon {
+  transform: rotate(180deg);
+  opacity: 1;
+  color: var(--hsb-accent-text, #ffb4d5);
+}
+
+/* ── 弹出菜单 ─────────────────────────────────────────────── */
+/* z-index 高于所有应用弹窗（Radix 对话框 z-50、编辑器浮层 60–90、桌面登录/弹窗 z-[120]/z-[150]），
+   低于新手引导光标演示层（z-[10000]，pointer-events: none）。 */
+.hsb-select-content {
+  position: relative;
+  z-index: 1000;
+  min-width: var(--radix-select-trigger-width);
+  max-width: min(480px, calc(100vw - 16px));
+  max-height: min(400px, var(--radix-select-content-available-height));
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--hsb-line-glass, rgb(200 190 255 / 11%));
+  border-radius: 12px;
+  background: var(--hsb-glass-strong, rgb(20 18 34 / 88%));
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: var(--hsb-shadow-pop);
+  color: var(--hsb-text, #f5f3fb);
+  font-family: inherit;
+  transform-origin: var(--radix-select-content-transform-origin);
+}
+.hsb-select-content[data-state='open'] { animation: hsb-select-in 140ms var(--hsb-ease, ease) both; }
+.hsb-select-content[data-side='top'][data-state='open'] { animation-name: hsb-select-in-up; }
+@keyframes hsb-select-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes hsb-select-in-up {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+.hsb-select-viewport {
+  padding: 4px;
+  scroll-padding-block: 4px;
+}
+
+.hsb-select-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 6px 30px 6px 10px;
+  border-radius: 8px;
+  color: var(--hsb-text, #f5f3fb);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.hsb-select-item[data-highlighted],
+.hsb-select-item:focus {
+  background: var(--hsb-grad-soft, rgb(255 102 171 / 18%));
+  color: #fff;
+}
+.hsb-select-item:active {
+  filter: brightness(0.92);
+}
+.hsb-select-item[data-state='checked'] {
+  color: var(--hsb-accent-text, #ffb4d5);
+  font-weight: 600;
+}
+.hsb-select-item[data-disabled] {
+  color: var(--hsb-subtle, #7972a1);
+  cursor: default;
+  pointer-events: none;
+}
+.hsb-select-indicator {
+  position: absolute;
+  right: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--hsb-accent, #ff66ab);
+}
+.hsb-select-indicator > svg { width: 14px; height: 14px; }
+
+.hsb-select-label {
+  padding: 6px 10px 4px;
+  color: var(--hsb-subtle, #7972a1);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.hsb-select-group + .hsb-select-group,
+.hsb-select-item + .hsb-select-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hsb-line-soft, rgb(170 160 255 / 9%));
+}
+
+.hsb-select-scroll {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  color: var(--hsb-muted, #a5a0c0);
+  cursor: default;
+}
+.hsb-select-scroll > svg { width: 14px; height: 14px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hsb-select-content[data-state='open'] { animation: none; }
+  .hsb-select-icon { transition: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .hsb-select-content {
+    background: #1a172b;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* ── 页面上下文：原先写给 `select` 元素的规则，等价映射到触发器 ─────────────
+ * 页面 CSS 由其他人维护，这里只做镜像；:root 前缀让它压过同上下文里的通用 `button` 规则。
+ * 页面 CSS 若调整了对应 select 规则，请同步这里（或直接把选择器改为 .hsb-select-trigger）。 */
+
+/* 自定义光标：原 :where(select) 命中 → 触发器是 button，已被覆盖；菜单项补上指针光标。 */
+html[data-custom-cursor='true'] .hsb-select-item,
+html[data-custom-cursor='true'] .hsb-select-item * {
+  cursor: var(--hsb-cursor-hover, pointer) !important;
+}
+
+/* 音效库（LibraryPage.css）：.home-sound-sort select */
+:root .home-page .home-sound-sort:hover {
+  border-color: rgb(255 102 171 / 32%);
+}
+:root .home-page .home-sound-sort:focus-within,
+:root .home-page .home-sound-sort:has(.hsb-select-trigger[data-state='open']) {
+  border-color: rgb(255 102 171 / 60%);
+  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%));
+}
+:root .home-page .home-sound-sort .hsb-select-trigger {
+  height: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--home-text);
+  font-size: 12px;
+  outline: none;
+}
+:root .home-page .home-global-results .home-search-filters .hsb-select-trigger { height: 30px; font-size: 11px; }
+@media (max-width: 759px) {
+  :root .home-page .home-global-results .home-search-filters .hsb-select-trigger { height: 32px; }
+}
+
+/* 更新日志（ChangelogPage.css）：.changelog-month-control select */
+:root .changelog-month-control .hsb-select-trigger {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px 0 13px;
+  border: 1px solid var(--hsb-line-glass, var(--log-line));
+  border-radius: 10px;
+  background: rgb(10 9 20 / 55%);
+  color: var(--log-text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+:root .changelog-month-control .hsb-select-trigger:hover { border-color: rgb(255 102 171 / 28%); }
+:root .changelog-month-control .hsb-select-icon { width: 15px; height: 15px; color: var(--log-muted); opacity: 1; }
+:root .changelog-month-control .hsb-select-trigger:focus-visible,
+:root .changelog-month-control .hsb-select-trigger[data-state='open'] {
+  outline: none;
+  border-color: rgb(255 102 171 / 60%);
+  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%));
+}
+@media (max-width: 799px) {
+  :root .changelog-month-control .hsb-select-trigger { height: 44px; font-size: 12px; }
+}
+
+/* 个人主页推荐表单（ProfilePage.css）：.profile-recommendation-form select */
+:root .profile-recommendation-form .hsb-select-trigger {
+  min-width: 0;
+  min-height: 0;
+  border-color: var(--hsb-line-glass, var(--profile-line));
+  border-radius: 8px;
+  background-color: rgb(10 9 20 / 55%);
+  color: var(--profile-text);
+  font-size: 13px;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+:root .profile-recommendation-form .hsb-select-trigger:hover { border-color: rgb(255 102 171 / 28%); }
+:root .profile-recommendation-form .hsb-select-trigger:focus-visible,
+:root .profile-recommendation-form .hsb-select-trigger[data-state='open'] {
+  outline: none;
+  border-color: rgb(255 102 171 / 60%);
+  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%));
+}
+@media (hover: none) and (pointer: coarse) and (max-width: 540px) {
+  :root .profile-page[data-touch] .profile-recommendation-form .hsb-select-trigger { font-size: 16px; }
+}
+
+/* 音效工坊（WorkshopPage.css）：.workshop-page select 及各子区域 */
+:root .workshop-page .hsb-select-trigger {
+  min-height: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--hsb-line-glass, var(--wk-line));
+  border-radius: 8px;
+  background: rgb(10 9 20 / 55%);
+  color: var(--wk-text);
+  font-size: 12px;
+  filter: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+:root .workshop-page .hsb-select-trigger:hover { border-color: rgb(255 102 171 / 28%); }
+:root .workshop-page .hsb-select-trigger:focus-visible,
+:root .workshop-page .hsb-select-trigger[data-state='open'] {
+  outline: none;
+  border-color: rgb(255 102 171 / 60%);
+  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%));
+}
+:root .workshop-page .workshop-layer-heading .hsb-select-trigger { width: 100%; padding-inline: 5px; font-size: 11px; }
+:root .workshop-page .workshop-select-label .hsb-select-trigger { max-width: 70%; }
+:root .workshop-page .drum-library-tools label .hsb-select-trigger { max-width: 150px; }
+:root .workshop-page .workshop-midi .hsb-select-trigger { max-width: 180px; justify-content: space-between; gap: 6px; padding: 6px 8px; font-size: 12px; }
+:root .workshop-sidebar .workshop-midi:has(.hsb-select-trigger) { width: 100%; }
+@media (max-height: 760px) {
+  :root .workshop-page .workshop-sidebar .workshop-midi .hsb-select-trigger { height: 24px; padding: 2px 4px; font-size: 10px; }
+}
+
+/* 工坊云端保存（WorkshopCloudSave.css / desktopTheme.css）：.workshop-cloud-form select */
+:root .workshop-cloud-form .hsb-select-trigger {
+  display: flex;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--hsb-line-glass, #363253);
+  border-radius: 8px;
+  background: rgb(10 9 20 / 55%);
+  color: #eeeaf2;
+  font: inherit;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+:root .workshop-cloud-form .hsb-select-trigger:hover { border-color: rgb(255 102 171 / 28%); }
+:root .workshop-cloud-form .hsb-select-trigger:focus-visible,
+:root .workshop-cloud-form .hsb-select-trigger[data-state='open'] {
+  outline: none;
+  border-color: rgb(255 102 171 / 60%);
+  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%));
+}
+
+/* 编辑器（editor/ui/*.css、EditorView.css） */
+:root .editor-view .anim-dialog .hsb-select-trigger { border-color: var(--ed-glass-line, var(--ed-line)); border-radius: 8px; background: rgb(10 9 20 / 60%); color: var(--ed-text); }
+:root .editor-view [data-testid='hs-bank-row'] .hsb-select-trigger {
+  height: 36px;
+  padding-inline: 10px;
+  border: 1px solid var(--ed-glass-line, var(--ed-line));
+  border-radius: 8px;
+  background: rgb(10 9 20 / 55%);
+  color: var(--ed-text);
+  font-size: 12px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+:root .editor-view [data-testid='hs-bank-row'] .hsb-select-trigger:hover { border-color: rgb(255 102 171 / 30%); }
+:root .editor-view [data-testid='hs-bank-row'] .hsb-select-trigger[data-state='open'] {
+  border-color: rgb(255 102 171 / 60%);
+  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 20%));
+}
+:root .editor-view .hsb-select-trigger:focus-visible { outline: 2px solid var(--ed-accent); outline-offset: 2px; }
+@media (pointer: coarse) {
+  :root .editor-compact-panels .hsb-select-trigger { min-height: 36px; font-size: 16px; }
+}

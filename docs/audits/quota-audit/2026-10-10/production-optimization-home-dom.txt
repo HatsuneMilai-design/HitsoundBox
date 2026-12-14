@@ -1,0 +1,225 @@
+- banner:
+  - generic: osu! Sound Library
+  - navigation:
+    - button "首页"
+    - button "社区"
+    - button "编辑器"
+  - button "静音":
+  - slider
+  - button "上传音效库":
+    - text: 上传音效库
+  - button "使用 osu! 登录":
+    - text: 使用 osu! 登录
+- complementary:
+  - textbox "搜索音效 / 用户ID / 用户名…"
+  - button:
+  - img "osu!"
+  - generic: 官方音效库
+  - generic "osu!stable官方音效/Normal":
+    - button:
+    - generic: Normal
+  - generic "osu!stable官方音效/Soft":
+    - button:
+    - generic: Soft
+  - generic "osu!stable官方音效/Drum":
+    - button:
+    - generic: Drum
+  - generic "osu!stable官方音效/Taiko":
+    - button:
+    - generic: Taiko
+  - generic "osu!stable官方音效/Spinner":
+    - button:
+    - generic: Spinner
+  - generic "osu!stable官方音效/界面":
+    - button:
+    - generic: 界面
+  - generic "osu!stable官方音效/倒计时":
+    - button:
+    - generic: 倒计时
+  - generic "osu!stable官方音效/其他":
+    - button:
+    - generic: 其他
+  - button:
+  - img "Lasse"
+  - generic: Lasse
+  - generic "hitsounding_starter_pack":
+    - button:
+    - generic: hitsounding_starter_pack
+  - generic "hitsounding_starter_pack":
+    - button:
+    - generic: 本目录
+  - generic "hitsounding_starter_pack/useful defaults":
+    - button:
+    - generic: useful defaults
+  - generic "hitsounds_lasse_jan2021":
+    - button:
+    - generic: hitsounds_lasse_jan2021
+- separator "调整侧栏宽度"
+- generic: 音效库
+- generic: hitsounding_starter_pack
+- generic: 16 个结果
+- text: 连续试听
+- switch "连续试听"
+- textbox "按文件名搜索…"
+- button "play":
+- generic "all purpose clap.wav"
+- generic: wav
+- generic: 81.8 KB
+- generic: 0:00.47
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fall%20purpose%20clap.wav
+- button "play":
+- generic "cymbal_a.wav"
+- generic: wav
+- generic: 68.1 KB
+- generic: 0:01.00
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fcymbal_a.wav
+- button "play":
+- generic "cymbal_b.wav"
+- generic: wav
+- generic: 690.7 KB
+- generic: 0:02.00
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fcymbal_b.wav
+- button "play":
+- generic "cymbal_c.wav"
+- generic: wav
+- generic: 309.2 KB
+- generic: 0:01.79
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fcymbal_c.wav
+- button "play":
+- generic "kick_a.wav"
+- generic: wav
+- generic: 87.5 KB
+- generic: 0:00.50
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fkick_a.wav
+- button "play":
+- generic "kick_b.wav"
+- generic: wav
+- generic: 28.1 KB
+- generic: 0:00.32
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fkick_b.wav
+- button "play":
+- generic "kick_c.wav"
+- generic: wav
+- generic: 81.2 KB
+- generic: 0:00.43
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fkick_c.wav
+- button "play":
+- generic "kick_electronic_a.wav"
+- generic: wav
+- generic: 47.4 KB
+- generic: 0:00.27
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fkick_electronic_a.wav
+- button "play":
+- generic "kick_electronic_b.wav"
+- generic: wav
+- generic: 100.1 KB
+- generic: 0:00.27
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fkick_electronic_b.wav
+- button "play":
+- generic "kick_electronic_c.wav"
+- generic: wav
+- generic: 172.3 KB
+- generic: 0:01.00
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fkick_electronic_c.wav
+- button "play":
+- generic "snare_a.wav"
+- generic: wav
+- generic: 97.9 KB
+- generic: 0:00.50
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fsnare_a.wav
+- button "play":
+- generic "snare_b.wav"
+- generic: wav
+- generic: 253.3 KB
+- generic: 0:00.73
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fsnare_b.wav
+- button "play":
+- generic "snare_c.wav"
+- generic: wav
+- generic: 131.0 KB
+- generic: 0:00.76
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fsnare_c.wav
+- button "play":
+- generic "snare_electronic_a.wav"
+- generic: wav
+- generic: 38.0 KB
+- generic: 0:00.22
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fsnare_electronic_a.wav
+- button "play":
+- generic "snare_electronic_b.wav"
+- generic: wav
+- generic: 81.7 KB
+- generic: 0:00.47
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fsnare_electronic_b.wav
+- button "play":
+- generic "snare_electronic_c.wav"
+- generic: wav
+- generic: 49.1 KB
+- generic: 0:00.25
+- button "加入 A/B 对比（最多 2 个）":
+- generic "收藏此音效":
+  - button "收藏":
+- link "下载":
+  - /url: /api/libraries/1/file/download?path=hitsounding_starter_pack%2Fsnare_electronic_c.wav
+- region "Notifications alt+T"
+- button "本页使用方法":

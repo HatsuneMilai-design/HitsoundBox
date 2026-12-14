@@ -1,0 +1,12 @@
+{
+  "validation": "offline bounded client-function probe",
+  "accepted": true,
+  "uniqueBlobs": 2,
+  "references": 64,
+  "getBlobCalls": 2,
+  "downloadedBytes": 72403,
+  "restoredRawBytes": 4194304,
+  "logicalByteAmplification": 57.93,
+  "distinctParsedObjects": true,
+  "limits": "Logical restored text bytes, not measured process RSS. No crash, IndexedDB write, server API, or production exploit was attempted."
+}

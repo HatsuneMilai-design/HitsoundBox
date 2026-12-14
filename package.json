@@ -1,0 +1,27 @@
+{
+  "name": "hitsoundbox-monorepo",
+  "private": true,
+  "scripts": {
+    "verify:shared": "node scripts/verify-shared-shims.mjs",
+    "verify:ui": "node scripts/verify-ui-library.mjs",
+    "dev:desktop": "npm --prefix desktop run dev",
+    "build:desktop": "npm --prefix desktop run build",
+    "typecheck:desktop": "npm --prefix desktop run typecheck",
+    "lint:desktop": "npm --prefix desktop run lint",
+    "test:desktop": "npm --prefix desktop run test",
+    "tauri:dev": "npm --prefix desktop run tauri:dev",
+    "tauri:build": "npm --prefix desktop run tauri:build",
+    "publish:desktop": "npm --prefix desktop run tauri:publish",
+    "dev:web": "npm --prefix web run dev",
+    "build:web": "npm --prefix web run build",
+    "lint:web": "npm --prefix web run lint",
+    "test:web": "npm --prefix web run test",
+    "deploy:web": "npm --prefix web run deploy",
+    "typecheck:cloud": "npm --prefix web/cloud run typecheck",
+    "dev:cloud": "npm --prefix web/cloud run dev",
+    "test:all": "npm run verify:shared && npm run verify:ui && npm run verify:web && npm run verify:desktop && npm run verify:cloud",
+    "verify:web": "npm --prefix web run lint && npm --prefix web test && npm --prefix web run build",
+    "verify:desktop": "npm --prefix desktop run typecheck && npm --prefix desktop run lint && npm --prefix desktop test && npm --prefix desktop run build && cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all -- --check && npm --prefix desktop run test:rust -- --release",
+    "verify:cloud": "npm --prefix web/cloud run typecheck && npm --prefix web/cloud run build && npm --prefix web/cloud run test:all"
+  }
+}

@@ -1,0 +1,1461 @@
+// 时间轴 canvas：生命周期（挂载/ResizeObserver/DPR）+ rAF 渲染 + 指针/滚轮交互。
+// 层序（底→顶）：波形 → break/kiai 带 → 拍网格 → 红绿线标记 →
+// 物件行 → 选区高亮/框选矩形 → 播放头（固定居中，内容平移）。
+// 交互：滚轮=调时间（上滚=往前，下滚=往后；不拦截，冒泡到编辑器根全局处理），
+// Alt+滚轮=缩放（锚点=固定中央标记，同 lazer）；拖播放头=scrub（拖动中暂停、松手恢复）；
+// 物件编辑模式：物件轨左键拖动改变时间，起点吸附当前细分；多选整组平移，预览不写模型，松手一步撤销；
+// **已整选滑条在物件轨道按住尾节点拖动 = 增减折返**（2026-10-14 用户定：这是唯一的拖尾手势，
+// 物件区不提供；lazer TimelineHitObjectBlueprint.DragArea 语义——时间吸附到细分线、
+// spanCount = max(1, round(经过时长/每段时长))、只改折返数不改路径长，拖动中经几何预览双画布同步）；
+// 空白拖=框选（用户最新更正：物件可见外缘接触选框即选中，不等时间点或中点进入；
+// 按下即固定起点时间，播放时框随内容向左延长、另一端跟随指针；
+// 拖动中逐帧实时结算，Ctrl 起拖 = 并入已有选择，见 lanes.queryObjectsTouchingWindow）；
+// 右键 = 快速加音效（2026-10-08 取代右键删除：「功能」开关开时右键单击物件 / 按住右键框选 →
+// onQuickHitsound，框画成粉色；命中 / 框到的物件同时被选中（替换原选择），本类不写历史）。
+// 2026-10-06：Sound Lanes 五条音效轨道（hitnormal/whistle/finish/clap/custom）已删除
+// （显示层与数据层 hitsound/soundLanes.ts 均整体移除）。
+// 2026-10-08：顶部控制条红 / 绿线改为两道标签（timingMarkers：红线道 BPM / 绿线道音效，渐隐短引线不盖细分线）；
+// 悬停 = 平滑变亮 + 微放大 + ▾ + 引线延伸到全高；**点击**标签 / 引线 → onTimingClick（EditorView 弹浮窗）。
+
+import type { EditorBeatmap } from '../beatmap/editorBeatmap';
+import type { HitObject, TimingPointRow } from '../beatmap/types';
+import type { EditorClockLike } from '../core/editorClock';
+import { FrameGate } from '../core/frameGate';
+import type { EditorSelection } from '../core/selection';
+import type { PartFocus } from '../hitsound/nodeFocus';
+import type { QuickHitsoundGesture } from '../hitsound/quickHitsound';
+import type { GhostState } from '../input/tools';
+import { applyGeometryPreview, MAX_SLIDER_SPAN_COUNT, resizeSliderSpanArrays, type GeometryPreview } from '../playfield/geometryEditing';
+import type { DerivedObject, EditorDerivedState } from '../playfield/derivedState';
+import type { BitmapNumberFont } from '../playfield/numberFont';
+import type { CustomSkinRenderer } from '../skin/skinRenderer';
+import { comboColourOf } from '../beatmap/combo';
+import { hitTestTimelineObjectPart, type PartHit } from '../playfield/sliderParts';
+import { acquireActiveDragCursor } from '../../lib/customCursors';
+import { generateGridTicks, snapTimeToGridLine, tickStyle, type TickStyle } from './grid';
+
+/** 细分线深色衬底不透明度（2026-10-08）。 */
+const TICK_HALO_ALPHA = 0.55;
+import {
+  COLOURS,
+  LAYOUT,
+  OBJECT_ROW_RADIUS,
+  kiaiIntervals,
+  queryObjectsTouchingWindow,
+  waveformBand,
+  type WaveformSource,
+} from './lanes';
+import { pickQuickTarget, QUICK_ADD_TOLERANCE_PX, quickMatchMs, type QuickAddHit } from './quickTiming';
+import { timingMarkRuns, type TimingMarks } from './timingMarks';
+import { drawTimelineObjectRow } from './objectRowRender';
+import { drawSliderPlacementPreview, sliderPlacementPreview, type SliderPlacementPreview } from './placementPreview';
+import {
+  approachHover,
+  hexToRgb,
+  layoutTimingMarkers,
+  MARKER,
+  markerInk,
+  pickTimingMarker,
+  timingMarkerKey,
+  type TimingMarker,
+} from './timingMarkers';
+import { visibleMsToZoom, type TimelineViewport } from './viewport';
+import { objectTimeDragDelta, previewObjectTimes, type ObjectTimeChange } from './objectTimeDrag';
+import './TimelineCanvas.css';
+import { drawRangeHighlights, type RangeHighlight } from './rangeHighlights';
+import { drawTimelineLiveOverlay, type LiveCanvasOverlaySource } from '../live/liveCanvasOverlay';
+
+/** 红 / 绿线标签字体。 */
+const MARKER_FONT = '600 9px "Segoe UI", "Trebuchet MS", sans-serif';
+
+/** 红 / 绿线浮窗锚点（视口坐标：线 x、控制条下沿、时间轴左右界）。 */
+export interface TimingAnchor {
+  x: number;
+  top: number;
+  minX: number;
+  maxX: number;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const [r, g, b] = hexToRgb(hex);
+  return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, alpha))})`;
+}
+
+/** 旗形标签路径：贴引线一侧小圆角（旗杆），另一侧大圆角。 */
+function flagPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, flipped: boolean): void {
+  const rFree = Math.min(4, w / 2, h / 2);
+  const rPole = Math.min(1, w / 2);
+  const rl = flipped ? rFree : rPole;
+  const rr = flipped ? rPole : rFree;
+  ctx.beginPath();
+  ctx.moveTo(x + rl, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rl);
+  ctx.arcTo(x, y, x + w, y, rl);
+  ctx.closePath();
+}
+
+export interface TimelineCanvasOptions {
+  getSkin?: () => CustomSkinRenderer | null;
+  getRangeHighlights?: () => readonly RangeHighlight[];
+  derived: EditorDerivedState;
+  clock: EditorClockLike;
+  viewport: TimelineViewport;
+  selection: EditorSelection;
+  /** 拍吸附 divisor（EditorView 工具栏状态）。 */
+  getDivisor?: () => number;
+  /** 绘制中滑条的显示草稿，独立于实际物件命中与选择。 */
+  ghostProvider?: () => GhostState;
+  /** 波形层（Phase 5 填充；缺省画占位背景）。 */
+  waveform?: WaveformSource | null;
+  /** 是否画波形（2026-10-08「视图 → 时间轴波形」；false = 只留红绿线标签道 + 物件轨，缺省 true）。 */
+  getWaveformVisible?: () => boolean;
+  /** 缩放变化回调（持久化/工具栏显示）。 */
+  onZoomChange?: (zoom: number) => void;
+  /** 部位聚焦（物件行选中复刻：聚焦节点红环 / 身子色带红描边；2026-10-07）。 */
+  getPartFocus?: () => PartFocus | null;
+  /** combo 数字位图字体（未就绪 → null 回退 fillText）。 */
+  getNumberFont?: () => BitmapNumberFont | null;
+  /**
+   * 部位级命中回调（2026-10-07 物件轨道部位级点选）：点中物件行物件/部位时触发；
+   * wasSoleSelected = 点前是否已整选该物件（首次点 = 整选不聚焦，再点 = 聚焦部位）。
+   */
+  onPartHit?: (hit: PartHit, wasSoleSelected: boolean) => void;
+  onEmptyClick?: () => void;
+  /**
+   * 时间轴左键按下（2026-10-08 红 / 绿线点击弹浮窗）：点中标签 / 引线 → { row, anchor }；
+   * 按在别处 → null（EditorView 据此收起浮窗）。
+   */
+  onTimingClick?: (hit: { row: TimingPointRow; anchor: TimingAnchor } | null) => void;
+  /** 当前打开浮窗的那条线（高亮 + 锚点上报；null = 没有）。 */
+  getActiveTiming?: () => TimingPointRow | null;
+  /** 打开中的线每帧上报锚点（浮窗跟着线走；调用方去重）。 */
+  onActiveTimingAnchor?: (anchor: TimingAnchor) => void;
+  /** 右键快速加音效开关（「功能」菜单，每次右键时查询；缺省 = 关）。 */
+  isQuickHitsoundEnabled?: () => boolean;
+  /** 右键手势：单击命中的部位（单个节点）/ 框选到的物件（开关关、没命中、框里没物件时不报）。 */
+  onQuickHitsound?: (gesture: QuickHitsoundGesture) => void;
+  /** 绘制中的右键收尾优先于时间轴快速音效与删除。 */
+  onSecondaryAction?: () => boolean;
+  onDeleteObject?: (id: string) => void;
+  isInputBlocked?: () => boolean;
+  /** 拖尾预览发布（2026-10-14 时间轴拖尾）：写入与 PlayfieldCanvas 共用的几何预览（EditorView 持有）。 */
+  onGeometryPreview?: (preview: GeometryPreview | null) => void;
+  /** 当前几何预览（物件行渲染合并；与 Playfield 同源，拖动中双画布同步）。 */
+  getGeometryPreview?: () => GeometryPreview | null;
+  /** 拖尾松手提交（EditorView 写 SetSliderSpanStateCommand，一步撤销）。 */
+  onSliderTailAdjust?: (objectId: string, spanCount: number) => void;
+  /** 时间拖动松手提交；只报实际变化，接收方通过历史写入模型。 */
+  onObjectTimeMove?: (changes: readonly ObjectTimeChange[]) => void;
+  /** 物件编辑模式开关（音效专注禁止改时间／拖尾；缺省 false = 不可拖）。 */
+  isObjectEditing?: () => boolean;
+  /**
+   * 细分线快速加 / 删红绿线（2026-10-09）：光标在标签道以下靠近红 / 绿线（4px）→ 报「−」对准那条线；
+   * 否则停在细分线上（左右 10px）→ 报「+」（视口坐标，y = 时间轴下边缘）；离开 / 拖动中 / 播放中 /
+   * 指在标签引线上 → null。与中央播放头重叠时照常显示，按下仍优先拖动播放头。每帧按指针位置重算，变了才报。
+   */
+  onQuickAddHover?: (hit: QuickAddHit | null) => void;
+  /** 红 / 绿线区域标记（2026-10-09，每帧查询）：物件行下沿画粉色线。 */
+  getTimingMarks?: () => TimingMarks;
+  /** 协同直播画布覆盖层数据源（成员时间标线、选区环、时间轴光标）。 */
+  getLiveOverlay?: () => LiveCanvasOverlaySource | null;
+  /** 指针在时间轴上的逻辑坐标上报（timeMs + 归一化纵坐标 0..1；离开时 null）。 */
+  onPointerPosition?: (pos: { timeMs: number; normY: number } | null) => void;
+  /** 用户主动拖动播放头 scrub（用于自动打断直播跟随）。 */
+  onUserScrub?: () => void;
+  /** Whether the editor view is currently visible (Keep-Alive). When false, idle rAF skips work. */
+  isActive?: () => boolean;
+}
+
+function rangeHighlightsSignature(ranges: readonly { start: number; end: number }[] | undefined): string {
+  if (!ranges || ranges.length === 0) return '';
+  let acc = `${ranges.length}`;
+  for (let i = 0; i < ranges.length; i++) acc += `:${ranges[i].start},${ranges[i].end}`;
+  return acc;
+}
+
+function partFocusSignature(focus: PartFocus | null | undefined): string {
+  if (!focus) return '';
+  if (focus.kind === 'body') return 'b';
+  let acc = `n:${focus.nodeIndices.length}`;
+  for (let i = 0; i < focus.nodeIndices.length; i++) acc += `,${focus.nodeIndices[i]}`;
+  return acc;
+}
+
+function timingMarksSignature(marks: TimingMarks | undefined): string {
+  if (!marks) return '';
+  let acc = `${marks.marked.size}/${marks.pending ?? ''}`;
+  if (marks.marked.size > 0) {
+    for (const k of marks.marked) acc += `,${k}`;
+  }
+  return acc;
+}
+
+type DragState =
+  | { mode: 'scrub'; startX: number; startY: number; moved: boolean; grabbedTime: number; wasPlaying: boolean }
+  /** startTime 固定为按下时的时间（ppy TimelineDragBox），startX/Y 只用于区分点击与拖动；
+   *  beforeIds = Ctrl/Cmd 起拖前的选择集，逐帧实时并入，否则实时替换。 */
+  | { mode: 'box'; startX: number; startY: number; startTime: number; moved: boolean; additive: boolean; curX: number; beforeIds: readonly string[] | null }
+  | { mode: 'quick'; startX: number; startY: number; startTime: number; moved: boolean; curX: number }
+  | { mode: 'tail'; startX: number; startY: number; moved: boolean; curX: number; objectId: string; startSpan: number; lastSpan: number; wasSoleSelected: boolean }
+  | { mode: 'time'; startX: number; startY: number; moved: boolean; curX: number; pointerId: number;
+      startTime: number; anchorTime: number; earliestTime: number; originals: readonly HitObject[];
+      hit: PartHit; wasSoleSelected: boolean; modelRevision: number; selectionRevision: number; lastDelta: number };
+
+export class TimelineCanvas {
+  private readonly surface: HTMLDivElement;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly derived: EditorDerivedState;
+  private readonly beatmap: EditorBeatmap;
+  private readonly clock: EditorClockLike;
+  private readonly viewport: TimelineViewport;
+  private readonly selection: EditorSelection;
+  private readonly options: TimelineCanvasOptions;
+  private readonly resizeObserver: ResizeObserver;
+  private readonly hostWindow: Window | null;
+
+  private rafId: number | null = null;
+  private disposed = false;
+  private renderErrorLogged = false;
+  private drag: DragState | null = null;
+  /** Shift+点击连续范围选中的锚点物件 ID。 */
+  private rangeAnchorId: string | null = null;
+  /** 上一帧的红 / 绿线标签布局（命中用）。 */
+  private markers: TimingMarker[] = [];
+  /** 悬停中的标签键。 */
+  private hoverMarkerKey: string | null = null;
+  /** 各标签的悬停 / 打开动画进度（0..1；approachHover 逐帧推进）。 */
+  private readonly markerAnim = new Map<string, { hover: number; active: number }>();
+  private lastRenderAt = 0;
+  /** 指针位置（画布内 CSS px；离开 = null）——细分线快速加线每帧据此重算。 */
+  private pointer: { x: number; y: number } | null = null;
+  /** 上次上报的细分线命中键（去重）。 */
+  private quickAddKey: string | null = null;
+  private readonly textWidths = new Map<string, number>();
+  /** 空闲跳帧（2026-10-10）：画面输入不变且标签动画已到位就不重画。 */
+  private readonly gate = new FrameGate(2500);
+  private lastPlacementGhost: GhostState = null;
+  private placementRevision = -1;
+  private placementPreview: SliderPlacementPreview | null = null;
+  private lastGeometryPreview: GeometryPreview | null = null;
+  private geometryPreviewRevision = -1;
+  private geometryPreviewVersion = 0;
+  private geometryPreviewObjects: readonly DerivedObject[] | null = null;
+  private geometryPreviewMaxDuration = 0;
+  private releaseDragCursor: (() => void) | null = null;
+  private redLinesRevision = -1;
+  private cachedRedLines: TimingPointRow[] = [];
+  private readonly idleStemGradients = new Map<string, CanvasGradient>();
+  private readonly hostDocument: Document | null;
+
+  private setCanvasCursor(cursor: string): void {
+    this.canvas.style.cursor = cursor;
+    if (cursor === 'default') {
+      delete this.canvas.dataset.hsbCursor;
+    } else {
+      this.canvas.dataset.hsbCursor = cursor;
+    }
+  }
+
+  private setActiveDragCursor(cursor: string | null): void {
+    this.releaseDragCursor?.();
+    this.releaseDragCursor = cursor ? acquireActiveDragCursor(cursor) : null;
+  }
+
+  private updatePlacementPreview(): void {
+    const ghost = this.options.ghostProvider?.() ?? null;
+    if (ghost === this.lastPlacementGhost && this.placementRevision === this.derived.revision) return;
+    this.lastPlacementGhost = ghost;
+    this.placementRevision = this.derived.revision;
+    this.placementPreview = sliderPlacementPreview(ghost, this.beatmap.data.difficulty.sliderMultiplier,
+      this.beatmap.controlPoints, this.derived.formatVersion);
+  }
+
+  private refreshGeometryPreview(): void {
+    const preview = this.options.getGeometryPreview?.() ?? null;
+    if (preview === this.lastGeometryPreview && this.geometryPreviewRevision === this.derived.revision) return;
+    this.lastGeometryPreview = preview;
+    this.geometryPreviewRevision = this.derived.revision;
+    this.geometryPreviewVersion++;
+    if (preview) {
+      const objects = applyGeometryPreview(this.derived, preview);
+      this.geometryPreviewObjects = objects;
+      this.geometryPreviewMaxDuration = objects.reduce((max, item) => Math.max(max, item.endTime - item.object.time), 0);
+    } else {
+      this.geometryPreviewObjects = null;
+      this.geometryPreviewMaxDuration = 0;
+    }
+  }
+
+  constructor(container: HTMLElement, options: TimelineCanvasOptions) {
+    this.options = options;
+    this.derived = options.derived;
+    this.beatmap = options.derived.beatmap;
+    this.clock = options.clock;
+    this.viewport = options.viewport;
+    this.selection = options.selection;
+
+    this.surface = document.createElement('div');
+    this.surface.className = 'editor-timeline-surface';
+    this.canvas = document.createElement('canvas');
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
+    this.canvas.style.display = 'block';
+    this.canvas.style.touchAction = 'none';
+    this.hostDocument = this.canvas.ownerDocument ?? null;
+    this.hostWindow = this.hostDocument?.defaultView ?? null;
+    this.hostWindow?.addEventListener('blur', this.onWindowBlur);
+    this.hostWindow?.addEventListener('keydown', this.onWindowKeyDown);
+    this.hostDocument?.addEventListener('visibilitychange', this.onVisibilityChange);
+    // 同 ppy CentreMarker：标记属于固定视口，不参与内容坐标映射或逐帧重画。
+    const centreMarker = document.createElement('div');
+    centreMarker.className = 'editor-timeline-centre-marker';
+    centreMarker.dataset.testid = 'timeline-centre-marker';
+    centreMarker.setAttribute('aria-hidden', 'true');
+    centreMarker.style.color = COLOURS.playhead;
+    this.surface.appendChild(this.canvas);
+    this.surface.appendChild(centreMarker);
+    container.appendChild(this.surface);
+
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(container);
+    this.resize();
+
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    this.canvas.addEventListener('pointermove', this.onPointerMove);
+    this.canvas.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('pointercancel', this.onPointerUp);
+    // 兜底：capture 异常丢失（未收到 up/cancel）时收尾当前拖拽，防事务悬挂。
+    this.canvas.addEventListener('lostpointercapture', this.onPointerUp);
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
+    this.canvas.addEventListener('pointerleave', this.onPointerLeave);
+
+    this.scheduleFrame();
+  }
+
+  invalidate(): void {
+    this.gate.invalidate();
+    if (!this.disposed && !(this.hostDocument?.hidden)) this.scheduleFrame();
+  }
+
+  private scheduleFrame(): void {
+    if (this.disposed || this.rafId !== null || this.options.isActive?.() === false) return;
+    if (this.hostDocument?.hidden) return;
+    this.rafId = requestAnimationFrame(() => {
+      this.rafId = null;
+      this.frame();
+    });
+  }
+
+  private readonly onVisibilityChange = (): void => {
+    if (this.hostDocument?.hidden) {
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+      return;
+    }
+    this.gate.invalidate();
+    this.scheduleFrame();
+  };
+
+  /** A foreground editor control can cancel a gesture before consuming Escape. */
+  cancelInteraction(): void {
+    this.cancelInputDrag();
+  }
+
+  private lastDpr = 1;
+
+  dispose(): void {
+    if (this.drag?.mode === 'time' || this.drag?.mode === 'tail') this.cancelInputDrag();
+    this.setActiveDragCursor(null);
+    this.options.onQuickAddHover?.(null);
+    this.hostWindow?.removeEventListener('blur', this.onWindowBlur);
+    this.hostWindow?.removeEventListener('keydown', this.onWindowKeyDown);
+    this.hostDocument?.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.idleStemGradients.clear();
+    this.resizeObserver.disconnect();
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
+    this.canvas.removeEventListener('lostpointercapture', this.onPointerUp);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.canvas.removeEventListener('pointerleave', this.onPointerLeave);
+    this.surface.remove();
+  }
+
+  private resize(): void {
+    const parent = this.surface.parentElement;
+    if (!parent) return;
+    const dpr = window.devicePixelRatio || 1;
+    this.lastDpr = dpr;
+    const w = parent.clientWidth;
+    const h = parent.clientHeight;
+    this.canvas.width = Math.max(1, Math.round(w * dpr));
+    this.canvas.height = Math.max(1, Math.round(h * dpr));
+    this.idleStemGradients.clear();
+    this.viewport.setWidth(w);
+    this.gate.invalidate();
+  }
+
+  private get divisor(): number {
+    return this.options.getDivisor?.() ?? 4;
+  }
+
+  // ---- 交互 ----
+
+  private localX(e: PointerEvent | WheelEvent | MouseEvent): number {
+    const rect = this.canvas.getBoundingClientRect();
+    return e.clientX - rect.left;
+  }
+
+  private onWheel = (e: WheelEvent): void => {
+    // 同 lazer ZoomableScrollContainer 默认 focusPoint：以中央当前时间缩放。
+    // 其余不拦截——冒泡到编辑器根：Ctrl+滚轮 = 节奏细分，普通滚轮 = 调时间（routeWheel）。
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : 1; // 行滚动 → 像素
+    const factor = Math.pow(1.002, -e.deltaY * unit);
+    this.viewport.zoomBy(factor);
+    this.viewport.saveTimelineZoom(this.beatmap.data.editor);
+    this.options.onZoomChange?.(visibleMsToZoom(this.viewport.visibleDuration));
+  };
+
+  /** 部位级拾取（2026-10-07）：节点圈（半径 = 行圈半径+2px）→ 头/折返/尾；色带 → body；
+   *  circle/spinner → whole；晚物件（数组末位 = 行内上层）优先。
+   *  preferred（2026-10-14 用户定）：已选中物件优先，重叠时再点仍命中选中物件；Ctrl/Cmd 加选不传。 */
+  private pickObjectPart(time: number, preferred?: ReadonlySet<string>): PartHit | null {
+    const radiusMs = (OBJECT_ROW_RADIUS + 2) / this.viewport.pxPerMs;
+    const tolMs = LAYOUT.hitTolerancePx / this.viewport.pxPerMs;
+    const objects = this.derived.objects;
+    if (preferred && preferred.size > 0) {
+      for (let i = objects.length - 1; i >= 0; i--) {
+        if (!preferred.has(objects[i].object.id)) continue;
+        const part = hitTestTimelineObjectPart(objects[i], time, radiusMs, tolMs);
+        if (part) return { objectId: objects[i].object.id, part };
+      }
+    }
+    for (let i = objects.length - 1; i >= 0; i--) {
+      const part = hitTestTimelineObjectPart(objects[i], time, radiusMs, tolMs);
+      if (part) return { objectId: objects[i].object.id, part };
+    }
+    return null;
+  }
+
+  private onPointerDown = (e: PointerEvent): void => {
+    if (this.options.isInputBlocked?.()) { this.cancelInputDrag(e); return; }
+    if (this.drag?.mode === 'time') {
+      if (e.pointerId !== this.drag.pointerId) return;
+      this.cancelInputDrag(e);
+    }
+    if (e.button === 2) {
+      e.preventDefault?.();
+      if (this.options.onSecondaryAction?.()) { this.cancelInputDrag(e); return; }
+      // 右键快速加音效：单击 / 拖框，松手结算（finishQuick）。
+      if (!this.options.isQuickHitsoundEnabled?.()) {
+        const y = e.clientY - this.canvas.getBoundingClientRect().top;
+        if (y >= Math.max(LAYOUT.controlRowHeight, this.canvas.getBoundingClientRect().height - LAYOUT.objectRowHeight)) {
+          const hit = this.pickObjectPart(this.viewport.xToTime(this.localX(e)));
+          if (hit) this.options.onDeleteObject?.(hit.objectId);
+        }
+        return;
+      }
+      if (this.drag) this.finalizeDrag(this.drag);
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // 合成事件的 pointerId 可能不支持 capture
+      }
+      const x = this.localX(e);
+      this.drag = { mode: 'quick', startX: x, startY: e.clientY, startTime: this.viewport.xToTime(x), moved: false, curX: x };
+      return;
+    }
+    if (e.button !== 0) return;
+    e.preventDefault?.();
+    if (typeof document !== 'undefined') {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable)) {
+        active.blur?.();
+      }
+    }
+    const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+    if (sel && !sel.isCollapsed) sel.removeAllRanges?.();
+    // 上一次拖拽异常中断（丢失 pointerup/cancel）时先收尾，避免事务悬挂。
+    if (this.drag) this.finalizeDrag(this.drag);
+    const x = this.localX(e);
+    const y = e.clientY - this.canvas.getBoundingClientRect().top;
+    // 0. 红 / 绿线标签 / 短引线 → 点击弹浮窗（优先于播放头：标签只在控制条与时间轴上部）。
+    const marker = this.pickMarker(x, y);
+    if (marker) {
+      this.options.onTimingClick?.({ row: marker.row, anchor: this.timingAnchor(marker.row.time) });
+      return;
+    }
+    this.options.onTimingClick?.(null);
+    this.setHoverMarker(null);
+    try {
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // 合成事件的 pointerId 可能不支持 capture；不影响后续监听。
+    }
+    const time = this.viewport.xToTime(x);
+    const additive = e.ctrlKey || e.metaKey;
+    const inObjectRow = y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight);
+    const hit = this.pickObjectPart(time, additive ? undefined : this.selection.ids);
+    const canMoveTime = inObjectRow && !additive && this.options.isObjectEditing?.() && !!this.options.onObjectTimeMove;
+    // 物件行中的可拖物件优先；其它位置仍可抓中央线scrub。
+    if (Math.abs(x - this.centreMarkerX) <= LAYOUT.playheadGrabPx && !(hit && canMoveTime)) {
+      this.options.onUserScrub?.();
+      const wasPlaying = this.clock.isPlaying;
+      this.clock.pause();
+      this.viewport.followTime(this.clock.currentTime);
+      this.drag = {
+        mode: 'scrub',
+        startX: x,
+        startY: e.clientY,
+        moved: false,
+        grabbedTime: this.viewport.xToTime(x),
+        wasPlaying,
+      };
+      this.setActiveDragCursor('ew-resize');
+      return;
+    }
+
+    // 2. 物件／部位：普通点击保留选择与聚焦，物件轨拖动可修改时间。
+    // 部位级命中（节点圈 → 头/折返/尾，色带 → body）——首次点 = 整选，已整选再点 = 聚焦该部位
+    // （物件轨道可单选特定节点；音效编辑经选中联动面板与 W/E/R 快捷键）。
+    // 已选中物件优先（2026-10-14 用户定）：重叠时再点仍命中选中物件；Ctrl/Cmd 加选仍按上层。
+    if (hit) {
+      const wasSoleSelected = this.selection.size === 1 && this.selection.has(hit.objectId);
+      const rangeSelect = e.shiftKey && !additive;
+      if (rangeSelect) {
+        const objects = this.beatmap.objects;
+        const hitIdx = objects.findIndex((o) => o.id === hit.objectId);
+        const anchorId = this.rangeAnchorId && this.beatmap.getObject(this.rangeAnchorId)
+          ? this.rangeAnchorId
+          : objects.find((o) => this.selection.has(o.id))?.id ?? null;
+        const anchorIdx = anchorId ? objects.findIndex((o) => o.id === anchorId) : -1;
+        if (hitIdx >= 0 && anchorIdx >= 0) {
+          const from = Math.min(anchorIdx, hitIdx);
+          const to = Math.max(anchorIdx, hitIdx);
+          this.selection.setRange(objects.slice(from, to + 1).map((o) => o.id));
+        } else {
+          this.selection.select(hit.objectId);
+          this.rangeAnchorId = hit.objectId;
+        }
+        this.options.onPartHit?.(hit, false);
+        return;
+      }
+      // 物件编辑模式下在物件轨道按住任意滑条尾节点 = 拖尾增减折返（lazer DragArea 语义）；
+      // 若此前未选中则直接选中，未拖动松手仍回落普通点选/聚焦尾节点。
+      const tailItem = !additive && inObjectRow && hit.part.kind === 'tail' && this.options.isObjectEditing?.()
+        ? this.derived.objects.find((candidate) => candidate.object.id === hit.objectId)
+        : undefined;
+      if (tailItem?.object.kind === 'slider') {
+        this.rangeAnchorId = hit.objectId;
+        if (!wasSoleSelected) this.selection.select(hit.objectId);
+        this.drag = {
+          mode: 'tail',
+          startX: x,
+          startY: e.clientY,
+          moved: false,
+          curX: x,
+          objectId: hit.objectId,
+          startSpan: tailItem.object.spanCount,
+          lastSpan: tailItem.object.spanCount,
+          wasSoleSelected,
+        };
+        this.setActiveDragCursor('ew-resize');
+        return;
+      }
+      this.rangeAnchorId = hit.objectId;
+      if (e.ctrlKey || e.metaKey) this.selection.toggle(hit.objectId);
+      else if (!this.selection.has(hit.objectId)) this.selection.select(hit.objectId);
+      else if (!canMoveTime && this.selection.size > 1) this.selection.select(hit.objectId);
+      if (canMoveTime) {
+        const originals = this.beatmap.objects.filter(object => this.selection.has(object.id)).map(object => structuredClone(object));
+        this.drag = { mode: 'time', startX: x, startY: e.clientY, moved: false, curX: x, pointerId: e.pointerId,
+          startTime: time, anchorTime: this.beatmap.getObject(hit.objectId)!.time,
+          earliestTime: originals.reduce((min, object) => Math.min(min, object.time), Infinity), originals, hit, wasSoleSelected,
+          modelRevision: this.derived.revision, selectionRevision: this.selection.revision, lastDelta: 0 };
+        this.setActiveDragCursor('grabbing');
+      } else this.options.onPartHit?.(hit, wasSoleSelected);
+      return;
+    }
+
+    // 3. 空白 → 框选
+    const boxAdditive = e.ctrlKey || e.metaKey;
+    this.drag = {
+      mode: 'box', startX: x, startY: e.clientY, startTime: time, moved: false, additive: boxAdditive, curX: x,
+      beforeIds: boxAdditive ? [...this.selection.ids] : null,
+    };
+  };
+
+  private onPointerLeave = (): void => {
+    this.pointer = null;
+    this.options.onPointerPosition?.(null);
+    if (!this.drag) {
+      this.setHoverMarker(null);
+      this.setCanvasCursor('default');
+    }
+  };
+
+  /** 静止引线下端（时间轴上部 stemIdleFrac）。 */
+  private stemIdleBottom(): number {
+    const controlH = LAYOUT.controlRowHeight;
+    const objectRowTop = Math.max(controlH, this.canvas.clientHeight - LAYOUT.objectRowHeight);
+    return controlH + (objectRowTop - controlH) * MARKER.stemIdleFrac;
+  }
+
+  /** 标签 / 短引线命中（悬停或打开中的标签按展开宽度判定）。 */
+  private pickMarker(x: number, y: number): TimingMarker | null {
+    const active = this.options.getActiveTiming?.() ?? null;
+    return pickTimingMarker(this.markers, { x, y }, {
+      stemBottom: this.stemIdleBottom(),
+      expandedKey: this.hoverMarkerKey ?? (active ? timingMarkerKey(active) : null),
+    });
+  }
+
+  /** 悬停标签变化（动画在 render 里推进）；原生 title 兜底提示「可点击」。 */
+  private setHoverMarker(m: TimingMarker | null): void {
+    const key = m?.key ?? null;
+    if (key === this.hoverMarkerKey) return;
+    this.hoverMarkerKey = key;
+    this.canvas.title = m ? `点击编辑这条${m.kind === 'red' ? '红' : '绿'}线的音效（音效组 / 序号 / 音量）` : '';
+  }
+
+  /** 线的浮窗锚点（视口坐标）。 */
+  private timingAnchor(time: number): TimingAnchor {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: rect.left + this.viewport.timeToX(time),
+      top: rect.top + LAYOUT.controlRowHeight,
+      minX: rect.left,
+      maxX: rect.right,
+    };
+  }
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (this.options.isInputBlocked?.()) { this.cancelInputDrag(e); return; }
+    // 鼠标左键尚未松开时再按右键，浏览器只发 pointermove（button=2/buttons=3）。
+    if (e.button === 2 && (e.buttons & 2) !== 0 && this.options.onSecondaryAction?.()) {
+      e.preventDefault?.();
+      this.cancelInputDrag(e);
+      return;
+    }
+    const drag = this.drag;
+    if (drag?.mode === 'time') {
+      if (e.pointerId !== drag.pointerId) return;
+      if (!this.timeDragValid(drag)) { this.cancelInputDrag(e); return; }
+    }
+    this.pointer = { x: this.localX(e), y: e.clientY - this.canvas.getBoundingClientRect().top };
+    if (this.options.onPointerPosition && this.canvas.clientHeight > 0) {
+      this.options.onPointerPosition({
+        timeMs: this.viewport.xToTime(this.pointer.x),
+        normY: Math.max(0, Math.min(1, this.pointer.y / this.canvas.clientHeight)),
+      });
+    }
+    if (!drag) {
+      const x = this.localX(e);
+      const hit = this.pickMarker(x, e.clientY - this.canvas.getBoundingClientRect().top);
+      this.setHoverMarker(hit);
+      if (hit) this.setCanvasCursor('pointer');
+      else this.updateCursor(x);
+      return;
+    }
+    const x = this.localX(e);
+    if (!drag.moved) {
+      const dy = e.clientY - drag.startY;
+      if (Math.hypot(x - drag.startX, dy) < LAYOUT.dragThresholdPx) return;
+      drag.moved = true;
+    }
+
+    const viewport = this.viewport;
+    switch (drag.mode) {
+      case 'scrub': {
+        // 内容跟随光标，播放头固定居中；时钟同步到中心时间。
+        this.clock.seek(drag.grabbedTime - (x - viewport.viewWidth / 2) / viewport.pxPerMs);
+        // 曲首／曲尾由时钟夹紧，内容要对齐实际接受的时间（含音频偏移）。
+        viewport.followTime(this.clock.currentTime);
+        break;
+      }
+      case 'box':
+      case 'quick': {
+        drag.curX = x;
+        break;
+      }
+      case 'time': {
+        drag.curX = x;
+        this.updateTimeDrag(drag);
+        break;
+      }
+      case 'tail': {
+        // lazer DragArea.OnDrag：指针时间吸附细分线，spanCount = max(1, round(经过时长/每段时长))；
+        // 只改折返数（路径长不变），数值没变不发布新预览（同 lazer 提前 return）。
+        drag.curX = x;
+        const item = this.derived.objects.find((candidate) => candidate.object.id === drag.objectId);
+        if (!item || item.object.kind !== 'slider' || !(item.spanDuration > 0)) break;
+        const reds = this.beatmap.controlPoints.rows.filter((r) => r.uninherited);
+        const snapped = snapTimeToGridLine(viewport.xToTime(x), reds, this.divisor);
+        const spanCount = Math.max(1, Math.min(MAX_SLIDER_SPAN_COUNT, Math.round((snapped - item.object.time) / item.spanDuration)));
+        if (spanCount === drag.lastSpan) break;
+        drag.lastSpan = spanCount;
+        const slider = structuredClone(item.object);
+        slider.spanCount = spanCount;
+        resizeSliderSpanArrays(slider, spanCount);
+        this.options.onGeometryPreview?.({ objects: [slider] });
+        break;
+      }
+    }
+  };
+
+  private onPointerUp = (e?: PointerEvent): void => {
+    if (e?.type === 'pointercancel' || e?.type === 'lostpointercapture') { this.cancelInputDrag(e); return; }
+    if (this.options.isInputBlocked?.()) { this.cancelInputDrag(e); return; }
+    const drag = this.drag;
+    if (drag?.mode === 'time') {
+      if (e && e.pointerId !== drag.pointerId) return;
+      if (!this.timeDragValid(drag) || e?.type === 'pointercancel' || e?.type === 'lostpointercapture') {
+        this.cancelInputDrag(e); return;
+      }
+      if (drag.moved && e) {
+        this.viewport.followTime(this.clock.currentTime);
+        drag.curX = this.localX(e);
+        this.updateTimeDrag(drag);
+      }
+    }
+    this.drag = null;
+    this.setActiveDragCursor(null);
+    if (this.pointer) {
+      const hit = this.pickMarker(this.pointer.x, this.pointer.y);
+      if (hit) this.setCanvasCursor('pointer');
+      else this.updateCursor(this.pointer.x);
+    }
+    if (!drag) return;
+    // 最后一帧到松手之间播放可能继续推进，指针也可能移动：用最新时钟和松手位置终算。
+    // 起点的谱面时间不变，不因播放、缩放或起点离屏而重取。
+    if (e && e.type !== 'pointercancel' && (drag.mode === 'box' || drag.mode === 'quick') && drag.moved) {
+      this.viewport.followTime(this.clock.currentTime);
+      drag.curX = this.localX(e);
+    }
+    if (drag.mode === 'quick' && e?.type === 'pointercancel') return; // 被系统打断：不加音效
+    if (drag.mode === 'tail' && e?.type === 'pointercancel') { // 被系统打断：不提交折返
+      this.options.onGeometryPreview?.(null);
+      return;
+    }
+    this.finalizeDrag(drag);
+  };
+
+  /** 输入被接管或草稿收尾时取消旧手势，不补做旧框选或音效。 */
+  private cancelInputDrag(e?: PointerEvent): void {
+    const drag = this.drag;
+    this.drag = null;
+    this.pointer = null;
+    this.setActiveDragCursor(null);
+    this.setHoverMarker(null);
+    this.setCanvasCursor('default');
+    if (drag?.mode === 'scrub' && drag.wasPlaying) this.clock.play();
+    if (drag?.mode === 'tail' || drag?.mode === 'time') this.options.onGeometryPreview?.(null);
+    if (drag && e) {
+      try { this.canvas.releasePointerCapture(e.pointerId); } catch { /* capture may already be released */ }
+    }
+    if (drag) this.gate.invalidate();
+  }
+
+  private onWindowBlur = (): void => { if (this.drag) this.cancelInputDrag(); };
+  private onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && this.drag) this.cancelInputDrag();
+  };
+
+  private timeDragValid(drag: Extract<DragState, { mode: 'time' }>): boolean {
+    return !!this.options.isObjectEditing?.() && !this.options.isInputBlocked?.() &&
+      this.derived.revision === drag.modelRevision && this.selection.revision === drag.selectionRevision;
+  }
+
+  private updateTimeDrag(drag: Extract<DragState, { mode: 'time' }>): void {
+    const delta = objectTimeDragDelta(drag.anchorTime, drag.earliestTime,
+      this.viewport.xToTime(drag.curX) - drag.startTime, this.beatmap.controlPoints.rows.filter(row => row.uninherited), this.divisor);
+    if (delta === drag.lastDelta) return;
+    drag.lastDelta = delta;
+    this.options.onGeometryPreview?.(delta === 0 ? null : { objects: previewObjectTimes(drag.originals, delta) });
+  }
+
+  /** 拖拽收尾：恢复播放／框选／部位聚焦／时间移动／拖尾折返。 */
+  private finalizeDrag(drag: DragState): void {
+    if (drag.mode === 'time') {
+      this.options.onGeometryPreview?.(null);
+      if (!drag.moved) {
+        if (this.selection.size > 1 && this.selection.has(drag.hit.objectId)) {
+          this.selection.select(drag.hit.objectId);
+        }
+        this.options.onPartHit?.(drag.hit, drag.wasSoleSelected);
+      } else if (drag.lastDelta !== 0 && this.timeDragValid(drag)) {
+        this.options.onObjectTimeMove?.(previewObjectTimes(drag.originals, drag.lastDelta).map(object =>
+          object.kind === 'spinner' ? { id: object.id, time: object.time, endTime: object.endTime } : { id: object.id, time: object.time }));
+      }
+      return;
+    }
+    if (drag.mode === 'quick') {
+      this.finishQuick(drag);
+      return;
+    }
+    if (drag.mode === 'tail') {
+      this.options.onGeometryPreview?.(null);
+      if (drag.moved && drag.lastSpan !== drag.startSpan) {
+        this.options.onSliderTailAdjust?.(drag.objectId, drag.lastSpan);
+      } else if (!drag.moved) {
+        // 未拖动 = 普通部位点选（按按下前是否已整选决定只整选还是聚焦尾节点）。
+        const hit = this.pickObjectPart(this.viewport.xToTime(drag.startX), this.selection.ids);
+        if (hit && hit.objectId === drag.objectId) this.options.onPartHit?.(hit, drag.wasSoleSelected);
+      }
+      return;
+    }
+    if (drag.moved) {
+      if (drag.mode === 'scrub' && drag.wasPlaying) this.clock.play();
+      // 框选：选择已在拖动中实时结算（ppy），松手只按最终位置补一次（setRange 无变化不发事件）。
+      else if (drag.mode === 'box') this.updateBoxSelection(drag);
+      return;
+    }
+
+    // 点击（未拖动）
+    if (drag.mode === 'box') {
+      if (!drag.additive) this.selection.clear();
+      this.options.onEmptyClick?.();
+    }
+    if (drag.mode === 'scrub') {
+      if (!this.pickObjectPart(drag.grabbedTime)) this.options.onEmptyClick?.();
+      if (drag.wasPlaying) this.clock.play();
+    }
+  }
+
+  /** ppy TimelineDragBox：固定起点时间，终点取当前指针时间；绘制和实际选中范围共用，允许反拖及起点离屏。 */
+  private boxTimeRange(drag: Extract<DragState, { mode: 'box' | 'quick' }>): [number, number] {
+    const endTime = this.viewport.xToTime(drag.curX);
+    return [Math.min(drag.startTime, endTime), Math.max(drag.startTime, endTime)];
+  }
+
+  /**
+   * 用户最新要求：圆圈／轨道可见外缘接触范围即选中，按实际绘制半径换算时间容差；
+   * 不把点击容差、选中蓝环或中点作为判据。拖动中逐帧调用（frame）与松手终算各一次；
+   * Ctrl/Cmd 起拖 = 并入起拖前已选（selectionBeforeDrag 语义），否则整体替换——setRange 自带无变化不发事件。
+   */
+  private updateBoxSelection(drag: Extract<DragState, { mode: 'box' }>): void {
+    const [t0, t1] = this.boxTimeRange(drag);
+    const ids = queryObjectsTouchingWindow(this.derived.objects, t0, t1, this.derived.maxDuration,
+      OBJECT_ROW_RADIUS / this.viewport.pxPerMs).map((d) => d.object.id);
+    this.selection.setRange(drag.beforeIds ? [...drag.beforeIds, ...ids] : ids);
+  }
+
+  /** 右键松手：拖过 = 按与左键相同的外缘相交范围选中并报物件；没拖 = 选中并报单击命中的部位。 */
+  private finishQuick(drag: Extract<DragState, { mode: 'quick' }>): void {
+    if (drag.moved) {
+      const [t0, t1] = this.boxTimeRange(drag);
+      const ids = queryObjectsTouchingWindow(this.derived.objects, t0, t1, this.derived.maxDuration,
+        OBJECT_ROW_RADIUS / this.viewport.pxPerMs).map((d) => d.object.id);
+      if (ids.length === 0) return;
+      this.selection.setRange(ids);
+      this.options.onQuickHitsound?.({ kind: 'box', objectIds: ids });
+      return;
+    }
+    const hit = this.pickObjectPart(drag.startTime);
+    if (!hit) return;
+    this.selection.select(hit.objectId);
+    this.options.onQuickHitsound?.({ kind: 'part', hit });
+  }
+
+  /** 浏览器右键菜单一律阻止（右键删除物件已于 2026-10-08 删除，右键 = 快速加音效）。 */
+  private onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  /**
+   * 细分线快速加红 / 绿线（2026-10-09）：光标在标签道以下（物件轨也算，往下移到「+」途中不消失）停在某条细分线上
+   * → 报命中，y = 时间轴下边缘（「+」伸出时间轴外，不盖物件）。与中央播放头重叠时照常显示，按下仍由 scrub 接管。
+   * 拖动中 / 播放中 / 平滑跳转中 / 指在红绿线标签与引线上 → null。每帧重算（内容滚动时跟着线走），命中变了才回调。
+   */
+  private updateQuickAdd(): void {
+    const report = this.options.onQuickAddHover;
+    if (!report) return;
+    let hit: QuickAddHit | null = null;
+    const p = this.pointer;
+    if (
+      p &&
+      !this.drag &&
+      !this.hoverMarkerKey &&
+      !this.clock.isPlaying &&
+      this.clock.seekAnimating !== true &&
+      p.y >= LAYOUT.controlRowHeight
+    ) {
+      const tolMs = QUICK_ADD_TOLERANCE_PX / this.viewport.pxPerMs;
+      const t = this.viewport.xToTime(p.x);
+      const reds = this.beatmap.controlPoints.rows.filter((r) => r.uninherited);
+      const ticks = generateGridTicks(t - tolMs, t + tolMs, reds, this.divisor);
+      // 红绿线（上一帧的标签布局）优先：靠近哪条就对着它出「−」；否则吸附细分线出「+」。
+      const target = pickQuickTarget(p.x, this.markers, ticks, (tt) => this.viewport.timeToX(tt), QUICK_ADD_TOLERANCE_PX);
+      if (target) {
+        const rect = this.canvas.getBoundingClientRect();
+        const spacing = this.beatmap.controlPoints.timingPointAt(target.time).beatLength / this.divisor;
+        hit = {
+          mode: target.mode,
+          time: target.time,
+          matchMs: quickMatchMs(this.viewport.pxPerMs, spacing),
+          targets:
+            target.mode === 'remove'
+              ? { red: target.red && timingMarkerKey(target.red), green: target.green && timingMarkerKey(target.green) }
+              : { red: null, green: null },
+          x: rect.left + target.x,
+          y: rect.bottom,
+          minX: rect.left,
+          maxX: rect.right,
+        };
+      }
+    }
+    const key = hit ? `${hit.mode}|${hit.time}|${hit.targets.red}|${hit.targets.green}|${Math.round(hit.x * 2)}|${Math.round(hit.y)}` : null;
+    if (key === this.quickAddKey) return;
+    this.quickAddKey = key;
+    report(hit);
+  }
+
+  private updateCursor(x: number): void {
+    if (Math.abs(x - this.centreMarkerX) <= LAYOUT.playheadGrabPx) {
+      this.setCanvasCursor('ew-resize');
+      return;
+    }
+    // 物件编辑模式下悬停任意滑条尾节点 = 可直接拖折返（物件轨道）。
+    const y = this.pointer?.y;
+    if (
+      y !== undefined &&
+      this.options.isObjectEditing?.() &&
+      y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight)
+    ) {
+      const hit = this.pickObjectPart(this.viewport.xToTime(x), this.selection.ids);
+      if (hit?.part.kind === 'tail') {
+        this.setCanvasCursor('ew-resize');
+        return;
+      }
+    }
+    if (y !== undefined && y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight) &&
+        this.options.isObjectEditing?.() && this.options.onObjectTimeMove && this.pickObjectPart(this.viewport.xToTime(x), this.selection.ids)) {
+      this.setCanvasCursor('grab');
+      return;
+    }
+    this.setCanvasCursor('default');
+  }
+
+  private get centreMarkerX(): number {
+    return this.viewport.viewWidth / 2;
+  }
+
+  // ---- 渲染 ----
+
+  private frame(): void {
+    if (this.disposed) return;
+    if (this.hostDocument?.hidden) return;
+    this.scheduleFrame();
+    if (!this.drag && this.options.isActive?.() === false) return;
+
+    // 同 ppy Timeline：拖动时内容决定时间；其他时候内容跟随时钟，标记始终不动。
+    if (this.drag?.mode === 'scrub') {
+      if (this.clock.isPlaying) this.clock.pause();
+      if (this.clock.seekAnimating || this.clock.currentTime !== this.viewport.centerTime) {
+        this.clock.seek(this.viewport.centerTime);
+      }
+    }
+    // 内容各层共用一次时间快照；暂停、直接 seek 与后台完成的动画也照常对齐。
+    const frameTime = this.clock.currentTime;
+    this.viewport.followTime(frameTime);
+    // 框选实时结算（ppy BlueprintContainer.Update：拖动中每帧按框当前时间范围刷新选择；
+    // 起点固定在按下时的谱面时间，播放中随内容平移；终点仍跟随指针）。在选择版本进画面签名前完成，当帧即重画。
+    if (this.drag?.mode === 'box' && this.drag.moved) this.updateBoxSelection(this.drag);
+    if (this.drag?.mode === 'time') {
+      if (!this.timeDragValid(this.drag)) this.cancelInputDrag();
+      else if (this.drag.moved) this.updateTimeDrag(this.drag);
+    }
+
+    try {
+      this.updatePlacementPreview();
+      if (this.gate.shouldDraw(this.frameSignature(frameTime), performance.now())) {
+        this.render();
+      } else {
+        // 跳过的帧：动画计时跟上（下次悬停从当下开始，不一次跳 100ms）；打开中的浮窗照常跟线（布局可能挪动）。
+        this.lastRenderAt = performance.now();
+        const active = this.options.getActiveTiming?.() ?? null;
+        if (active) this.options.onActiveTimingAnchor?.(this.timingAnchor(active.time));
+      }
+      this.updateQuickAdd();
+      this.renderErrorLogged = false;
+    } catch (err) {
+      if (!this.renderErrorLogged) {
+        this.renderErrorLogged = true;
+        console.error('[TimelineCanvas] render failed', err);
+      }
+    }
+  }
+
+  /** 标签悬停 / 打开动画是否都已到位（没到位 = 还得逐帧画）。 */
+  private markerAnimSettled(activeKey: string | null): boolean {
+    const hoverKey = this.drag ? null : this.hoverMarkerKey;
+    for (const k of [hoverKey, activeKey]) if (k && !this.markerAnim.has(k)) return false;
+    for (const [k, a] of this.markerAnim) {
+      if (Math.abs(a.hover - (k === hoverKey ? 1 : 0)) > 0.003) return false;
+      if (Math.abs(a.active - (k === activeKey ? 1 : 0)) > 0.003) return false;
+    }
+    return true;
+  }
+
+  /**
+   * 影响画面的全部输入（空闲跳帧签名）：尺寸、视口、播放头、细分、波形、谱面 / 选择版本、部位聚焦、
+   * 标签悬停 / 打开、拖动、区域标记、字体就绪；标签动画没到位时每帧不同（一直画到到位）。
+   * 新增画面输入时记得加进来（漏了最多晚 500ms 兜底重画）。
+   */
+  private frameSignature(frameTime: number): string {
+    const o = this.options;
+    this.refreshGeometryPreview();
+    const active = o.getActiveTiming?.() ?? null;
+    const activeKey = active ? timingMarkerKey(active) : null;
+    const marks = o.getTimingMarks?.();
+    const drag = this.drag;
+    const liveOverlay = o.getLiveOverlay?.() ?? null;
+    const liveActive = Boolean(liveOverlay?.active);
+    const liveAnimating = liveActive ? liveOverlay!.tick(performance.now()) : false;
+    return [
+      this.canvas.width,
+      this.canvas.height,
+      window.devicePixelRatio || 1,
+      this.viewport.centerTime,
+      this.viewport.visibleDuration,
+      frameTime,
+      this.divisor,
+      o.getWaveformVisible?.() === false ? 0 : 1,
+      o.waveform ? (o.waveform.revision ?? -1) : 'none',
+      this.derived.revision,
+      this.geometryPreviewVersion,
+      this.selection.revision,
+      rangeHighlightsSignature(o.getRangeHighlights?.()),
+      partFocusSignature(o.getPartFocus?.() ?? null),
+      o.getNumberFont?.() ? 1 : 0,
+      o.getSkin?.()?.revision ?? 0,
+      this.hoverMarkerKey,
+      activeKey,
+      this.markerAnimSettled(activeKey) ? 'settled' : performance.now(),
+      drag ? `${drag.mode},${drag.moved},${drag.mode === 'scrub' ? '' : drag.curX},${'startTime' in drag ? drag.startTime : ''},${drag.mode === 'time' ? drag.lastDelta : ''}` : '',
+      timingMarksSignature(marks),
+      this.placementPreview ? `${this.placementPreview.startTime},${this.placementPreview.endTime},${this.placementPreview.valid}` : '',
+      liveActive ? (liveAnimating ? `live:${performance.now()}` : `live:${liveOverlay!.version}`) : '',
+    ].join('|');
+  }
+
+  private render(): void {
+    const dpr = window.devicePixelRatio || 1;
+    if (dpr !== this.lastDpr) this.resize();
+    const ctx = this.canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = this.canvas.width / dpr;
+    const h = this.canvas.height / dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = COLOURS.background;
+    ctx.fillRect(0, 0, w, h);
+
+    const viewport = this.viewport;
+    const t0 = viewport.visibleStart;
+    const t1 = viewport.visibleEnd;
+    const toX = (t: number) => viewport.timeToX(t);
+    const controlH = LAYOUT.controlRowHeight;
+    const objectRowTop = Math.max(0, h - LAYOUT.objectRowHeight);
+
+    if (this.options.getWaveformVisible?.() !== false) this.drawWaveform(ctx, t0, t1, w, h);
+    this.drawBands(ctx, t0, t1, h, toX);
+    drawRangeHighlights(ctx, this.options.getRangeHighlights?.() ?? [], toX, w, h, controlH);
+    this.drawGrid(ctx, t0, t1, w, h, controlH, toX);
+    this.drawTimingMarkers(ctx, w, h, controlH, objectRowTop, toX);
+    this.drawObjects(ctx, t0, t1, objectRowTop, toX, h);
+    this.drawTimingMarkBar(ctx, t0, t1, h, toX);
+    this.drawBoxSelect(ctx, controlH, h);
+    const liveOverlay = this.options.getLiveOverlay?.() ?? null;
+    if (liveOverlay?.active) {
+      drawTimelineLiveOverlay(ctx, liveOverlay, this.derived, t0, t1, objectRowTop, h, toX, OBJECT_ROW_RADIUS, performance.now());
+    }
+  }
+
+  /** 波形层：只画在红绿线标签道与物件轨之间（lanes.waveformBand），不被标签道盖住。 */
+  private drawWaveform(ctx: CanvasRenderingContext2D, t0: number, t1: number, w: number, h: number): void {
+    const band = waveformBand(h);
+    if (band.half <= 0) return;
+    const source = this.options.waveform;
+    const peaks = source?.peaks(t0, t1, Math.max(1, Math.round(w))) ?? null;
+    ctx.fillStyle = COLOURS.waveformPlaceholder;
+    ctx.fillRect(0, band.top, w, band.bottom - band.top);
+    if (!peaks) return;
+
+    const { mid, half } = band;
+    ctx.fillStyle = 'rgba(150,180,220,0.35)';
+    const colW = w / peaks.min.length;
+    const rectW = Math.max(1, colW);
+    ctx.beginPath();
+    for (let i = 0; i < peaks.min.length; i++) {
+      const yTop = mid - peaks.max[i] * half;
+      const yBot = mid - peaks.min[i] * half;
+      ctx.rect(i * colW, yTop, rectW, Math.max(1, yBot - yTop));
+    }
+    ctx.fill();
+  }
+
+  private drawBands(
+    ctx: CanvasRenderingContext2D,
+    t0: number,
+    t1: number,
+    h: number,
+    toX: (t: number) => number,
+  ): void {
+    for (const b of this.beatmap.data.events.breaks) {
+      if (b.end < t0 || b.start > t1) continue;
+      ctx.fillStyle = COLOURS.breakBand;
+      ctx.fillRect(toX(b.start), 0, toX(b.end) - toX(b.start), h);
+    }
+    for (const k of kiaiIntervals(this.beatmap.controlPoints.rows, t0, t1)) {
+      ctx.fillStyle = COLOURS.kiaiBand;
+      ctx.fillRect(toX(k.start), 0, toX(k.end) - toX(k.start), h);
+    }
+  }
+
+  private drawGrid(
+    ctx: CanvasRenderingContext2D,
+    t0: number,
+    t1: number,
+    w: number,
+    h: number,
+    controlH: number,
+    toX: (t: number) => number,
+  ): void {
+    // osu! stable 风格底部对齐阶梯（grid.tickStyle：大白线全高，小白线/红蓝线从底边向上逐级缩短）。
+    if (this.redLinesRevision !== this.derived.revision) {
+      this.redLinesRevision = this.derived.revision;
+      this.cachedRedLines = this.beatmap.controlPoints.rows.filter((r) => r.uninherited);
+    }
+    const ticks = generateGridTicks(t0, t1, this.cachedRedLines, this.divisor);
+    const gridH = Math.max(0, h - controlH);
+    const y1 = h;
+    const haloByWidth = new Map<number, number[]>();
+    const ticksByStyle = new Map<string, { color: string; style: TickStyle; coords: number[] }>();
+    for (const tick of ticks) {
+      const x = toX(tick.time);
+      if (x < -2 || x > w + 2) continue;
+      const style = tickStyle(tick.level);
+      const y0 = y1 - gridH * style.heightFrac;
+      let halo = haloByWidth.get(style.width);
+      if (!halo) {
+        halo = [];
+        haloByWidth.set(style.width, halo);
+      }
+      halo.push(x, y0, y1);
+      const key = `${tick.level}|${tick.color}`;
+      let group = ticksByStyle.get(key);
+      if (!group) {
+        group = { color: tick.color, style, coords: [] };
+        ticksByStyle.set(key, group);
+      }
+      group.coords.push(x, y0, y1);
+    }
+    if (haloByWidth.size > 0) {
+      ctx.globalAlpha = TICK_HALO_ALPHA;
+      ctx.strokeStyle = COLOURS.background;
+      for (const [width, coords] of haloByWidth) {
+        ctx.lineWidth = width + 2;
+        ctx.beginPath();
+        for (let i = 0; i < coords.length; i += 3) {
+          ctx.moveTo(coords[i], coords[i + 1]);
+          ctx.lineTo(coords[i], coords[i + 2]);
+        }
+        ctx.stroke();
+      }
+    }
+    for (const group of ticksByStyle.values()) {
+      ctx.globalAlpha = group.style.alpha;
+      ctx.strokeStyle = group.color;
+      ctx.lineWidth = group.style.width;
+      ctx.beginPath();
+      for (let i = 0; i < group.coords.length; i += 3) {
+        ctx.moveTo(group.coords[i], group.coords[i + 1]);
+        ctx.lineTo(group.coords[i], group.coords[i + 2]);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private measureMarkerText(ctx: CanvasRenderingContext2D, text: string): number {
+    let width = this.textWidths.get(text);
+    if (width === undefined) {
+      if (this.textWidths.size > 512) this.textWidths.clear();
+      width = Math.ceil(ctx.measureText(text).width);
+      this.textWidths.set(text, width);
+    }
+    return width;
+  }
+
+  /** 悬停 / 打开动画逐帧推进（指数趋近，约 0.2s 到位；归零的条目回收）。 */
+  private stepMarkerAnim(dtMs: number, activeKey: string | null): void {
+    const hoverKey = this.drag ? null : this.hoverMarkerKey;
+    for (const k of [hoverKey, activeKey]) {
+      if (k && !this.markerAnim.has(k)) this.markerAnim.set(k, { hover: 0, active: 0 });
+    }
+    for (const [k, a] of this.markerAnim) {
+      a.hover = approachHover(a.hover, k === hoverKey ? 1 : 0, dtMs);
+      a.active = approachHover(a.active, k === activeKey ? 1 : 0, dtMs);
+      if (k !== hoverKey && k !== activeKey && a.hover < 0.003 && a.active < 0.003) this.markerAnim.delete(k);
+    }
+  }
+
+  /** 展开程度（悬停 / 打开取大）。 */
+  private markerEmphasis(key: string): number {
+    const a = this.markerAnim.get(key);
+    return a ? Math.max(a.hover, a.active) : 0;
+  }
+
+  /**
+   * 红 / 绿线（2026-10-08 重做，见 timingMarkers.ts）：控制条压暗成两道「刻度尺」，红线道 BPM / 绿线道音效标签，
+   * 标签下垂渐隐短引线（只到时间轴上部，不盖细分线）；悬停 / 打开时引线平滑延伸到全高。
+   */
+  private drawTimingMarkers(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    controlH: number,
+    objectRowTop: number,
+    toX: (t: number) => number,
+  ): void {
+    ctx.fillStyle = COLOURS.controlStrip;
+    ctx.fillRect(0, 0, w, controlH);
+    ctx.fillStyle = COLOURS.controlStripLine;
+    ctx.fillRect(0, controlH - 1, w, 1);
+    // （2026-10-09 起不再分固定的红 / 绿两道：标签默认在正中一行，重叠才分上下，见 timingMarkers.layoutTimingMarkers）
+
+    ctx.font = MARKER_FONT;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    this.markers = layoutTimingMarkers(this.beatmap.controlPoints.rows, {
+      toX,
+      viewW: w,
+      measure: (text) => this.measureMarkerText(ctx, text),
+    });
+
+    const now = performance.now();
+    const dt = this.lastRenderAt ? Math.min(100, now - this.lastRenderAt) : 0;
+    this.lastRenderAt = now;
+    const active = this.options.getActiveTiming?.() ?? null;
+    this.stepMarkerAnim(dt, active ? timingMarkerKey(active) : null);
+    if (active) this.options.onActiveTimingAnchor?.(this.timingAnchor(active.time));
+
+    // 引线先画（标签压在引线上）；展开中的标签最后画（压住同道邻居）。
+    const idleEnd = controlH + (objectRowTop - controlH) * MARKER.stemIdleFrac;
+    for (const m of this.markers) this.drawMarkerStem(ctx, m, this.markerEmphasis(m.key), idleEnd, h);
+    const order = this.markers.slice().sort((a, b) => this.markerEmphasis(a.key) - this.markerEmphasis(b.key));
+    for (const m of order) this.drawMarkerPill(ctx, m);
+    ctx.globalAlpha = 1;
+  }
+
+  private drawMarkerStem(ctx: CanvasRenderingContext2D, m: TimingMarker, e: number, idleEnd: number, fullEnd: number): void {
+    const colour = m.kind === 'red' ? COLOURS.redLine : COLOURS.greenLine;
+    const top = m.pillY + MARKER.pillH;
+    const end = idleEnd + (fullEnd - idleEnd) * e;
+    if (end <= top) return;
+    let grad: CanvasGradient | undefined;
+    if (e === 0) {
+      const key = `${colour}|${top}|${end}`;
+      grad = this.idleStemGradients.get(key);
+      if (!grad) {
+        if (this.idleStemGradients.size >= 32) this.idleStemGradients.clear();
+        grad = ctx.createLinearGradient(0, top, 0, end);
+        grad.addColorStop(0, hexToRgba(colour, 0.9));
+        grad.addColorStop(1, hexToRgba(colour, 0));
+        this.idleStemGradients.set(key, grad);
+      }
+    } else {
+      grad = ctx.createLinearGradient(0, top, 0, end);
+      grad.addColorStop(0, hexToRgba(colour, 0.9));
+      grad.addColorStop(1, hexToRgba(colour, 0.55 * e));
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = grad;
+    ctx.fillRect(m.x - 1, top, 2, end - top);
+  }
+
+  private drawMarkerPill(ctx: CanvasRenderingContext2D, m: TimingMarker): void {
+    const a = this.markerAnim.get(m.key);
+    const hov = a?.hover ?? 0;
+    const act = a?.active ?? 0;
+    const e = Math.max(hov, act);
+    const colour = m.kind === 'red' ? COLOURS.redLine : COLOURS.greenLine;
+    // 展开：宽度平滑长到「完整文字 + ▾」（小色块 / 短文字由此露出完整内容）。
+    const expandedW = Math.max(m.pillW, m.fullW) + MARKER.caretW;
+    const pw = m.pillW + (expandedW - m.pillW) * e;
+    const ph = MARKER.pillH;
+    // 贴引线一侧与引线外缘齐平（旗杆）。
+    const poleX = m.flipped ? m.x + 1 : m.x - 1;
+    const x0 = m.flipped ? poleX - pw : poleX;
+    const y0 = m.pillY;
+
+    ctx.save();
+    // 悬停微放大（以旗杆根部为轴心）。
+    const s = 1 + 0.08 * hov;
+    const cy = y0 + ph / 2;
+    ctx.translate(poleX, cy);
+    ctx.scale(s, s);
+    ctx.translate(-poleX, -cy);
+
+    flagPath(ctx, x0, y0, pw, ph, m.flipped);
+    // 不透明底（波形 / 引线不透出来）→ 色调填充（静止淡、悬停亮、打开实心）→ 描边。
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = COLOURS.background;
+    ctx.fill();
+    const idleFill = m.compact ? 0.75 : 0.2;
+    // globalAlpha 超出 [0,1] 会被忽略（保留旧值），必须夹住。
+    ctx.globalAlpha = Math.min(1, idleFill + (0.45 - idleFill * 0.5) * hov + (1 - idleFill) * act);
+    ctx.fillStyle = colour;
+    if (act > 0.01) {
+      ctx.shadowColor = colour;
+      ctx.shadowBlur = 8 * act;
+    }
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 0.7 + 0.3 * e;
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 文字 + ▾（裁在标签内：展开过程中文字随宽度逐渐露出）。
+    flagPath(ctx, x0, y0, pw, ph, m.flipped);
+    ctx.clip();
+    const text = e > 0.01 ? m.fullText : m.text;
+    const textAlpha = m.compact ? e : 1;
+    // 文字色：静止 = 线色；悬停 → 白（底变亮后保持对比）；打开 → 深色（实心底）。
+    const ink = markerInk(colour, hov, act);
+    if (text && textAlpha > 0.01) {
+      ctx.globalAlpha = textAlpha;
+      ctx.fillStyle = ink;
+      ctx.fillText(text, x0 + MARKER.padX, cy + 0.5);
+    }
+    if (e > 0.01) {
+      const cx = x0 + pw - MARKER.caretW / 2 - 1;
+      ctx.globalAlpha = e;
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.moveTo(cx - 2.5, cy - 1);
+      ctx.lineTo(cx + 2.5, cy - 1);
+      ctx.lineTo(cx, cy + 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawObjects(
+    ctx: CanvasRenderingContext2D,
+    t0: number,
+    t1: number,
+    objectRowTop: number,
+    toX: (t: number) => number,
+    canvasHeight = this.canvas.height / (window.devicePixelRatio || 1),
+  ): void {
+    const laneCy = (objectRowTop + canvasHeight) / 2;
+    // 物件样式/选中复刻 Playfield（objectRowRender 纯函数；2026-10-07 用户定）。
+    // 几何预览（拖尾折返 / 物件区编辑）与 Playfield 同源合并，双画布同步（2026-10-14）。
+    const partFocus = this.options.getPartFocus?.() ?? null;
+    const focusedSliderId = partFocus && this.selection.size === 1 ? [...this.selection.ids][0] : null;
+    const objects = this.geometryPreviewObjects ?? this.derived.objects;
+    const maxDuration = this.geometryPreviewObjects ? this.geometryPreviewMaxDuration : this.derived.maxDuration;
+    const skin = this.options.getSkin?.() ?? null;
+    drawTimelineObjectRow(
+      {
+        skin,
+        ctx,
+        toX,
+        laneCy,
+        radius: OBJECT_ROW_RADIUS,
+        comboColourOf: (obj) => {
+          const info = this.beatmap.comboInfoOf(obj);
+          return skin?.config.comboColours.length && info
+            ? comboColourOf(info, skin.config.comboColours)
+            : this.beatmap.comboColourOf(obj);
+        },
+        comboNumberOf: (obj) => {
+          const info = this.beatmap.comboInfoOf(obj);
+          return info && obj.kind !== 'spinner' ? info.indexInCurrentCombo + 1 : undefined;
+        },
+        isSelected: (id) => this.selection.has(id),
+        focusedPart:
+          partFocus && focusedSliderId !== null
+            ? partFocus.kind === 'nodes'
+              ? { objectId: focusedSliderId, kind: 'nodes', nodeIndices: partFocus.nodeIndices }
+              : { objectId: focusedSliderId, kind: 'body' }
+            : null,
+        numberFont: this.options.getNumberFont?.() ?? null,
+      },
+      queryObjectsTouchingWindow(
+        objects,
+        t0,
+        t1,
+        maxDuration,
+        OBJECT_ROW_RADIUS / this.viewport.pxPerMs,
+      ),
+    );
+    const placementPreview = this.placementPreview;
+    if (placementPreview && placementPreview.endTime >= t0 && placementPreview.startTime <= t1) {
+      const previewColour = skin?.config.comboColours[0] ?? this.beatmap.data.colours.combo[0];
+      drawSliderPlacementPreview(ctx, placementPreview, toX, laneCy, OBJECT_ROW_RADIUS, { skin, colour: previewColour });
+    }
+  }
+
+  /**
+   * 红 / 绿线区域标记（2026-10-09 用户要求「物件下方一条粉色线」）：物件行下沿（圆圈之下的空隙）画粉色条，
+   * 连续已标记的线连成一段（中途取消的线处断开）；每条已标记的线一根小柱，待定起点的柱子更粗更高。
+   */
+  private drawTimingMarkBar(ctx: CanvasRenderingContext2D, t0: number, t1: number, h: number, toX: (t: number) => number): void {
+    const marks = this.options.getTimingMarks?.();
+    if (!marks || marks.marked.size === 0) return;
+    const rows = this.beatmap.controlPoints.rows;
+    const { runs, points } = timingMarkRuns(rows, marks.marked);
+    if (points.length === 0) return;
+    const { barH, pegH, pegW, pendingH, pendingW } = LAYOUT.timingMark;
+    ctx.fillStyle = COLOURS.timingMark;
+    for (const r of runs) {
+      if (r.end < t0 || r.start > t1) continue;
+      const x0 = Math.round(toX(r.start));
+      ctx.fillRect(x0, h - barH, Math.round(toX(r.end)) - x0, barH);
+    }
+    for (const t of points) {
+      if (t < t0 || t > t1) continue;
+      ctx.fillRect(Math.round(toX(t)) - pegW / 2, h - pegH, pegW, pegH);
+    }
+    const pendingKey = marks.pending !== null && marks.marked.has(marks.pending) ? marks.pending : null;
+    const pending = pendingKey ? rows.find((r) => timingMarkerKey(r) === pendingKey) : undefined;
+    if (pending && pending.time >= t0 && pending.time <= t1) {
+      ctx.fillRect(Math.round(toX(pending.time)) - pendingW / 2, h - pendingH, pendingW, pendingH);
+    }
+  }
+
+  private drawBoxSelect(ctx: CanvasRenderingContext2D, controlH: number, h: number): void {
+    const drag = this.drag;
+    if (!drag || (drag.mode !== 'box' && drag.mode !== 'quick') || !drag.moved) return;
+    const quick = drag.mode === 'quick';
+    const [t0, t1] = this.boxTimeRange(drag);
+    const x0 = this.viewport.timeToX(t0);
+    const x1 = this.viewport.timeToX(t1);
+    ctx.fillStyle = quick ? COLOURS.quickBoxSelect : COLOURS.boxSelect;
+    ctx.fillRect(x0, controlH, x1 - x0, h - controlH);
+    ctx.strokeStyle = quick ? COLOURS.quickBoxSelectBorder : COLOURS.boxSelectBorder;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x0, controlH, x1 - x0, h - controlH);
+  }
+
+}

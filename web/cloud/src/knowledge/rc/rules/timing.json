@@ -1,0 +1,54 @@
+[
+  {
+    "id": "rc-timing-red-line-accuracy",
+    "category": "Timing",
+    "title": "红线（Uninherited Timing Point）BPM、偏移精准与多难度一致",
+    "severity": "Problem",
+    "mvCheck": "CheckTimingPoints / CheckTimingInconsistency",
+    "keywords": ["红线", "bpm", "offset", "偏移", "uninherited", "节拍", "timing", "首条红线"],
+    "summary": "整张图必须具备有效红线，所有红线 BPM 与时间偏移必须精准契合原曲鼓点，且同一图集各难度全部红线应严格一致（仅非零 OmitFirstBarLine 等特殊视觉需求经对齐除外）。",
+    "details": "绿线（Inherited）绝不能出现在第一条红线之前，否则会导致没有基准 BPM；多段变速曲目必须在准确拍点放置新红线，不可用单条死 BPM 强行拖到后面错拍。",
+    "mvExample": "[Problem] Timing: Inherited timing point at 00:00:500 precedes the first uninherited timing point, or red lines differ across difficulties.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Timing / Uninherited Points"
+  },
+  {
+    "id": "rc-timing-no-overlapping-green-lines",
+    "category": "Timing",
+    "title": "禁止同时间点重叠或冗余无意义的绿线",
+    "severity": "Problem",
+    "mvCheck": "CheckOverlappingPoints / CheckRedundantPoints",
+    "keywords": ["绿线", "重叠绿线", "overlapping", "冗余", "sv", "inherited"],
+    "summary": "同一时间点（<= 0.5–1 ms）只允许存在 1 条绿线（继承控制点）；重复绿线会互相覆盖导致 SV、Kiai 或 Hitsound 组行为不可控。",
+    "details": "编辑器中误操作常在相同毫秒粘出两条绿线，或者用多条完全同参数绿线堆叠。MapsetVerifier 会将其判定为 Overlapping/Redundant Timing Points（红色 Problem 或黄色 Warning）。清理保留真正需要的一条即可。",
+    "mvExample": "[Problem] Timing: Overlapping inherited timing points at 00:42:180.",
+    "updatedAt": "2026-11-30",
+    "source": "MapsetVerifier / Timing - Overlapping Points"
+  },
+  {
+    "id": "rc-timing-meter-and-barlines",
+    "category": "Timing",
+    "title": "拍号（Meter）匹配与首小节线（OmitFirstBarLine）规范",
+    "severity": "Warning",
+    "mvCheck": "CheckMeter / CheckBarlines",
+    "keywords": ["拍号", "meter", "3/4", "4/4", "omit", "barline", "小节线", "downbeat"],
+    "summary": "红线的 Meter 应与乐曲实际拍号一致（常见 4/4、3/4、6/8），每条新红线通常应落在小节强拍（Downbeat）或配合 OmitFirstBarLine 消除伪强拍。",
+    "details": "如果乐曲在非完整小节位置微调变奏/停顿导致红线落在半拍上，勾上 `Omit First Bar Line` 可以避免屏幕或时间轴在错误拍点划出假强拍粗线，在所有难度也尽量保持小节线同步。",
+    "mvExample": "[Warning] Timing: Uninherited timing point at 01:05:320 places an unexpected barline across difficulties.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Timing / Signatures & Barlines"
+  },
+  {
+    "id": "rc-timing-kiai-and-sv-bounds",
+    "category": "Timing",
+    "title": "Kiai 时段一致性、长度控制与滑条 SV 边界",
+    "severity": "Warning",
+    "mvCheck": "CheckKiai / CheckSV",
+    "keywords": ["kiai", "高潮", "闪烁", "sv", "滑条速度", "slidervelocity"],
+    "summary": "Kiai 区间通常只在副歌/高能段开启，各难度起止应尽量统一且不要在 1 秒内频繁开关闪屏；绿线 SV 倍率一般控制在 0.10x–10.0x 合规边界内。",
+    "details": "在 Kiai 关闭后 0 毫秒立即在极短间隔内重新打开属于无效闪烁或失误遗漏；极低（<0.4x 在低难）或超高（>2.0–3.0x 无明显节奏理由）的 SV 跳变需要有明确音乐依据。",
+    "mvExample": "[Warning] Timing: Kiai toggles rapidly within 100 ms at 01:28:400, or kiai section is missing in another difficulty.",
+    "updatedAt": "2026-11-30",
+    "source": "osu!standard RC - Timing & Kiai"
+  }
+]

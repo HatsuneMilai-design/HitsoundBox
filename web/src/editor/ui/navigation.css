@@ -1,0 +1,24 @@
+.editor-app-trigger { display: flex; height: 34px; flex-shrink: 0; align-items: center; gap: 8px; padding: 0 8px; border: 1px solid transparent; border-radius: 7px; color: var(--ed-text); font-size: 13px; font-weight: 650; cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease, transform 100ms ease; }
+.editor-app-trigger > svg:first-child { color: var(--ed-accent); }
+.editor-app-trigger > svg:last-child { color: var(--ed-muted); }
+.editor-app-trigger:hover, .editor-app-trigger[data-state='open'] { border-color: var(--ed-line); background: var(--ed-raised); }
+.editor-app-trigger:active:not(:disabled) { transform: scale(0.97); }
+.editor-app-compact-label { display: none; }
+.editor-app-menu { width: 280px; max-width: calc(100vw - 16px); padding: 7px; border: 1px solid var(--ed-line); border-radius: 12px; background: var(--ed-surface); color: var(--ed-text); box-shadow: 0 18px 48px #0007; z-index: 60; }
+.editor-app-menu-heading { display: flex; justify-content: space-between; padding: 8px 9px 10px; color: var(--ed-muted); font-size: 10px; }
+.editor-app-menu-heading > span:last-child { color: var(--ed-accent); }
+.editor-app-menu .editor-app-destination { display: flex; min-height: 62px; gap: 12px; padding: 10px; border-radius: 7px; cursor: pointer; transition: background-color 120ms ease, outline-color 120ms ease, transform 100ms ease; }
+.editor-app-menu .editor-app-destination:active { transform: scale(0.985); }
+.editor-app-destination > span { flex: 1; }
+.editor-app-destination strong { display: block; color: var(--ed-text); font-size: 13px; font-weight: 600; }
+.editor-app-destination small { display: block; margin-top: 4px; color: var(--ed-muted); font-size: 11px; }
+.editor-app-menu .editor-app-destination > svg { color: var(--ed-muted); }
+.editor-app-menu .editor-app-destination > svg:last-child { color: var(--ed-subtle); }
+.editor-app-menu .editor-app-destination[data-highlighted] { outline: 1px solid var(--ed-accent-line); background: var(--ed-accent-soft); }
+.editor-app-menu .editor-app-destination[data-highlighted] > svg:first-child { color: var(--ed-accent); }
+@media (max-width: 1180px) {
+  .editor-app-wordmark { display: none; }
+  .editor-app-compact-label { display: inline; font-size: 11px; }
+  .editor-app-trigger { gap: 5px; padding-inline: 5px; }
+}
+@media (hover: none) and (pointer: coarse) { .editor-app-trigger { min-height: 38px; } }

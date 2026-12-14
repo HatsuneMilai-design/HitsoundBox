@@ -1,0 +1,195 @@
+// 红绿线统一模型 + 二分查询 + 派生（SV/kiai/meter/sample）+ 拍吸附。
+// 查询语义复刻 ppy/osu：osu.Game/Beatmaps/ControlPoints/ControlPointInfo.cs
+// （BinarySearchWithFallback / GetClosestSnappedTime）、
+// osu.Game/Beatmaps/Legacy/LegacyControlPointInfo.cs（SamplePointAt 首行回退）与
+// osu.Game/Beatmaps/Formats/LegacyBeatmapDecoder.cs（flushPendingPoints 等时合并：
+// 同刻绿行覆盖红行的 SV/kiai/样本属性、同刻首条红线赢 timing、红线重置 SV 为 1）。
+
+import type { SampleSetName, TimingPointRow } from './types';
+
+/** 无红线时的默认 timing（ppy TimingControlPoint.DEFAULT）。 */
+/** 红绿线的生效音量：stable 最低 5%、最高 100%（文件里的原值不改，导出原样）。 */
+export const MIN_TIMING_VOLUME = 5;
+export function effectiveTimingVolume(volume: number): number {
+  return Math.min(100, Math.max(MIN_TIMING_VOLUME, volume));
+}
+
+export const DEFAULT_BEAT_LENGTH = 1000;
+export const DEFAULT_METER = 4;
+
+export interface TimingPointInfo {
+  time: number;
+  beatLength: number;
+  meter: number;
+}
+
+export interface SamplePointInfo {
+  sampleSet: SampleSetName;
+  sampleIndex: number;
+  volume: number;
+}
+
+export interface GeneralSampleDefaults {
+  sampleSet: SampleSetName;
+  sampleVolume: number;
+}
+
+const DEFAULT_GENERAL_SAMPLES: GeneralSampleDefaults = { sampleSet: 'normal', sampleVolume: 100 };
+
+/** C# Math.Round(b, MidpointRounding.AwayFromZero)。 */
+function roundAwayFromZero(v: number): number {
+  return v < 0 ? -Math.round(-v) : Math.round(v);
+}
+
+/** 第一个 time > t 的下标（upper bound）。 */
+function upperBound(rows: readonly TimingPointRow[], t: number): number {
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid].time <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+export class ControlPoints {
+  /** 全部行，按 time 升序（等时保持插入序）。 */
+  readonly rows: TimingPointRow[] = [];
+
+  /** 红线视图（uninherited，beatLength>0），随 rows 同步维护。 */
+  private redRows: TimingPointRow[] = [];
+  /** 绿线视图。 */
+  private greenRows: TimingPointRow[] = [];
+
+  constructor(rows: TimingPointRow[] = []) {
+    for (const r of [...rows].sort((a, b) => a.time - b.time)) this.add(r);
+  }
+
+  add(row: TimingPointRow): void {
+    this.rows.splice(upperBound(this.rows, row.time), 0, row);
+    if (row.uninherited) this.redRows.splice(upperBound(this.redRows, row.time), 0, row);
+    else this.greenRows.splice(upperBound(this.greenRows, row.time), 0, row);
+  }
+
+  /** 整体替换（导入用），保持 rows 数组引用不变（EditorBeatmap.data.timingPoints 共享身份）。 */
+  replaceAll(rows: TimingPointRow[]): void {
+    this.rows.length = 0;
+    this.redRows = [];
+    this.greenRows = [];
+    for (const r of [...rows].sort((a, b) => a.time - b.time)) this.add(r);
+  }
+
+  remove(row: TimingPointRow): boolean {
+    const i = this.rows.indexOf(row);
+    if (i < 0) return false;
+    this.rows.splice(i, 1);
+    const view = row.uninherited ? this.redRows : this.greenRows;
+    view.splice(view.indexOf(row), 1);
+    return true;
+  }
+
+  /**
+   * 最后一个 ≤t 的时刻分组中的「胜者行」下标（ppy flushPendingPoints 语义）：
+   * 同刻存在绿行 → 文件序最后一个绿行（绿行属性覆盖红行同类型属性，与文件序无关）；
+   * 否则 → 文件序第一个红行。无 ≤t 的行返回 -1。
+   */
+  private winnerIndexAt(t: number): number {
+    const i = upperBound(this.rows, t) - 1;
+    if (i < 0) return -1;
+    const time = this.rows[i].time;
+    let first = i;
+    while (first > 0 && this.rows[first - 1].time === time) first--;
+    for (let k = i; k >= first; k--) {
+      if (!this.rows[k].uninherited) return k;
+    }
+    return first;
+  }
+
+  /** 最后一个 ≤t 的红线；等时取文件序第一条（ppy）；t 早于所有红线回退第一条红线；无红线回退默认。 */
+  timingPointAt(t: number): TimingPointInfo {
+    if (this.redRows.length === 0) return { time: 0, beatLength: DEFAULT_BEAT_LENGTH, meter: DEFAULT_METER };
+    let i = upperBound(this.redRows, t) - 1;
+    if (i < 0) i = 0;
+    else while (i > 0 && this.redRows[i - 1].time === this.redRows[i].time) i--;
+    const r = this.redRows[i];
+    return { time: r.time, beatLength: r.beatLength, meter: r.meter };
+  }
+
+  /** 严格大于 t 的第一条红线，无则 null。 */
+  timingPointAfter(t: number): TimingPointRow | null {
+    const i = upperBound(this.redRows, t);
+    return i < this.redRows.length ? this.redRows[i] : null;
+  }
+
+  /**
+   * 胜者行给出 SV = -100/beatLength，clamp [0.1,10]；胜者行为红线时 SV=1
+   * （ppy：红线创建 SliderVelocity=1 的 DifficultyControlPoint，会重置之前的 SV）；
+   * 无任何 ≤t 的行回退 1。
+   */
+  svAt(t: number): number {
+    const i = this.winnerIndexAt(t);
+    if (i < 0) return 1;
+    const row = this.rows[i];
+    if (row.uninherited) return 1;
+    // NaN 比较全 false → speedMultiplier 保持 1（ppy 解码语义）。
+    if (!(row.beatLength < 0)) return 1;
+    return Math.min(10, Math.max(0.1, -100 / row.beatLength));
+  }
+
+  /** 胜者行的 effects bit0（同刻绿行 kiai 覆盖红行，与文件序无关）。 */
+  kiaiAt(t: number): boolean {
+    const i = this.winnerIndexAt(t);
+    if (i < 0) return false;
+    return (this.rows[i].effects & 1) !== 0;
+  }
+
+  /**
+   * t 处生效的「胜者行」原始行（与 samplePointAt 同一取法：早于首行回退首个时刻分组；
+   * 无任何行 → null）。插入继承属性的新绿线时用（2026-10-08 自定义音效重做 阶段 4）。
+   */
+  winnerRowAt(t: number): TimingPointRow | null {
+    if (this.rows.length === 0) return null;
+    let i = this.winnerIndexAt(t);
+    if (i < 0) i = this.winnerIndexAt(this.rows[0].time);
+    return this.rows[i];
+  }
+
+  /**
+   * 胜者行给出样本信息；早于首行回退首个时刻分组的胜者行。
+   * 音量按 stable 限制在 5–100（2026-10-09 用户反馈：老图红绿线音量写成 0，stable 实际按最低 5% 播放；
+   * 原先 0 回退 General.SampleVolume = 当成 100%）。General.SampleVolume 只在那行没写音量字段时用（解析器处理）。
+   */
+  samplePointAt(t: number, general: GeneralSampleDefaults = DEFAULT_GENERAL_SAMPLES): SamplePointInfo {
+    if (this.rows.length === 0) {
+      return { sampleSet: general.sampleSet, sampleIndex: 0, volume: effectiveTimingVolume(general.sampleVolume) };
+    }
+    let i = this.winnerIndexAt(t);
+    if (i < 0) i = this.winnerIndexAt(this.rows[0].time);
+    const r = this.rows[i];
+    return {
+      sampleSet: r.sampleSet,
+      sampleIndex: r.sampleIndex,
+      volume: effectiveTimingVolume(r.volume),
+    };
+  }
+
+  /**
+   * 复刻 ControlPointInfo.GetClosestSnappedTime：
+   * 按 divisor 细分取最近拍点；t 之后紧贴的下一条红线更近时吸到该红线。
+   * referenceTime（可选）：红线查找基准改用它，并跳过「下一红线更近」检查
+   * （拖拽时用物件原时间做基准，避免拖过红线时网格跳变）。
+   */
+  snapTime(t: number, divisor: number, referenceTime?: number): number {
+    const point = this.timingPointAt(referenceTime ?? t);
+    const beatLength = point.beatLength / divisor;
+    const beats = (Math.max(t, 0) - point.time) / beatLength;
+    let snapped = point.time + roundAwayFromZero(beats) * beatLength;
+    if (snapped < 0) snapped += beatLength;
+    if (referenceTime !== undefined) return snapped;
+
+    const after = this.timingPointAfter(t);
+    if (after !== null && Math.abs(t - snapped) >= Math.abs(t - after.time)) return after.time;
+    return snapped;
+  }
+}

@@ -1,0 +1,54 @@
+[
+  {
+    "id": "rc-audio-bitrate-limits",
+    "category": "Audio",
+    "title": "主音频码率上限与音质底线（MP3 <= 192 kbps / OGG <= 208 kbps）",
+    "severity": "Problem",
+    "mvCheck": "CheckBitrate / CheckAudioFormat",
+    "keywords": ["码率", "bitrate", "192", "192kbps", "320", "128", "ogg", "mp3", "208"],
+    "summary": "MP3 主音频平均码率不得超过 192 kbps（VBR 同理不得大幅超标），OGG 不得超过 208 kbps；同时禁止极低码率或严重削波爆音音频。",
+    "details": "Rank 规定建议主音频使用 MP3 128–192 kbps（CBR 192 kbps 最稳妥）；320 kbps MP3 或未压缩大体积 WAV 主歌曲属于直接阻断的 Problem（会显著膨胀体积）。仅推荐单段或极端情况才压低到 128 kbps，且不能使用转码假无损（如把 64 kbps 劣质音频重压成 192 kbps）。",
+    "mvExample": "[Problem] Audio: Average bitrate of \"audio.mp3\" is 320 kbps, which exceeds the 192 kbps limit.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Audio / Bitrate & Quality"
+  },
+  {
+    "id": "rc-audio-leadin-and-drain-buffer",
+    "category": "Audio",
+    "title": "开场前置缓冲时间（AudioLeadIn）与首物件反应余裕",
+    "severity": "Warning",
+    "mvCheck": "CheckAudioLeadIn",
+    "keywords": ["lead-in", "audioleadin", "前置", "2000", "2秒", "开头太快", "反应时间"],
+    "summary": "从玩家进入谱面（含歌曲静音空白 + AudioLeadIn）到首个可打击物件，至少应提供约 2 秒（2000 ms）缓冲，低难度尤为重要。",
+    "details": "若音频本身开头不足 2 秒音乐就出现第一个圆圈，需通过 `[General] AudioLeadIn` 补足到 >= 2000 ms（具体可按首物件前有效准备时间核算），避免玩家刚切进界面来不及看清 approach circle 就断连。",
+    "mvExample": "[Warning] Audio: Less than 2000 ms of lead-in time before the first hit object at 00:00:420 (AudioLeadIn is 0 ms).",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Audio / Lead-In"
+  },
+  {
+    "id": "rc-audio-preview-time",
+    "category": "Audio",
+    "title": "预览时间点（PreviewTime）设置与跨难度一致性",
+    "severity": "Warning",
+    "mvCheck": "CheckPreview",
+    "keywords": ["preview", "previewtime", "预览", "-1", "选歌界面", "一致"],
+    "summary": "不得保留未设置的 PreviewTime: -1，应指向歌曲最具代表性的副歌或高潮拍点，且所有难度必须完全一致。",
+    "details": "PreviewTime 决定玩家在选歌界面悬停该图集时试听的起点时间（毫秒）。全图集多个难度之间的 PreviewTime 若不统一会直接引发 Warning/Problem；建议精确对齐副歌起拍。",
+    "mvExample": "[Warning] Audio: PreviewTime is unset (-1) or differs between difficulties.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Audio / Preview Point"
+  },
+  {
+    "id": "rc-audio-trimming-and-fades",
+    "category": "Audio",
+    "title": "音频首尾静音裁剪、淡入淡出与可听音量",
+    "severity": "Warning",
+    "mvCheck": "CheckSilentAudio / CheckAudioEnd",
+    "keywords": ["结尾空白", "静音", "淡出", "fade", "开头空白", "裁剪", "trim"],
+    "summary": "音频开头与最后物件结束后不应残留过长无意义的死寂空白（通常结尾留白应 <= 3–5 秒），切段剪辑末尾须有自然淡出。",
+    "details": "如果是 TV Size 或自剪音频，结尾直接硬切（咔哒爆音）或拖 10 秒静音都会在过审时被指出；结尾应平滑 Fade-out 并在尾音消失后及时结束。另外确保音频整体响度正常，不至极度偏轻或全段限幅严重削波。",
+    "mvExample": "[Warning] Audio: Excessive silence after the last hit object or abrupt cut without fade-out.",
+    "updatedAt": "2026-11-30",
+    "source": "osu! RC - Audio / Trimming"
+  }
+]

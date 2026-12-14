@@ -1,0 +1,65 @@
+# 仅本机开发／预览；生产始终使用 wrangler.toml 与 dist-out。
+name = "osu-sound-library-local"
+main = "dist-dev/worker.mjs"
+compatibility_date = "2026-09-20"
+workers_dev = false
+
+[build]
+command = "node scripts/build.mjs --local-dev-auth"
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/sounds/*", "/sounds-extra/*", "/community/*"]
+
+[dev]
+ip = "127.0.0.1"
+local_protocol = "http"
+
+# 标识与默认 cloud/.wrangler/state 路径保持不变，保留现有本机数据。
+[[d1_databases]]
+binding = "DB"
+database_name = "osl-db"
+database_id = "9070f2c2-afa5-4c92-a4ec-c06bda785de4"
+migrations_dir = "migrations"
+remote = false
+
+[[r2_buckets]]
+binding = "SOUNDS"
+bucket_name = "osl-sounds"
+remote = false
+
+[[durable_objects.bindings]]
+name = "LIVE_ROOMS"
+class_name = "LiveRoomDO"
+
+[[durable_objects.bindings]]
+name = "SITE_EVENTS"
+class_name = "SiteEventsDO"
+
+[[durable_objects.bindings]]
+name = "LIBRARY_ZIP_PARTS"
+class_name = "LibraryZipPartDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LiveRoomDO"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SiteEventsDO"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["LibraryZipPartDO"]
+
+[vars]
+OSU_MOCK_AUTH = "1"
+ADMIN_OSU_IDS = ""
+OSU_SUPER_ADMINS = "3045895"
+OSU_REDIRECT_URI = "http://127.0.0.1:8787/api/auth/osu/callback"

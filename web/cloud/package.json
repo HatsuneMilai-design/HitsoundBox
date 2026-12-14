@@ -1,0 +1,38 @@
+{
+  "name": "osu-sound-library-cloud",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers + D1 + R2 \u8fc1\u79fb\u7248\uff08\u9636\u6bb5 1\uff1a\u53ea\u8bfb\u6838\u5fc3\u7aef\u70b9\uff09",
+  "scripts": {
+    "dev": "node wrangler-run.cjs dev --local --config wrangler.dev.toml",
+    "deploy": "npm --prefix .. run build && node wrangler-run.cjs deploy --config wrangler.toml",
+    "db:migrate:local": "node wrangler-run.cjs d1 migrations apply osl-db --local --config wrangler.dev.toml",
+    "db:migrate:remote": "node wrangler-run.cjs d1 migrations apply osl-db --remote --config wrangler.toml",
+    "smoke": "node scripts/smoke.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "test:all": "npm run smoke && node scripts/workshop-save-smoke.mjs && node scripts/workshop-projects-smoke.mjs && node scripts/editor-skins-smoke.mjs && node scripts/shared-sounds-smoke.mjs && node scripts/test-archive-budgets.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260929.1",
+    "esbuild": "^0.28.2",
+    "miniflare": "^5.20260926.1-alpha",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.142.0"
+  },
+  "dependencies": {
+    "7z-wasm": "^1.2.0",
+    "bz2": "^1.0.1",
+    "fflate": "^0.8.3",
+    "node-unrar-js": "^2.0.2",
+    "xz-decompress": "^0.2.3"
+  },
+  "overrides": {
+    "miniflare": {
+      "undici": "7.30.1",
+      "ws": "8.23.0"
+    },
+    "sharp": "0.35.5"
+  }
+}

@@ -1,0 +1,10 @@
+export const PRODUCTION_PUBLIC_FILES: readonly string[];
+export const PRODUCTION_DRUM_FILES: readonly string[];
+export const PRODUCTION_INSTRUMENT_FILES: readonly string[];
+export const FRONTEND_DEV_MARKERS: readonly string[];
+export const WORKER_DEV_MARKERS: readonly string[];
+export function copyProductionPublicAssets(publicDir: string, outDir: string): string[];
+export function findUnregisteredPublicFiles(publicDir: string): string[];
+export function assertNoUnregisteredPublicAssets(publicDir: string): void;
+export function assertProductionFrontend(outDir: string, publicDir?: string): { files: number; publicFiles: number };
+export function assertProductionWorker(workerPath: string): void;

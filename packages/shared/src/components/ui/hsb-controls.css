@@ -1,0 +1,618 @@
+/*
+ * HitsoundBox 统一 UI 原语样式（2026-12-12）。
+ * 以音效工坊 / Lazer 深蓝紫 + osu! 粉为唯一视觉基准，
+ * 所有 Slider、Checkbox、Switch、SegmentedControl、StatusBadge、Pagination、EmptyState 共用同一套 Token。
+ */
+
+/* ── 1. HsbSlider（统一滑块：工坊精致粉轨 + 双向零点填充） ───────────────── */
+.hsb-slider-field {
+  display: block;
+  min-width: 0;
+  color: var(--hsb-muted, #a5a0c0);
+  font-size: 11px;
+}
+
+.hsb-slider-field.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hsb-slider-field-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+  line-height: 1.5;
+}
+
+.hsb-slider-field-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hsb-slider-field-value {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--hsb-text, #f5f3fb);
+}
+
+.hsb-slider {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: ew-resize;
+  transition: opacity 140ms ease;
+}
+
+.hsb-slider.is-compact {
+  height: 18px;
+}
+
+.hsb-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--hsb-slider-track, #4c476b) 0%,
+    var(--hsb-slider-track, #4c476b) var(--hsb-fill-start, 0%),
+    var(--hsb-slider-fill, #ff66ab) var(--hsb-fill-start, 0%),
+    var(--hsb-slider-fill, #ff66ab) var(--hsb-fill-end, 0%),
+    var(--hsb-slider-track, #4c476b) var(--hsb-fill-end, 0%),
+    var(--hsb-slider-track, #4c476b) 100%
+  );
+}
+
+.hsb-slider::-moz-range-track {
+  height: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--hsb-slider-track, #4c476b) 0%,
+    var(--hsb-slider-track, #4c476b) var(--hsb-fill-start, 0%),
+    var(--hsb-slider-fill, #ff66ab) var(--hsb-fill-start, 0%),
+    var(--hsb-slider-fill, #ff66ab) var(--hsb-fill-end, 0%),
+    var(--hsb-slider-track, #4c476b) var(--hsb-fill-end, 0%),
+    var(--hsb-slider-track, #4c476b) 100%
+  );
+}
+
+.hsb-slider::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 11px;
+  height: 11px;
+  margin-top: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--hsb-slider-thumb, #ffc1dc);
+  box-shadow: 0 0 0 3px var(--hsb-slider-thumb-ring, #201d35);
+  transition: box-shadow 120ms ease, background-color 120ms ease, transform 100ms ease;
+}
+
+.hsb-slider::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--hsb-slider-thumb, #ffc1dc);
+  box-shadow: 0 0 0 3px var(--hsb-slider-thumb-ring, #201d35);
+  transition: box-shadow 120ms ease, background-color 120ms ease, transform 100ms ease;
+}
+
+.hsb-slider:hover:not(:disabled)::-webkit-slider-thumb,
+.hsb-slider:active:not(:disabled)::-webkit-slider-thumb {
+  background: var(--hsb-slider-thumb-hover, #ff66ab);
+  box-shadow: 0 0 0 4px var(--hsb-slider-glow, rgb(255 102 171 / 26%));
+}
+
+.hsb-slider:hover:not(:disabled)::-moz-range-thumb,
+.hsb-slider:active:not(:disabled)::-moz-range-thumb {
+  background: var(--hsb-slider-thumb-hover, #ff66ab);
+  box-shadow: 0 0 0 4px var(--hsb-slider-glow, rgb(255 102 171 / 26%));
+}
+
+.hsb-slider:focus-visible {
+  outline: none;
+}
+
+.hsb-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 3px var(--hsb-slider-thumb-ring, #201d35),
+    0 0 0 5px var(--hsb-accent, #ff66ab);
+}
+
+.hsb-slider:focus-visible::-moz-range-thumb {
+  box-shadow:
+    0 0 0 3px var(--hsb-slider-thumb-ring, #201d35),
+    0 0 0 5px var(--hsb-accent, #ff66ab);
+}
+
+.hsb-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ── 2. HsbCheckbox（统一复选框） ────────────────────────────────────────── */
+.hsb-checkbox-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--hsb-text, #f5f3fb);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.hsb-checkbox-wrap.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.hsb-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border-radius: 4px;
+  border: 1px solid rgb(200 190 255 / 30%);
+  background: rgb(10 9 20 / 60%);
+  cursor: inherit;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 100ms ease;
+}
+
+.hsb-checkbox-wrap.is-sm .hsb-checkbox {
+  width: 14px;
+  height: 14px;
+}
+
+.hsb-checkbox:hover:not(:disabled) {
+  border-color: rgb(255 102 171 / 72%);
+}
+
+.hsb-checkbox:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.hsb-checkbox:focus-visible {
+  outline: none;
+  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%));
+}
+
+.hsb-checkbox:checked {
+  border-color: transparent;
+  background: var(--hsb-grad, linear-gradient(135deg, #ff66ab 0%, #e263d6 55%, #a971ff 100%));
+  box-shadow: 0 0 10px -2px rgb(255 102 171 / 65%);
+}
+
+.hsb-checkbox:checked::after {
+  content: '';
+  position: absolute;
+  left: 4.5px;
+  top: 1.5px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--hsb-on-accent, #2a0f1f);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.hsb-checkbox-wrap.is-sm .hsb-checkbox:checked::after {
+  left: 3.5px;
+  top: 1px;
+  width: 4.5px;
+  height: 8px;
+}
+
+/* ── 3. HsbSwitch（统一开关） ────────────────────────────────────────────── */
+.hsb-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid rgb(200 190 255 / 20%);
+  border-radius: 999px;
+  background: rgb(15 14 25 / 80%);
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.hsb-switch.is-sm {
+  width: 32px;
+  height: 18px;
+  padding: 2px;
+}
+
+.hsb-switch:hover:not(:disabled) {
+  border-color: rgb(255 102 171 / 55%);
+}
+
+.hsb-switch:focus-visible {
+  outline: none;
+  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%));
+}
+
+.hsb-switch[aria-checked='true'] {
+  border-color: rgb(255 102 171 / 70%);
+  background: rgb(255 102 171 / 28%);
+  box-shadow: inset 0 0 0 1px rgb(255 102 171 / 24%);
+}
+
+.hsb-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hsb-switch-thumb {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #c8c4de;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 45%);
+  transform: translateX(0);
+  transition:
+    transform 180ms var(--hsb-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color 160ms ease;
+}
+
+.hsb-switch.is-sm .hsb-switch-thumb {
+  width: 12px;
+  height: 12px;
+}
+
+.hsb-switch[aria-checked='true'] .hsb-switch-thumb {
+  transform: translateX(16px);
+  background: #ff8fc0;
+}
+
+.hsb-switch.is-sm[aria-checked='true'] .hsb-switch-thumb {
+  transform: translateX(14px);
+}
+
+/* ── 4. SegmentedControl（统一胶囊分段 / SampleSet 选择器） ───────────────── */
+.hsb-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid rgb(200 190 255 / 12%);
+  background: rgb(14 13 24 / 85%);
+}
+
+.hsb-segmented.is-full {
+  display: flex;
+  width: 100%;
+}
+
+.hsb-segmented.is-pills {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.hsb-segmented-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--hsb-muted, #a5a0c0);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease,
+    transform 100ms ease;
+}
+
+.hsb-segmented.is-full .hsb-segmented-item {
+  flex: 1 1 0;
+}
+
+.hsb-segmented.is-pills .hsb-segmented-item {
+  background: rgb(35 33 54 / 92%);
+  border-color: rgb(200 190 255 / 10%);
+}
+
+.hsb-segmented.is-sm .hsb-segmented-item {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.hsb-segmented-item:hover:not(:disabled, [aria-pressed='true'], [aria-selected='true']) {
+  color: var(--hsb-text, #f5f3fb);
+  background: rgb(255 255 255 / 7%);
+}
+
+.hsb-segmented-item:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.hsb-segmented-item:focus-visible {
+  outline: 2px solid var(--hsb-accent, #ff66ab);
+  outline-offset: 2px;
+}
+
+.hsb-segmented .hsb-segmented-item[aria-pressed='true'],
+.hsb-segmented .hsb-segmented-item[aria-selected='true'],
+.hsb-segmented.is-pills .hsb-segmented-item[aria-pressed='true'],
+.hsb-segmented.is-pills .hsb-segmented-item[aria-selected='true'] {
+  background: var(--hsb-accent, #ff66ab);
+  border-color: transparent;
+  color: var(--hsb-on-accent, #2a0f1f);
+  font-weight: 700;
+  box-shadow: 0 4px 14px -6px color-mix(in srgb, var(--hsb-accent, #ff66ab) 75%, transparent);
+}
+
+.hsb-segmented-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ── 5. StatusBadge（统一状态徽章） ──────────────────────────────────────── */
+.hsb-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+
+.hsb-status-badge.is-sm {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.hsb-status-badge.is-neutral {
+  background: rgb(165 160 192 / 14%);
+  color: #c8c4de;
+  border-color: rgb(165 160 192 / 24%);
+}
+
+.hsb-status-badge.is-accent,
+.hsb-status-badge.is-loved {
+  background: rgb(255 102 171 / 18%);
+  color: #ff9bc7;
+  border-color: rgb(255 102 171 / 34%);
+}
+
+.hsb-status-badge.is-success,
+.hsb-status-badge.is-ranked {
+  background: rgb(16 185 129 / 16%);
+  color: #6ee7b7;
+  border-color: rgb(16 185 129 / 32%);
+}
+
+.hsb-status-badge.is-info,
+.hsb-status-badge.is-qualified {
+  background: rgb(79 192 255 / 16%);
+  color: #7cd2ff;
+  border-color: rgb(79 192 255 / 30%);
+}
+
+.hsb-status-badge.is-warning,
+.hsb-status-badge.is-pending {
+  background: rgb(245 158 11 / 16%);
+  color: #fcd34d;
+  border-color: rgb(245 158 11 / 32%);
+}
+
+.hsb-status-badge.is-danger,
+.hsb-status-badge.is-graveyard {
+  background: rgb(244 63 94 / 15%);
+  color: #fda4af;
+  border-color: rgb(244 63 94 / 30%);
+}
+
+.hsb-status-badge.is-graveyard {
+  background: rgb(165 160 192 / 14%);
+  color: #b5b0cf;
+  border-color: rgb(165 160 192 / 24%);
+}
+
+/* ── 6. Pagination（统一分页器） ─────────────────────────────────────────── */
+.hsb-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.hsb-pagination-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgb(200 190 255 / 12%);
+  background: rgb(24 21 40 / 72%);
+  color: var(--hsb-muted, #a5a0c0);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 100ms ease;
+}
+
+.hsb-pagination-btn:hover:not(:disabled, [aria-current='page']) {
+  color: var(--hsb-text, #f5f3fb);
+  border-color: rgb(255 102 171 / 42%);
+  background: rgb(255 102 171 / 10%);
+}
+
+.hsb-pagination-btn[aria-current='page'] {
+  background: var(--hsb-accent, #ff66ab);
+  border-color: transparent;
+  color: var(--hsb-on-accent, #2a0f1f);
+  font-weight: 700;
+}
+
+.hsb-pagination-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.hsb-pagination-ellipsis {
+  padding: 0 4px;
+  color: var(--hsb-subtle, #7972a1);
+  font-size: 12px;
+  user-select: none;
+}
+
+.hsb-pagination-summary {
+  margin-left: 6px;
+  color: var(--hsb-muted, #a5a0c0);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 7. EmptyState / ErrorBanner / LoadingSpinner ────────────────────────── */
+.hsb-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px 20px;
+  text-align: center;
+  border-radius: 14px;
+  border: 1px dashed rgb(200 190 255 / 14%);
+  background: rgb(20 18 34 / 52%);
+  color: var(--hsb-muted, #a5a0c0);
+}
+
+.hsb-empty-state-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: rgb(255 102 171 / 12%);
+  color: var(--hsb-accent-text, #ffb4d5);
+}
+
+.hsb-empty-state-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--hsb-text, #f5f3fb);
+}
+
+.hsb-empty-state-desc {
+  margin: 0;
+  max-width: 420px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--hsb-muted, #a5a0c0);
+}
+
+.hsb-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgb(248 113 113 / 32%);
+  background: rgb(248 113 113 / 10%);
+  color: #fecaca;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.hsb-loading-spinner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--hsb-muted, #a5a0c0);
+  font-size: 12px;
+}
+
+.hsb-loading-spinner-icon {
+  animation: hsb-spin 0.9s linear infinite;
+  color: var(--hsb-accent, #ff66ab);
+}
+
+/* ── 8. ConfirmDialog（统一确认框） ──────────────────────────────────────── */
+.hsb-confirm-dialog {
+  max-width: 420px;
+  border-color: var(--hsb-line-glass, rgb(200 190 255 / 14%));
+  background: var(--hsb-glass-strong, #181528);
+  color: var(--hsb-text, #f5f3fb);
+}
+
+.hsb-confirm-description {
+  white-space: pre-line;
+  color: var(--hsb-muted, #a5a0c0);
+  line-height: 1.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hsb-slider::-webkit-slider-thumb,
+  .hsb-slider::-moz-range-thumb,
+  .hsb-checkbox,
+  .hsb-switch,
+  .hsb-switch-thumb,
+  .hsb-segmented-item,
+  .hsb-pagination-btn {
+    transition: none;
+  }
+
+  .hsb-loading-spinner-icon {
+    animation: none;
+  }
+}

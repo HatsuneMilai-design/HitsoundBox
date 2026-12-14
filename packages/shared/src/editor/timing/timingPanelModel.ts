@@ -1,0 +1,395 @@
+export type TimingSampleSet = 'normal' | 'soft' | 'drum';
+
+export interface TimingPointRowLike {
+  time: number;
+  beatLength: number;
+  meter: number;
+  sampleSet: TimingSampleSet;
+  sampleIndex: number;
+  volume: number;
+  uninherited: boolean;
+  effects: number;
+  raw?: string;
+}
+
+export type TimingFilter = 'all' | 'red' | 'green';
+
+export interface TimingListItem<T extends TimingPointRowLike = TimingPointRowLike> {
+  id: string;
+  row: T;
+  kind: 'red' | 'green';
+  bpm: number | null;
+  sv: number | null;
+  meter: number;
+  kiai: boolean;
+  omitFirstBarLine: boolean;
+  isActiveRed: boolean;
+  isActiveEffect: boolean;
+}
+
+export interface TimingSinglePatch {
+  time?: number;
+  bpm?: number;
+  sv?: number;
+  meter?: number;
+  sampleSet?: TimingSampleSet;
+  sampleIndex?: number;
+  volume?: number;
+  kiai?: boolean;
+  omitFirstBarLine?: boolean;
+}
+
+export interface TimingBatchPatch {
+  sv?: number;
+  sampleSet?: TimingSampleSet;
+  sampleIndex?: number;
+  volume?: number;
+  kiai?: boolean;
+}
+
+export interface TimingBatchSummary {
+  count: number;
+  redCount: number;
+  greenCount: number;
+  sv: number | 'mixed' | null;
+  sampleSet: TimingSampleSet | 'mixed';
+  sampleIndex: number | 'mixed';
+  volume: number | 'mixed';
+  kiai: boolean | 'mixed';
+}
+
+function finite(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+export function clampBpm(bpm: number): number {
+  return finite(bpm) ? clamp(bpm, 1, 10000) : 60;
+}
+
+export function clampSv(sv: number): number {
+  return finite(sv) ? clamp(sv, 0.1, 10) : 1;
+}
+
+export function clampMeter(meter: number): number {
+  return finite(meter) ? clamp(Math.round(meter), 1, 16) : 4;
+}
+
+export function clampTimingVolume(volume: number): number {
+  return finite(volume) ? clamp(Math.round(volume), 5, 100) : 100;
+}
+
+export function clampTimingSampleIndex(index: number): number {
+  return finite(index) ? Math.max(0, Math.round(index)) : 0;
+}
+
+export function bpmFromBeatLength(beatLength: number): number {
+  if (!finite(beatLength) || beatLength <= 0) return 60;
+  const bpm = 60000 / beatLength;
+  return finite(bpm) ? bpm : 10000;
+}
+
+export function beatLengthFromBpm(bpm: number): number {
+  return 60000 / clampBpm(bpm);
+}
+
+export function svFromBeatLength(beatLength: number): number {
+  return finite(beatLength) && beatLength < 0 ? clamp(-100 / beatLength, 0.1, 10) : 1;
+}
+
+export function beatLengthFromSv(sv: number): number {
+  return -100 / clampSv(sv);
+}
+
+export function buildTimingListItems<T extends TimingPointRowLike>(
+  rows: readonly T[], filter: TimingFilter, currentTimeMs?: number | null,
+): TimingListItem<T>[] {
+  const sorted = [...rows].sort((a, b) => a.time - b.time);
+  let activeRed = -1;
+  let activeEffect = -1;
+  if (finite(currentTimeMs) && sorted.length) {
+    // Before the first group the effect already uses that group's winner.
+    const effectCutoff = Math.max(currentTimeMs, sorted[0].time);
+    for (const [i, row] of sorted.entries()) {
+      if (row.uninherited && (activeRed < 0 ||
+        (row.time <= currentTimeMs && row.time > sorted[activeRed].time))) {
+        activeRed = i;
+      }
+      if (row.time <= effectCutoff && (activeEffect < 0 ||
+        row.time > sorted[activeEffect].time || !row.uninherited)) {
+        activeEffect = i;
+      }
+    }
+  }
+
+  const items: TimingListItem<T>[] = [];
+  let reds = 0;
+  let greens = 0;
+  for (const [i, row] of sorted.entries()) {
+    if (i === 0 || sorted[i - 1].time !== row.time) {
+      reds = 0;
+      greens = 0;
+    }
+    const kind = row.uninherited ? 'red' : 'green';
+    const ordinal = row.uninherited ? ++reds : ++greens;
+    if (filter !== 'all' && filter !== kind) continue;
+    items.push({
+      id: `${row.uninherited ? 'r' : 'g'}:${row.time}#${ordinal}`,
+      row, kind,
+      bpm: row.uninherited ? bpmFromBeatLength(row.beatLength) : null,
+      sv: row.uninherited ? null : svFromBeatLength(row.beatLength),
+      meter: row.meter,
+      kiai: (row.effects & 1) !== 0,
+      omitFirstBarLine: (row.effects & 8) !== 0,
+      isActiveRed: i === activeRed,
+      isActiveEffect: i === activeEffect,
+    });
+  }
+  return items;
+}
+
+export function resolveTimingSelectionClick(
+  visibleIds: readonly string[], current: ReadonlySet<string>, anchorId: string | null,
+  clickedId: string, mods: { ctrl: boolean; shift: boolean },
+): { selected: Set<string>; anchorId: string | null } {
+  const clicked = visibleIds.indexOf(clickedId);
+  if (clicked < 0) return { selected: new Set(current), anchorId };
+  if (mods.shift) {
+    const anchor = anchorId === null ? -1 : visibleIds.indexOf(anchorId);
+    if (anchor >= 0) {
+      const selected = new Set(mods.ctrl ? current : []);
+      for (let i = Math.min(clicked, anchor); i <= Math.max(clicked, anchor); i++) {
+        selected.add(visibleIds[i]);
+      }
+      return { selected, anchorId };
+    }
+  } else if (mods.ctrl) {
+    const selected = new Set(current);
+    if (selected.has(clickedId)) selected.delete(clickedId);
+    else selected.add(clickedId);
+    return { selected, anchorId: clickedId };
+  }
+  return { selected: new Set([clickedId]), anchorId: clickedId };
+}
+
+export function reconcileTimingSelection(
+  items: readonly TimingListItem[], selected: ReadonlySet<string>, remap?: ReadonlyMap<string, string>,
+): Set<string> {
+  const visible = new Set(items.map(item => item.id));
+  const remappedTargets = new Set(remap?.values());
+  const result = new Set<string>();
+  for (const oldId of selected) {
+    // Map once: a new occurrence can itself have been an old ID.
+    const mapped = remap?.get(oldId);
+    if (mapped === undefined && remappedTargets.has(oldId)) continue;
+    const id = mapped ?? oldId;
+    if (visible.has(id)) result.add(id);
+  }
+  return result;
+}
+
+function editedRow<T extends TimingPointRowLike>(row: T, changes: Partial<TimingPointRowLike>): T {
+  const { raw: _raw, ...rest } = row;
+  return { ...rest, ...changes } as T;
+}
+
+export function buildTimingPointUpdate<T extends TimingPointRowLike>(
+  row: T, patch: TimingSinglePatch,
+): { before: T; after: T } | null {
+  const changes: Partial<TimingPointRowLike> = {};
+  if (finite(patch.time)) changes.time = patch.time;
+  // Compare in editor units first: taking the reciprocal twice can lose a bit.
+  if (row.uninherited && finite(patch.bpm) && clampBpm(patch.bpm) !== 60000 / row.beatLength) {
+    changes.beatLength = beatLengthFromBpm(patch.bpm);
+  }
+  if (!row.uninherited && finite(patch.sv) && clampSv(patch.sv) !== -100 / row.beatLength) {
+    changes.beatLength = beatLengthFromSv(patch.sv);
+  }
+  if (finite(patch.meter)) changes.meter = clampMeter(patch.meter);
+  if (patch.sampleSet !== undefined) changes.sampleSet = patch.sampleSet;
+  if (finite(patch.sampleIndex)) changes.sampleIndex = clampTimingSampleIndex(patch.sampleIndex);
+  if (finite(patch.volume)) changes.volume = clampTimingVolume(patch.volume);
+  let effects = row.effects;
+  if (patch.kiai !== undefined) effects = patch.kiai ? effects | 1 : effects & ~1;
+  if (row.uninherited && patch.omitFirstBarLine !== undefined) {
+    effects = patch.omitFirstBarLine ? effects | 8 : effects & ~8;
+  }
+  if (effects !== row.effects) changes.effects = effects;
+  const keys = Object.keys(changes) as (keyof TimingPointRowLike)[];
+  if (keys.every(key => changes[key] === row[key])) return null;
+  return { before: row, after: editedRow(row, changes) };
+}
+
+export function buildToggleInheritedRow<T extends TimingPointRowLike>(
+  row: T, toUninherited: boolean, fallbackBpm: number, fallbackMeter: number,
+): { before: T; after: T } {
+  let changes: Partial<TimingPointRowLike> = {};
+  if (toUninherited !== row.uninherited) {
+    changes = toUninherited
+      ? { uninherited: true, beatLength: beatLengthFromBpm(fallbackBpm), meter: clampMeter(fallbackMeter) }
+      : { uninherited: false, beatLength: -100, effects: row.effects & ~8 };
+  }
+  return { before: row, after: editedRow(row, changes) };
+}
+
+export function buildBatchTimingUpdate<T extends TimingPointRowLike>(
+  rows: readonly T[], patch: TimingBatchPatch,
+): { before: T; after: T }[] {
+  const { sv, sampleSet, sampleIndex, volume, kiai } = patch;
+  const fields = { sv, sampleSet, sampleIndex, volume, kiai };
+  const updates = [];
+  for (const row of rows) {
+    const update = buildTimingPointUpdate(row, fields);
+    if (update) updates.push(update);
+  }
+  return updates;
+}
+
+export function buildTimeOffsetUpdate<T extends TimingPointRowLike>(
+  rows: readonly T[], deltaMs: number,
+): { before: T; after: T }[] {
+  if (!finite(deltaMs) || deltaMs === 0) return [];
+  const updates = [];
+  for (const row of rows) {
+    const update = buildTimingPointUpdate(row, { time: row.time + deltaMs });
+    if (update) updates.push(update);
+  }
+  return updates;
+}
+
+export function buildNewTimingRow(kind: 'red' | 'green', timeMs: number, ctx: {
+  activeRedBeatLength: number; activeRedMeter: number; activeSv: number;
+  sampleSet: TimingSampleSet; sampleIndex: number; volume: number; kiai: boolean;
+}): TimingPointRowLike {
+  const redBeatLength = finite(ctx.activeRedBeatLength) && ctx.activeRedBeatLength > 0
+    ? ctx.activeRedBeatLength : 1000;
+  return {
+    time: finite(timeMs) ? timeMs : 0,
+    beatLength: kind === 'red' ? redBeatLength : beatLengthFromSv(ctx.activeSv),
+    meter: clampMeter(ctx.activeRedMeter),
+    sampleSet: ctx.sampleSet,
+    sampleIndex: clampTimingSampleIndex(ctx.sampleIndex),
+    volume: clampTimingVolume(ctx.volume),
+    uninherited: kind === 'red',
+    effects: ctx.kiai ? 1 : 0,
+  };
+}
+
+function commonValue<V>(rows: readonly TimingPointRowLike[], read: (row: TimingPointRowLike) => V): V | 'mixed' {
+  if (!rows.length) return 'mixed';
+  const first = read(rows[0]);
+  return rows.every(row => read(row) === first) ? first : 'mixed';
+}
+
+export function computeTimingBatchSummary(rows: readonly TimingPointRowLike[]): TimingBatchSummary {
+  const greens = rows.filter(row => !row.uninherited);
+  return {
+    count: rows.length,
+    redCount: rows.length - greens.length,
+    greenCount: greens.length,
+    sv: greens.length ? commonValue(greens, row => svFromBeatLength(row.beatLength)) : null,
+    sampleSet: commonValue(rows, row => row.sampleSet),
+    sampleIndex: commonValue(rows, row => row.sampleIndex),
+    volume: commonValue(rows, row => row.volume),
+    kiai: commonValue(rows, row => (row.effects & 1) !== 0),
+  };
+}
+
+export interface TimingLinkedObjectLike {
+  id: string;
+  kind: 'circle' | 'slider' | 'spinner';
+  time: number;
+  endTime?: number;
+}
+
+export interface TimingObjectTimeChange {
+  id: string;
+  time: number;
+  endTime?: number;
+}
+
+export interface RedLineScope {
+  startTime: number;
+  endTime: number;
+}
+
+export interface RedLineSyncPlan<T extends TimingPointRowLike = TimingPointRowLike> {
+  scope: RedLineScope;
+  linkedGreenCount: number;
+  linkedObjectCount: number;
+  greenUpdates: { before: T; after: T }[];
+  objectChanges: TimingObjectTimeChange[];
+}
+
+export function resolveRedLineScope(rows: readonly TimingPointRowLike[], targetRed: TimingPointRowLike): RedLineScope {
+  let startTime = -Infinity;
+  let endTime = Infinity;
+  for (const row of rows) {
+    if (row === targetRed || !row.uninherited || !finite(row.time)) continue;
+    if (row.time < targetRed.time) startTime = targetRed.time;
+    if (row.time > targetRed.time) endTime = Math.min(endTime, row.time);
+  }
+  return { startTime, endTime };
+}
+
+export function isTimeInRedLineScope(time: number, scope: RedLineScope): boolean {
+  return finite(time) && time >= scope.startTime && time < scope.endTime;
+}
+
+export function mapTimeByRedLineChange(
+  time: number,
+  beforeRed: Pick<TimingPointRowLike, 'time' | 'beatLength'>,
+  afterRed: Pick<TimingPointRowLike, 'time' | 'beatLength'>,
+): number {
+  if (!finite(time)) return 0;
+  if (!finite(beforeRed.time) || !finite(afterRed.time) ||
+      !finite(beforeRed.beatLength) || beforeRed.beatLength <= 0 ||
+      !finite(afterRed.beatLength) || afterRed.beatLength <= 0) return time;
+  return afterRed.time + (time - beforeRed.time) * (afterRed.beatLength / beforeRed.beatLength);
+}
+
+function linkedContent<T extends TimingPointRowLike>(
+  rows: readonly T[], hitObjects: readonly TimingLinkedObjectLike[], red: T,
+) {
+  const scope = resolveRedLineScope(rows, red);
+  const greens = rows.filter(row => !row.uninherited && isTimeInRedLineScope(row.time, scope));
+  const objects = hitObjects.filter(obj => isTimeInRedLineScope(obj.time, scope));
+  return { scope, greens, objects };
+}
+
+export function countRedLineLinkedContent(
+  rows: readonly TimingPointRowLike[], hitObjects: readonly TimingLinkedObjectLike[], targetRed: TimingPointRowLike,
+): { greenCount: number; objectCount: number; scope: RedLineScope } {
+  const { scope, greens, objects } = linkedContent(rows, hitObjects, targetRed);
+  return { greenCount: greens.length, objectCount: objects.length, scope };
+}
+
+export function buildRedLineSyncPlan<T extends TimingPointRowLike>(
+  rows: readonly T[], hitObjects: readonly TimingLinkedObjectLike[], beforeRed: T, afterRed: T,
+): RedLineSyncPlan<T> {
+  const { scope, greens, objects } = linkedContent(rows, hitObjects, beforeRed);
+  const mappedTime = (time: number) => Math.round(mapTimeByRedLineChange(time, beforeRed, afterRed));
+  const greenUpdates = [];
+  for (const row of greens) {
+    const update = buildTimingPointUpdate(row, { time: mappedTime(row.time) });
+    if (update) greenUpdates.push(update);
+  }
+  const objectChanges: TimingObjectTimeChange[] = [];
+  for (const obj of objects) {
+    const nextTime = Math.max(0, mappedTime(obj.time));
+    if (obj.kind === 'spinner') {
+      const end = finite(obj.endTime) ? obj.endTime : obj.time;
+      const minimumEnd = end > obj.time ? nextTime + 1 : nextTime;
+      const nextEnd = Math.max(minimumEnd, mappedTime(end));
+      if (nextTime !== obj.time || nextEnd !== end) {
+        objectChanges.push({ id: obj.id, time: nextTime, endTime: nextEnd });
+      }
+    } else if (nextTime !== obj.time) {
+      objectChanges.push({ id: obj.id, time: nextTime });
+    }
+  }
+  return { scope, linkedGreenCount: greens.length, linkedObjectCount: objects.length, greenUpdates, objectChanges };
+}

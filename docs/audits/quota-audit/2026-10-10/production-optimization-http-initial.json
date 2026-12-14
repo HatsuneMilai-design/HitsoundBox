@@ -1,0 +1,150 @@
+{
+  "checkedAt": "2026-10-10T06:56:52.145Z",
+  "workerVersionProvidedByDeployer": "93035434-7d12-4164-8387-517fd45e3f91",
+  "expectedMain": [
+    "/assets/index--YssJj_3.js"
+  ],
+  "currentFrontend": true,
+  "checks": [
+    {
+      "path": "/api/health",
+      "method": "GET",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "contentLength": "11",
+      "bodyBytes": 11,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff",
+      "health": {
+        "ok": true
+      }
+    },
+    {
+      "path": "/api/libraries",
+      "method": "GET",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "contentLength": "1128",
+      "bodyBytes": 1128,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff",
+      "libraries": [
+        {
+          "id": 2,
+          "name": "官方音效库",
+          "files": 45,
+          "system": 1
+        },
+        {
+          "id": 1,
+          "name": "Lasse 音效库",
+          "files": 2442,
+          "system": 0
+        }
+      ]
+    },
+    {
+      "path": "/",
+      "method": "GET",
+      "status": 200,
+      "contentType": "text/html",
+      "contentLength": "11556",
+      "cacheControl": "public, max-age=0, must-revalidate",
+      "bodyBytes": 11556,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff",
+      "htmlSha256": "ec53e91082b18fc95d1ae96383bcffde40fb25b6edd8696922480230de2975ab",
+      "scripts": [
+        "/assets/index--YssJj_3.js"
+      ],
+      "preloads": [
+        "/assets/react-B-OGmySU.js",
+        "/assets/wavesurfer-jpGGAabe.js"
+      ]
+    },
+    {
+      "path": "/editor",
+      "method": "GET",
+      "status": 200,
+      "contentType": "text/html",
+      "contentLength": "11556",
+      "cacheControl": "public, max-age=0, must-revalidate",
+      "bodyBytes": 11556,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff",
+      "htmlSha256": "ec53e91082b18fc95d1ae96383bcffde40fb25b6edd8696922480230de2975ab",
+      "scripts": [
+        "/assets/index--YssJj_3.js"
+      ],
+      "preloads": [
+        "/assets/react-B-OGmySU.js",
+        "/assets/wavesurfer-jpGGAabe.js"
+      ]
+    }
+  ],
+  "heads": [
+    {
+      "path": "/api/search?q=hitnormal&scope=files",
+      "method": "HEAD",
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "bodyBytes": 0,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff"
+    },
+    {
+      "path": "/api/libraries/1/download",
+      "method": "HEAD",
+      "status": 501,
+      "contentType": "application/json; charset=utf-8",
+      "bodyBytes": 0,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff"
+    },
+    {
+      "path": "/api/libraries/1/file/download?path=hitsounding_starter_pack%2Fall%20purpose%20clap.wav",
+      "method": "HEAD",
+      "status": 200,
+      "contentType": "audio/wav",
+      "contentLength": "83719",
+      "cacheControl": "public, max-age=86400, stale-while-revalidate=604800",
+      "attachment": "attachment; filename=\"all purpose clap.wav\"; filename*=UTF-8''all%20purpose%20clap.wav",
+      "bodyBytes": 0,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff"
+    }
+  ],
+  "assets": [
+    {
+      "path": "/assets/index--YssJj_3.js",
+      "method": "HEAD",
+      "status": 200,
+      "contentType": "text/javascript",
+      "cacheControl": "public, max-age=31536000, immutable",
+      "bodyBytes": 0,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff"
+    },
+    {
+      "path": "/assets/react-B-OGmySU.js",
+      "method": "HEAD",
+      "status": 200,
+      "contentType": "text/javascript",
+      "cacheControl": "public, max-age=31536000, immutable",
+      "bodyBytes": 0,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff"
+    },
+    {
+      "path": "/assets/wavesurfer-jpGGAabe.js",
+      "method": "HEAD",
+      "status": 200,
+      "contentType": "text/javascript",
+      "cacheControl": "public, max-age=31536000, immutable",
+      "bodyBytes": 0,
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "nosniff": "nosniff"
+    }
+  ],
+  "note": "无登录凭据，仅公开响应白名单。HEAD无统计写入和ZIP生成由隔离测试核实；HTTP本身不返回Worker版本ID。"
+}

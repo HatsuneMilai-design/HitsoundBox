@@ -1,0 +1,797 @@
+{
+  "package": "lucide-react",
+  "version": "0.562.0",
+  "icons": [
+    {
+      "name": "waypoints",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/waypoints.js",
+          "sha256": "2a5767065e75f2a7018770d849d8ad4e083135a686fc7b1a05e0247bcc48106c"
+        }
+      ]
+    },
+    {
+      "name": "notebook-text",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/notebook-text.js",
+          "sha256": "839b3a695172f308edb6cac8da32991ae3959b348599dc05b8a33e316f3dc754"
+        }
+      ]
+    },
+    {
+      "name": "keyboard",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/keyboard.js",
+          "sha256": "182a3ee71eeb790db2c2305df6347846eba6f74b581fc7bcd2d21864b3cee016"
+        }
+      ]
+    },
+    {
+      "name": "user-round",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/user-round.js",
+          "sha256": "d5dab2b280cffbe6ab924a990cf6f70e6bd277027e952b7707ea8d865e41ce99"
+        }
+      ]
+    },
+    {
+      "name": "rotate-cw",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/rotate-cw.js",
+          "sha256": "f52fbd2f656f9f423cd0aa336fcbca8f9e3daaf5e181425892d94bd30277c858"
+        }
+      ]
+    },
+    {
+      "name": "list-restart",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/list-restart.js",
+          "sha256": "a3d0ee384eaa48784427e51080e5921b74a98d9eb5708298b50c24a24e8d7acf"
+        }
+      ]
+    },
+    {
+      "name": "grid-3x3",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/grid-3x3.js",
+          "sha256": "32780b0ef5f10c4725a523dc7ad852ada735bcd8a7ccab94fca70e7957138774"
+        }
+      ]
+    },
+    {
+      "name": "triangle-alert",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/triangle-alert.js",
+          "sha256": "55efbc872d476b8002bc82ec2213d7853801c4eb92019033364c17e501a10745"
+        }
+      ]
+    },
+    {
+      "name": "audio-lines",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/audio-lines.js",
+          "sha256": "8820763df3f76e0f5345f83ee5c76da9d5afeb0eefe031cc655c6d5ff58b0d33"
+        }
+      ]
+    },
+    {
+      "name": "volume-2",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/volume-2.js",
+          "sha256": "7672ad1139eaa48ae922aa76c7b984ebf44def09146e2633f1b4e01ddf4755a5"
+        }
+      ]
+    },
+    {
+      "name": "volume-x",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/volume-x.js",
+          "sha256": "90c33e05f403d5eed5f9b645ae29553f9dad8fea3c6cd462fc8e01574ecb3e42"
+        }
+      ]
+    },
+    {
+      "name": "upload",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/upload.js",
+          "sha256": "a1499bac52f1ea08d79103ce838e7ff00dbe2521973b45016b3fbbf0c366272d"
+        }
+      ]
+    },
+    {
+      "name": "log-in",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/log-in.js",
+          "sha256": "c583a909685330974d446dc98a359c53c3fa066dfd663a75d0f9d38ffe456658"
+        }
+      ]
+    },
+    {
+      "name": "log-out",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/log-out.js",
+          "sha256": "87d32e6aee4744f6faf5b0b5ccf8aa57a8b79e5e2449a82f28c99327a8b5a3bf"
+        }
+      ]
+    },
+    {
+      "name": "bell",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/bell.js",
+          "sha256": "b7dc477cc5131071d0aa1bb7fba6436d7aaa92d44f598069836711c8b901a1ef"
+        }
+      ]
+    },
+    {
+      "name": "chevron-down",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/chevron-down.js",
+          "sha256": "8d237abae783b6399324659d82a32eedb41f09ba5bdd4e87710e4b7bb89dc8cf"
+        }
+      ]
+    },
+    {
+      "name": "circle-help",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/circle-help.js",
+          "sha256": "fe9e0c8569993c1cf4e5ad0731d3df4c2bcb5d938b0eac86a3235a6c00ffbfbc"
+        },
+        {
+          "source": "dist/esm/icons/circle-question-mark.js",
+          "sha256": "be73a6344f3deb226ad1b5ac05cefd93206f97db964f051b2e3e71bca0084fbf"
+        }
+      ]
+    },
+    {
+      "name": "menu",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/menu.js",
+          "sha256": "a7ef735beacfe55b25cad5e614ba0a4a76b7801946d78e8758d5a1358e7498db"
+        }
+      ]
+    },
+    {
+      "name": "panels-top-left",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/panels-top-left.js",
+          "sha256": "d4aba990f47cac2767df8a292cbd2f829fb0e8210c8b773b01160bf3872897d9"
+        }
+      ]
+    },
+    {
+      "name": "arrow-left",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/arrow-left.js",
+          "sha256": "11196900362fd8948db3099c54181b5b6ad442338ca575bd2dcf686b8d78b3b0"
+        }
+      ]
+    },
+    {
+      "name": "play",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/play.js",
+          "sha256": "c91bdf56b0f257fb79288af895c8a3720782eebeb0a718215b3c5f524add85db"
+        }
+      ]
+    },
+    {
+      "name": "pause",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/pause.js",
+          "sha256": "428ca86cb8bfd5059d890c12b89fc43a3fe82a11940cc14a1606e1e97e73163d"
+        }
+      ]
+    },
+    {
+      "name": "square",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/square.js",
+          "sha256": "9f44437180953b8f77748deefb8d126f787e9f3b04e794d77d08cc1bce5743e9"
+        }
+      ]
+    },
+    {
+      "name": "folder-open",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/folder-open.js",
+          "sha256": "80449625b7e81fd055f3473c9efdefa747e516fea6fab83faa3e0d258845bc14"
+        }
+      ]
+    },
+    {
+      "name": "search",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/search.js",
+          "sha256": "35bc2ff3becac12c19d1351029a6bbb9443c60dcad7faf25d2a073758c3d189a"
+        }
+      ]
+    },
+    {
+      "name": "sliders-horizontal",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/sliders-horizontal.js",
+          "sha256": "d80914f1ed2e42408396174ae456ed0397e160b5631f795501d2c13ad768f001"
+        }
+      ]
+    },
+    {
+      "name": "list-filter",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/list-filter.js",
+          "sha256": "dce08eb5c933edd22effa290e966318cbb5bf731dcbb62aa8ccc781f37ee5eee"
+        }
+      ]
+    },
+    {
+      "name": "download",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/download.js",
+          "sha256": "7a2eaee1fc121bbe13c420ab0a62b968648510c75edb2bbda4b5aa6dd403c890"
+        }
+      ]
+    },
+    {
+      "name": "user",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/user.js",
+          "sha256": "30234e6266be6a921812d3979f4f4cc8f734c99ea1f19bb5c142a81508782aec"
+        }
+      ]
+    },
+    {
+      "name": "shield-check",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/shield-check.js",
+          "sha256": "bce13c45c1de523fb127df2afbac23b67b35b971adc1148fa1131b91f8f4632f"
+        }
+      ]
+    },
+    {
+      "name": "undo-2",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/undo-2.js",
+          "sha256": "b83262cd40aa3f34acf00644a87f682688a12b9f0f984028553662bc8e194b67"
+        }
+      ]
+    },
+    {
+      "name": "redo-2",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/redo-2.js",
+          "sha256": "07dc36500a0e3056b6d5303cfb5928de3423f905808a3df459720799b1849fe6"
+        }
+      ]
+    },
+    {
+      "name": "rotate-ccw",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/rotate-ccw.js",
+          "sha256": "91ee8dccc7b9452aa0ad07f9985f7a00b86c8127df1bc1e30b3b5203fa4102c5"
+        }
+      ]
+    },
+    {
+      "name": "plus",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/plus.js",
+          "sha256": "8e00ca6806af6bc94fdf38a2a0513ee97fb29741706793179f4e23dd678cc161"
+        }
+      ]
+    },
+    {
+      "name": "x",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/x.js",
+          "sha256": "983c84224bd0eed0b27887dc788d1198b89d77d13d1c9a047881f13b3ecbcc94"
+        }
+      ]
+    },
+    {
+      "name": "grip-vertical",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/grip-vertical.js",
+          "sha256": "6cf95d7619dda8399051c1b58f574399c522e6d3331af422d004894589d2f648"
+        }
+      ]
+    },
+    {
+      "name": "waves",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/waves.js",
+          "sha256": "fd6032013a066a7306d82256335264b1e872257eb6ab3ef5b3b2464409cc1a94"
+        }
+      ]
+    },
+    {
+      "name": "layers",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/layers.js",
+          "sha256": "bdae2d16d29ea05f3e3df388947a6068731b14396f292d0e1fa11fed7f53d7f0"
+        }
+      ]
+    },
+    {
+      "name": "music-2",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/music-2.js",
+          "sha256": "4eea0d25aba1cdf5f9fde0bd43b29b2c719835bc25ef8efc98ccdbf5a9835f9e"
+        }
+      ]
+    },
+    {
+      "name": "check",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/check.js",
+          "sha256": "91eaf92f33d5bdf3cee6880eaa5160af5b0d7b0b22012e2a5592daeb054d5f06"
+        }
+      ]
+    },
+    {
+      "name": "minus",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/minus.js",
+          "sha256": "e9d277927433b4c3b5e1c8dcd0e4e1568dac8d90f74e7520d072d0b87325e2ff"
+        }
+      ]
+    },
+    {
+      "name": "heart",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/heart.js",
+          "sha256": "8dbf50147e7394ad8a981494200b9cad4caf5509d3b57f5ffa5f701941544ed7"
+        }
+      ]
+    },
+    {
+      "name": "tag",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/tag.js",
+          "sha256": "a34f62569acce3a66160fd70b4dc9670d50b13f4f5f6e0dc3914bd64ee231c86"
+        }
+      ]
+    },
+    {
+      "name": "external-link",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/external-link.js",
+          "sha256": "ea92803c660b6c890d76890dfdaaf523a0d2e208973afb3864066485bbee4506"
+        }
+      ]
+    },
+    {
+      "name": "pencil",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/pencil.js",
+          "sha256": "00da98c8ac6377f6a1892d80ca3b592af947c5557040d00985c576b9a4608808"
+        }
+      ]
+    },
+    {
+      "name": "trash-2",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/trash-2.js",
+          "sha256": "f7c13a61f5a7019498dfd768f31f160d4937c517b54047704116861b7a7d6311"
+        }
+      ]
+    },
+    {
+      "name": "file-pen-line",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/file-pen-line.js",
+          "sha256": "f7944b95dd727e34f6939620854dada2a2871b78529bb0a4aaaeeb398ae7db53"
+        }
+      ]
+    },
+    {
+      "name": "info",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/info.js",
+          "sha256": "1c7fed2a1fb58becb38e02d51e594a88e80f36a5eb98a9587ae9918957345613"
+        }
+      ]
+    },
+    {
+      "name": "files",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/files.js",
+          "sha256": "79a4d4fc6da71349bae456000f237f3f58f4c55f7edd7e328f761555e24df197"
+        }
+      ]
+    },
+    {
+      "name": "history",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/history.js",
+          "sha256": "0a8b140c8c564ce853dd474ed650fb1ec58d791885ea0fc7abb9f6fcb55c838e"
+        }
+      ]
+    },
+    {
+      "name": "image-plus",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/image-plus.js",
+          "sha256": "fd853a10a9b903aac5ba969745e67613a749e0672356aa8b7ef4d0f4d037a9e0"
+        }
+      ]
+    },
+    {
+      "name": "save",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/save.js",
+          "sha256": "3433282f647c67522530bb2d447760c22efc3253cd3257bf3117801fed629b3d"
+        }
+      ]
+    },
+    {
+      "name": "check-check",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/check-check.js",
+          "sha256": "2428c3b12b6583d1eeb9a4a0137c1cbd249fe4ce7c067563740adf8fee521c83"
+        }
+      ]
+    },
+    {
+      "name": "message-square",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/message-square.js",
+          "sha256": "84d953544dfba52145ef560951c532dde4d1e3b81f4d3fec0c9c46555fd9ab09"
+        }
+      ]
+    },
+    {
+      "name": "message-square-reply",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/message-square-reply.js",
+          "sha256": "c8a4450602fb7ac9994178eb38ac099452412c6deb9185f1a657b5e575c76512"
+        }
+      ]
+    },
+    {
+      "name": "rocket",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/rocket.js",
+          "sha256": "bcc7f2bcda9a2c5e4d023256138f407517264896355864299b6614dffa6858ba"
+        }
+      ]
+    },
+    {
+      "name": "package-plus",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/package-plus.js",
+          "sha256": "30afbdb3c4f858ad828a2f31441aba59096a4903c72b888cad5e0717c1e8329b"
+        }
+      ]
+    },
+    {
+      "name": "refresh-cw",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/refresh-cw.js",
+          "sha256": "d4639268929f109cee8a146f5455218795a97cda8f57147712f446dec03753fa"
+        }
+      ]
+    },
+    {
+      "name": "mouse-pointer-2",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/mouse-pointer-2.js",
+          "sha256": "b5a85e5627312193f696cb9b6c3743fdb2aa12af4eee89ef635d4e29078b27e7"
+        }
+      ]
+    },
+    {
+      "name": "circle",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/circle.js",
+          "sha256": "118cc91ff303eab6bd46904fcd62319f81a69498f5ba3bb7bc147cdd19c99443"
+        }
+      ]
+    },
+    {
+      "name": "spline",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/spline.js",
+          "sha256": "ab7c7aa04257e240de695a0e8de320cc72afa4c2b558ed908fed6b5a308a282d"
+        }
+      ]
+    },
+    {
+      "name": "disc-3",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/disc-3.js",
+          "sha256": "5dcc6fdba78b04598d51bd19ff28745778af0094e765b0da5a0a841bff295744"
+        }
+      ]
+    },
+    {
+      "name": "grid-2x2",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/grid-2x2.js",
+          "sha256": "2139e28488d27a8b4fc22c0b925ad0824bf685b03b45ac0356497c2ccbc2b12e"
+        }
+      ]
+    },
+    {
+      "name": "repeat-2",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/repeat-2.js",
+          "sha256": "fdb82a6184549c23ea76ad8325dc33a96a8482c3d72266f66872b05759d25cbb"
+        }
+      ]
+    },
+    {
+      "name": "maximize",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/maximize.js",
+          "sha256": "6737c9d0747f7e38467a435f88698d88bf50fa926fee23237b84e24daf1f3655"
+        }
+      ]
+    },
+    {
+      "name": "minimize",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/minimize.js",
+          "sha256": "8223bf75afcde71848aa1dc72eee0deb7b66883a18a159576f27f881a4a3fba6"
+        }
+      ]
+    },
+    {
+      "name": "library-big",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/library-big.js",
+          "sha256": "ff853b6a2040607d758f7be2ae87f17aaf751a364c5140dbb2aed2cd8e60e45b"
+        }
+      ]
+    },
+    {
+      "name": "disc",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/disc.js",
+          "sha256": "b6524c047f15f64c27db848e527a15dc8a9b01e4da55f6733cacab9b318b8ac9"
+        }
+      ]
+    },
+    {
+      "name": "clapperboard",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/clapperboard.js",
+          "sha256": "c06545b35633a3fd98da9279b616fc627b391a78964ae05c46331c2d83d92971"
+        }
+      ]
+    },
+    {
+      "name": "hand-metal",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/hand-metal.js",
+          "sha256": "2295c68bfeb00dd764a350c7be522956925e1b73404eec9f89375b51213a237d"
+        }
+      ]
+    },
+    {
+      "name": "arrow-up",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/arrow-up.js",
+          "sha256": "59a0f3c03deace4ff6f8b067f63d966dda33806dad029258aec55e9fd5913ea2"
+        }
+      ]
+    },
+    {
+      "name": "arrow-down",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/arrow-down.js",
+          "sha256": "50766ffd5a414e10a8c7465cf027ec324cd8cb63ab59e020035226d5c6c53389"
+        }
+      ]
+    },
+    {
+      "name": "copy",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/copy.js",
+          "sha256": "cfd485a331c7f2309c6894826bdfe27e494346e620e2122541f18372cd1f9e6f"
+        }
+      ]
+    },
+    {
+      "name": "usb",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/usb.js",
+          "sha256": "e0afa6fc505e1e9c678727f65ffb2c9d5fdb81d2eb66c298be3c5e3cc402ca3e"
+        }
+      ]
+    },
+    {
+      "name": "activity",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/activity.js",
+          "sha256": "82d0f2dda69be8b19e1b78d3a5b7c27ca0adbd9c02d807ddddb741ac911c99c2"
+        }
+      ]
+    },
+    {
+      "name": "users",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/users.js",
+          "sha256": "5179067fa08df79ccc617022d60cbb38d2f195c0dc4d5890643bf038e3b236dd"
+        }
+      ]
+    },
+    {
+      "name": "library",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/library.js",
+          "sha256": "740eef88d19fcf2a9976b50c1a738fc5385d10c8f188c85889ce6d629be02115"
+        }
+      ]
+    },
+    {
+      "name": "file-audio",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/file-audio.js",
+          "sha256": "ad05cf880ef817d21a466be4d9baa689133dc8db9b4b7779eda57262d3832f41"
+        },
+        {
+          "source": "dist/esm/icons/file-headphone.js",
+          "sha256": "8d5fb56404257dbad255b3e2a741416d871ff73c708b7ed129934883cb241e04"
+        }
+      ]
+    },
+    {
+      "name": "flag",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/flag.js",
+          "sha256": "281c808517215503f3b59b714714bce935d06374e768aaa0ad72a6f809cdf7d2"
+        }
+      ]
+    },
+    {
+      "name": "wrench",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/wrench.js",
+          "sha256": "ec6188f074643cbdfa1de788322218287a780f096c28d1e5637b4bbad310989f"
+        }
+      ]
+    },
+    {
+      "name": "hard-drive",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/hard-drive.js",
+          "sha256": "0f9482fc8eadeed6588ef1d26cf0f2fe78a82395c14dc7c022706cd9421c5ebe"
+        }
+      ]
+    },
+    {
+      "name": "database-backup",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/database-backup.js",
+          "sha256": "99bebc08430362e15f965dc68a1aa12037edaf59a05eb92ec050712a14f33206"
+        }
+      ]
+    },
+    {
+      "name": "scroll-text",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/scroll-text.js",
+          "sha256": "1c2b0b2d757206bb9ced38d97d54f898e7c8d558f4aab51fd80072f93f6c20d2"
+        }
+      ]
+    },
+    {
+      "name": "user-plus",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/user-plus.js",
+          "sha256": "7c5c29a9ceb68f5ee64e05c0cebdec636962cfb18cde2b4f126cb8db299f0328"
+        }
+      ]
+    },
+    {
+      "name": "star",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/star.js",
+          "sha256": "684031cf726e155e98f9d2992fd4ca0d7f1a3e636443fdb2baeb26870e3f784a"
+        }
+      ]
+    },
+    {
+      "name": "send",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/send.js",
+          "sha256": "9fa581fbc76e733e3bbc2336a154d208ca1dce8012f8e34bad4c75f28bbcab19"
+        }
+      ]
+    },
+    {
+      "name": "cloud-upload",
+      "sourceChain": [
+        {
+          "source": "dist/esm/icons/cloud-upload.js",
+          "sha256": "6ab339e2a8a321da0ab34da71de4fe7597681eb6c17ed421bced3b5dbf2646db"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+KW 立式钢琴
+Author: Gonzalo / Roberto / FreePats
+Source: https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html
+License: CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/
+Archive: UprightPianoKW-SFZ-20220221.7z
+Original WAV audio copied byte-for-byte, without trimming, normalization or re-encoding. Only samples with a pitched SFZ mapping (including its standard default key center) and within the workshop's 30-second/20-MiB single-file limits are included; exclusions are listed in catalog.json.
+
+西班牙古典吉他
+Author: Roberto / FreePats
+Source: https://freepats.zenvoid.org/Guitar/acoustic-guitar.html
+License: CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/
+Archive: SpanishClassicalGuitar-SFZ-20190618.7z
+Original WAV audio copied byte-for-byte, without trimming, normalization or re-encoding. Only samples with a pitched SFZ mapping (including its standard default key center) and within the workshop's 30-second/20-MiB single-file limits are included; exclusions are listed in catalog.json.
+
+Black And Green 电吉他
+Author: Brian Wood / Karoryfer Samples
+Source: https://shop.karoryfer.com/pages/free-black-and-green-guitars
+License: CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/
+Archive: Karoryfer_Black_And_Green_Guitars_1000.zip
+Original WAV audio copied byte-for-byte, without trimming, normalization or re-encoding. Only samples with a pitched SFZ mapping (including its standard default key center) and within the workshop's 30-second/20-MiB single-file limits are included; exclusions are listed in catalog.json.
+
+VSCO 小提琴
+Author: Sam Gossner / Versilian Studios
+Source: https://github.com/sgossner/VSCO-2-CE
+License: CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/
+Source revision: 440300901dfe9275fd84e0b7763af1f8443ae62e; SFZ pitch metadata revision: 6dd651d55dde97fd4028699be9d4481f26917891
+Original WAV audio copied byte-for-byte, without trimming, normalization or re-encoding. Only samples with a pitched SFZ mapping (including its standard default key center) and within the workshop's 30-second/20-MiB single-file limits are included; exclusions are listed in catalog.json.
+
+SFZ files are read only for sample pitch metadata, not executed. These are individual samples, not a reproduction of the original sampler mappings, loops, velocity switching or complete instrument programs. Only the original samples are CC0; this does not relicense the website or users' subsequent creations. No Japanese instruments are included.

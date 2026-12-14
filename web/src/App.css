@@ -1,0 +1,30 @@
+@import './styles/lazer.css';
+
+#root {
+  height: 100%;
+}
+
+html,
+body {
+  height: 100%;
+  background: #0b0a14;
+}
+
+/* slim dark scrollbars for library panes */
+.osu-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #28243c transparent;
+}
+.osu-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.osu-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.osu-scroll::-webkit-scrollbar-thumb {
+  background: #28243c;
+  border-radius: 4px;
+}
+.osu-scroll::-webkit-scrollbar-thumb:hover {
+  background: #ff66ab66;
+}

@@ -1,0 +1,13 @@
+Black Pearl and Red Zeppelin
+Author: Glen MacArthur / AVL Drumkits
+Source: https://www.bandshed.net/avldrumkits/
+License: CC-BY-SA 3.0 Unported, https://creativecommons.org/licenses/by-sa/3.0/
+Original WAV samples copied byte-for-byte from the 2023 repack ZIPs; no audio changes.
+
+Gogodze Phu Vol II v1.001
+Author: Karoryfer Lecolds / Karoryfer Samples
+Source: https://shop.karoryfer.com/pages/free-gogodze-phu-vol-ii
+License: CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/
+Original WAV samples copied byte-for-byte; GUI/SFZ programs are not executed or included.
+
+Only these audio samples use the above sample licenses, not the entire website code. Processing and exporting AVL-derived samples must retain attribution and the applicable ShareAlike license.

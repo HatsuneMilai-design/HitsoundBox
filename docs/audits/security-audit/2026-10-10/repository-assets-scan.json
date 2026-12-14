@@ -1,0 +1,276 @@
+{
+  "timestamp": "2026-10-10T03:34:26.917Z",
+  "trackedFileCount": 547,
+  "inspectedTextFiles": 421,
+  "secretLiteralCandidates": [],
+  "scope": "Current tracked working tree and existing dist directory only; no git history or ignored local secret files read.",
+  "distAssetCount": 66,
+  "suspiciousAssets": [],
+  "bundleFindings": [],
+  "distAssets": [
+    {
+      "path": "assets/AdminPage-BN75gbkn.js",
+      "bytes": 51308
+    },
+    {
+      "path": "assets/beatmapPreview-AfaO1N6h.js",
+      "bytes": 642
+    },
+    {
+      "path": "assets/CommunityPage-DfM_bm5L.js",
+      "bytes": 15841
+    },
+    {
+      "path": "assets/EditorView--tUK_hDF.js",
+      "bytes": 348537
+    },
+    {
+      "path": "assets/index-B-Oghbz1.css",
+      "bytes": 88565
+    },
+    {
+      "path": "assets/index-D8hW61DE.js",
+      "bytes": 308585
+    },
+    {
+      "path": "assets/pencil-DU75DiQ0.js",
+      "bytes": 277
+    },
+    {
+      "path": "assets/ProfilePage-DmYIq60x.js",
+      "bytes": 18204
+    },
+    {
+      "path": "assets/react-B-OGmySU.js",
+      "bytes": 215976
+    },
+    {
+      "path": "assets/refresh-cw-CxIxvyNA.js",
+      "bytes": 504
+    },
+    {
+      "path": "assets/SignalsmithStretch-CAZ2mKM8.js",
+      "bytes": 98812
+    },
+    {
+      "path": "assets/trash-2-Br1s3n_5.js",
+      "bytes": 753
+    },
+    {
+      "path": "assets/UserProfilePage-CMObeq4X.js",
+      "bytes": 4260
+    },
+    {
+      "path": "assets/wavesurfer-jpGGAabe.js",
+      "bytes": 51349
+    },
+    {
+      "path": "favicon.svg",
+      "bytes": 567
+    },
+    {
+      "path": "fonts/venera/LICENCE",
+      "bytes": 130
+    },
+    {
+      "path": "fonts/venera/Venera-Bold.bin",
+      "bytes": 16793
+    },
+    {
+      "path": "fonts/venera/Venera-Bold_0.png",
+      "bytes": 83952
+    },
+    {
+      "path": "index.html",
+      "bytes": 11556
+    },
+    {
+      "path": "osu-cookie.svg",
+      "bytes": 644
+    },
+    {
+      "path": "samples/official/v2/countdown/count.wav",
+      "bytes": 12852
+    },
+    {
+      "path": "samples/official/v2/countdown/count1s.wav",
+      "bytes": 20508
+    },
+    {
+      "path": "samples/official/v2/countdown/count2s.wav",
+      "bytes": 25992
+    },
+    {
+      "path": "samples/official/v2/countdown/count3s.wav",
+      "bytes": 16518
+    },
+    {
+      "path": "samples/official/v2/countdown/gos.wav",
+      "bytes": 24510
+    },
+    {
+      "path": "samples/official/v2/countdown/readys.wav",
+      "bytes": 39792
+    },
+    {
+      "path": "samples/official/v2/drum/hitclap.wav",
+      "bytes": 115528
+    },
+    {
+      "path": "samples/official/v2/drum/hitfinish.wav",
+      "bytes": 115100
+    },
+    {
+      "path": "samples/official/v2/drum/hitnormal.wav",
+      "bytes": 145508
+    },
+    {
+      "path": "samples/official/v2/drum/hitwhistle.wav",
+      "bytes": 70492
+    },
+    {
+      "path": "samples/official/v2/drum/sliderslide.wav",
+      "bytes": 103760
+    },
+    {
+      "path": "samples/official/v2/drum/slidertick.wav",
+      "bytes": 68364
+    },
+    {
+      "path": "samples/official/v2/drum/sliderwhistle.wav",
+      "bytes": 67256
+    },
+    {
+      "path": "samples/official/v2/normal/hitclap.wav",
+      "bytes": 18368
+    },
+    {
+      "path": "samples/official/v2/normal/hitfinish.wav",
+      "bytes": 300336
+    },
+    {
+      "path": "samples/official/v2/normal/hitnormal.wav",
+      "bytes": 201380
+    },
+    {
+      "path": "samples/official/v2/normal/hitwhistle.wav",
+      "bytes": 213964
+    },
+    {
+      "path": "samples/official/v2/normal/sliderslide.wav",
+      "bytes": 223744
+    },
+    {
+      "path": "samples/official/v2/normal/slidertick.wav",
+      "bytes": 94284
+    },
+    {
+      "path": "samples/official/v2/normal/sliderwhistle.wav",
+      "bytes": 67256
+    },
+    {
+      "path": "samples/official/v2/other/applause.mp3",
+      "bytes": 141363
+    },
+    {
+      "path": "samples/official/v2/other/combobreak.mp3",
+      "bytes": 20880
+    },
+    {
+      "path": "samples/official/v2/other/failsound.mp3",
+      "bytes": 46287
+    },
+    {
+      "path": "samples/official/v2/other/sectionfail.mp3",
+      "bytes": 25578
+    },
+    {
+      "path": "samples/official/v2/other/sectionpass.mp3",
+      "bytes": 27144
+    },
+    {
+      "path": "samples/official/v2/soft/hitclap.wav",
+      "bytes": 19476
+    },
+    {
+      "path": "samples/official/v2/soft/hitfinish.wav",
+      "bytes": 402392
+    },
+    {
+      "path": "samples/official/v2/soft/hitnormal.wav",
+      "bytes": 145508
+    },
+    {
+      "path": "samples/official/v2/soft/hitwhistle.wav",
+      "bytes": 145548
+    },
+    {
+      "path": "samples/official/v2/soft/sliderslide.wav",
+      "bytes": 103760
+    },
+    {
+      "path": "samples/official/v2/soft/slidertick.wav",
+      "bytes": 117804
+    },
+    {
+      "path": "samples/official/v2/soft/sliderwhistle.wav",
+      "bytes": 47580
+    },
+    {
+      "path": "samples/official/v2/spinner/spinnerbonus.wav",
+      "bytes": 309536
+    },
+    {
+      "path": "samples/official/v2/spinner/spinnerspin.wav",
+      "bytes": 36868
+    },
+    {
+      "path": "samples/official/v2/taiko/taiko-normal-hitclap.wav",
+      "bytes": 140016
+    },
+    {
+      "path": "samples/official/v2/taiko/taiko-normal-hitfinish.wav",
+      "bytes": 276956
+    },
+    {
+      "path": "samples/official/v2/taiko/taiko-normal-hitnormal.wav",
+      "bytes": 208300
+    },
+    {
+      "path": "samples/official/v2/taiko/taiko-normal-hitwhistle.wav",
+      "bytes": 243580
+    },
+    {
+      "path": "samples/official/v2/taiko/taiko-soft-hitclap.wav",
+      "bytes": 133012
+    },
+    {
+      "path": "samples/official/v2/taiko/taiko-soft-hitfinish.wav",
+      "bytes": 171044
+    },
+    {
+      "path": "samples/official/v2/taiko/taiko-soft-hitnormal.wav",
+      "bytes": 76640
+    },
+    {
+      "path": "samples/official/v2/taiko/taiko-soft-hitwhistle.wav",
+      "bytes": 164948
+    },
+    {
+      "path": "samples/official/v2/ui/menuback.wav",
+      "bytes": 132064
+    },
+    {
+      "path": "samples/official/v2/ui/menuclick.wav",
+      "bytes": 93980
+    },
+    {
+      "path": "samples/official/v2/ui/menuhit.wav",
+      "bytes": 170660
+    },
+    {
+      "path": "_headers",
+      "bytes": 794
+    }
+  ]
+}

@@ -1,0 +1,590 @@
+{
+  "phase": "after",
+  "host": "https://hitsoundbox.com",
+  "build": "C:\\Users\\<user>\\.codex\\worktrees\\shared-sound-release\\osu-sound-library\\dist",
+  "startedAt": "2026-11-16T06:38:46.558Z",
+  "checks": [
+    {
+      "method": "GET",
+      "route": "/",
+      "status": 200,
+      "bytes": 11718,
+      "sha256": "184952cd055c5bcfdec0c54b3a1210e9d51c12519cfa22e18042c866c3472bc0",
+      "contentType": "text/html",
+      "cache": "HIT",
+      "connectSrc": "'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct http://127.0.0.1:27178",
+      "appAssetReferences": [
+        "/assets/index-C5bq-pEa.js",
+        "/assets/index-CmLWKyHB.css",
+        "/assets/react-C0PL-h0U.js"
+      ]
+    },
+    {
+      "method": "GET",
+      "route": "/editor",
+      "status": 200,
+      "bytes": 11718,
+      "sha256": "184952cd055c5bcfdec0c54b3a1210e9d51c12519cfa22e18042c866c3472bc0",
+      "contentType": "text/html",
+      "cache": "HIT",
+      "connectSrc": "'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct http://127.0.0.1:27178",
+      "appAssetReferences": [
+        "/assets/index-C5bq-pEa.js",
+        "/assets/index-CmLWKyHB.css",
+        "/assets/react-C0PL-h0U.js"
+      ]
+    },
+    {
+      "method": "GET",
+      "route": "/workshop",
+      "status": 200,
+      "bytes": 11718,
+      "sha256": "184952cd055c5bcfdec0c54b3a1210e9d51c12519cfa22e18042c866c3472bc0",
+      "contentType": "text/html",
+      "cache": "HIT",
+      "connectSrc": "'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct http://127.0.0.1:27178",
+      "appAssetReferences": [
+        "/assets/index-C5bq-pEa.js",
+        "/assets/index-CmLWKyHB.css",
+        "/assets/react-C0PL-h0U.js"
+      ]
+    },
+    {
+      "method": "GET",
+      "route": "/changelog",
+      "status": 200,
+      "bytes": 11718,
+      "sha256": "184952cd055c5bcfdec0c54b3a1210e9d51c12519cfa22e18042c866c3472bc0",
+      "contentType": "text/html",
+      "cache": "HIT",
+      "connectSrc": "'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct http://127.0.0.1:27178",
+      "appAssetReferences": [
+        "/assets/index-C5bq-pEa.js",
+        "/assets/index-CmLWKyHB.css",
+        "/assets/react-C0PL-h0U.js"
+      ]
+    },
+    {
+      "method": "GET",
+      "route": "/assets/AbstractID3Parser-CSAAW5lL.js",
+      "status": 200,
+      "bytes": 1002,
+      "sha256": "0c4e23a436a93ee42d3939872659733995c6401d23965166bf160391e6260218",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/AdminPage-_GgYrNTP.js",
+      "status": 200,
+      "bytes": 54058,
+      "sha256": "e3d12e7a9264ae6ebaecbcd3fd701c97441991081bde240e02955bec0c4a2d2b",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/AiffParser-DbQIW5LO.js",
+      "status": 200,
+      "bytes": 3617,
+      "sha256": "2a15ea7e9a5f82bfd90fa5bf3349587cb40de24c59703ba65ebcac2a6bef5f95",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/AsfParser-Duq2zLNM.js",
+      "status": 200,
+      "bytes": 15005,
+      "sha256": "492b66549bf9c8459147e0106d9fdd8c1d9f99c676e4c55d27e3576b0369f617",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ChangelogPage-CaGLzOcO.css",
+      "status": 200,
+      "bytes": 11721,
+      "sha256": "633da7b989a7eead4c4586edc6fc94f319cdb2f2bb67aba0842000a782fea7d2",
+      "contentType": "text/css",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ChangelogPage-fBHHUyCc.js",
+      "status": 200,
+      "bytes": 104107,
+      "sha256": "ab76e02b02a057cd595e78420023292a06780565bbb77cfd4ada39ddf2857522",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/DsdiffParser-BX6Pp5tj.js",
+      "status": 200,
+      "bytes": 4111,
+      "sha256": "30dc1f138a7f1e80b8f6e64405b9f2812da4b84db509716817acbb9857885119",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/DsfParser-CeyAA89V.js",
+      "status": 200,
+      "bytes": 2564,
+      "sha256": "7e4e65bc18a02375e53cb1939042bf499957b536c1cb2e58e3232864d1c6e795",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/EditorView-B3iGqyV6.css",
+      "status": 200,
+      "bytes": 46074,
+      "sha256": "0e535eb5f24a0d987e3612e3e3e24f00f87b9d8e5431d40f5ba2c31a7b15052f",
+      "contentType": "text/css",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/EditorView-Cjp6a0RB.js",
+      "status": 200,
+      "bytes": 583827,
+      "sha256": "49feeba5f4bfae642210624c5257efe6626a409b5de246083e8b77ab68faf49d",
+      "contentType": "text/javascript",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/FlacParser-DXO9TsJR.js",
+      "status": 200,
+      "bytes": 6944,
+      "sha256": "5323c9e23ccf97b4e498577b96df3f395f3aa3a416e9a9328f52cabdef7a0b62",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ID3v2Parser-85iowPL7.js",
+      "status": 200,
+      "bytes": 10869,
+      "sha256": "5c577bcad6e16225063d9d07a62980ef74a04dbf15a4f8fd9b1a37813ae84a39",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/MP4Parser-DY5qFwMB.js",
+      "status": 200,
+      "bytes": 20694,
+      "sha256": "769c161807706e8c0f852fb24ced753e57f208ea09baca769ca6e84765bcbe56",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/MatroskaParser-CSaLeKGk.js",
+      "status": 200,
+      "bytes": 12397,
+      "sha256": "be4c2fcfaa22fb7d9b86b085c6a68d9f1878dc7328eb63980c86f2c86c05e00a",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/MpegParser-TdsDRrnW.js",
+      "status": 200,
+      "bytes": 12761,
+      "sha256": "6e88b9b36bd3341c552fe3dc253aaf1babf464a375c78567c92dc9c0a9e4085a",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/MusepackParser-stVc9wRl.js",
+      "status": 200,
+      "bytes": 5569,
+      "sha256": "e8fbdc792f6fedef540befb1d25b4912d263be593439c8a26cf222fd2ae9c229",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/OggParser-CDj7-GqN.js",
+      "status": 200,
+      "bytes": 7935,
+      "sha256": "bd60a1acfdea3e4245b9165a9d6a249f2c6d102f86015ca52f98ae1f9525c82f",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ProfilePage-B1WOFZ2B.js",
+      "status": 200,
+      "bytes": 9990,
+      "sha256": "31c5d7a73b3138367a5009537318a842f37156850098d76f76fcc73e13d091a5",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ProfilePage-CuLd01tm.css",
+      "status": 200,
+      "bytes": 13689,
+      "sha256": "7d259fb9039cd4935b6dced7cf7a343bacba4bdb83b7ec4ae00168c88e53f1ec",
+      "contentType": "text/css",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ProfilePage-DpFYtzSK.js",
+      "status": 200,
+      "bytes": 29636,
+      "sha256": "4f4bcdf5dfd6bdb583b00caa9e3b02353ada39d6c296a39b0250f05ca276afdf",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/RevisionPreview-DIYBPrW2.js",
+      "status": 200,
+      "bytes": 2929,
+      "sha256": "614d478b0508f47eaaadc8d3861219134ec2ecf2c16097b98bae5fdcd56b1045",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/SignalsmithStretch-CAZ2mKM8.js",
+      "status": 200,
+      "bytes": 98812,
+      "sha256": "7643ea85cdf2db1cffac8fa984a54e795cd07125f5c92841dc3e2dc3ad9e8509",
+      "contentType": "text/javascript",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/SoundLibraryPanel-Bp6MV_09.css",
+      "status": 200,
+      "bytes": 5725,
+      "sha256": "395c7312038330fa81d32ab2b9bcbf74064d0d56a768e16235181961d3181c05",
+      "contentType": "text/css",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/SoundLibraryPanel-DzEY0liX.js",
+      "status": 200,
+      "bytes": 33080,
+      "sha256": "0dcc974c2eb641c3d4f827cc0bd92866bb378d69bb0b00460234461cdceca81f",
+      "contentType": "text/javascript",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/UserProfilePage-CNx5zdXI.js",
+      "status": 200,
+      "bytes": 4811,
+      "sha256": "78821f39d17dd53355ed23215ba657106b1d490a2331ad08519ee5c5203daf7d",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/WavPackParser-Ca-Vht0z.js",
+      "status": 200,
+      "bytes": 3497,
+      "sha256": "c86771e0fdeec6f106101b639f5931af148ed004cd39c1461b5c008fb1567387",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/WaveParser-D-FPIa--.js",
+      "status": 200,
+      "bytes": 6639,
+      "sha256": "cbb17233980d594eb22a2d816e40f8c1455220e584ea346d025d6fce4d060204",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/WorkshopPage-Cgfr7bns.css",
+      "status": 200,
+      "bytes": 38741,
+      "sha256": "0d4279f92669c86960861089f0b7f1881dcea188b17ac6cdb9c3fbe07bfcb0c4",
+      "contentType": "text/css",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/WorkshopPage-Dw1W-KA1.js",
+      "status": 200,
+      "bytes": 135115,
+      "sha256": "46454d72d86ce88dabd42a922d19ce000d9fae0d3f2f50acf89170965394bf84",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/arrow-down-DzYzPwzt.js",
+      "status": 200,
+      "bytes": 166,
+      "sha256": "8defeeaa53398812b3ee55cb9e84316ded99937658af717d7d76609f46009a41",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/core-D5ZQZuUb.js",
+      "status": 200,
+      "bytes": 118828,
+      "sha256": "6255863594855bb6208efd7fafe387b32f839cbf09797c7b7599e854c02d8bb0",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/history-DEkRtISM.js",
+      "status": 200,
+      "bytes": 238,
+      "sha256": "6e3d8e072d47fc002dd485aa1085c412bdc8d3fe435e862e18e668ce1eb3b285",
+      "contentType": "text/javascript",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/index-C5bq-pEa.js",
+      "status": 200,
+      "bytes": 429454,
+      "sha256": "76d12c9f5f3d5b30c50a8b8e485fe12115f5150bd7975f9404b36bee7487e880",
+      "contentType": "text/javascript",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/index-CmLWKyHB.css",
+      "status": 200,
+      "bytes": 136215,
+      "sha256": "163b4ba89fcab1e9211366e4695c4aa11093d8e1b1a171db89993c878a9295e2",
+      "contentType": "text/css",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/library-BVxe36sZ.js",
+      "status": 200,
+      "bytes": 231,
+      "sha256": "930cff3426f939c627108c28a13cd9b7c4e4fdfd2cc6af39b48275e6b7c94388",
+      "contentType": "text/javascript",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/lock-a7iYPeqr.js",
+      "status": 200,
+      "bytes": 202,
+      "sha256": "2e84eb9cc8f289349f59a3a2ba4508828434b7ab667e3043901c24e25a390a63",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/peakLimiterProcessor-BGoVxIvR.js",
+      "status": 200,
+      "bytes": 1771,
+      "sha256": "4835a798f62a57dc7d8154a1502555bc2631da95a69395e3990ce7a12afecef0",
+      "contentType": "text/javascript",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/react-C0PL-h0U.js",
+      "status": 200,
+      "bytes": 215982,
+      "sha256": "46222ab6ecfd33072b962b71ff15d23392730f35c1a19c3737b859ece9e6666a",
+      "contentType": "text/javascript",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/assets/save-2DlVqVsb.js",
+      "status": 200,
+      "bytes": 328,
+      "sha256": "d825a525487fb1d8d2e6e57842a5ad45e4f759141a40bcfc17aef2b16379e7f6",
+      "contentType": "text/javascript",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/sw.js",
+      "status": 200,
+      "bytes": 2406,
+      "sha256": "490437cd9a0f874bf6776600692b732e2223b47a5689fc576a55888803e80ab9",
+      "contentType": "text/javascript",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/manifest.webmanifest",
+      "status": 200,
+      "bytes": 742,
+      "sha256": "852c578f64911980be87e43ebacb29967632d3ecf43edc17fff2460700348ec3",
+      "contentType": "application/manifest+json",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/favicon.svg",
+      "status": 200,
+      "bytes": 374,
+      "sha256": "76895109b79647715e4d5f76a3d6d9ef0d58f40af41ade783289f3a13e557e91",
+      "contentType": "image/svg+xml",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/osu-cookie.svg",
+      "status": 200,
+      "bytes": 471,
+      "sha256": "6cc08fad2967ac48a8a584a4b429783e254973b5bf49f9900d3c2693e7433d0a",
+      "contentType": "image/svg+xml",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/fonts/venera/Venera-Bold.bin",
+      "status": 200,
+      "bytes": 16793,
+      "sha256": "37ac9befdbd8991b3dbd270186746c95df01eea32a5dc7e5da289bff1fd87bad",
+      "contentType": "application/octet-stream",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/fonts/lazer/FontAwesome-Solid_7.png",
+      "status": 200,
+      "bytes": 48925,
+      "sha256": "902a76166d69cb9de4438b7a911d04c153a18e6d83daecf817906f7c64f42868",
+      "contentType": "image/png",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/icons/pwa-192.png",
+      "status": 200,
+      "bytes": 1669,
+      "sha256": "0d902ec80b9110d083b2548b01c778b203cecfde6f9dc6993f4986857d8aacab",
+      "contentType": "image/png",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/icons/pwa-512.png",
+      "status": 200,
+      "bytes": 10442,
+      "sha256": "1ca9163dc2148d253c727a684f2f6b8e256f113968cd5750efa362a332592ab2",
+      "contentType": "image/png",
+      "cache": "MISS",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/osu-bridge.cmd",
+      "status": 200,
+      "bytes": 14490,
+      "sha256": "52858de9c24af09efff20da82adf48b3f1eb821928018e12db73a4f55626c017",
+      "cache": "HIT",
+      "byteMatch": true
+    },
+    {
+      "method": "GET",
+      "route": "/api/health",
+      "status": 200,
+      "bytes": 11,
+      "sha256": "4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "method": "GET",
+      "route": "/api/settings",
+      "status": 200,
+      "bytes": 125,
+      "sha256": "4ea9d315c6ef142fc1f07b3df74ef24ec38c2a11fb9be0feb45fb3d82479255d",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "method": "GET",
+      "route": "/api/libraries",
+      "status": 200,
+      "bytes": 1204,
+      "sha256": "16774d083350c02c24289fd457fa3b8725c54f87408df77f081c059a119f71a8",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "method": "GET",
+      "route": "/api/editor/skins",
+      "status": 401,
+      "bytes": 24,
+      "sha256": "9ae5df81a66150b59c285b977d88c172ec17a2d4e79f7b0c6c7d234513589abf",
+      "contentType": "application/json; charset=utf-8"
+    },
+    {
+      "method": "HEAD",
+      "route": "/osu-bridge.cmd",
+      "status": 200,
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "cache": "HIT"
+    }
+  ],
+  "note": "Anonymous GET/HEAD only without auth, counters, or uploads",
+  "passed": true,
+  "finishedAt": "2026-11-16T06:39:14.376Z"
+}

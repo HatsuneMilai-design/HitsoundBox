@@ -1,0 +1,62 @@
+{
+  "checkedAt": "2026-10-12T23:59:51.781182+08:00",
+  "initialHead": "11ed3f29523180cc0716d11d78f483b94f3aec42",
+  "finalHead": "c4bde17f29f1b0262e46ab0e41161a123caf0745",
+  "sourceFilesCovered": 308,
+  "allFinalSnapshotHashesMatchWorkingTree": true,
+  "deltaFilesScanned": 2,
+  "deepsecCompleted": true,
+  "deepsecExitCode": 2,
+  "deepsecExitMeaning": "CLI returns 2 when raw high/critical findings exist; complete event was received.",
+  "supplyChainFindings": 0,
+  "supplyChainManifests": [
+    "cloud/package.json",
+    "package.json"
+  ],
+  "npmAudit": {
+    "root": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 0,
+      "critical": 0,
+      "total": 0
+    },
+    "cloud": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 0,
+      "critical": 0,
+      "total": 0
+    }
+  },
+  "productionReadOnlyRequests": [
+    {
+      "method": "HEAD",
+      "url": "https://hitsoundbox.com/",
+      "status": 200,
+      "hstsPresent": false,
+      "evidence": "https-home-headers.txt"
+    },
+    {
+      "method": "HEAD",
+      "url": "http://hitsoundbox.com/",
+      "status": 200,
+      "locationPresent": false,
+      "evidence": "http-home-headers.txt"
+    },
+    {
+      "method": "GET",
+      "url": "http://hitsoundbox.com/",
+      "status": 200,
+      "locationPresent": false,
+      "evidence": "http-home-get-headers.txt",
+      "bodyBytes": 11475,
+      "bodySha256": "cb123131fc98c879031c69cbaad45b832ebdd912709333a1ef4b1bdeec07addb"
+    }
+  ],
+  "networkRetry": "Initial sandbox DNS resolution failed for npm registry and site; allowed network retry succeeded. No initial failure was interpreted as a vulnerability.",
+  "businessCodeModified": false,
+  "productionWrites": false
+}

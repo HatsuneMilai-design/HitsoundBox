@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<pre id="out">probing…</pre>
+<script>
+(async () => {
+  const out = (s) => (document.getElementById('out').textContent += s + '\n');
+  const resp = await fetch('/tmp-phase9/audio-probe-mimi.mp3');
+  const bytes = await resp.arrayBuffer();
+  const ctx = new OfflineAudioContext(2, 44100, 44100);
+  const buf = await ctx.decodeAudioData(bytes.slice(0));
+  const sr = buf.sampleRate;
+  const ch = buf.getChannelData(0);
+
+  // 1ms 窗 RMS 包络
+  const w = Math.round(sr * 0.001);
+  const nWin = Math.floor(ch.length / w);
+  const env = new Float32Array(nWin);
+  let globalMax = 0;
+  for (let b = 0; b < nWin; b++) {
+    let s = 0;
+    const o = b * w;
+    for (let i = o; i < o + w; i++) s += ch[i] * ch[i];
+    env[b] = Math.sqrt(s / w);
+    if (env[b] > globalMax) globalMax = env[b];
+  }
+
+  // 在 [lo, hi] ms 内找第一个 onset（包络超过 阈值×窗口最大值，且此前 20ms 安静）
+  function firstOnset(lo, hi) {
+    let winMax = 0;
+    for (let b = lo; b < hi; b++) if (env[b] > winMax) winMax = env[b];
+    const thr = Math.max(0.02, winMax * 0.25);
+    for (let b = lo; b < hi; b++) {
+      if (env[b] >= thr) {
+        let pre = 0;
+        for (let k = Math.max(0, b - 20); k < b; k++) pre = Math.max(pre, env[k]);
+        if (pre < thr * 0.5) return b;
+      }
+    }
+    return null;
+  }
+
+  out(`globalMax RMS = ${globalMax.toFixed(4)}`);
+  // MIMI 拍点：红线 485（+n×348.837）；物件 485 / 1008 / 1357
+  const probes = [
+    ['首红线/首物件 485ms', 485, 380, 700],
+    ['物件 1008ms（≈485+1.5 拍）', 1008, 900, 1150],
+    ['物件 1357ms（≈485+2.5 拍）', 1357, 1250, 1500],
+    ['第 8 拍 485+8×348.837=3275.7', 3276, 3150, 3400],
+  ];
+  for (const [name, expect, lo, hi] of probes) {
+    const on = firstOnset(lo, hi);
+    if (on === null) { out(`${name}：窗口内无 onset`); continue; }
+    const diff = on - expect;
+    out(`${name}：onset @${on}ms，谱面期望 ${expect}ms，差 ${diff >= 0 ? '+' : ''}${diff}ms ${Math.abs(diff) <= 5 ? '✓' : '✗ 偏移'}`);
+  }
+})();
+</script>

@@ -1,0 +1,1101 @@
+{
+  "startedAtUtc": "2026-11-08T01:57:26.611Z",
+  "base": "https://hitsoundbox.com",
+  "build": "C:\\Users\\<user>\\.codex\\worktrees\\shared-sound-release\\osu-sound-library\\dist",
+  "mode": "anonymous-read-only-no-counters",
+  "transport": "direct",
+  "requestLimit": 65,
+  "resourceCount": 52,
+  "requests": [
+    {
+      "method": "GET",
+      "route": "/",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 11718,
+      "headers": {
+        "content-type": "text/html",
+        "content-length": "11718",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"835098ebdddecc72fd2328d68eba72d7\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 667
+    },
+    {
+      "method": "GET",
+      "route": "/assets/AbstractID3Parser-C7zuoBja.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 1002,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "1002",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"652c3db2e3714084a28051371b193870\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 751
+    },
+    {
+      "method": "GET",
+      "route": "/assets/AdminPage-7pDuaZ3g.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 54058,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "54058",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"70e1e2ade22ad021d663deffe8b16956\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 771
+    },
+    {
+      "method": "GET",
+      "route": "/assets/AiffParser-Cco2SKsW.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 3617,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "3617",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"6c3341229d49d1c1780e488e9e3edb63\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 713
+    },
+    {
+      "method": "GET",
+      "route": "/assets/AsfParser-BEkc7dLp.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 15005,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "15005",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"6ce4ba1898fb97e908cc712936a588bf\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 728
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ChangelogPage-CaGLzOcO.css",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 11721,
+      "headers": {
+        "content-type": "text/css",
+        "content-length": "11721",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"434b012ffa0207bd27fcf97aa38262ab\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 401
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ChangelogPage-rqyR-qGn.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 103678,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "103678",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"864ab54e3e4d54bb6cdacb036d96a84e\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 807
+    },
+    {
+      "method": "GET",
+      "route": "/assets/DsdiffParser-BSKgOJKw.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 4111,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "4111",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"acc08920ca32fe5db5971aba9b3b93e4\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 748
+    },
+    {
+      "method": "GET",
+      "route": "/assets/DsfParser-BoEAMw6s.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 2564,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "2564",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"238527034673fb1544fac54360f71033\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 748
+    },
+    {
+      "method": "GET",
+      "route": "/assets/EditorView-B3iGqyV6.css",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 46074,
+      "headers": {
+        "content-type": "text/css",
+        "content-length": "46074",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"0c1720af1f7cd0704e8f6b25ed8ab41c\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 395
+    },
+    {
+      "method": "GET",
+      "route": "/assets/EditorView-Co-Wc7Ho.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 580074,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "580074",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"e325e9675b1734f23aa4193436611a4c\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1044
+    },
+    {
+      "method": "GET",
+      "route": "/assets/FlacParser-Fwx2K_oN.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 6944,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "6944",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"2b1c6abb2f55d2e950f585d251d30c8e\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 757
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ID3v2Parser-lzjuIA0x.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 10869,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "10869",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"c28dfdfbd5684d670eb82fcde1178fb5\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 750
+    },
+    {
+      "method": "GET",
+      "route": "/assets/MP4Parser-DXrcp8rW.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 20694,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "20694",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"2aaa2ababc1a538e601cccdfe756b77d\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 818
+    },
+    {
+      "method": "GET",
+      "route": "/assets/MatroskaParser-Dsh8Djxm.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 12397,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "12397",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"b327835c8d2f75d19a1c69e5f6dccdaf\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 773
+    },
+    {
+      "method": "GET",
+      "route": "/assets/MpegParser-CuRAO9sc.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 12761,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "12761",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"ed5e813153425f4a3fb20bd10d247bb1\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 687
+    },
+    {
+      "method": "GET",
+      "route": "/assets/MusepackParser-CTa22QhG.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 5569,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "5569",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"0e0760a4929bdeaee882678417e9e990\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 729
+    },
+    {
+      "method": "GET",
+      "route": "/assets/OggParser-1iSH-SsN.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 7935,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "7935",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"3441a35a65466e25afd68c0b7487f4c2\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 732
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ProfilePage-Ck2JbI5s.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 9990,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "9990",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"29051b2b1725c55e9a8b531bb3b7474d\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 700
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ProfilePage-CuLd01tm.css",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 13689,
+      "headers": {
+        "content-type": "text/css",
+        "content-length": "13689",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"133a88054aea58b19f46d2d4b946a56b\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 399
+    },
+    {
+      "method": "GET",
+      "route": "/assets/ProfilePage-DmwGHeiO.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 29636,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "29636",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"1307b4dc52f0859d43e354c5b892157e\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 727
+    },
+    {
+      "method": "GET",
+      "route": "/assets/RevisionPreview-BGdyqSgC.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 2929,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "2929",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"534df7918a8b22f966fc6ae9dafcfade\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 692
+    },
+    {
+      "method": "GET",
+      "route": "/assets/SignalsmithStretch-CAZ2mKM8.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 98812,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "98812",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"bcf520104eeb41c8e5774f90601190fb\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1478
+    },
+    {
+      "method": "GET",
+      "route": "/assets/SoundLibraryPanel-Bp6MV_09.css",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 5725,
+      "headers": {
+        "content-type": "text/css",
+        "content-length": "5725",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"424847742592b1ee264d93081f1d9820\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 391
+    },
+    {
+      "method": "GET",
+      "route": "/assets/SoundLibraryPanel-CFjzAI_E.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 33080,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "33080",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"37b99f23722837601385b8e7c81ce09e\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 689
+    },
+    {
+      "method": "GET",
+      "route": "/assets/UserProfilePage-CwZFc5Zj.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 4811,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "4811",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"c76f679a7facf25ac696802d961fdf54\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 693
+    },
+    {
+      "method": "GET",
+      "route": "/assets/WavPackParser-CLGrjoYO.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 3497,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "3497",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"039d753e2c2b155d974de2e566b8c368\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 741
+    },
+    {
+      "method": "GET",
+      "route": "/assets/WaveParser-D9cRqqAq.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 6639,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "6639",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"0b4b2c27638f417c00caa3d1428f6c61\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 760
+    },
+    {
+      "method": "GET",
+      "route": "/assets/WorkshopPage-Cgfr7bns.css",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 38741,
+      "headers": {
+        "content-type": "text/css",
+        "content-length": "38741",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"f7e99fcda70f3c6b8dbf81fa2120e28e\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 392
+    },
+    {
+      "method": "GET",
+      "route": "/assets/WorkshopPage-I-FMJGxK.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 135115,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "135115",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"248e4c0a3b3f402b19f08f6af052fa91\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 810
+    },
+    {
+      "method": "GET",
+      "route": "/assets/arrow-down-D1XxrH9Z.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 166,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "166",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"67c2695bdf7530007007f7f3d460bac5\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 738
+    },
+    {
+      "method": "GET",
+      "route": "/assets/core-BP-k7y2b.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 118828,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "118828",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"98e3ddefd39a178f784068c0f65d8c9b\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 802
+    },
+    {
+      "method": "GET",
+      "route": "/assets/history---aunf19.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 238,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "238",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"9974d169ec2e048c760164b33bc48410\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 692
+    },
+    {
+      "method": "GET",
+      "route": "/assets/index-BF6irtYv.css",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 136085,
+      "headers": {
+        "content-type": "text/css",
+        "content-length": "136085",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"ece9d036d9b3bbbadfb58b09162a70b6\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 451
+    },
+    {
+      "method": "GET",
+      "route": "/assets/index-CTgex85J.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 429454,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "429454",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"d9d7197a4b9c7597e251d9310c4da0a4\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1012
+    },
+    {
+      "method": "GET",
+      "route": "/assets/library-vtHabZIO.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 231,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "231",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"d7f810f6637dec0c2d31776b9c1a0878\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 739
+    },
+    {
+      "method": "GET",
+      "route": "/assets/lock-QU63yxPY.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 202,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "202",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"82635e94d0bbdade2a890c0e1b8022f0\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 777
+    },
+    {
+      "method": "GET",
+      "route": "/assets/peakLimiterProcessor-BGoVxIvR.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 1771,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "1771",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"6be2268cedba4b055bb9b19dd56b4963\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 365
+    },
+    {
+      "method": "GET",
+      "route": "/assets/react-C0PL-h0U.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 215982,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "215982",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"c11e278a31081bd833c61dbb4d63fa6d\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 528
+    },
+    {
+      "method": "GET",
+      "route": "/assets/save-B76eHGVW.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 328,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "328",
+        "cache-control": "public, max-age=31536000, immutable",
+        "etag": "\"62815404631fa26acad7339dbe403173\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 743
+    },
+    {
+      "method": "GET",
+      "route": "/favicon.svg",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 374,
+      "headers": {
+        "content-type": "image/svg+xml",
+        "content-length": "374",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"ee001cabb947ad080db369460e97a8af\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1380
+    },
+    {
+      "method": "GET",
+      "route": "/osu-cookie.svg",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 471,
+      "headers": {
+        "content-type": "image/svg+xml",
+        "content-length": "471",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"c370a9fed1277d99cd74dd18ad9e5239\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1401
+    },
+    {
+      "method": "GET",
+      "route": "/sw.js",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 2343,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "2343",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"a517ca0c95db2813d721294875909683\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1735
+    },
+    {
+      "method": "GET",
+      "route": "/manifest.webmanifest",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 742,
+      "headers": {
+        "content-type": "application/manifest+json",
+        "content-length": "742",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"86fbd4d39be0931ba8805f02b47350d8\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 388
+    },
+    {
+      "method": "GET",
+      "route": "/icons/pwa-192.png",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 1669,
+      "headers": {
+        "content-type": "image/png",
+        "content-length": "1669",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"6b1db974566eed3849c22d23e6e879eb\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 392
+    },
+    {
+      "method": "GET",
+      "route": "/icons/pwa-512.png",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 10442,
+      "headers": {
+        "content-type": "image/png",
+        "content-length": "10442",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"dafa8fa09ed24c63f5635a5b345196b6\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 386
+    },
+    {
+      "method": "GET",
+      "route": "/fonts/lazer/FontAwesome-Solid_7.png",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 48925,
+      "headers": {
+        "content-type": "image/png",
+        "content-length": "48925",
+        "cache-control": "public, max-age=86400",
+        "etag": "\"a3b08cd954461159bc31e91158fc4219\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 384
+    },
+    {
+      "method": "GET",
+      "route": "/fonts/venera/Venera-Bold.bin",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 16793,
+      "headers": {
+        "content-type": "application/octet-stream",
+        "content-length": "16793",
+        "cache-control": "public, max-age=86400",
+        "etag": "\"6bf073ef0e14055a1580ef4122d7d6d5\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 393
+    },
+    {
+      "method": "GET",
+      "route": "/fonts/venera/Venera-Bold_0.png",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 83952,
+      "headers": {
+        "content-type": "image/png",
+        "content-length": "83952",
+        "cache-control": "public, max-age=86400",
+        "etag": "\"d11648bfd9ef046f7f34dd61e5c64772\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 427
+    },
+    {
+      "method": "GET",
+      "route": "/fonts/venera/LICENCE",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 133,
+      "headers": {
+        "content-length": "133",
+        "cache-control": "public, max-age=86400",
+        "etag": "\"9ec252077be88d34f57e1d67ba0033a3\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 764
+    },
+    {
+      "method": "GET",
+      "route": "/fonts/lazer/FontAwesome-LICENSE.txt",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 1548,
+      "headers": {
+        "content-type": "text/plain",
+        "content-length": "1548",
+        "cache-control": "public, max-age=86400",
+        "etag": "\"a62362b28036b40d67acca32aa85770d\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 3409
+    },
+    {
+      "method": "GET",
+      "route": "/fonts/lazer/osu-framework-LICENCE.txt",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 1073,
+      "headers": {
+        "content-type": "text/plain",
+        "content-length": "1073",
+        "cache-control": "public, max-age=86400",
+        "etag": "\"616f6c308e584505797eab31a648fd83\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 398
+    },
+    {
+      "method": "GET",
+      "route": "/fonts/lazer/SOURCES.txt",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 588,
+      "headers": {
+        "content-type": "text/plain",
+        "content-length": "588",
+        "cache-control": "public, max-age=86400",
+        "etag": "\"42b5e100e52b7440b0ff36426008d113\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 422
+    },
+    {
+      "method": "GET",
+      "route": "/api/health",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 11,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "11",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1446
+    },
+    {
+      "method": "GET",
+      "route": "/api/settings",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 125,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "125",
+        "cache-control": "public, max-age=300, s-maxage=300",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 2580
+    },
+    {
+      "method": "GET",
+      "route": "/api/libraries",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 1204,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "1204",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1836
+    },
+    {
+      "method": "GET",
+      "route": "/api/libraries/1",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 853857,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "853857",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 4383
+    },
+    {
+      "method": "GET",
+      "route": "/community/1/hitsounds_lasse_jan2021/%23lks%20hitsound%20pack/percussions/special/x1.wav",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 764,
+      "headers": {
+        "content-type": "audio/wav",
+        "content-length": "764",
+        "cache-control": "public, max-age=86400, stale-while-revalidate=604800",
+        "etag": "\"5429332610e621f86a8859f6831ade83\"",
+        "accept-ranges": "bytes",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 3461
+    },
+    {
+      "method": "HEAD",
+      "route": "/community/1/hitsounds_lasse_jan2021/%23lks%20hitsound%20pack/percussions/special/x1.wav",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 0,
+      "headers": {
+        "content-type": "audio/wav",
+        "content-length": "764",
+        "cache-control": "public, max-age=86400, stale-while-revalidate=604800",
+        "etag": "\"5429332610e621f86a8859f6831ade83\"",
+        "accept-ranges": "bytes",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 2208
+    },
+    {
+      "method": "GET",
+      "route": "/community/1/hitsounds_lasse_jan2021/%23lks%20hitsound%20pack/percussions/special/x1.wav",
+      "expectedStatus": 206,
+      "range": "bytes=0-15",
+      "status": 206,
+      "bodyBytes": 16,
+      "headers": {
+        "content-type": "audio/wav",
+        "content-length": "16",
+        "cache-control": "public, max-age=86400, stale-while-revalidate=604800",
+        "etag": "\"5429332610e621f86a8859f6831ade83\"",
+        "accept-ranges": "bytes",
+        "content-range": "bytes 0-15/764",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1597
+    },
+    {
+      "method": "GET",
+      "route": "/editor",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 11718,
+      "headers": {
+        "content-type": "text/html",
+        "content-length": "11718",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"835098ebdddecc72fd2328d68eba72d7\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 380
+    },
+    {
+      "method": "GET",
+      "route": "/workshop",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 11718,
+      "headers": {
+        "content-type": "text/html",
+        "content-length": "11718",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"835098ebdddecc72fd2328d68eba72d7\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 395
+    },
+    {
+      "method": "GET",
+      "route": "/changelog",
+      "expectedStatus": 200,
+      "status": 200,
+      "bodyBytes": 11718,
+      "headers": {
+        "content-type": "text/html",
+        "content-length": "11718",
+        "cache-control": "public, max-age=0, must-revalidate",
+        "etag": "\"835098ebdddecc72fd2328d68eba72d7\"",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 380
+    },
+    {
+      "method": "GET",
+      "route": "/api/editor/skins",
+      "expectedStatus": 401,
+      "status": 401,
+      "bodyBytes": 24,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "24",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 698
+    },
+    {
+      "method": "GET",
+      "route": "/api/editor/skins/blobs/0000000000000000000000000000000000000000000000000000000000000000",
+      "expectedStatus": 401,
+      "status": 401,
+      "bodyBytes": 24,
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": "24",
+        "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      },
+      "elapsedMs": 1566
+    }
+  ],
+  "checks": [
+    {
+      "name": "Exact homepage build",
+      "detail": {
+        "sha256": "a61f21401f08feee70b27a82474c0a72bfd73e31a29c5f0e5f8f307fea1a262f"
+      }
+    },
+    {
+      "name": "Limiter Worklet MIME and immutable caching",
+      "detail": {
+        "file": "assets/peakLimiterProcessor-BGoVxIvR.js",
+        "headers": {
+          "date": "Sun, 08 Nov 2026 01:57:38 GMT",
+          "content-type": "text/javascript",
+          "content-length": "1771",
+          "connection": "keep-alive",
+          "cf-cache-status": "HIT",
+          "cache-control": "public, max-age=31536000, immutable",
+          "etag": "\"6be2268cedba4b055bb9b19dd56b4963\"",
+          "strict-transport-security": "max-age=2592000",
+          "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+          "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "x-content-type-options": "nosniff",
+          "x-frame-options": "DENY",
+          "report-to": "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s=%2FhdHMfGKg3I0UyqU0Dtsp2hd0%2FAuVtw7HzSGOa5C6oRjcAo9va%2B52vS%2FcUQFjExUJjnNvPtWuTS0EPBlUjFZwlMjG2C%2BDaAZyClu6pvpK%2BDsQxxwj6wixgpDAexz51j71GQ%3D\"}]}",
+          "nel": "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}",
+          "server": "cloudflare",
+          "cf-ray": "a570f7d0de5af57a-HKG",
+          "alt-svc": "h3=\":443\"; ma=86400"
+        }
+      }
+    },
+    {
+      "name": "Official reverse-arrow atlas exact bytes, SHA and PNG MIME",
+      "detail": {
+        "path": "/fonts/lazer/FontAwesome-Solid_7.png",
+        "bytes": 48925,
+        "sha256": "902a76166d69cb9de4438b7a911d04c153a18e6d83daecf817906f7c64f42868",
+        "contentType": "image/png",
+        "width": 1024,
+        "height": 1024
+      }
+    },
+    {
+      "name": "All JS/CSS/PWA/glyph resources match",
+      "detail": {
+        "count": 52,
+        "pwa": 21
+      }
+    },
+    {
+      "name": "Public changelog has 252 entries and the new entry is bundled",
+      "detail": {
+        "count": 252,
+        "firstEntryId": "circle-timeline-slider-body",
+        "sourceSha256": "b6233c2ba4031fcf7edc64790e93b8b4b6bfeb90b0d7e5865a05e5c214126f5a",
+        "chunk": "assets/ChangelogPage-rqyR-qGn.js"
+      }
+    },
+    {
+      "name": "Existing shared audio SHA / HEAD / Range",
+      "detail": {
+        "libraryId": 1,
+        "path": "hitsounds_lasse_jan2021/#lks hitsound pack/percussions/special/x1.wav",
+        "route": "/community/1/hitsounds_lasse_jan2021/%23lks%20hitsound%20pack/percussions/special/x1.wav",
+        "size": 764,
+        "sha256": "55805e3b91db884c3ef6b832da699effc928b1a17012f4f82a38270c7802c090",
+        "expectedSha256": "55805e3b91db884c3ef6b832da699effc928b1a17012f4f82a38270c7802c090",
+        "fingerprintVerified": true
+      }
+    },
+    {
+      "name": "Editor, workshop and changelog SPA routes"
+    },
+    {
+      "name": "Anonymous private skin list and blob reads require authentication"
+    }
+  ],
+  "businessMutations": 0,
+  "retries": 0,
+  "pwaVersion": 21,
+  "changelogCount": 252,
+  "features": [
+    "original-flat-circle-style",
+    "circle-body-ratio-1.02",
+    "timeline-shared-straight-body",
+    "unchanged-published-number-font"
+  ],
+  "changelog": {
+    "count": 252,
+    "firstEntryId": "circle-timeline-slider-body",
+    "sourceSha256": "b6233c2ba4031fcf7edc64790e93b8b4b6bfeb90b0d7e5865a05e5c214126f5a",
+    "chunk": "assets/ChangelogPage-rqyR-qGn.js"
+  },
+  "requestBudget": {
+    "staticResources": 52,
+    "homepage": 1,
+    "ordinaryApis": 4,
+    "audioReads": 3,
+    "spaRoutes": 3,
+    "anonymousSkinReads": 2
+  },
+  "glyph": {
+    "path": "/fonts/lazer/FontAwesome-Solid_7.png",
+    "bytes": 48925,
+    "sha256": "902a76166d69cb9de4438b7a911d04c153a18e6d83daecf817906f7c64f42868",
+    "contentType": "image/png",
+    "width": 1024,
+    "height": 1024
+  },
+  "audio": {
+    "libraryId": 1,
+    "path": "hitsounds_lasse_jan2021/#lks hitsound pack/percussions/special/x1.wav",
+    "route": "/community/1/hitsounds_lasse_jan2021/%23lks%20hitsound%20pack/percussions/special/x1.wav",
+    "size": 764,
+    "sha256": "55805e3b91db884c3ef6b832da699effc928b1a17012f4f82a38270c7802c090",
+    "expectedSha256": "55805e3b91db884c3ef6b832da699effc928b1a17012f4f82a38270c7802c090",
+    "fingerprintVerified": true
+  },
+  "result": "passed",
+  "finishedAtUtc": "2026-11-08T01:58:03.566Z"
+}

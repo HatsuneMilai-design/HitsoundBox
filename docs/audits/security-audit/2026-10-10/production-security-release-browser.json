@@ -1,0 +1,8 @@
+{
+  "checkedAt": "2026-10-10T04:26:23.259Z",
+  "url": "https://osu-sound-library.ppysb.workers.dev/",
+  "temporaryTabId": "5",
+  "homeSnapshot": "- banner:\n  - generic: osu! Sound Library\n  - navigation:\n    - button \"首页\"\n    - button \"社区\"\n    - button \"编辑器\"\n  - button \"静音\":\n  - slider\n  - button \"上传音效库\":\n    - text: 上传音效库\n  - generic: 已索引 45 个音效\n  - button \"使用 osu! 登录\":\n    - text: 使用 osu! 登录\n- complementary:\n  - textbox \"搜索音效 / 用户ID / 用户名…\"\n  - button:\n  - img \"osu!\"\n  - generic: 官方音效库\n  - generic: \"45\"\n  - button:\n  - img \"Lasse\"\n  - generic: Lasse\n  - generic: \"2442\"\n  - generic \"hitsounding_starter_pack\":\n    - button:\n    - generic: hitsounding_starter_pack\n    - generic: \"21\"\n  - generic \"hitsounds_lasse_jan2021\":\n    - button:\n    - generic: hitsounds_lasse_jan2021\n    - generic: \"2421\"\n- separator \"调整侧栏宽度\"\n- generic: 音效库\n- generic: 0 个结果\n- text: 连续试听\n- switch \"连续试听\"\n- textbox \"按文件名搜索…\"\n- generic: 从左侧音效库选择一个最内层文件夹\n- generic: 选中后这里会列出该文件夹中的音效\n- region \"Notifications alt+T\"\n- button \"本页使用方法\":",
+  "consoleWarningsAndErrors": [],
+  "screenshot": "production-security-release-home.jpg"
+}

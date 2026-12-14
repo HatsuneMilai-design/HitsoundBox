@@ -1,0 +1,106 @@
+{
+  "license": "MIT",
+  "attribution": "Original HitsoundBox artwork, UI icons, mascot illustrations, and geometric combo numerals.",
+  "icons": [
+    "addition-whistle",
+    "addition-finish",
+    "addition-clap"
+  ],
+  "assets": [
+    {
+      "path": "src/editor/additionIcons.tsx",
+      "sha256": "7285aae0450e6f682e72ccbe6f2ab9a326c622f92c47712bd8011e1259b4b2bb",
+      "description": "Original addition overlay icons (whistle, finish, clap)"
+    },
+    {
+      "path": "public/official-library-badge.svg",
+      "sha256": "a44fdcd931aa751d87efe40ac2df203000fba2522cb6b4288f51b7fa921026e2",
+      "description": "Original HitsoundBox circular badge for the default reference sound library"
+    },
+    {
+      "path": "public/site-library-badge.svg",
+      "sha256": "b4f7870575763aa7c3b72a9fc5d0b0ee0ff2c406d6d7f91775cc877c53e687d",
+      "description": "Original HitsoundBox site library badge"
+    },
+    {
+      "path": "public/favicon.svg",
+      "sha256": "76895109b79647715e4d5f76a3d6d9ef0d58f40af41ade783289f3a13e557e91",
+      "description": "Original HitsoundBox favicon"
+    },
+    {
+      "path": "public/icons/pwa-192.png",
+      "sha256": "0d902ec80b9110d083b2548b01c778b203cecfde6f9dc6993f4986857d8aacab",
+      "description": "Original HitsoundBox PWA icon (192x192)"
+    },
+    {
+      "path": "public/icons/pwa-512.png",
+      "sha256": "1ca9163dc2148d253c727a684f2f6b8e256f113968cd5750efa362a332592ab2",
+      "description": "Original HitsoundBox PWA icon (512x512)"
+    },
+    {
+      "path": "src-tauri/icons/128x128.png",
+      "sha256": "eb35588a5a413f8fa2370af8ac02b52e45cfa15fc0f5a60dbb279133a24e6024",
+      "description": "Original HitsoundBox desktop icon (128x128)"
+    },
+    {
+      "path": "src-tauri/icons/icon.png",
+      "sha256": "1ca9163dc2148d253c727a684f2f6b8e256f113968cd5750efa362a332592ab2",
+      "description": "Original HitsoundBox desktop icon (512x512)"
+    },
+    {
+      "path": "src-tauri/icons/icon.ico",
+      "sha256": "4ca9bb8f7a3e934c1f11246d63a17a321279993689ecedcf98469a20fdb1e3eb",
+      "description": "Original HitsoundBox Windows ICO icon"
+    },
+    {
+      "path": "src/assets/guest-avatar.webp",
+      "sha256": "2a6c95cec22619909fecefbb36a8f8a145b39c2614ce8f472ecacfc359a8b9e2",
+      "description": "Original HitsoundBox guest avatar artwork"
+    },
+    {
+      "path": "src/assets/mascot/qu-blink.webp",
+      "sha256": "4ca1f8afd654cde8c2e346e46b8b5bc4fd181162b576333a3601a2a19505f60e",
+      "description": "Original HitsoundBox mascot ('Shiyun') sprite frame"
+    },
+    {
+      "path": "src/assets/mascot/qu-closed.webp",
+      "sha256": "7153eca8dacabbb8523c5ccbe364098c516a2fd43b2083cc7b11c5ba35915aee",
+      "description": "Original HitsoundBox mascot ('Shiyun') sprite frame"
+    },
+    {
+      "path": "src/assets/mascot/qu-happy.webp",
+      "sha256": "c3ebaf51c567d22186f27e3c357c80b789aa3e5a99c8c021cd45962903884afc",
+      "description": "Original HitsoundBox mascot ('Shiyun') sprite frame"
+    },
+    {
+      "path": "src/assets/mascot/qu-lifted-blink.webp",
+      "sha256": "86c478cafe98d2ed516ae243c224a186ebbe3722606117007c3288ac8626bb95",
+      "description": "Original HitsoundBox mascot ('Shiyun') sprite frame"
+    },
+    {
+      "path": "src/assets/mascot/qu-lifted-idle.webp",
+      "sha256": "838fbace62bf282569899ae1ef7e8aaaa5d06250294ceafc5ae66bd86e7c19b8",
+      "description": "Original HitsoundBox mascot ('Shiyun') sprite frame"
+    },
+    {
+      "path": "src/assets/mascot/qu-lifted-side.webp",
+      "sha256": "e8385db0f20808dff7b8043fb35ec3b5525a85e0d60913de83fc531d1d2ec045",
+      "description": "Original HitsoundBox mascot ('Shiyun') sprite frame"
+    },
+    {
+      "path": "src/assets/mascot/qu-lifted-talk.webp",
+      "sha256": "dcc921c46a770591cde1a4fdacb83b9166c2054cb6aaece8c2620a08bd24b194",
+      "description": "Original HitsoundBox mascot ('Shiyun') sprite frame"
+    },
+    {
+      "path": "src/assets/mascot/qu-side.webp",
+      "sha256": "ed103e5f9a9ca5bdc6bd0068a91f2e91615f2e81833e35af8e6a3212ece5e62a",
+      "description": "Original HitsoundBox mascot ('Shiyun') sprite frame"
+    },
+    {
+      "path": "src/assets/mascot/qu-talk.webp",
+      "sha256": "50ac0a27b77e37e231f5f55e4d86f42b731ad79af22533756958d08f1762006b",
+      "description": "Original HitsoundBox mascot ('Shiyun') sprite frame"
+    }
+  ]
+}

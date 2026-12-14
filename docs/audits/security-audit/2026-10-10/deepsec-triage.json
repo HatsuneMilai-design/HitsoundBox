@@ -1,0 +1,105 @@
+{
+  "tool": "DeepSec 0.2.0",
+  "sourceFiles": 249,
+  "remoteLlmUsed": false,
+  "rawFindings": 10,
+  "rawSeverities": {
+    "medium": 5,
+    "critical": 2,
+    "high": 3
+  },
+  "confirmedToolFindings": 0,
+  "supplementalConfirmedFindings": 2,
+  "triage": [
+    {
+      "id": "ds_a4846f2f9a52533f859e",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "cloud/.smoke/probe-reader.mjs",
+      "line": 66,
+      "decision": "false_positive",
+      "reason": "本地测试脚本或测试 Worker：命中假 OAuth 凭据、固定错误文案或对响应的断言，不进入生产服务。"
+    },
+    {
+      "id": "ds_3eac89927cca6f104545",
+      "reportedSeverity": "critical",
+      "rule": "hardcoded_secret_assignment",
+      "file": "cloud/scripts/smoke.mjs",
+      "line": 123,
+      "decision": "false_positive",
+      "reason": "本地测试脚本或测试 Worker：命中假 OAuth 凭据、固定错误文案或对响应的断言，不进入生产服务。"
+    },
+    {
+      "id": "ds_ef0649e0859ffcb0b6ab",
+      "reportedSeverity": "critical",
+      "rule": "hardcoded_secret_assignment",
+      "file": "cloud/scripts/smoke.mjs",
+      "line": 163,
+      "decision": "false_positive",
+      "reason": "本地测试脚本或测试 Worker：命中假 OAuth 凭据、固定错误文案或对响应的断言，不进入生产服务。"
+    },
+    {
+      "id": "ds_e3cb83208f80302c401f",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "cloud/scripts/smoke.mjs",
+      "line": 980,
+      "decision": "false_positive",
+      "reason": "本地测试脚本或测试 Worker：命中假 OAuth 凭据、固定错误文案或对响应的断言，不进入生产服务。"
+    },
+    {
+      "id": "ds_d95c91cb3173a016fbd4",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "cloud/scripts/smoke.mjs",
+      "line": 984,
+      "decision": "false_positive",
+      "reason": "本地测试脚本或测试 Worker：命中假 OAuth 凭据、固定错误文案或对响应的断言，不进入生产服务。"
+    },
+    {
+      "id": "ds_5f115caa68a3ff2cc57c",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "cloud/scripts/smoke.mjs",
+      "line": 991,
+      "decision": "false_positive",
+      "reason": "本地测试脚本或测试 Worker：命中假 OAuth 凭据、固定错误文案或对响应的断言，不进入生产服务。"
+    },
+    {
+      "id": "ds_f10c8052b066a04fe4e7",
+      "reportedSeverity": "high",
+      "rule": "sast_sql_template_interpolation",
+      "file": "cloud/src/db.ts",
+      "line": 486,
+      "decision": "false_positive",
+      "reason": "SQL 模板只拼接固定 SELECT 和固定条件；用户名、搜索词及 owner/viewer ID 均以 ? 绑定。"
+    },
+    {
+      "id": "ds_8374f370a466cc02a595",
+      "reportedSeverity": "high",
+      "rule": "sast_sql_string_concat",
+      "file": "cloud/src/db.ts",
+      "line": 717,
+      "decision": "false_positive",
+      "reason": "拼接片段为固定条件，userId 和 type 分别通过参数绑定，没有把用户输入拼入 SQL。"
+    },
+    {
+      "id": "ds_43b5b97705e6a101cfb7",
+      "reportedSeverity": "high",
+      "rule": "sast_sql_template_interpolation",
+      "file": "cloud/src/libraryClassification.ts",
+      "line": 8,
+      "decision": "false_positive",
+      "reason": "迁移子查询由代码中的常量构成，没有外部请求输入。"
+    },
+    {
+      "id": "ds_79c6a4c87976b9a81ee1",
+      "reportedSeverity": "medium",
+      "rule": "sast_information_leakage_error_details",
+      "file": "src/editor/cloud/cloudApi.ts",
+      "line": 58,
+      "decision": "false_positive",
+      "reason": "这是浏览器端读取 Response.json() 并创建错误对象，不是服务器向客户端泄露内部异常。"
+    }
+  ]
+}

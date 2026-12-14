@@ -1,0 +1,46 @@
+{
+  "filesScanned": 2,
+  "newFindingPatterns": 0,
+  "triage": [
+    {
+      "id": "ds_d3a8ce91c1f18af151c4",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 133,
+      "decision": "false_positive",
+      "matchesOriginalFinding": "ds_189eba38d86439e8a194",
+      "reason": "OAuth stub 固定测试 token，请求由 Miniflare outboundService 拦截，无真实授权能力。"
+    },
+    {
+      "id": "ds_2024d215ccbc665284c1",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 189,
+      "decision": "false_positive",
+      "matchesOriginalFinding": "ds_19ab526c5c823c8e9e41",
+      "reason": "Miniflare 绑定中的假 client secret，配套 stub-client-id 与测试回调，不是真实凭据。"
+    },
+    {
+      "id": "ds_55ade128ba5d417bbe73",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 1048,
+      "decision": "false_positive",
+      "matchesOriginalFinding": "ds_97f69e78607605a73f5e",
+      "reason": "准确率回归新增一行后，该测试断言行号顺延；读取固定鉴权错误文案，不是内部异常泄露。"
+    },
+    {
+      "id": "ds_2272527c6fa3b0595fc2",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 1052,
+      "decision": "false_positive",
+      "matchesOriginalFinding": "ds_83c5b39c664e23c39132",
+      "reason": "准确率回归新增一行后，该测试断言行号顺延；读取固定鉴权错误文案，不是内部异常泄露。"
+    },
+    {
+      "id": "ds_f978559ba8c2ba6a6c89",
+      "file": "cloud/scripts/smoke.mjs",
+      "reportedLine": 1059,
+      "decision": "false_positive",
+      "matchesOriginalFinding": "ds_fad2c9185bd83b23f1f9",
+      "reason": "准确率回归新增一行后，该测试断言行号顺延；读取固定鉴权错误文案，不是内部异常泄露。"
+    }
+  ]
+}

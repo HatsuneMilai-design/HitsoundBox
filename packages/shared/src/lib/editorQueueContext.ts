@@ -1,0 +1,91 @@
+export const EDITOR_QUEUE_CONTEXT_KEY = 'hsb-editor-queue-context-v2';
+const storageKey = (accountId: number | null) => EDITOR_QUEUE_CONTEXT_KEY + ':' + (accountId ?? 'guest');
+
+export type PersistedQueueTarget =
+  | { kind: 'mod_queue'; ownerOsuId: number }
+  | { kind: 'event_review'; postId: string };
+export type EditorBeatmapIdentity = {
+  beatmapId?: number | null;
+  beatmapSetId?: number | null;
+  title?: string | null;
+  sourceKey?: string | null;
+};
+export type PersistedEditorQueueContext = {
+  version: 1;
+  target: PersistedQueueTarget;
+  submissionId: string;
+  beatmap: EditorBeatmapIdentity | null;
+  updatedAt: number;
+};
+
+export function normalizePositiveId(id: number | null | undefined): number | null {
+  return id != null && Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function readEditorQueueContext(accountId: number | null = null): PersistedEditorQueueContext | null {
+  try {
+    const ctx = JSON.parse(localStorage.getItem(storageKey(accountId)) ?? 'null');
+    if (ctx?.version !== 1 || !Number.isFinite(ctx.updatedAt) ||
+        typeof ctx.submissionId !== 'string' || !ctx.submissionId.trim()) return null;
+    const target = ctx.target;
+    if (target?.kind === 'mod_queue' ? !normalizePositiveId(target.ownerOsuId) :
+        target?.kind !== 'event_review' || typeof target.postId !== 'string' || !target.postId.trim()) return null;
+    const map = ctx.beatmap;
+    if (map !== null && (!map || typeof map !== 'object' || Array.isArray(map) ||
+        [map.title, map.sourceKey].some(v => v != null && typeof v !== 'string') ||
+        [map.beatmapId, map.beatmapSetId].some(v => v != null && !Number.isFinite(v)))) return null;
+    return ctx;
+  } catch { return null; }
+}
+
+export function writeEditorQueueContext(ctx: Omit<PersistedEditorQueueContext, 'version' | 'updatedAt'>, accountId: number | null = null): void {
+  try {
+    localStorage.setItem(storageKey(accountId), JSON.stringify({ ...ctx, version: 1, updatedAt: Date.now() }));
+  } catch { /* Storage may be unavailable. */ }
+}
+
+export function clearEditorQueueContext(accountId: number | null = null): void {
+  try { localStorage.removeItem(storageKey(accountId)); } catch { /* Storage may be unavailable. */ }
+}
+
+type Identity = EditorBeatmapIdentity | null | undefined;
+
+export function matchesBeatmapIdentity(expected: Identity, current: Identity): boolean {
+  if (!expected || !current) return false;
+  if (expected.sourceKey?.trim() && expected.sourceKey === current.sourceKey) return true;
+  const expectedBid = normalizePositiveId(expected.beatmapId);
+  const currentBid = normalizePositiveId(current.beatmapId);
+  if (expectedBid && currentBid && expectedBid === currentBid) return true;
+  const expectedSid = normalizePositiveId(expected.beatmapSetId);
+  const currentSid = normalizePositiveId(current.beatmapSetId);
+  if (expectedSid && currentSid) return expectedSid === currentSid;
+  if (expectedBid && currentBid) return false;
+  const title = expected.title?.trim().toLowerCase();
+  return !!title && title === current.title?.trim().toLowerCase();
+}
+
+export function sameQueueDifficulty(expected: Identity, current: Identity): boolean {
+  if (!expected || !current) return false;
+  if (expected.sourceKey && current.sourceKey) return expected.sourceKey === current.sourceKey;
+  const a = normalizePositiveId(expected.beatmapId), b = normalizePositiveId(current.beatmapId);
+  return a !== null && b !== null && a === b;
+}
+
+type Submission = { beatmapId?: number | null; beatmapsetId?: number | null; title?: string | null };
+
+export function findMatchingSubmission<T extends Submission>(list: readonly T[], current: Identity): T | null {
+  if (!current) return null;
+  const bid = normalizePositiveId(current.beatmapId), sid = normalizePositiveId(current.beatmapSetId);
+  return (bid !== null ? list.find(item => normalizePositiveId(item.beatmapId) === bid) : undefined) ??
+    (sid !== null ? list.find(item => normalizePositiveId(item.beatmapsetId) === sid && (bid === null || normalizePositiveId(item.beatmapId) === null)) : undefined) ??
+    (sid !== null ? list.find(item => normalizePositiveId(item.beatmapsetId) === sid) : undefined) ??
+    list.find(item => matchesBeatmapIdentity({ ...item, beatmapSetId: item.beatmapsetId }, current)) ?? null;
+}
+
+/** Snapshot the model synchronously when a queue import finishes, before React commits its next render. */
+export function queueBeatmapIdentity(meta: { beatmapId: number; beatmapSetId: number; title: string; version: string }, hasContent: boolean, projectId: string | null): EditorBeatmapIdentity | null {
+  const { beatmapId, beatmapSetId, title, version } = meta;
+  if (!hasContent && !title?.trim() && !(beatmapId > 0) && !(beatmapSetId > 0)) return null;
+  return { beatmapId: normalizePositiveId(beatmapId), beatmapSetId: normalizePositiveId(beatmapSetId),
+    title: title || null, sourceKey: JSON.stringify([projectId, beatmapId, beatmapSetId, title, version]) };
+}

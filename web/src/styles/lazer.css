@@ -1,0 +1,319 @@
+@import './customCursors.css';
+@import './motion.css';
+
+/*
+ * HitsoundBox「lazer」视觉层（2026-11-25）。
+ * 深蓝紫底色 + osu! 粉强调，叠加环境光晕、三角形纹理、磨砂玻璃与柔和发光。
+ * 只做跨页面的视觉统一：页面私有布局仍在各自的 CSS 里。
+ * 懒加载页面的样式可能在本文件之后注入，所以覆盖规则统一用 :root 前缀提高优先级。
+ */
+
+:root {
+  --hsb-bg-0: #0b0a14;
+  --hsb-bg: #0f0e19;
+  --hsb-surface: #1a172b;
+  --hsb-surface-2: #1e1b32;
+  --hsb-raised: #232136;
+  --hsb-hover: #29263f;
+  --hsb-line: #312d4c;
+  --hsb-line-soft: rgb(170 160 255 / 9%);
+  --hsb-line-glass: rgb(200 190 255 / 11%);
+  --hsb-text: #f5f3fb;
+  --hsb-muted: #a5a0c0;
+  --hsb-subtle: #7972a1;
+  --hsb-accent: #ff66ab;
+  --hsb-accent-hover: #ff85bd;
+  --hsb-accent-text: #ffb4d5;
+  --hsb-violet: #a971ff;
+  --hsb-sky: #66ccff;
+  --hsb-on-accent: #2a0f1f;
+  --hsb-grad: linear-gradient(135deg, #ff66ab 0%, #e263d6 55%, #a971ff 100%);
+  --hsb-grad-soft: linear-gradient(135deg, rgb(255 102 171 / 22%), rgb(169 113 255 / 14%));
+  --hsb-glass: rgb(24 21 40 / 72%);
+  --hsb-glass-strong: rgb(20 18 34 / 88%);
+  --hsb-highlight: inset 0 1px 0 rgb(255 255 255 / 5%);
+  --hsb-shadow-card: inset 0 1px 0 rgb(255 255 255 / 4%), 0 12px 32px -14px rgb(0 0 0 / 70%);
+  --hsb-shadow-pop: inset 0 1px 0 rgb(255 255 255 / 6%), 0 18px 48px -12px rgb(0 0 0 / 75%), 0 0 0 1px rgb(200 190 255 / 7%);
+  --hsb-glow: 0 0 0 1px rgb(255 102 171 / 38%), 0 8px 26px -8px rgb(255 102 171 / 60%);
+  --hsb-glow-soft: 0 6px 22px -10px rgb(255 102 171 / 55%);
+  --hsb-ring: 0 0 0 3px rgb(255 102 171 / 22%);
+  --hsb-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --hsb-page-max-width: 1520px;
+  --hsb-page-gutter: 48px;
+
+  /* osu!lazer 招牌三角形纹理（极低透明度，只在顶部渐隐出现）。 */
+  --hsb-triangles: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='300' viewBox='0 0 360 300'%3E%3Cg fill='none' stroke='%23b9a8ff' stroke-opacity='.07' stroke-width='1.2'%3E%3Cpath d='M40 120 78 54l38 66z'/%3E%3Cpath d='M210 70 236 25l26 45z'/%3E%3Cpath d='M300 210 340 141l40 69z'/%3E%3Cpath d='M120 270 148 222l28 48z'/%3E%3C/g%3E%3Cg fill='%23ff66ab' fill-opacity='.035'%3E%3Cpath d='M160 160 196 98l36 62z'/%3E%3Cpath d='M6 260 30 218l24 42z'/%3E%3Cpath d='M270 290 292 252l22 38z'/%3E%3C/g%3E%3Cg fill='%23a971ff' fill-opacity='.04'%3E%3Cpath d='M300 60 322 22l22 38z'/%3E%3Cpath d='M70 200 92 162l22 38z'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+/* ── 应用外壳：环境光晕 + 三角形纹理（桌面端挂在 .hsb-desktop-shell，网页端挂在 body） ── */
+:root .hsb-desktop-shell {
+  background:
+    radial-gradient(1100px 620px at 92% -12%, rgb(169 113 255 / 15%), transparent 62%),
+    radial-gradient(900px 560px at -6% 108%, rgb(255 102 171 / 11%), transparent 60%),
+    radial-gradient(700px 420px at 40% 40%, rgb(102 204 255 / 3.5%), transparent 70%),
+    var(--hsb-bg-0);
+}
+:root .hsb-desktop-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 64px;
+  height: 520px;
+  pointer-events: none;
+  background-image: var(--hsb-triangles);
+  background-size: 360px 300px;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, transparent 100%);
+  z-index: 0;
+}
+html:not([data-desktop-shell='true']) body {
+  background: var(--hsb-bg-0);
+}
+html:not([data-desktop-shell='true']) body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(1100px 620px at 92% -12%, rgb(169 113 255 / 15%), transparent 62%),
+    radial-gradient(900px 560px at -6% 108%, rgb(255 102 171 / 11%), transparent 60%),
+    radial-gradient(700px 420px at 40% 40%, rgb(102 204 255 / 3.5%), transparent 70%);
+  z-index: 0;
+}
+html:not([data-desktop-shell='true']) body::after {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 520px;
+  pointer-events: none;
+  background-image: var(--hsb-triangles);
+  background-size: 360px 300px;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, transparent 100%);
+  z-index: 0;
+}
+html:not([data-desktop-shell='true']) body #root {
+  position: relative;
+  z-index: 1;
+}
+:root .hsb-desktop-content,
+:root .hsb-desktop-stage {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+/* 页面根节点透出外壳光晕；编辑器面板与画布自身保持不透明。 */
+:root .hsb-stage-slot > .home-page,
+:root .hsb-stage-slot > .workshop-page,
+:root .hsb-stage-slot > .profile-page,
+:root .hsb-stage-slot > .changelog-page,
+:root .hsb-stage-slot > .hsb-bml-page,
+:root .hsb-stage-slot > .hsb-mq-page,
+:root .hsb-stage-slot > .hsb-settings-page,
+:root .hsb-stage-slot > .editor-view,
+html:not([data-desktop-shell='true']) body .home-page,
+html:not([data-desktop-shell='true']) body .workshop-page,
+html:not([data-desktop-shell='true']) body .profile-page,
+html:not([data-desktop-shell='true']) body .changelog-page,
+html:not([data-desktop-shell='true']) body .dl-page,
+html:not([data-desktop-shell='true']) body .hsb-mq-page,
+html:not([data-desktop-shell='true']) body .editor-view {
+  background: transparent;
+}
+
+/* ── 通用玻璃卡片工具类（新组件直接使用） ───────────────────────── */
+.hsb-glass {
+  background: var(--hsb-glass);
+  border: 1px solid var(--hsb-line-glass);
+  box-shadow: var(--hsb-shadow-card);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+}
+.hsb-gradient-text {
+  background: var(--hsb-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* ── Radix 弹层：磨砂玻璃 + 细光边 ─────────────────────────────── */
+:root [data-slot='dialog-overlay'],
+:root [data-slot='alert-dialog-overlay'] {
+  background: rgb(6 5 14 / 62%);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+:root [data-slot='dialog-content'],
+:root [data-slot='alert-dialog-content'] {
+  border-color: var(--hsb-line-glass);
+  border-radius: 16px;
+  box-shadow: var(--hsb-shadow-pop);
+}
+:root [data-slot='dropdown-menu-content'],
+:root [data-slot='dropdown-menu-sub-content'],
+:root [data-slot='select-content'],
+:root [data-slot='hover-card-content'] {
+  border-color: var(--hsb-line-glass);
+  border-radius: 12px;
+  background-color: var(--hsb-glass-strong);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: var(--hsb-shadow-pop);
+}
+:root [data-slot='dropdown-menu-item']:focus,
+:root [data-slot='select-item']:focus {
+  background: var(--hsb-grad-soft);
+}
+/* 自定义弹窗（.anim-dialog / .anim-menu，见 index.css 过渡类）：统一细光边与深投影。 */
+:root .anim-dialog {
+  border-color: var(--hsb-line-glass);
+  box-shadow: var(--hsb-shadow-pop);
+}
+:root .anim-menu {
+  border-color: var(--hsb-line-glass);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%), 0 16px 40px -12px rgb(0 0 0 / 75%);
+}
+:root .toaster[data-sonner-toaster] [data-sonner-toast] {
+  border-radius: 14px;
+  background: var(--hsb-glass-strong);
+  color: var(--hsb-text);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: var(--hsb-shadow-pop);
+}
+
+/* ── 滚动条 ─────────────────────────────────────────────── */
+@layer base {
+  * {
+    scrollbar-color: #3a355a transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: #3a355a;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgb(255 102 171 / 60%);
+    background-clip: padding-box;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root [data-slot='dropdown-menu-content'],
+  :root [data-slot='dropdown-menu-sub-content'],
+  :root [data-slot='select-content'],
+  :root [data-slot='hover-card-content'],
+  .hsb-glass,
+  .panel-card {
+    background-color: #1a172b;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* ── 性能模式（用户可选：关闭毛玻璃、Backdrop 合成与高频阴影） ──────────── */
+:root[data-performance-mode='true'] {
+  --hsb-glass: #181528;
+  --hsb-glass-strong: #141222;
+  --hsb-shadow-card: 0 8px 20px -12px rgb(0 0 0 / 60%);
+  --hsb-shadow-pop: 0 12px 28px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(200 190 255 / 9%);
+}
+
+:root[data-performance-mode='true'] :is(
+  .hsb-glass,
+  .panel-card,
+  .site-topbar,
+  .hsb-sidebar,
+  .hsb-notif-popover,
+  .hsb-account-menu,
+  .hsb-settings-card,
+  .hsb-settings-select-content,
+  .hsb-bml-set-card,
+  .hsb-bml-detail,
+  .hsb-bml-select-content,
+  .hsb-bml-scrolltop,
+  .hsb-bml-help-backdrop,
+  .hsb-bml-help-dialog,
+  .hsb-bml-play-btn,
+  .hsb-vol-hud,
+  .hsb-vol-pill,
+  .hsb-fps-overlay,
+  .hsb-usd-tray,
+  .hsb-live-status-dialog,
+  .hsb-live-push-toast,
+  .hsb-mascot-bubble,
+  .hsb-mascot-settings,
+  .hsb-mascot-menu,
+  .hsb-mascot-clarify-card,
+  .hsb-mascot-edit-card,
+  .hsb-mq-intro-bar,
+  .hsb-mq-profile-card,
+  .hsb-mq-card,
+  .hsb-mq-detail,
+  .hsb-mq-play-btn,
+  .hsb-mq-modal-backdrop,
+  .hsb-mq-modal,
+  .changelog-search,
+  .changelog-day-card,
+  .changelog-empty,
+  .home-global-search-control input,
+  .home-browser-panel,
+  .redesigned-beatmap-body,
+  .beatmap-search-group-nav,
+  .profile-hero,
+  .profile-panel,
+  .profile-empty,
+  .profile-owned-library,
+  .workshop-heading,
+  .workshop-export-menu,
+  .workshop-panel,
+  .workshop-wave-status,
+  .workshop-library-slot,
+  .workshop-projects-dialog,
+  .workshop-cloud-dialog,
+  .editor-ds-popover,
+  .editor-transform-toolbar,
+  .skin-overlay,
+  .skin-dialog,
+  .live-popover,
+  .live-audio-banner,
+  .live-chat-capsule,
+  .hsb-files-lightbox,
+  .hsb-song-setup-overlay,
+  .hsb-song-setup-dialog,
+  .hsb-select-content,
+  .anim-menu,
+  .anim-dialog,
+  .editor-app-menu,
+  [data-slot='dialog-overlay'],
+  [data-slot='alert-dialog-overlay'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='dropdown-menu-sub-content'],
+  [data-slot='select-content'],
+  [data-slot='hover-card-content'],
+  [data-sonner-toast],
+  [data-panel-card][data-floating]
+) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+:root[data-performance-mode='true'] .hsb-glass {
+  background-color: #181528;
+}
+
+:root[data-performance-mode='true'] .panel-card {
+  background: #151322;
+}
+
+:root[data-performance-mode='true'] .hsb-song-setup-dialog {
+  background: #181528;
+}
+
+:root[data-performance-mode='true'] :is([data-slot='dialog-overlay'], [data-slot='alert-dialog-overlay']) {
+  background: rgb(6 5 14 / 78%);
+}
+
+:root[data-performance-mode='true'] .hsb-mascot-sprite-frame {
+  filter: none !important;
+}

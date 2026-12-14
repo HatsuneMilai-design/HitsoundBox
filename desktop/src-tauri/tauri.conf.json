@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "HitsoundBox",
+  "version": "2026.12.15",
+  "identifier": "com.hitsoundbox.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh https://hitsoundbox.com; media-src 'self' data: blob: https://b.ppy.sh https://hitsoundbox.com; font-src 'self' data:; connect-src 'self' blob: https://hitsoundbox.com wss://hitsoundbox.com https://a.ppy.sh https://assets.ppy.sh https://b.ppy.sh https://*.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://*.osu.direct http://ipc.localhost; worker-src 'self' blob:; object-src 'none'; frame-src 'self' https://player.bilibili.com https://www.youtube-nocookie.com; base-uri 'self'; frame-ancestors 'none'",
+      "capabilities": ["default"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/128x128.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../resources/official": "resources/official",
+      "../resources/samples": "resources/samples",
+      "../resources/midi": "resources/midi",
+      "../licenses": "resources/licenses"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese"],
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIxNTNFMDhCREIwRTc3NTUKUldSVmR3N2JpK0JUSWJPaXgzbktiSlU3a1NybHBaKzBTOE1BdnRXalhzQ0dmUGhjZGR4dU91WXgK",
+      "endpoints": [
+        "https://hitsoundbox.com/api/desktop/updater/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

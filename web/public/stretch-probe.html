@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8" />
+<title>time-stretch 探针（不变调客观验证）</title>
+<style>
+  body { background: #101018; color: #d4d4d8; font: 13px/1.6 monospace; padding: 16px; }
+  h1 { font-size: 16px; color: #f4f4f5; }
+  h2 { font-size: 14px; color: #fbbf24; margin-top: 20px; }
+  button { background: #262632; color: #e4e4e7; border: 1px solid #3f3f46; border-radius: 6px; padding: 6px 12px; margin: 2px; cursor: pointer; }
+  button.on { background: #7c3aed; }
+  #log { white-space: pre-wrap; background: #181820; border: 1px solid #27272a; border-radius: 8px; padding: 12px; margin-top: 12px; min-height: 200px; }
+  .pass { color: #4ade80; } .fail { color: #f87171; }
+</style>
+</head>
+<body>
+<h1>time-stretch 探针：signalsmith-stretch 接入客观验证（TrackPlayer 真实链路）</h1>
+<div>
+  <button id="run-offline">① 离线渲染 FFT（无需手势，自动跑）</button>
+  <button id="live-start">② 活播放（MIMI，需点击解锁 AudioContext）</button>
+  <span id="live-controls" style="display:none">
+    速率：<button data-rate="0.25">25%</button><button data-rate="0.5">50%</button><button data-rate="0.75">75%</button><button data-rate="1" class="on">100%</button><button data-rate="1.5">150%</button><button data-rate="2">200%</button>
+    <button id="live-toggle">暂停</button>
+    <button id="live-seek0">seek 0</button>
+    <button id="live-loop">循环:关</button>
+    <button id="live-ended">哨兵播完实测（2s 音 @0.5 从 1.5s 起 → 应 1.0s 后停）</button>
+  </span>
+</div>
+<div id="live-readout" style="margin-top:8px"></div>
+<div id="log"></div>
+
+<script type="module">
+import { TrackPlayer } from '/src/editor/audio/trackPlayer';
+
+// public 页裸 import /src 模块会因 Vite HMR 的 ?t= 查询串产生「第二模块实例」
+// （trackPlayer 内部的 ./debugAudio、./outputBus 带时间戳）。要与 app 同实例：
+// 从 trackPlayer 变换后源码里抠出 outputBus 的真实 URL 再动态 import；
+// debugAudio 则走它自己挂的 window.__osuAudioDebug。
+const tpSrc = await (await fetch('/src/editor/audio/trackPlayer.ts')).text();
+const obUrl = tpSrc.match(/from\s+"(\/src\/editor\/audio\/outputBus[^"]*)"/)[1];
+const { getMasterBus } = await import(/* @vite-ignore */ obUrl);
+const dbg = () => (window.__osuAudioDebug ? window.__osuAudioDebug.snapshot() : {});
+
+const logEl = document.getElementById('log');
+const readout = document.getElementById('live-readout');
+function log(msg, cls) {
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = msg;
+  logEl.appendChild(line);
+  console.log(msg);
+}
+
+// ---------- 工具：WAV 编码 / FFT / 峰值 ----------
+function encodeWavMono(samples, sampleRate) {
+  const n = samples.length;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const wstr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  wstr(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); wstr(8, 'WAVE');
+  wstr(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  wstr(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+  return buf;
+}
+
+function makeDualTone(sr, seconds) {
+  const n = Math.round(sr * seconds);
+  const x = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    x[i] = 0.4 * Math.sin(2 * Math.PI * 440 * t) + 0.25 * Math.sin(2 * Math.PI * 1320 * t);
+  }
+  return x;
+}
+
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = -2 * Math.PI / len;
+    const wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const ur = re[i + j], ui = im[i + j];
+        const vr = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci;
+        const vi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr;
+        re[i + j] = ur + vr; im[i + j] = ui + vi;
+        re[i + j + len / 2] = ur - vr; im[i + j + len / 2] = ui - vi;
+        const ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr;
+      }
+    }
+  }
+}
+
+/** 在 samples 的 offsetSamples 处取 N 点 Hann 窗 FFT，返回前 k 个峰（Hz，抛物线插值）。 */
+function topPeaks(samples, offsetSamples, N, sr, k) {
+  const re = new Float32Array(N), im = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const w = 0.5 * (1 - Math.cos(2 * Math.PI * i / (N - 1)));
+    re[i] = (samples[offsetSamples + i] || 0) * w;
+  }
+  fft(re, im);
+  const mags = [];
+  for (let i = 1; i < N / 2 - 1; i++) {
+    const m = Math.hypot(re[i], im[i]);
+    if (m > Math.hypot(re[i - 1], im[i - 1]) && m >= Math.hypot(re[i + 1], im[i + 1])) {
+      mags.push({ bin: i, mag: m });
+    }
+  }
+  mags.sort((a, b) => b.mag - a.mag);
+  return mags.slice(0, k).map(({ bin, mag }) => {
+    // 抛物线插值细化频率
+    const y0 = Math.hypot(re[bin - 1], im[bin - 1]), y1 = mag, y2 = Math.hypot(re[bin + 1], im[bin + 1]);
+    const d = (y0 - y2) / (2 * (y0 - 2 * y1 + y2) || 1e-12);
+    return Math.round(((bin + d) * sr / N) * 10) / 10;
+  });
+}
+
+function fmtPeaks(peaks) { return peaks.map((p) => `${p.toFixed(1)}Hz`).join(', '); }
+function near(peaks, targets, tol) {
+  return targets.every((t) => peaks.some((p) => Math.abs(p - t) <= tol));
+}
+
+// ---------- ① 离线渲染 FFT ----------
+/** 隔离实验：绕过 TrackPlayer/主总线/哨兵，裸 lib 节点直挂 destination。 */
+async function renderDirectLib({ rate, inputFloat, renderSeconds, sampleRate, stopMode }) {
+  const offCtx = new OfflineAudioContext(1, Math.round(renderSeconds * sampleRate), sampleRate);
+  const mod = await import('/node_modules/signalsmith-stretch/SignalsmithStretch.mjs');
+  const create = mod.default;
+  const node = await create(offCtx, { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+  node.connect(offCtx.destination);
+  const end = await node.addBuffers([inputFloat]);
+  const latency = await node.latency();
+  node.start(0, 0, undefined, rate);
+  const T = (inputFloat.length / sampleRate) / rate;
+  if (stopMode === 'stop') node.stop(T); // lib 1.3.2 bug：会连 active 段一起删 → 全程静默
+  if (stopMode === 'schedule') node.schedule({ outputTime: T, output: T, active: false });
+  await new Promise((r) => setTimeout(r, 200));
+  const rendered = await offCtx.startRendering();
+  const ch = rendered.getChannelData(0);
+  let peak = 0;
+  for (let i = 0; i < ch.length; i += 97) { const a = Math.abs(ch[i]); if (a > peak) peak = a; }
+  return { data: ch, peak, latency, end };
+}
+
+async function renderWithPlayer({ rate, forceFallback, inputWav, renderSeconds, sampleRate }) {  const offCtx = new OfflineAudioContext(1, Math.round(renderSeconds * sampleRate), sampleRate);
+  const player = new TrackPlayer({
+    context: offCtx,
+    stretchFactory: forceFallback ? () => Promise.reject(new Error('forced fallback（对照组）')) : undefined,
+  });
+  await player.load(inputWav.slice(0));
+  // 等 stretch 预备（worklet 加载 + 喂 buffer）；fallback 组会迅速 failed
+  const t0 = performance.now();
+  while (player.timeStretchState !== 'ready' && player.timeStretchState !== 'failed') {
+    if (performance.now() - t0 > 15000) throw new Error('stretch 预备超时');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  player.setRate(rate);
+  player.play();
+  // 离线渲染远快于实时：等 worklet port 上的 schedule 消息被消费后再 startRendering，
+  // 否则渲染线程会抢在 start 消息到达前把前面的时间线渲成静默（竞态，非产品代码问题）。
+  await new Promise((r) => setTimeout(r, 200));
+  const rendered = await offCtx.startRendering();
+  const state = player.timeStretchState;
+  // 幅度自检（确认渲染非静音）
+  let peak = 0;
+  const ch = rendered.getChannelData(0);
+  for (let i = 0; i < ch.length; i += 97) { const a = Math.abs(ch[i]); if (a > peak) peak = a; }
+  player.dispose();
+  return { data: ch, state, peak };
+}
+
+async function runOffline() {
+  log('—— ① 离线渲染 FFT（OfflineAudioContext + 真实 TrackPlayer/signalsmith-stretch）——');
+  const sr = 44100;
+  const tone = makeDualTone(sr, 2); // 440Hz + 1320Hz，2s
+  const wav = encodeWavMono(tone, sr);
+  const N = 16384; // 分辨率 2.69Hz
+  try {
+    // ⓪ 隔离：裸 lib 节点（无 TrackPlayer/主总线/哨兵/预约 stop）
+    const d1 = await renderDirectLib({ rate: 0.5, inputFloat: tone, renderSeconds: 3.5, sampleRate: sr, stopMode: 'none' });
+    log(`⓪ 裸lib@0.5 无stop：peak=${d1.peak.toFixed(3)} latency=${d1.latency.toFixed(3)}s addBuffers端到=${d1.end.toFixed(2)}s`);
+    const d2 = await renderDirectLib({ rate: 0.5, inputFloat: tone, renderSeconds: 3.5, sampleRate: sr, stopMode: 'stop' });
+    log(`⓪ 裸lib@0.5 stop(未来4s)：peak=${d2.peak.toFixed(3)}（lib bug 复现：预期 0.000 静默）`);
+    const d3 = await renderDirectLib({ rate: 0.5, inputFloat: tone, renderSeconds: 3.5, sampleRate: sr, stopMode: 'schedule' });
+    log(`⓪ 裸lib@0.5 schedule(未来4s静默)：peak=${d3.peak.toFixed(3)}（lib 另一种未来排程形式，同样静默——故封装不排任何未来变更，轨尾停用挂哨兵回调）`);
+    if (d1.peak > 0.01) {
+      const p = topPeaks(d1.data, Math.round(1.75 * sr), N, sr, 3);
+      log(`⓪ 裸lib@0.5 主峰: ${fmtPeaks(p)}（期望 440/1320）`);
+    }
+
+    // A：stretch @0.5（输入 2s → 输出 4s；取输出 1.75s 处窗 = 输入 ~0.875s）
+    const A = await renderWithPlayer({ rate: 0.5, forceFallback: false, inputWav: wav, renderSeconds: 3.5, sampleRate: sr });
+    const peaksA = topPeaks(A.data, Math.round(1.75 * sr), N, sr, 4);
+    log(`A stretch@0.5（state=${A.state} peak=${A.peak.toFixed(3)}）主峰: ${fmtPeaks(peaksA)}`);
+    const aOk = near(peaksA.slice(0, 2), [440, 1320], 6);
+    const aBad = near(peaksA.slice(0, 2), [220, 660], 6);
+    log(`  期望 {440, 1320}（不变调）；若 {220, 660} = 变调 → ${aOk && !aBad ? 'PASS ✓ 主频保持' : 'FAIL ✗'}`, aOk && !aBad ? 'pass' : 'fail');
+
+    // B：对照组 playbackRate @0.5（变调路径）
+    const B = await renderWithPlayer({ rate: 0.5, forceFallback: true, inputWav: wav, renderSeconds: 3.5, sampleRate: sr });
+    const peaksB = topPeaks(B.data, Math.round(1.75 * sr), N, sr, 4);
+    log(`B fallback@0.5（state=${B.state} peak=${B.peak.toFixed(3)}）主峰: ${fmtPeaks(peaksB)}（对照组，应变调至一半）`);
+    const bOk = near(peaksB.slice(0, 2), [220, 660], 6);
+    log(`  期望 {220, 660} → ${bOk ? 'PASS ✓ 对照组确实变调（证明测试有效）' : 'FAIL ✗'}`, bOk ? 'pass' : 'fail');
+
+    // C：stretch @2.0（加速也不变调；输入 2s → 输出 1s；取输出 0.4s 处窗 = 输入 0.8s）
+    const C = await renderWithPlayer({ rate: 2, forceFallback: false, inputWav: wav, renderSeconds: 1.5, sampleRate: sr });
+    const peaksC = topPeaks(C.data, Math.round(0.4 * sr), N, sr, 4);
+    log(`C stretch@2.0（state=${C.state} peak=${C.peak.toFixed(3)}）主峰: ${fmtPeaks(peaksC)}`);
+    const cOk = near(peaksC.slice(0, 2), [440, 1320], 6);
+    const cBad = near(peaksC.slice(0, 2), [880, 2640], 8);
+    log(`  期望 {440, 1320}；若 {880, 2640} = 变调 → ${cOk && !cBad ? 'PASS ✓ 主频保持' : 'FAIL ✗'}`, cOk && !cBad ? 'pass' : 'fail');
+
+    log(`① 总结论：${aOk && !aBad && bOk && cOk && !cBad ? 'PASS——变速不变调客观成立' : 'FAIL——见上'}`, aOk && bOk && cOk ? 'pass' : 'fail');
+  } catch (e) {
+    log(`① 离线渲染失败：${e.message}（OfflineAudioContext+AudioWorklet 不可用时改用活播放段验证）`, 'fail');
+    console.error(e);
+  }
+  log(`debug 快照: ${JSON.stringify(dbg())}`);
+}
+
+// ---------- ② 活播放（MIMI）+ AnalyserNode 主频读数 ----------
+let live = null;
+async function startLive() {
+  if (live) return;
+  const ctx = new AudioContext();
+  await ctx.resume();
+  const player = new TrackPlayer({ context: ctx });
+  const resp = await fetch('/tmp-phase9/mimi-audio.mp3');
+  const data = await resp.arrayBuffer();
+  await player.load(data);
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 16384;
+  analyser.smoothingTimeConstant = 0.5;
+  // 在主总线 shaper 处搭 analyser（1/8 缩放点；只读频率不受影响）
+  getMasterBus(ctx).shaper.connect(analyser);
+  live = { ctx, player, analyser, loop: false };
+  document.getElementById('live-controls').style.display = '';
+  log(`—— ② 活播放：MIMI 装载完成（${(player.durationMs / 1000).toFixed(1)}s），stretch 状态 ${player.timeStretchState} ——`);
+  player.play();
+  tick();
+}
+
+const freqBuf = new Uint8Array(8192);
+function tick() {
+  if (!live) return;
+  const { player, analyser } = live;
+  analyser.getByteFrequencyData(freqBuf);
+  const sr = live.ctx.sampleRate, N = analyser.fftSize;
+  const idx = [];
+  for (let i = 3; i < freqBuf.length - 1; i++) {
+    if (freqBuf[i] > 40 && freqBuf[i] >= freqBuf[i - 1] && freqBuf[i] > freqBuf[i + 1]) idx.push(i);
+  }
+  idx.sort((a, b) => freqBuf[b] - freqBuf[a]);
+  const top = idx.slice(0, 5).map((i) => `${(i * sr / N).toFixed(0)}`).join(' ');
+  const d = dbg();
+  readout.textContent =
+    `pos ${(player.clock.currentTime / 1000).toFixed(2)}s / ${(player.durationMs / 1000).toFixed(1)}s | rate ${player.playbackRate}` +
+    ` | ts:${d.timeStretchMode}/${d.timeStretchState} stretch×${d.stretchStarts} fb×${d.fallbackStarts}` +
+    ` | 播放中:${player.clock.isPlaying} | 主频峰(Hz): ${top}`;
+  requestAnimationFrame(tick);
+}
+
+async function sentinelTest() {
+  // 2s 双音 @rate 0.5 从 1.5s 起播 → 剩 0.5s/0.5 = 1.0s 墙钟后应自然停（哨兵 onended）
+  const sr = 44100;
+  const wav = encodeWavMono(makeDualTone(sr, 2), sr);
+  const ctx = new AudioContext();
+  await ctx.resume();
+  const player = new TrackPlayer({ context: ctx });
+  await player.load(wav);
+  const t0state = player.timeStretchState;
+  while (player.timeStretchState !== 'ready' && player.timeStretchState !== 'failed') {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  player.setRate(0.5);
+  player.seek(1500);
+  const start = performance.now();
+  player.play();
+  let stoppedAt = 0;
+  while (performance.now() - start < 4000) {
+    await new Promise((r) => setTimeout(r, 25));
+    if (!player.clock.isPlaying) { stoppedAt = (performance.now() - start) / 1000; break; }
+  }
+  const posEnd = player.clock.currentTime;
+  const ok = stoppedAt > 0.7 && stoppedAt < 1.5 && posEnd >= 1990;
+  log(`哨兵实测：state=${player.timeStretchState}（预备前 ${t0state}）自然停于 ${stoppedAt ? stoppedAt.toFixed(2) + 's' : '未停（>4s）'}，停时位置 ${posEnd.toFixed(0)}ms → ${ok ? 'PASS ✓（期望 ~1.0s 后停于轨尾 2000ms）' : 'FAIL ✗'}`, ok ? 'pass' : 'fail');
+  player.dispose();
+  await ctx.close();
+}
+
+document.getElementById('run-offline').addEventListener('click', runOffline);
+document.getElementById('live-start').addEventListener('click', () => { startLive().catch((e) => log(`活播放失败：${e.message}`, 'fail')); });
+document.querySelectorAll('[data-rate]').forEach((b) => b.addEventListener('click', () => {
+  if (!live) return;
+  const r = parseFloat(b.dataset.rate);
+  live.player.setRate(r);
+  document.querySelectorAll('[data-rate]').forEach((x) => x.classList.toggle('on', x === b));
+}));
+document.getElementById('live-toggle').addEventListener('click', (e) => {
+  if (!live) return;
+  if (live.player.clock.isPlaying) { live.player.pause(); e.target.textContent = '播放'; }
+  else { live.player.play(); e.target.textContent = '暂停'; }
+});
+document.getElementById('live-seek0').addEventListener('click', () => live?.player.seek(0));
+document.getElementById('live-loop').addEventListener('click', (e) => {
+  if (!live) return;
+  live.loop = !live.loop;
+  live.player.setLoop(live.loop, 0);
+  e.target.textContent = `循环:${live.loop ? '开' : '关'}`;
+});
+document.getElementById('live-ended').addEventListener('click', () => { sentinelTest().catch((e) => log(`哨兵实测失败：${e.message}`, 'fail')); });
+
+runOffline(); // 自动跑离线 FFT
+</script>
+</body>
+</html>

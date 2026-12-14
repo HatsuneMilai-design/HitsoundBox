@@ -1,0 +1,43 @@
+{
+  "phase": "before",
+  "productionStaticRequests": [
+    "/editor",
+    "/assets/index-CTgex85J.js",
+    "/assets/react-C0PL-h0U.js",
+    "/assets/index-BF6irtYv.css",
+    "/assets/EditorView-Co-Wc7Ho.js",
+    "/assets/SoundLibraryPanel-CFjzAI_E.js",
+    "/assets/library-vtHabZIO.js",
+    "/assets/SoundLibraryPanel-Bp6MV_09.css",
+    "/assets/history---aunf19.js",
+    "/assets/EditorView-B3iGqyV6.css",
+    "/osu-cookie.svg",
+    "/fonts/venera/Venera-Bold.bin",
+    "/fonts/venera/Venera-Bold_0.png",
+    "/fonts/lazer/FontAwesome-Solid_7.png",
+    "/samples/official/v2/normal/hitnormal.wav",
+    "/samples/official/v2/soft/hitwhistle.wav",
+    "/samples/official/v2/soft/hitnormal.wav",
+    "/samples/official/v2/drum/hitfinish.wav",
+    "/samples/official/v2/drum/hitnormal.wav",
+    "/samples/official/v2/soft/hitclap.wav",
+    "/samples/official/v2/spinner/spinnerspin.wav",
+    "/samples/official/v2/normal/sliderslide.wav",
+    "/samples/official/v2/soft/sliderwhistle.wav",
+    "/assets/SignalsmithStretch-CAZ2mKM8.js"
+  ],
+  "checks": [
+    "The withdrawn action is absent and existing export remains visible",
+    "Editing changed the map while its explicit IndexedDB snapshot still contains original hit objects",
+    "Existing manual .osz export downloads the edited difficulty and original WAV"
+  ],
+  "bridgeCalls": [],
+  "browserErrors": [],
+  "browserConsole": [
+    "Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092' violates the following Content Security Policy directive: \"script-src 'self' 'wasm-unsafe-eval' blob:\". Note that 'script-src-elem' was not explicitly set, so 'script-src' is used as a fallback. The action has been blocked.",
+    "Service Worker registration blocked by Playwright"
+  ],
+  "external": [],
+  "appWrites": [],
+  "failure": null
+}

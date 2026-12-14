@@ -1,0 +1,39 @@
+.editor-timeline-surface {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+/* 固定于视口中央，独立于逐帧重绘的波形／刻度／物件。 */
+.editor-timeline-centre-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 10px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.editor-timeline-centre-marker::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 7px solid currentColor;
+  transform: translateX(-50%);
+}
+
+.editor-timeline-centre-marker::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1.5px;
+  background: currentColor;
+  opacity: 0.9;
+  transform: translateX(-50%);
+}

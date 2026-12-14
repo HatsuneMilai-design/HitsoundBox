@@ -1,0 +1,301 @@
+/*
+ * HitsoundBox 全站统一动效与交互 Token 层（参考活动页 .ne-card 稳重发光语言）。
+ * 单一真相源：packages/shared/src/styles/motion.css（由 desktop/web 各自 shim 引入）。
+ *
+ * 设计原则：
+ *  1. 阻尼曲线统一 --hsb-ease (0.22, 1, 0.36, 1)，仅在合成层做轻量位移/缩放；
+ *  2. 卡片悬停采用「稳重发光」：平滑粉边 + 柔光外轮廓 + 激活/聚焦紫粉底色渐变，不做大幅上浮抖动；
+ *  3. 自动兜底：全站非编辑器浏览页自动获得切入渐进；标准卡片与卡片网格自动继承稳重发光与交错入场；
+ *  4. 高频音频编辑区（.editor-view *、虚拟列表 .hsb-bml-list *、音效树 [data-testid='sls-tree'] *）
+ *     与显式声明 [data-motion='none'] 的区域自动排除，保障 60fps 流畅度；
+ *  5. 严格遵守 prefers-reduced-motion 与 :root[data-performance-mode='true'] 性能模式。
+ */
+
+:root {
+  --hsb-ease-quick: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --hsb-dur-press: 100ms;
+  --hsb-dur-fast: 150ms;
+  --hsb-dur-base: 220ms;
+  --hsb-dur-surface: 260ms;
+  --hsb-dur-reveal: 280ms;
+
+  /* 活动页 .ne-card 同款稳重发光 Token */
+  --hsb-card-border-hover: rgb(255 102 171 / 58%);
+  --hsb-card-shadow-hover: 0 8px 24px rgb(0 0 0 / 44%), 0 0 0 1px rgb(255 102 171 / 20%);
+  --hsb-card-surface-active: rgb(54 34 70 / 96%);
+  --hsb-card-border-active: rgb(255 102 171 / 68%);
+  --hsb-card-shadow-active:
+    0 8px 26px rgb(0 0 0 / 48%),
+    0 0 0 1px rgb(255 102 171 / 25%),
+    inset 0 1px 0 rgb(255 102 171 / 20%);
+
+  /* 统一控件 Token（以音效工坊 / Lazer 深色粉调为基准） */
+  --hsb-slider-track: #4c476b;
+  --hsb-slider-fill: #ff66ab;
+  --hsb-slider-thumb: #ffc1dc;
+  --hsb-slider-thumb-hover: #ff66ab;
+  --hsb-slider-thumb-ring: #201d35;
+  --hsb-slider-glow: rgb(255 102 171 / 26%);
+}
+
+@keyframes hsb-motion-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes hsb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── 1. 低优先级全局默认反馈（新按钮/链接/输入框零配置自动生效） ──────── */
+@layer base {
+  :where(
+    button:not(:disabled),
+    a[href],
+    [role='button']:not([aria-disabled='true']),
+    summary
+  ):not(
+    [data-motion='none'],
+    [data-motion='none'] *,
+    .editor-view *,
+    [data-testid='sls-tree'] *,
+    .hsb-bml-list *
+  ) {
+    transition:
+      background-color var(--hsb-dur-fast) ease,
+      border-color var(--hsb-dur-fast) ease,
+      color var(--hsb-dur-fast) ease,
+      box-shadow var(--hsb-dur-fast) ease,
+      opacity var(--hsb-dur-fast) ease,
+      filter var(--hsb-dur-fast) ease,
+      transform var(--hsb-dur-press) ease;
+  }
+
+  :where(input, textarea, select):not([data-motion='none'], [data-motion='none'] *, .editor-view *) {
+    transition:
+      border-color var(--hsb-dur-fast) ease,
+      background-color var(--hsb-dur-fast) ease,
+      box-shadow var(--hsb-dur-fast) ease;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @layer base {
+    :where(
+      button:not(:disabled):active
+    ):not(
+      [data-motion='none'],
+      [data-motion='none'] *,
+      .editor-view *,
+      [data-testid='sls-tree'] *,
+      .hsb-bml-list *,
+      .home-tree-node,
+      .profile-diff-row,
+      .sound-card,
+      [data-testid='sound-card']
+    ) {
+      transform: scale(0.97);
+    }
+  }
+}
+
+/* ── 2. 卡片稳重发光原语（.hsb-motion-card / [data-hsb-card] 及全站页面卡片自动套用） ── */
+:where(
+  .hsb-motion-card,
+  [data-hsb-card],
+  .hsb-settings-card,
+  .changelog-day-card,
+  .profile-owned-library,
+  .profile-library-grid [data-testid='library-card'],
+  [data-testid='library-card'],
+  .hsb-bml-set-card,
+  .hsb-mq-card,
+  .ne-card,
+  .ef-card,
+  .workshop-project-card
+):not([data-motion='none'], [data-motion='none'] *, .editor-view *, .hsb-bml-list *) {
+  transition:
+    border-color var(--hsb-dur-base) ease,
+    background-color var(--hsb-dur-surface) var(--hsb-ease),
+    box-shadow var(--hsb-dur-surface) ease;
+}
+
+:where(
+  .hsb-motion-card,
+  [data-hsb-card],
+  .hsb-settings-card,
+  .changelog-day-card,
+  .profile-owned-library,
+  .profile-library-grid [data-testid='library-card'],
+  [data-testid='library-card'],
+  .hsb-bml-set-card,
+  .hsb-mq-card,
+  .ne-card,
+  .ef-card,
+  .workshop-project-card
+):not([data-motion='none'], [data-motion='none'] *, .editor-view *, .hsb-bml-list *):hover {
+  border-color: var(--hsb-card-border-hover);
+  box-shadow: var(--hsb-card-shadow-hover);
+}
+
+:where(
+  .hsb-motion-card,
+  [data-hsb-card],
+  .hsb-bml-set-card,
+  .hsb-mq-card,
+  .ne-card,
+  .ef-card,
+  .workshop-project-card
+):not([data-motion='none'], [data-motion='none'] *, .editor-view *, .hsb-bml-list *):is(.is-active, .is-expanded, :focus-within) {
+  background-color: var(--hsb-card-surface-active);
+  border-color: var(--hsb-card-border-active);
+  box-shadow: var(--hsb-card-shadow-active);
+}
+
+/* 首页与个人页谱面卡片：统一对齐稳重发光（取消大幅上浮，避免与全站动效割裂） */
+:root .redesigned-beatmap--home .redesigned-beatmap-body,
+:root .redesigned-beatmap--profile .redesigned-beatmap-body {
+  transition:
+    border-color var(--hsb-dur-base) ease,
+    background-color var(--hsb-dur-surface) var(--hsb-ease),
+    box-shadow var(--hsb-dur-surface) ease;
+}
+:root .redesigned-beatmap--home:hover .redesigned-beatmap-body,
+:root .redesigned-beatmap--home:focus-within .redesigned-beatmap-body,
+:root .redesigned-beatmap--profile:not(.is-expanded, .is-floating):hover .redesigned-beatmap-body,
+:root .redesigned-beatmap--profile:not(.is-expanded, .is-floating):focus-within .redesigned-beatmap-body {
+  border-color: var(--hsb-card-border-hover);
+  box-shadow: var(--hsb-card-shadow-hover);
+  transform: none;
+}
+
+/* ── 3. 可复用交互原语（供新组件直接组合） ──────────────────────────────── */
+.hsb-motion-btn {
+  transition:
+    background-color var(--hsb-dur-fast) ease,
+    border-color var(--hsb-dur-fast) ease,
+    color var(--hsb-dur-fast) ease,
+    box-shadow var(--hsb-dur-fast) ease,
+    filter var(--hsb-dur-fast) ease,
+    transform var(--hsb-dur-press) ease;
+}
+.hsb-motion-btn:hover:not(:disabled) {
+  border-color: rgb(255 102 171 / 42%);
+  background-color: rgb(255 102 171 / 12%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hsb-motion-btn:active:not(:disabled) {
+    transform: scale(0.96);
+    filter: brightness(0.95);
+  }
+}
+
+/* ── 4. 渐进入场、交错揭示与平滑展开原语 ──────────────────────────────── */
+@media (prefers-reduced-motion: no-preference) {
+  .hsb-motion-reveal,
+  [data-hsb-reveal] {
+    animation: hsb-motion-fade-up var(--hsb-dur-reveal) var(--hsb-ease) both;
+    animation-delay: calc(min(var(--hsb-stagger-index, 0), 8) * 32ms);
+  }
+
+  /* 常见卡片网格/列表自动交错渐进（无需逐页手写 --hsb-stagger-index） */
+  :where(
+    .hsb-reveal-group,
+    .profile-recommendation-list,
+    .beatmap-card-grid,
+    .profile-library-grid,
+    .ne-list,
+    .ne-grid,
+    .hsb-mq-list,
+    .ef-list,
+    .workshop-projects-list
+  ):not([data-motion='none'], [data-motion='none'] *, .editor-view *) > * {
+    animation: hsb-motion-fade-up var(--hsb-dur-reveal) var(--hsb-ease) both;
+    animation-delay: calc(min(var(--hsb-stagger-index, 0), 8) * 32ms);
+  }
+  :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(2) { --hsb-stagger-index: 1; }
+  :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(3) { --hsb-stagger-index: 2; }
+  :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(4) { --hsb-stagger-index: 3; }
+  :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(5) { --hsb-stagger-index: 4; }
+  :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(6) { --hsb-stagger-index: 5; }
+  :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(7) { --hsb-stagger-index: 6; }
+  :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(8) { --hsb-stagger-index: 7; }
+  :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(n+9) { --hsb-stagger-index: 8; }
+
+  /* 全站浏览类页面根节点切入自动渐进（排除编辑器与显式禁用动效页面） */
+  :root .hsb-stage-slot > :is(.home-page, .profile-page, .changelog-page, .hsb-mq-page, .hsb-settings-page, .workshop-page, .admin-page, .hsb-bml-page, [data-hsb-page]):not([data-motion='none']),
+  html:not([data-desktop-shell='true']) body :is(.home-page, .profile-page, .changelog-page, .hsb-mq-page, .workshop-page, .admin-page, .dl-page, .desktop-download-page, [data-hsb-page]):not([data-motion='none']) {
+    animation: hsb-motion-fade-up var(--hsb-dur-reveal) var(--hsb-ease) both;
+  }
+}
+
+.hsb-motion-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--hsb-dur-surface) var(--hsb-ease),
+    opacity var(--hsb-dur-base) ease;
+}
+.hsb-motion-collapse[data-motion='none'],
+[data-motion='none'] .hsb-motion-collapse {
+  transition: none;
+}
+.hsb-motion-collapse[data-open='true'],
+.hsb-motion-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.hsb-motion-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hsb-motion-collapse {
+    transition: none;
+  }
+}
+
+/* ── 5. 性能模式降级（保留色彩/边框反馈，收敛大阴影发光并关闭入场/折叠动画） ── */
+:root[data-performance-mode='true'] {
+  --hsb-card-shadow-hover: 0 4px 12px rgb(0 0 0 / 36%), 0 0 0 1px rgb(255 102 171 / 24%);
+  --hsb-card-shadow-active: 0 4px 14px rgb(0 0 0 / 40%), 0 0 0 1px rgb(255 102 171 / 30%);
+}
+:root[data-performance-mode='true'] :is(
+  .hsb-motion-reveal,
+  [data-hsb-reveal],
+  .hsb-reveal-group > *,
+  .profile-recommendation-list > *,
+  .beatmap-card-grid > *,
+  .profile-library-grid > *,
+  .ne-list > *,
+  .ne-grid > *,
+  .hsb-mq-list > *,
+  .ef-list > *,
+  .workshop-projects-list > *,
+  .home-page,
+  .profile-page,
+  .changelog-page,
+  .hsb-mq-page,
+  .hsb-settings-page,
+  .workshop-page,
+  .admin-page,
+  .hsb-bml-page,
+  .dl-page,
+  .desktop-download-page,
+  [data-hsb-page]
+) {
+  animation: none !important;
+}
+:root[data-performance-mode='true'] .hsb-motion-collapse {
+  transition: none;
+}

@@ -1,0 +1,1591 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { zipSync } from 'fflate';
+import { createEmptyBeatmapData } from '@/editor/beatmap/types';
+import { BeatmapLinkCache } from '@/editor/beatmapLinkCache';
+import { LiveApiError, encodeLiveBlobBatch, sha256Blob } from '@/editor/live/liveApi';
+import {
+  buildLiveUploadUnits,
+  decodeP2pAssetChunk,
+  encodeP2pAssetChunk,
+  hashCandidatesBounded,
+  runWithTransientRetry,
+} from '@/editor/live/liveAssetTransfer';
+import { clearMirrorProbeCache, probeMirrorBeatmapSet } from '@/editor/live/liveMirror';
+import { LiveSession } from '@/editor/live/liveSession';
+import {
+  LIVE_BATCH_ITEM_MAX_BYTES,
+  type LiveClientToServerMessage,
+  type LiveRtcSignal,
+  type LiveServerToClientMessage,
+} from '@/editor/live/protocol';
+import { LiveRtcMesh } from '@/editor/live/rtcMesh';
+
+function makeResponseWithUrl(body: BodyInit | null, init: ResponseInit, url: string): Response {
+  const res = new Response(body, init);
+  Object.defineProperty(res, 'url', { value: url, configurable: true });
+  return res;
+}
+
+function buildTestOszBytes(opts?: { setId?: number; withExtraSample?: boolean }): Uint8Array {
+  const setId = opts?.setId ?? 43107;
+  const hardOsu = [
+    'osu file format v14',
+    '',
+    '[General]',
+    'AudioFilename: audio.mp3',
+    'Mode: 0',
+    '',
+    '[Metadata]',
+    'Title: Test Song',
+    'Artist: Test Artist',
+    'Creator: Mapper',
+    'Version: Hard',
+    `BeatmapSetID:${setId}`,
+    '',
+    '[Difficulty]',
+    'HPDrainRate:5',
+    'CircleSize:4',
+    'OverallDifficulty:7',
+    'ApproachRate:9',
+    'SliderMultiplier:1.4',
+    'SliderTickRate:1',
+    '',
+    '[Events]',
+    '0,0,"bg.jpg",0,0',
+    '',
+    '[TimingPoints]',
+    '0,500,4,1,0,100,1,0',
+    '',
+    '[HitObjects]',
+    '256,192,1000,1,0,0:0:0:0:',
+  ].join('\r\n');
+
+  const insaneOsu = hardOsu
+    .replace('Version: Hard', 'Version: Insane')
+    .replace('0,0,"bg.jpg",0,0', '0,0,"bg_insane.jpg",0,0')
+    .replace('256,192,1000,1,0,0:0:0:0:', '120,120,1000,1,0,0:0:0:0:\r\n320,240,2000,1,0,0:0:0:0:');
+
+  const enc = (s: string) => new TextEncoder().encode(s);
+  const files: Record<string, Uint8Array> = {
+    'song [Hard].osu': enc(hardOsu),
+    'song [Insane].osu': enc(insaneOsu),
+    'audio.mp3': enc('FAKE-MP3-AUDIO-BYTES-43107'),
+    'bg.jpg': enc('FAKE-JPG-MAIN-BG'),
+    'bg_insane.jpg': enc('FAKE-JPG-INSANE-BG'),
+    'normal-hitnormal.wav': enc('RIFF-MIRROR-HITNORMAL'),
+  };
+  if (opts?.withExtraSample) {
+    files['extra-clap2.wav'] = enc('RIFF-EXTRA-CLAP2');
+  }
+  return zipSync(files, { level: 0 });
+}
+
+class MockWebSocket {
+  static OPEN = 1;
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  sent: LiveClientToServerMessage[] = [];
+  send = vi.fn((raw: string) => {
+    this.sent.push(JSON.parse(raw) as LiveClientToServerMessage);
+  });
+  close = vi.fn();
+  constructor(sockets: MockWebSocket[]) {
+    sockets.push(this);
+    queueMicrotask(() => this.onopen?.());
+  }
+}
+
+function stubWindow(origin = 'https://hitsoundbox.com'): void {
+  vi.stubGlobal('window', {
+    location: { origin },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    setInterval: globalThis.setInterval.bind(globalThis),
+    clearInterval: globalThis.clearInterval.bind(globalThis),
+    localStorage: { getItem: () => null, setItem: () => {} },
+  });
+}
+
+function waitTick(ms = 30): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('waitUntil timed out');
+    await waitTick(10);
+  }
+}
+
+function sendHostWelcome(ws: MockWebSocket, code: string): void {
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: 'welcome',
+      code,
+      editToken: 'tok-host',
+      self: {
+        clientId: 'h1',
+        username: 'Host',
+        color: '#ff66ab',
+        isHost: true,
+        isGuest: false,
+        osuId: 1,
+        canEdit: true,
+        timeMs: 0,
+        isPlaying: false,
+        rate: 1,
+        followClientId: null,
+      },
+      room: {
+        hostClientId: 'h1',
+        hostUsername: 'Host',
+        hostConnected: true,
+        hostGraceUntil: null,
+        allowAllEdit: false,
+        allowViewerDraw: true,
+        allowViewerChat: true,
+      },
+      participants: [
+        {
+          clientId: 'h1',
+          username: 'Host',
+          color: '#ff66ab',
+          isHost: true,
+          isGuest: false,
+          osuId: 1,
+          canEdit: true,
+          timeMs: 0,
+          isPlaying: false,
+          rate: 1,
+          followClientId: null,
+        },
+      ],
+      map: null,
+    } satisfies LiveServerToClientMessage),
+  });
+}
+
+function decodeBatchBody(body: BodyInit | null | undefined): { items: Array<{ sha256: string }> } {
+  const bytes = body instanceof Uint8Array ? body : new Uint8Array(body as ArrayBuffer);
+  const headerLen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
+  return JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + headerLen))) as {
+    items: Array<{ sha256: string }>;
+  };
+}
+
+afterEach(() => {
+  clearMirrorProbeCache();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('liveAssetTransfer & liveApi binary helpers', () => {
+  it('encodeLiveBlobBatch packs big-endian header + JSON items + raw bytes', async () => {
+    const b1 = new Uint8Array([1, 2, 3, 4]);
+    const b2 = new Uint8Array([9, 8, 7]);
+    const bytes = await encodeLiveBlobBatch([
+      { sha256: 'a'.repeat(64), blob: new Blob([b1], { type: 'audio/wav' }) },
+      { sha256: 'b'.repeat(64), blob: new Blob([b2], { type: 'audio/ogg' }) },
+    ]);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const headerLen = view.getUint32(0, false);
+    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + headerLen))) as {
+      items: Array<{ sha256: string; size: number; contentType: string }>;
+    };
+    expect(header.items).toEqual([
+      { sha256: 'a'.repeat(64), size: 4, contentType: 'audio/wav' },
+      { sha256: 'b'.repeat(64), size: 3, contentType: 'audio/ogg' },
+    ]);
+    expect([...bytes.subarray(4 + headerLen)]).toEqual([1, 2, 3, 4, 9, 8, 7]);
+  });
+
+  it('buildLiveUploadUnits deduplicates same-SHA tasks, batches small files, and prioritizes large audio', async () => {
+    const bigAudio = new Blob([new Uint8Array(LIVE_BATCH_ITEM_MAX_BYTES + 1024)], { type: 'audio/mpeg' });
+    const dupSampleBytes = new TextEncoder().encode('same-wav-content');
+    const otherSampleBytes = new TextEncoder().encode('other-wav-content');
+
+    const hashed = await hashCandidatesBounded([
+      { role: 'sample', filename: 'soft-hitnormal.wav', blob: new Blob([dupSampleBytes], { type: 'audio/wav' }) },
+      { role: 'sample', filename: 'drum-hitnormal.wav', blob: new Blob([dupSampleBytes], { type: 'audio/wav' }) },
+      { role: 'sample', filename: 'normal-hitclap.wav', blob: new Blob([otherSampleBytes], { type: 'audio/wav' }) },
+      { role: 'audio', filename: 'audio.mp3', blob: bigAudio },
+    ]);
+
+    const units = buildLiveUploadUnits(hashed);
+    // 大音频走 single 且排在最前；3 个小样本合并为 2 个唯一 SHA 的 1 个 batch
+    expect(units).toHaveLength(2);
+    expect(units[0]?.kind).toBe('single');
+    if (units[0]?.kind === 'single') {
+      expect(units[0].group.tasks[0]?.role).toBe('audio');
+    }
+    expect(units[1]?.kind).toBe('batch');
+    if (units[1]?.kind === 'batch') {
+      expect(units[1].groups).toHaveLength(2);
+      const totalTasks = units[1].groups.reduce((sum, g) => sum + g.tasks.length, 0);
+      expect(totalTasks).toBe(3);
+    }
+  });
+
+  it('encodeP2pAssetChunk / decodeP2pAssetChunk round-trips and rejects truncated input', () => {
+    const payload = new Uint8Array([10, 20, 30, 40, 50]);
+    const frame = encodeP2pAssetChunk(42, payload);
+    const decoded = decodeP2pAssetChunk(frame.buffer);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.reqId).toBe(42);
+    expect([...(decoded?.payload ?? [])]).toEqual([10, 20, 30, 40, 50]);
+    expect(decodeP2pAssetChunk(new ArrayBuffer(3))).toBeNull();
+  });
+
+  it('runWithTransientRetry retries transient 503 and fails immediately on 400', async () => {
+    let transientAttempts = 0;
+    const ok = await runWithTransientRetry(async () => {
+      transientAttempts++;
+      if (transientAttempts < 2) throw new LiveApiError('Service Unavailable', 503);
+      return 'done';
+    });
+    expect(ok).toBe('done');
+    expect(transientAttempts).toBe(2);
+
+    let fatalAttempts = 0;
+    await expect(
+      runWithTransientRetry(async () => {
+        fatalAttempts++;
+        throw new LiveApiError('Bad Request', 400);
+      }),
+    ).rejects.toThrow('Bad Request');
+    expect(fatalAttempts).toBe(1);
+  });
+
+  it('BeatmapLinkCache.load passes archive.target.setId into BeatmapLinkImportContext', async () => {
+    const cache = new BeatmapLinkCache({
+      download: async () => ({
+        blob: new Blob(['zip']),
+        filename: '43107.osz',
+        url: 'https://osu.ppy.sh/beatmapsets/43107#osu/135402',
+        target: { url: 'https://osu.ppy.sh/beatmapsets/43107#osu/135402', setId: 43107, beatmapId: 135402 },
+      }),
+    });
+    await cache.download({ url: 'https://osu.ppy.sh/beatmapsets/43107#osu/135402', setId: 43107, beatmapId: 135402 });
+    let capturedSetId: number | null | undefined;
+    let capturedBeatmapId: number | null | undefined;
+    await cache.load(async (_file, ctx) => {
+      capturedSetId = ctx.setId;
+      capturedBeatmapId = ctx.beatmapId;
+      return 'loaded';
+    });
+    expect(capturedSetId).toBe(43107);
+    expect(capturedBeatmapId).toBe(135402);
+  });
+});
+
+describe('LiveSession official beatmap mirror-direct mode', () => {
+  it('verified official beatmap skips mirror asset uploads and uploads only extra local custom samples', async () => {
+    const sockets: MockWebSocket[] = [];
+    vi.stubGlobal('WebSocket', class extends MockWebSocket { constructor() { super(sockets); } });
+    stubWindow();
+
+    const uploadedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/api/live/rooms') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            code: 'mir123',
+            shareUrl: 'https://hitsoundbox.com/l/mir123',
+            wsUrl: 'wss://hitsoundbox.com/api/live/rooms/mir123/ws?ticket=h1',
+            editToken: 'tok-host',
+            self: { clientId: 'h1', username: 'Host', color: '#ff66ab', isHost: true, isGuest: false, canEdit: true },
+            room: {
+              hostClientId: 'h1',
+              hostUsername: 'Host',
+              hostConnected: true,
+              hostGraceUntil: null,
+              allowAllEdit: false,
+              allowViewerDraw: true,
+              allowViewerChat: true,
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/blobs/check')) {
+        const body = JSON.parse(String(init?.body)) as { hashes: string[] };
+        return new Response(JSON.stringify({ existing: [], missing: body.hashes }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/blobs/batch')) {
+        uploadedUrls.push(url);
+        const header = decodeBatchBody(init?.body);
+        return new Response(JSON.stringify({ uploaded: header.items.map((i) => i.sha256), deduplicated: [] }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/blobs/')) {
+        uploadedUrls.push(url);
+        return new Response(JSON.stringify({ ok: true }), { status: 201 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const session = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: () => {},
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+
+    const beatmap = createEmptyBeatmapData();
+    // 模拟 2011 年老图 .osu 中缺少 BeatmapSetID 的情况
+    beatmap.metadata.beatmapSetId = -1;
+    const extraBlob = new Blob([new TextEncoder().encode('EXTRA-LOCAL-CLAP2')], { type: 'audio/wav' });
+    const extraSha = await sha256Blob(extraBlob);
+
+    await session.startHosting(
+      {
+        mapId: 'map-43107',
+        rev: 0,
+        formatVersion: 14,
+        beatmap,
+        sampleMap: {},
+        assets: { audio: null, background: null, embeddedSamples: {} },
+      },
+      {
+        audio: { filename: 'audio.mp3', blob: new Blob([new Uint8Array(600_000)], { type: 'audio/mpeg' }) },
+        background: { filename: 'bg.jpg', blob: new Blob([new Uint8Array(100_000)], { type: 'image/jpeg' }) },
+        embeddedSamples: [
+          { filename: 'normal-hitnormal.wav', blob: new Blob([new TextEncoder().encode('MIRROR-ORIG')], { type: 'audio/wav' }) },
+          { filename: 'extra-clap2.wav', blob: extraBlob },
+        ],
+        mirrorSetId: 43107,
+        mirrorVerified: true,
+        mirrorSampleNames: new Set(['normal-hitnormal.wav']),
+      },
+      'Old Ranked Map',
+    );
+    sendHostWelcome(sockets[0]!, 'mir123');
+
+    await waitUntil(() => {
+      const ws = sockets[0];
+      return Boolean(
+        ws?.sent.some(
+          (m) => m.type === 'assets-updated' && m.assets.embeddedSamples['extra-clap2.wav']?.sha256 === extraSha,
+        ),
+      );
+    });
+
+    expect(session.getSnapshot().mirrorSetId).toBe(43107);
+    // map-snapshot 已自动回填 beatmapSetId=43107 与 assets.mirrorSetId=43107
+    const snapMsg = sockets[0]?.sent.find((m) => m.type === 'map-snapshot');
+    expect(snapMsg?.type).toBe('map-snapshot');
+    if (snapMsg?.type === 'map-snapshot') {
+      expect(snapMsg.snapshot.assets.mirrorSetId).toBe(43107);
+      expect(snapMsg.snapshot.beatmap.metadata.beatmapSetId).toBe(43107);
+    }
+
+    // 音频、背景和原包样本均零上传，仅上传了额外本地新增的 extra-clap2.wav（单文件直传 PUT /blobs/:sha）
+    expect(uploadedUrls).toHaveLength(1);
+    expect(uploadedUrls[0]).toContain(`/blobs/${extraSha}`);
+
+    session.dispose();
+  });
+
+  it('local beatmap with positive beatmapSetId probes Sayo mirror and skips local upload when found', async () => {
+    const sockets: MockWebSocket[] = [];
+    vi.stubGlobal('WebSocket', class extends MockWebSocket { constructor() { super(sockets); } });
+    stubWindow();
+
+    const uploadCalls: string[] = [];
+    let probedUrl: string | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/live/rooms') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              code: 'prb123',
+              shareUrl: 'https://hitsoundbox.com/l/prb123',
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/prb123/ws?ticket=h1',
+              editToken: 'tok-host',
+              self: { clientId: 'h1', username: 'Host', color: '#ff66ab', isHost: true, isGuest: false, canEdit: true },
+              room: {
+                hostClientId: 'h1',
+                hostUsername: 'Host',
+                hostConnected: true,
+                hostGraceUntil: null,
+                allowAllEdit: false,
+                allowViewerDraw: true,
+                allowViewerChat: true,
+              },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.startsWith('https://api.sayobot.cn/v2/beatmapinfo?K=88001')) {
+          probedUrl = url;
+          return makeResponseWithUrl(
+            JSON.stringify({ status: 0, data: { sid: 88001, bid_data: [{ bid: 123456 }] } }),
+            { status: 200, headers: { 'Content-Type': 'text/html' } },
+            url,
+          );
+        }
+        if (url.includes('/blobs/')) {
+          uploadCalls.push(url);
+          return new Response(JSON.stringify({ ok: true }), { status: 201 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const session = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: () => {},
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+
+    const beatmap = createEmptyBeatmapData();
+    beatmap.metadata.beatmapSetId = 88001;
+    await session.startHosting(
+      {
+        mapId: 'map-local-ranked',
+        rev: 0,
+        formatVersion: 14,
+        beatmap,
+        sampleMap: {},
+        assets: { audio: null, background: null, embeddedSamples: {} },
+      },
+      {
+        audio: { filename: 'audio.mp3', blob: new Blob([new Uint8Array(300_000)], { type: 'audio/mpeg' }) },
+        background: { filename: 'bg.jpg', blob: new Blob([new Uint8Array(50_000)], { type: 'image/jpeg' }) },
+        embeddedSamples: [],
+        mirrorSetId: 88001,
+        mirrorVerified: false,
+        mirrorSampleNames: null,
+      },
+      'Local Ranked Map',
+    );
+    sendHostWelcome(sockets[0]!, 'prb123');
+
+    await waitUntil(() =>
+      Boolean(sockets[0]?.sent.some((m) => m.type === 'assets-updated' && m.assets.mirrorSetId === 88001)),
+    );
+    expect(probedUrl).toContain('K=88001');
+    expect(session.getSnapshot().mirrorSetId).toBe(88001);
+    expect(uploadCalls).toEqual([]);
+    session.dispose();
+  });
+
+  it('viewer loads official beatmap directly from Sayo mirror with 0 R2 fetches, switches sibling diff locally, and requests missing custom sample fallback', async () => {
+    const sockets: MockWebSocket[] = [];
+    vi.stubGlobal('WebSocket', class extends MockWebSocket { constructor() { super(sockets); } });
+    stubWindow();
+
+    const oszBytes = buildTestOszBytes({ setId: 43107, withExtraSample: false });
+    const r2BlobFetches: string[] = [];
+    const sayoUrl = 'https://txy1.sayobot.cn/beatmaps/download/novideo/43107';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/ticket')) {
+          return new Response(
+            JSON.stringify({
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/mir431/ws?ticket=v1',
+              self: { clientId: 'v1', username: 'Viewer', color: '#38bdf8', isHost: false, isGuest: true, canEdit: false },
+              room: {
+                hostClientId: 'h1',
+                hostUsername: 'Host',
+                hostConnected: true,
+                hostGraceUntil: null,
+                allowAllEdit: false,
+                allowViewerDraw: true,
+                allowViewerChat: true,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url === sayoUrl) {
+          return makeResponseWithUrl(
+            new Blob([oszBytes.slice()]).stream(),
+            { status: 200, headers: { 'Content-Length': String(oszBytes.byteLength) } },
+            sayoUrl,
+          );
+        }
+        if (url.includes('/blobs/')) {
+          r2BlobFetches.push(url);
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+
+    const audios: string[] = [];
+    const backgrounds: number[] = [];
+    const samples: string[] = [];
+    const session = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: (filename) => audios.push(filename),
+      onRemoteBackground: (blob) => { if (blob) backgrounds.push(blob.size); },
+      onRemoteEmbeddedSample: (filename) => samples.push(filename),
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+
+    expect(await session.joinRoom('mir431')).toBe(true);
+    const hostMap = createEmptyBeatmapData();
+    hostMap.metadata.version = 'Hard';
+    hostMap.metadata.beatmapSetId = 43107;
+    hostMap.general.audioFilename = 'audio.mp3';
+    hostMap.events.background = 'bg.jpg';
+    // 主播引用了一个原包内不存在的本地自定义音效
+    hostMap.sampleFiles['drum-hitclap2'] = { kind: 'embedded', filename: 'extra-clap2.wav' };
+
+    const welcome: LiveServerToClientMessage = {
+      type: 'welcome',
+      code: 'mir431',
+      editToken: null,
+      self: {
+        clientId: 'v1',
+        username: 'Viewer',
+        color: '#38bdf8',
+        isHost: false,
+        isGuest: true,
+        osuId: null,
+        canEdit: false,
+        timeMs: 0,
+        isPlaying: false,
+        rate: 1,
+        followClientId: 'h1',
+      },
+      room: {
+        hostClientId: 'h1',
+        hostUsername: 'Host',
+        hostConnected: true,
+        hostGraceUntil: null,
+        allowAllEdit: false,
+        allowViewerDraw: true,
+        allowViewerChat: true,
+      },
+      participants: [
+        {
+          clientId: 'h1',
+          username: 'Host',
+          color: '#ff66ab',
+          isHost: true,
+          isGuest: false,
+          osuId: 1,
+          canEdit: true,
+          timeMs: 0,
+          isPlaying: false,
+          rate: 1,
+          followClientId: null,
+        },
+      ],
+      map: {
+        mapId: 'm-mirror',
+        rev: 1,
+        formatVersion: 14,
+        beatmap: hostMap,
+        sampleMap: {},
+        setId: 'p_mirror',
+        difficultySet: {
+          currentId: 'd1',
+          entries: [
+            { id: 'd1', version: 'Hard', filename: 'song [Hard].osu', mode: 0, objectCount: 1 },
+            { id: 'd2', version: 'Insane', filename: 'song [Insane].osu', mode: 0, objectCount: 2 },
+          ],
+        },
+        assets: { audio: null, background: null, embeddedSamples: {}, mirrorSetId: 43107 },
+      },
+    };
+    sockets[0]!.onmessage?.({ data: JSON.stringify(welcome) });
+
+    await waitUntil(() => audios.length === 1 && backgrounds.length === 1 && samples.includes('normal-hitnormal.wav'));
+    expect(session.getSnapshot().mirrorSetId).toBe(43107);
+    expect(audios).toEqual(['audio.mp3']);
+    expect(r2BlobFetches).toEqual([]);
+
+    // 观众本地切到同谱面集另一难度 Insane，直接从本地解包好的镜像缓存秒切，0 R2 请求
+    expect(session.getSnapshot().availableDifficultyIds).toContain('d2');
+    const switched = await session.loadRemoteDifficulty('d2');
+    expect(switched.ok).toBe(true);
+    if (switched.ok) {
+      expect(switched.beatmap.metadata.version).toBe('Insane');
+      expect(switched.beatmap.hitObjects).toHaveLength(2);
+      expect(switched.backgroundRef?.filename).toBe('bg_insane.jpg');
+    }
+    expect(r2BlobFetches).toEqual([]);
+
+    // 检测到镜像包缺失主播本地新增的 extra-clap2.wav -> 自动发送定向 asset-fallback 请求主播补传
+    await waitUntil(() =>
+      sockets[0]!.sent.some(
+        (m) =>
+          m.type === 'rtc-signal' &&
+          m.signal.kind === 'asset-fallback' &&
+          m.signal.missingSamples?.includes('extra-clap2.wav'),
+      ),
+    );
+
+    session.dispose();
+  });
+
+  it('mirror download failure triggers viewer asset-fallback signal and host automatically uploads to R2', async () => {
+    const sockets: MockWebSocket[] = [];
+    vi.stubGlobal('WebSocket', class extends MockWebSocket { constructor() { super(sockets); } });
+    stubWindow();
+
+    const hostR2Uploads: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/live/rooms') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              code: 'fb1234',
+              shareUrl: 'https://hitsoundbox.com/l/fb1234',
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/fb1234/ws?ticket=h1',
+              editToken: 'tok-host',
+              self: { clientId: 'h1', username: 'Host', color: '#ff66ab', isHost: true, isGuest: false, canEdit: true },
+              room: {
+                hostClientId: 'h1',
+                hostUsername: 'Host',
+                hostConnected: true,
+                hostGraceUntil: null,
+                allowAllEdit: false,
+                allowViewerDraw: true,
+                allowViewerChat: true,
+              },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/ticket')) {
+          return new Response(
+            JSON.stringify({
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/fb1234/ws?ticket=v1',
+              self: { clientId: 'v1', username: 'Viewer', color: '#38bdf8', isHost: false, isGuest: true, canEdit: false },
+              room: {
+                hostClientId: 'h1',
+                hostUsername: 'Host',
+                hostConnected: true,
+                hostGraceUntil: null,
+                allowAllEdit: false,
+                allowViewerDraw: true,
+                allowViewerChat: true,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        // 镜像全部失败（Sayo + osu.direct 都 503）
+        if (
+          url.includes('sayobot.cn')
+          || url.includes('osu.direct')
+        ) {
+          return makeResponseWithUrl(null, { status: 503 }, url);
+        }
+        if (url.endsWith('/blobs/check')) {
+          const body = JSON.parse(String(init?.body)) as { hashes: string[] };
+          return new Response(JSON.stringify({ existing: [], missing: body.hashes }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/blobs/batch')) {
+          hostR2Uploads.push(url);
+          const header = decodeBatchBody(init?.body);
+          return new Response(JSON.stringify({ uploaded: header.items.map((i) => i.sha256), deduplicated: [] }), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/blobs/') && init?.method === 'PUT') {
+          hostR2Uploads.push(url);
+          return new Response(JSON.stringify({ ok: true }), { status: 201 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const host = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: () => {},
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+    const viewer = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: () => {},
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+
+    const beatmap = createEmptyBeatmapData();
+    beatmap.metadata.beatmapSetId = 77777;
+    await host.startHosting(
+      {
+        mapId: 'map-fb',
+        rev: 0,
+        formatVersion: 14,
+        beatmap,
+        sampleMap: {},
+        assets: { audio: null, background: null, embeddedSamples: {} },
+      },
+      {
+        audio: { filename: 'audio.mp3', blob: new Blob([new TextEncoder().encode('HOST-AUDIO-BYTES')], { type: 'audio/mpeg' }) },
+        background: null,
+        embeddedSamples: [],
+        mirrorSetId: 77777,
+        mirrorVerified: true,
+        mirrorSampleNames: new Set(),
+      },
+      'Fallback Map',
+    );
+    sendHostWelcome(sockets[0]!, 'fb1234');
+    await waitTick(30);
+    // 初始镜像直连模式：主播未向 R2 上传音频
+    expect(hostR2Uploads).toHaveLength(0);
+
+    await viewer.joinRoom('fb1234');
+    const viewerWs = sockets[1]!;
+    viewerWs.onmessage?.({
+      data: JSON.stringify({
+        type: 'welcome',
+        code: 'fb1234',
+        editToken: null,
+        self: {
+          clientId: 'v1',
+          username: 'Viewer',
+          color: '#38bdf8',
+          isHost: false,
+          isGuest: true,
+          osuId: null,
+          canEdit: false,
+          timeMs: 0,
+          isPlaying: false,
+          rate: 1,
+          followClientId: 'h1',
+        },
+        room: {
+          hostClientId: 'h1',
+          hostUsername: 'Host',
+          hostConnected: true,
+          hostGraceUntil: null,
+          allowAllEdit: false,
+          allowViewerDraw: true,
+          allowViewerChat: true,
+        },
+        participants: [
+          {
+            clientId: 'h1',
+            username: 'Host',
+            color: '#ff66ab',
+            isHost: true,
+            isGuest: false,
+            osuId: 1,
+            canEdit: true,
+            timeMs: 0,
+            isPlaying: false,
+            rate: 1,
+            followClientId: null,
+          },
+        ],
+        map: {
+          mapId: 'map-fb',
+          rev: 1,
+          formatVersion: 14,
+          beatmap,
+          sampleMap: {},
+          assets: { audio: null, background: null, embeddedSamples: {}, mirrorSetId: 77777 },
+        },
+      } satisfies LiveServerToClientMessage),
+    });
+
+    // 观众镜像下载失败 -> 发送全量 asset-fallback 信号给主播
+    await waitUntil(() =>
+      viewerWs.sent.some(
+        (m) => m.type === 'rtc-signal' && m.to === 'h1' && m.signal.kind === 'asset-fallback' && !m.signal.missingSamples,
+      ),
+    );
+    const fbMsg = viewerWs.sent.find(
+      (m) => m.type === 'rtc-signal' && m.signal.kind === 'asset-fallback',
+    );
+    expect(fbMsg?.type).toBe('rtc-signal');
+
+    // 将该信号转发给主播 -> 主播自动触发 R2 兜底补传并广播带 audio 的 assets-updated
+    if (fbMsg?.type === 'rtc-signal') {
+      sockets[0]!.onmessage?.({
+        data: JSON.stringify({
+          type: 'rtc-signal',
+          from: 'v1',
+          signal: fbMsg.signal,
+        } satisfies LiveServerToClientMessage),
+      });
+    }
+
+    await waitUntil(() => hostR2Uploads.length > 0 && sockets[0]!.sent.some((m) => m.type === 'assets-updated' && m.assets.audio !== null));
+    expect(hostR2Uploads.length).toBeGreaterThan(0);
+
+    viewer.dispose();
+    host.dispose();
+  });
+
+  it('continues after a slow probe and never negative-caches a timeout or user cancellation', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const probe: typeof fetch = async (url, init) => {
+        calls.push(String(url));
+        if (String(url).includes('api.sayobot.cn')) {
+          return new Promise((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)));
+        }
+        return new Response(null, { status: 200 });
+      };
+      const pending = probeMirrorBeatmapSet(90312, undefined, probe);
+      await vi.advanceTimersByTimeAsync(4001);
+      expect(await pending).toBe(true);
+      expect(calls).toHaveLength(2);
+
+      const cancelled = new AbortController();
+      const stop = probeMirrorBeatmapSet(90313, cancelled.signal, probe);
+      cancelled.abort();
+      expect(await stop).toBe(false);
+      const recovered: typeof fetch = async () => new Response(JSON.stringify({ status: 0, data: { sid: 90313 } }));
+      expect(await probeMirrorBeatmapSet(90313, undefined, recovered)).toBe(true);
+
+      const absent = () => Promise.resolve(new Response(null, { status: 503 }));
+      expect(await probeMirrorBeatmapSet(90314, undefined, absent)).toBe(false);
+      expect(await probeMirrorBeatmapSet(90314, undefined, async () =>
+        new Response(JSON.stringify({ status: 0, data: { sid: 90314 } })))).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+  it('probeMirrorBeatmapSet falls back through Sayo -> osu.direct', async () => {
+    const probedUrls: string[] = [];
+    const okDirect = await probeMirrorBeatmapSet(91001, undefined, (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      probedUrls.push(url);
+      if (url.includes('osu.direct/api/d/91001')) {
+        return new Response(null, { status: 200 });
+      }
+      return new Response(null, { status: 503 });
+    }) as typeof fetch);
+    expect(okDirect).toBe(true);
+    expect(probedUrls).toEqual([
+      'https://api.sayobot.cn/v2/beatmapinfo?K=91001&T=0',
+      'https://osu.direct/api/d/91001?noVideo=1',
+    ]);
+  });
+});
+
+describe('LiveSession non-mirror fast sync, 404 batch fallback & viewer anti-abort', () => {
+  it('automatically falls back from POST /blobs/batch 404 (old Worker) to PUT /blobs/:sha', async () => {
+    const sockets: MockWebSocket[] = [];
+    vi.stubGlobal('WebSocket', class extends MockWebSocket { constructor() { super(sockets); } });
+    stubWindow();
+
+    const putShas: string[] = [];
+    let batchCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/live/rooms') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              code: 'wip404',
+              shareUrl: 'https://hitsoundbox.com/l/wip404',
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/wip404/ws?ticket=h1',
+              editToken: 'tok-host',
+              self: { clientId: 'h1', username: 'Host', color: '#ff66ab', isHost: true, isGuest: false, canEdit: true },
+              room: {
+                hostClientId: 'h1',
+                hostUsername: 'Host',
+                hostConnected: true,
+                hostGraceUntil: null,
+                allowAllEdit: false,
+                allowViewerDraw: true,
+                allowViewerChat: true,
+              },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/blobs/check')) {
+          const body = JSON.parse(String(init?.body)) as { hashes: string[] };
+          return new Response(JSON.stringify({ existing: [], missing: body.hashes }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/blobs/batch')) {
+          batchCalls++;
+          return new Response('Not Found', { status: 404 });
+        }
+        const putMatch = /\/blobs\/([0-9a-f]{64})$/.exec(url);
+        if (putMatch && init?.method === 'PUT') {
+          putShas.push(putMatch[1]!);
+          return new Response(JSON.stringify({ ok: true }), { status: 201 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const host = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: () => {},
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+
+    const b1 = new Blob([new TextEncoder().encode('wip-sample-1')], { type: 'audio/wav' });
+    const b2 = new Blob([new TextEncoder().encode('wip-sample-2')], { type: 'audio/wav' });
+    const s1 = await sha256Blob(b1);
+    const s2 = await sha256Blob(b2);
+
+    await host.startHosting(
+      {
+        mapId: 'map-wip',
+        rev: 0,
+        formatVersion: 14,
+        beatmap: createEmptyBeatmapData(),
+        sampleMap: {},
+        assets: { audio: null, background: null, embeddedSamples: {} },
+      },
+      {
+        audio: null,
+        background: null,
+        embeddedSamples: [
+          { filename: 'soft-hitnormal.wav', blob: b1 },
+          { filename: 'soft-hitclap.wav', blob: b2 },
+        ],
+      },
+      'WIP Local Map',
+    );
+    sendHostWelcome(sockets[0]!, 'wip404');
+
+    await waitUntil(() => putShas.includes(s1) && putShas.includes(s2));
+    expect(batchCalls).toBe(1);
+    expect(new Set(putShas)).toEqual(new Set([s1, s2]));
+    host.dispose();
+  });
+
+  it('repeated assets-updated messages NEVER abort an in-flight viewer audio download', async () => {
+    const sockets: MockWebSocket[] = [];
+    vi.stubGlobal('WebSocket', class extends MockWebSocket { constructor() { super(sockets); } });
+    stubWindow();
+
+    const audioBytes = new TextEncoder().encode('LONG-AUDIO-STREAM-DATA');
+    const audioSha = await sha256Blob(new Blob([audioBytes]));
+    const sample1Bytes = new TextEncoder().encode('SAMPLE-1');
+    const sample1Sha = await sha256Blob(new Blob([sample1Bytes]));
+    const sample2Bytes = new TextEncoder().encode('SAMPLE-2');
+    const sample2Sha = await sha256Blob(new Blob([sample2Bytes]));
+
+    let audioFetchCount = 0;
+    let audioAborted = false;
+    let resolveAudio!: (res: Response) => void;
+    const audioPromise = new Promise<Response>((r) => { resolveAudio = r; });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/ticket')) {
+          return new Response(
+            JSON.stringify({
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/noabrt/ws?ticket=v1',
+              self: { clientId: 'v1', username: 'Viewer', color: '#38bdf8', isHost: false, isGuest: true, canEdit: false },
+              room: {
+                hostClientId: 'h1',
+                hostUsername: 'Host',
+                hostConnected: true,
+                hostGraceUntil: null,
+                allowAllEdit: false,
+                allowViewerDraw: true,
+                allowViewerChat: true,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith(`/blobs/${audioSha}`)) {
+          audioFetchCount++;
+          init?.signal?.addEventListener('abort', () => { audioAborted = true; });
+          return audioPromise;
+        }
+        if (url.endsWith(`/blobs/${sample1Sha}`)) {
+          return new Response(sample1Bytes, { status: 200 });
+        }
+        if (url.endsWith(`/blobs/${sample2Sha}`)) {
+          return new Response(sample2Bytes, { status: 200 });
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+
+    const gotAudio: string[] = [];
+    const gotSamples: string[] = [];
+    const viewer = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: (name) => gotAudio.push(name),
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: (name) => gotSamples.push(name),
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+
+    await viewer.joinRoom('noabrt');
+    const ws = sockets[0]!;
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: 'welcome',
+        code: 'noabrt',
+        editToken: null,
+        self: {
+          clientId: 'v1',
+          username: 'Viewer',
+          color: '#38bdf8',
+          isHost: false,
+          isGuest: true,
+          osuId: null,
+          canEdit: false,
+          timeMs: 0,
+          isPlaying: false,
+          rate: 1,
+          followClientId: 'h1',
+        },
+        room: {
+          hostClientId: 'h1',
+          hostUsername: 'Host',
+          hostConnected: true,
+          hostGraceUntil: null,
+          allowAllEdit: false,
+          allowViewerDraw: true,
+          allowViewerChat: true,
+        },
+        participants: [],
+        map: {
+          mapId: 'm-stream',
+          rev: 1,
+          formatVersion: 14,
+          beatmap: createEmptyBeatmapData(),
+          sampleMap: {},
+          assets: {
+            audio: { filename: 'audio.mp3', sha256: audioSha, size: audioBytes.byteLength },
+            background: null,
+            embeddedSamples: {},
+          },
+        },
+      } satisfies LiveServerToClientMessage),
+    });
+
+    await waitUntil(() => audioFetchCount === 1);
+
+    // 音频仍在下载中，连续推送多次 assets-updated（新增样本）
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: 'assets-updated',
+        mapId: 'm-stream',
+        assets: {
+          audio: { filename: 'audio.mp3', sha256: audioSha, size: audioBytes.byteLength },
+          background: null,
+          embeddedSamples: {
+            's1.wav': { filename: 's1.wav', sha256: sample1Sha, size: sample1Bytes.byteLength },
+          },
+        },
+      } satisfies LiveServerToClientMessage),
+    });
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: 'assets-updated',
+        mapId: 'm-stream',
+        assets: {
+          audio: { filename: 'audio.mp3', sha256: audioSha, size: audioBytes.byteLength },
+          background: null,
+          embeddedSamples: {
+            's1.wav': { filename: 's1.wav', sha256: sample1Sha, size: sample1Bytes.byteLength },
+            's2.wav': { filename: 's2.wav', sha256: sample2Sha, size: sample2Bytes.byteLength },
+          },
+        },
+      } satisfies LiveServerToClientMessage),
+    });
+
+    await waitUntil(() => gotSamples.includes('s1.wav') && gotSamples.includes('s2.wav'));
+    // 核心断言：正在进行的音频下载既没有被 abort，也没有被重复发起！
+    expect(audioAborted).toBe(false);
+    expect(audioFetchCount).toBe(1);
+
+    resolveAudio(new Response(audioBytes, { status: 200 }));
+    await waitUntil(() => gotAudio.includes('audio.mp3'));
+    expect(audioFetchCount).toBe(1);
+    viewer.dispose();
+  });
+});
+
+describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
+  class FakeDataChannel {
+    label: string;
+    id: number | null;
+    negotiated: boolean;
+    readyState: RTCDataChannelState = 'connecting';
+    binaryType: BinaryType = 'blob';
+    bufferedAmount = 0;
+    bufferedAmountLowThreshold = 0;
+    onopen: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onmessage: ((ev: { data: string | ArrayBuffer }) => void) | null = null;
+    onbufferedamountlow: (() => void) | null = null;
+    peer: FakeDataChannel | null = null;
+    constructor(label: string, init?: RTCDataChannelInit) {
+      this.label = label;
+      this.id = init?.id ?? null;
+      this.negotiated = Boolean(init?.negotiated);
+    }
+    openWith(other: FakeDataChannel) {
+      this.peer = other;
+      other.peer = this;
+      this.readyState = 'open';
+      other.readyState = 'open';
+      this.onopen?.();
+      other.onopen?.();
+    }
+    send(data: string | ArrayBuffer | ArrayBufferView) {
+      const target = this.peer;
+      if (!target || this.readyState !== 'open') return;
+      const delivered: string | ArrayBuffer =
+        typeof data === 'string'
+          ? data
+          : data instanceof ArrayBuffer
+            ? data.slice(0)
+            : (data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
+      queueMicrotask(() => target.onmessage?.({ data: delivered }));
+    }
+    close() {
+      this.readyState = 'closed';
+      this.onclose?.();
+    }
+  }
+
+  class FakePeerConnection {
+    static instances: FakePeerConnection[] = [];
+    channels: FakeDataChannel[] = [];
+    remoteDescription: RTCSessionDescriptionInit | null = null;
+    localDescription: RTCSessionDescriptionInit | null = null;
+    connectionState: RTCPeerConnectionState = 'connected';
+    onicecandidate: ((ev: { candidate: RTCIceCandidate | null }) => void) | null = null;
+    onconnectionstatechange: (() => void) | null = null;
+    ondatachannel: ((ev: { channel: FakeDataChannel }) => void) | null = null;
+    constructor() {
+      FakePeerConnection.instances.push(this);
+    }
+    createDataChannel(label: string, init?: RTCDataChannelInit) {
+      const dc = new FakeDataChannel(label, init);
+      this.channels.push(dc);
+      return dc;
+    }
+    async createOffer() {
+      return { type: 'offer' as const, sdp: 'v=0-offer' };
+    }
+    async createAnswer() {
+      return { type: 'answer' as const, sdp: 'v=0-answer' };
+    }
+    async setLocalDescription(desc: RTCSessionDescriptionInit) {
+      this.localDescription = desc;
+    }
+    async setRemoteDescription(desc: RTCSessionDescriptionInit) {
+      this.remoteDescription = desc;
+    }
+    async addIceCandidate() {}
+    close() {
+      this.connectionState = 'closed';
+    }
+  }
+
+  it('opens negotiated hsb-live-assets channel only when both peers advertise assetChannel: true', async () => {
+    FakePeerConnection.instances = [];
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+
+    const hostSignals: Array<{ to: string; signal: LiveRtcSignal }> = [];
+    const viewerSignals: Array<{ to: string; signal: LiveRtcSignal }> = [];
+    const viewerControlMsgs: Array<Record<string, unknown>> = [];
+    const viewerBinMsgs: ArrayBuffer[] = [];
+
+    const hostMesh = new LiveRtcMesh({
+      selfClientId: 'h1',
+      isHost: true,
+      sendSignal: (to, signal) => hostSignals.push({ to, signal }),
+      onMessage: () => {},
+      onPeerStateChange: () => {},
+    });
+    const viewerMesh = new LiveRtcMesh({
+      selfClientId: 'v1',
+      isHost: false,
+      sendSignal: (to, signal) => viewerSignals.push({ to, signal }),
+      onMessage: () => {},
+      onPeerStateChange: () => {},
+      onAssetControl: (_from, msg) => viewerControlMsgs.push(msg),
+      onAssetBinary: (_from, data) => viewerBinMsgs.push(data),
+    });
+
+    // 1. 新版主机 -> 新版观众握手：offer 与 answer 均带 assetChannel: true
+    hostMesh.connectToViewer('v1');
+    await waitUntil(() => hostSignals.length > 0);
+    expect(hostSignals[0]?.signal).toMatchObject({ kind: 'offer', assetChannel: true });
+
+    viewerMesh.handleSignal('h1', hostSignals[0]!.signal);
+    await waitUntil(() => viewerSignals.length > 0);
+    expect(viewerSignals[0]?.signal).toMatchObject({ kind: 'answer', assetChannel: true });
+
+    hostMesh.handleSignal('v1', viewerSignals[0]!.signal);
+    await waitTick(10);
+
+    const hostPc = FakePeerConnection.instances[0]!;
+    const viewerPc = FakePeerConnection.instances[1]!;
+    const hostAssetDc = hostPc.channels.find((c) => c.label === 'hsb-live-assets');
+    const viewerAssetDc = viewerPc.channels.find((c) => c.label === 'hsb-live-assets');
+    expect(hostAssetDc?.negotiated).toBe(true);
+    expect(hostAssetDc?.id).toBe(10);
+    expect(viewerAssetDc?.negotiated).toBe(true);
+    expect(viewerAssetDc?.id).toBe(10);
+
+    hostAssetDc!.openWith(viewerAssetDc!);
+    expect(hostMesh.isAssetPeerOpen('v1')).toBe(true);
+    expect(viewerMesh.isAssetPeerOpen('h1')).toBe(true);
+
+    expect(hostMesh.sendAssetControl('v1', { type: 'asset-meta', reqId: 1 })).toBe(true);
+    const chunk = encodeP2pAssetChunk(1, new Uint8Array([7, 8, 9]));
+    expect(hostMesh.sendAssetBinary('v1', chunk)).toBe(true);
+    await waitUntil(() => viewerControlMsgs.length === 1 && viewerBinMsgs.length === 1);
+    expect(viewerControlMsgs[0]).toEqual({ type: 'asset-meta', reqId: 1 });
+    expect(decodeP2pAssetChunk(viewerBinMsgs[0]!)?.reqId).toBe(1);
+
+    // 2. 兼容老版本：如果对端 offer 不带 assetChannel: true，绝不创建 id=10 协商通道
+    FakePeerConnection.instances = [];
+    const compatViewer = new LiveRtcMesh({
+      selfClientId: 'v2',
+      isHost: false,
+      sendSignal: () => {},
+      onMessage: () => {},
+      onPeerStateChange: () => {},
+    });
+    compatViewer.handleSignal('old-host', { kind: 'offer', sdp: 'v=0-old' });
+    await waitTick(10);
+    const oldPc = FakePeerConnection.instances[0]!;
+    expect(oldPc.channels.find((c) => c.label === 'hsb-live-assets')).toBeUndefined();
+
+    hostMesh.dispose();
+    viewerMesh.dispose();
+    compatViewer.dispose();
+  });
+
+  it('LiveSession transfers non-mirror audio end-to-end over WebRTC P2P asset channel with 0 HTTP /blobs/ downloads', async () => {
+    FakePeerConnection.instances = [];
+    vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+    const sockets: MockWebSocket[] = [];
+    vi.stubGlobal('WebSocket', class extends MockWebSocket { constructor() { super(sockets); } });
+    stubWindow();
+
+    const audioBytes = new TextEncoder().encode('P2P-DIRECT-AUDIO-PAYLOAD-'.repeat(400));
+    const audioSha = await sha256Blob(new Blob([audioBytes]));
+    const viewerBlobFetches: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/live/rooms') && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              code: 'p2p123',
+              shareUrl: 'https://hitsoundbox.com/l/p2p123',
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/p2p123/ws?ticket=h1',
+              editToken: 'tok-host',
+              self: { clientId: 'h1', username: 'Host', color: '#ff66ab', isHost: true, isGuest: false, canEdit: true },
+              room: {
+                hostClientId: 'h1',
+                hostUsername: 'Host',
+                hostConnected: true,
+                hostGraceUntil: null,
+                allowAllEdit: false,
+                allowViewerDraw: true,
+                allowViewerChat: true,
+              },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/ticket')) {
+          return new Response(
+            JSON.stringify({
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/p2p123/ws?ticket=v1',
+              self: { clientId: 'v1', username: 'Viewer', color: '#38bdf8', isHost: false, isGuest: true, canEdit: false },
+              room: {
+                hostClientId: 'h1',
+                hostUsername: 'Host',
+                hostConnected: true,
+                hostGraceUntil: null,
+                allowAllEdit: false,
+                allowViewerDraw: true,
+                allowViewerChat: true,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.endsWith('/blobs/check')) {
+          // 模拟主播端 R2 上传很慢（永不完成），验证观众纯粹靠 P2P 通道拿完音频！
+          return new Promise<Response>(() => {});
+        }
+        if (url.includes('/blobs/')) {
+          viewerBlobFetches.push(url);
+          return new Response(null, { status: 404 });
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const host = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: () => {},
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+
+    let receivedAudio: { filename: string; bytes: Uint8Array } | null = null;
+    const viewer = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: (filename, buf) => {
+        receivedAudio = { filename, bytes: new Uint8Array(buf) };
+      },
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+
+    const beatmap = createEmptyBeatmapData();
+    await host.startHosting(
+      {
+        mapId: 'map-p2p',
+        rev: 0,
+        formatVersion: 14,
+        beatmap,
+        sampleMap: {},
+        assets: { audio: null, background: null, embeddedSamples: {} },
+      },
+      {
+        audio: { filename: 'p2p-audio.mp3', blob: new Blob([audioBytes], { type: 'audio/mpeg' }) },
+        background: null,
+        embeddedSamples: [],
+      },
+      'P2P WIP Map',
+    );
+    const hostWs = sockets[0]!;
+    await viewer.joinRoom('p2p123');
+    const viewerWs = sockets[1]!;
+
+    // 双方交换 welcome / member-joined，触发 WebRTC 握手
+    hostWs.onmessage?.({
+      data: JSON.stringify({
+        type: 'welcome',
+        code: 'p2p123',
+        editToken: 'tok-host',
+        self: {
+          clientId: 'h1',
+          username: 'Host',
+          color: '#ff66ab',
+          isHost: true,
+          isGuest: false,
+          osuId: 1,
+          canEdit: true,
+          timeMs: 0,
+          isPlaying: false,
+          rate: 1,
+          followClientId: null,
+        },
+        room: {
+          hostClientId: 'h1',
+          hostUsername: 'Host',
+          hostConnected: true,
+          hostGraceUntil: null,
+          allowAllEdit: false,
+          allowViewerDraw: true,
+          allowViewerChat: true,
+        },
+        participants: [
+          {
+            clientId: 'h1',
+            username: 'Host',
+            color: '#ff66ab',
+            isHost: true,
+            isGuest: false,
+            osuId: 1,
+            canEdit: true,
+            timeMs: 0,
+            isPlaying: false,
+            rate: 1,
+            followClientId: null,
+          },
+          {
+            clientId: 'v1',
+            username: 'Viewer',
+            color: '#38bdf8',
+            isHost: false,
+            isGuest: true,
+            osuId: null,
+            canEdit: false,
+            timeMs: 0,
+            isPlaying: false,
+            rate: 1,
+            followClientId: 'h1',
+          },
+        ],
+        map: null,
+      } satisfies LiveServerToClientMessage),
+    });
+
+    viewerWs.onmessage?.({
+      data: JSON.stringify({
+        type: 'welcome',
+        code: 'p2p123',
+        editToken: null,
+        self: {
+          clientId: 'v1',
+          username: 'Viewer',
+          color: '#38bdf8',
+          isHost: false,
+          isGuest: true,
+          osuId: null,
+          canEdit: false,
+          timeMs: 0,
+          isPlaying: false,
+          rate: 1,
+          followClientId: 'h1',
+        },
+        room: {
+          hostClientId: 'h1',
+          hostUsername: 'Host',
+          hostConnected: true,
+          hostGraceUntil: null,
+          allowAllEdit: false,
+          allowViewerDraw: true,
+          allowViewerChat: true,
+        },
+        participants: [
+          {
+            clientId: 'h1',
+            username: 'Host',
+            color: '#ff66ab',
+            isHost: true,
+            isGuest: false,
+            osuId: 1,
+            canEdit: true,
+            timeMs: 0,
+            isPlaying: false,
+            rate: 1,
+            followClientId: null,
+          },
+        ],
+        map: {
+          mapId: 'map-p2p',
+          rev: 1,
+          formatVersion: 14,
+          beatmap,
+          sampleMap: {},
+          assets: { audio: null, background: null, embeddedSamples: {} },
+        },
+      } satisfies LiveServerToClientMessage),
+    });
+
+    // 转发 WebRTC offer / answer 信令
+    await waitUntil(() => hostWs.sent.some((m) => m.type === 'rtc-signal' && m.signal.kind === 'offer'));
+    const offerMsg = hostWs.sent.find((m) => m.type === 'rtc-signal' && m.signal.kind === 'offer')!;
+    if (offerMsg.type === 'rtc-signal') {
+      viewerWs.onmessage?.({
+        data: JSON.stringify({ type: 'rtc-signal', from: 'h1', signal: offerMsg.signal } satisfies LiveServerToClientMessage),
+      });
+    }
+    await waitUntil(() => viewerWs.sent.some((m) => m.type === 'rtc-signal' && m.signal.kind === 'answer'));
+    const answerMsg = viewerWs.sent.find((m) => m.type === 'rtc-signal' && m.signal.kind === 'answer')!;
+    if (answerMsg.type === 'rtc-signal') {
+      hostWs.onmessage?.({
+        data: JSON.stringify({ type: 'rtc-signal', from: 'v1', signal: answerMsg.signal } satisfies LiveServerToClientMessage),
+      });
+    }
+
+    await waitUntil(() => {
+      const pcs = FakePeerConnection.instances;
+      return (
+        pcs.length >= 2 &&
+        pcs.some((pc) => pc.channels.some((c) => c.label === 'hsb-live-assets')) &&
+        pcs.filter((pc) => pc.channels.some((c) => c.label === 'hsb-live-assets')).length >= 2
+      );
+    });
+
+    // 打通双方的协商二进制通道 -> 主播自动推送 asset-manifest -> 观众自动 P2P 拉取并校验 SHA-256
+    const assetChannels = FakePeerConnection.instances
+      .map((pc) => pc.channels.find((c) => c.label === 'hsb-live-assets'))
+      .filter((c): c is FakeDataChannel => Boolean(c));
+    assetChannels[0]!.openWith(assetChannels[1]!);
+
+    await waitUntil(() => receivedAudio !== null, 3000);
+    expect(receivedAudio!.filename).toBe('p2p-audio.mp3');
+    expect(receivedAudio!.bytes).toEqual(audioBytes);
+    expect(await sha256Blob(new Blob([receivedAudio!.bytes.slice()]))).toBe(audioSha);
+    // 全程 0 次 R2 HTTP 下载！
+    expect(viewerBlobFetches).toEqual([]);
+
+    viewer.dispose();
+    host.dispose();
+  });
+
+  it('probeMirrorBeatmapSet falls back through Sayo -> osu.direct', async () => {
+    const probedUrls: string[] = [];
+    const okDirect = await probeMirrorBeatmapSet(91001, undefined, (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      probedUrls.push(url);
+      if (url.includes('osu.direct/api/d/91001')) {
+        return new Response(null, { status: 200 });
+      }
+      return new Response(null, { status: 503 });
+    }) as typeof fetch);
+    expect(okDirect).toBe(true);
+    expect(probedUrls).toEqual([
+      'https://api.sayobot.cn/v2/beatmapinfo?K=91001&T=0',
+      'https://osu.direct/api/d/91001?noVideo=1',
+    ]);
+  });
+});

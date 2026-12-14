@@ -1,0 +1,34 @@
+name: Windows desktop
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: desktop/.node-version
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: npm run build
+      - run: npm run test:rust -- --release
+      # This job exercises installation on a disposable runner. Release signing stays on the publishing host.
+      - name: Build the Windows installer for smoke testing
+        run: node node_modules/@tauri-apps/cli/tauri.js build --no-sign -- --locked
+      - shell: pwsh
+        run: ./scripts/test-windows-installer.ps1

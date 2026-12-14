@@ -1,0 +1,31 @@
+{
+  "name": "HitsoundBox",
+  "short_name": "HitsoundBox",
+  "description": "浏览、试听和分享 osu! 音效，在音效编辑器和工坊里制作自己的 hitsound。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0b11",
+  "theme_color": "#0b0b11",
+  "icons": [
+    {
+      "src": "/icons/pwa-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/pwa-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

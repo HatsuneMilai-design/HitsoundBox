@@ -1,0 +1,2 @@
+# 谱面夹具按 LF 检入，避免 Windows CRLF 影响解析/往返测试。
+*.osu text eol=lf

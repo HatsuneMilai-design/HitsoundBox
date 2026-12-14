@@ -1,0 +1,2064 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+vi.mock('../../cloud/src/archiveReader', () => ({ openArchive: vi.fn() }));
+import { LiveRoomDO } from '../../cloud/src/liveRoom';
+import {
+  apiLiveBlobGet,
+  apiLiveRoomStatus,
+  ensureLiveSchema,
+  apiLiveBlobPut,
+  apiLiveBlobsBatchPut,
+  apiLiveBlobsCheck,
+  apiLiveRoomClose,
+  apiLiveRoomCreate,
+  apiLiveRoomTicket,
+  cleanupExpiredLiveRooms,
+} from '../../cloud/src/liveApi';
+import { encodeLiveBlobBatch } from '../../src/editor/live/liveApi';
+import { storeLiveBlob, liveBlobInventory, reapLiveBlobWrites } from '../../cloud/src/liveBlobs';
+import { LIVE_ROOM_TTL_MS, LIVE_MAX_ROOM_BYTES } from '../../src/editor/live/protocol';
+import { createSession, hashSessionToken, setUserStatus } from '../../cloud/src/db';
+import { ensureEditorReservations } from '../../cloud/src/editorBlobReservations';
+import type { Env } from '../../cloud/src/env';
+import { securityDbFixture } from './securityDbFixture';
+import { createEmptyBeatmapData } from '../../src/editor/beatmap/types';
+import { createCircle } from '../../src/editor/objects/hitObject';
+import {
+  applyLiveOpToData,
+  LIVE_MAX_HIT_OBJECTS,
+  parseLiveRoomCodeFromInput,
+  type LiveAtomicOp,
+  type LiveMapSnapshot,
+  type LiveServerToClientMessage,
+} from '../../src/editor/live/protocol';
+
+class FakeSocket {
+  sent: LiveServerToClientMessage[] = [];
+  closed = false;
+  closeCode: number | null = null;
+  attachment: unknown = null;
+  send(data: string) {
+    this.sent.push(JSON.parse(data) as LiveServerToClientMessage);
+  }
+  close(code = 1000) {
+    this.closed = true;
+    this.closeCode = code;
+  }
+  serializeAttachment(v: unknown) {
+    this.attachment = structuredClone(v);
+  }
+  deserializeAttachment() {
+    return this.attachment;
+  }
+}
+
+function createFakeDoState() {
+  const kv = new Map<string, unknown>();
+  const sockets = new Set<FakeSocket>();
+  let alarmAt: number | null = null;
+  const storage = {
+    get: async <T>(key: string) => (kv.has(key) ? (structuredClone(kv.get(key)) as T) : undefined),
+    put: async (key: string | Record<string, unknown>, val?: unknown) => {
+      for (const [name, value] of Object.entries(structuredClone(typeof key === 'string' ? { [key]: val } : key))) kv.set(name, value);
+    },
+    deleteAll: async () => {
+      kv.clear();
+    },
+    setAlarm: async (ts: number) => {
+      alarmAt = ts;
+    },
+  };
+  return {
+    state: {
+      storage,
+      acceptWebSocket: (ws: FakeSocket) => {
+        sockets.add(ws);
+      },
+      getWebSockets: () => [...sockets].filter((ws) => !ws.closed),
+    } as unknown as DurableObjectState,
+    sockets,
+    getAlarm: () => alarmAt,
+  };
+}
+
+const fixtures: ReturnType<typeof securityDbFixture>[] = [];
+afterEach(() => {
+  while (fixtures.length) fixtures.pop()!.sqlite.close();
+  vi.unstubAllGlobals();
+});
+
+function setupEnv() {
+  const f = securityDbFixture();
+  fixtures.push(f);
+  const objects = new Map<string, { bytes: Uint8Array; contentType: string }>();
+  const rooms = new Map<string, { room: LiveRoomDO; fake: ReturnType<typeof createFakeDoState> }>();
+
+  f.env.SOUNDS = {
+    head: async (key: string) => objects.has(key) ? {size: objects.get(key)!.bytes.byteLength} : null,
+    put: async (key: string, value: Uint8Array, opts?: { httpMetadata?: { contentType?: string } }) => {
+      objects.set(key, { bytes: new Uint8Array(value), contentType: opts?.httpMetadata?.contentType ?? 'application/octet-stream' });
+    },
+    get: async (key: string, opts?: { range?: { offset: number; length: number } }) => {
+      const hit = objects.get(key);
+      if (!hit) return null;
+      const slice = opts?.range ? hit.bytes.slice(opts.range.offset, opts.range.offset + opts.range.length) : hit.bytes;
+      return { size: slice.byteLength, body: slice, httpMetadata: { contentType: hit.contentType } };
+    },
+    list: async ({ prefix }: { prefix: string }) => ({
+      objects: [...objects.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })),
+      truncated: false,
+    }),
+    delete: async (keys: string | string[]) => {
+      for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
+    },
+  } as unknown as Env['SOUNDS'];
+
+  const getRoom = (name: string) => {
+    let entry = rooms.get(name);
+    if (!entry) {
+      const fake = createFakeDoState();
+      const room = new LiveRoomDO(fake.state, f.env);
+      entry = { room, fake };
+      rooms.set(name, entry);
+    }
+    return entry;
+  };
+
+  f.env.LIVE_ROOMS = {
+    idFromName: (name: string) => ({ toString: () => name }) as unknown as DurableObjectId,
+    get: (id: DurableObjectId) => ({
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        return getRoom(id.toString()).room.fetch(req);
+      },
+    }),
+  } as unknown as DurableObjectNamespace;
+
+  return { ...f, objects, getRoom };
+}
+
+describe('live protocol helpers', () => {
+  it('解析短链、相对路径与纯短码', () => {
+    expect(parseLiveRoomCodeFromInput('https://hitsoundbox.com/l/k7m3x9')).toBe('k7m3x9');
+    expect(parseLiveRoomCodeFromInput('hitsoundbox.com/l/K7M3X9/')).toBe('k7m3x9');
+    expect(parseLiveRoomCodeFromInput('/l/a2b3c4')).toBe('a2b3c4');
+    expect(parseLiveRoomCodeFromInput('k7m3x9', false)).toBeNull();
+    expect(parseLiveRoomCodeFromInput('k7m3x9', true)).toBe('k7m3x9');
+    expect(parseLiveRoomCodeFromInput('https://osu.ppy.sh/beatmapsets/12345')).toBeNull();
+  });
+
+  it('applyLiveOpToData 原子更新物件、红绿线、书签与自定义音效', () => {
+    const data = createEmptyBeatmapData();
+    const assets = { audio: null, background: null, embeddedSamples: {} };
+    const c1 = createCircle({ id: 'obj-1', x: 100, y: 120, time: 1000 });
+    const c2 = createCircle({ id: 'obj-2', x: 200, y: 200, time: 500 });
+    applyLiveOpToData(data, assets, { kind: 'add-objects', objects: [c1, c2] });
+    expect(data.hitObjects.map((o) => o.id)).toEqual(['obj-2', 'obj-1']);
+
+    applyLiveOpToData(data, assets, { kind: 'update-objects', objects: [{ ...c1, x: 300 }] });
+    expect(data.hitObjects.find((o) => o.id === 'obj-1')?.x).toBe(300);
+
+    applyLiveOpToData(data, assets, { kind: 'set-bookmarks', bookmarks: [3000, 1000, 1000] });
+    expect(data.editor.bookmarks).toEqual([1000, 3000]);
+
+    const sha = 'a'.repeat(64);
+    applyLiveOpToData(data, assets, {
+      kind: 'set-sample-file',
+      key: 'soft-hitclap2',
+      source: { kind: 'embedded', filename: 'soft-hitclap2.wav' },
+      asset: { filename: 'soft-hitclap2.wav', sha256: sha, size: 128 },
+    });
+    expect(data.sampleFiles['soft-hitclap2']).toEqual({ kind: 'embedded', filename: 'soft-hitclap2.wav' });
+    expect(assets.embeddedSamples['soft-hitclap2.wav']?.sha256).toBe(sha);
+
+    applyLiveOpToData(data, assets, { kind: 'remove-objects', ids: ['obj-2'] });
+    expect(data.hitObjects.map((o) => o.id)).toEqual(['obj-1']);
+  });
+
+  it('校验并应用 set-general / set-colours / set-background 原子操作', async () => {
+    const data = createEmptyBeatmapData();
+    const assets = { audio: null, background: null, embeddedSamples: {} };
+    const { isValidLiveOp } = await import('../../src/editor/live/protocol');
+    expect(isValidLiveOp({ kind: 'set-general', general: { ...data.general, audioFilename: 'audio.mp3' } })).toBe(true);
+    expect(isValidLiveOp({ kind: 'set-general', general: { ...data.general, audioFilename: 'bad\x00.mp3' } })).toBe(false);
+    expect(isValidLiveOp({ kind: 'set-colours', colours: { combo: [[255, 102, 171]], custom: { SliderBorder: '255,255,255' } } })).toBe(true);
+    expect(isValidLiveOp({ kind: 'set-colours', colours: { combo: [], custom: { ['__proto__']: '1,1,1' } } })).toBe(false);
+    expect(isValidLiveOp({ kind: 'set-background', background: '../bg.jpg' })).toBe(false);
+
+    applyLiveOpToData(data, assets, { kind: 'set-background', background: 'bg.jpg' });
+    expect(data.events.background).toBe('bg.jpg');
+    applyLiveOpToData(data, assets, { kind: 'set-background', background: null });
+    expect(data.events.background).toBeUndefined();
+  });
+});
+
+describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
+  async function roomAtObjectLimit() {
+    const { env, db, sqlite } = setupEnv();
+    sqlite.exec("INSERT INTO users(id,osu_id,username) VALUES(1,1,'Host')");
+    const sessionHash = await hashSessionToken(await createSession(db, 1));
+    await ensureLiveSchema(db);
+    sqlite.prepare("INSERT INTO live_rooms(code,host_user_id,host_osu_id,host_username,created_at,expires_at) VALUES('abc123',1,1,'host',?,?)").run(Date.now(),Date.now()+LIVE_ROOM_TTL_MS);
+    const { state, sockets } = createFakeDoState();
+    const data = createEmptyBeatmapData();
+    const circle = (id: string, time = 0) => createCircle({ id, x: 100, y: 120, time });
+    data.hitObjects = Array.from({ length: LIVE_MAX_HIT_OBJECTS }, (_, i) => circle(String(i), i + 1));
+    const snapshot: LiveMapSnapshot = {
+      mapId: 'm', rev: 1, beatmap: data, formatVersion: 14, sampleMap: {},
+      assets: { audio: null, background: null, embeddedSamples: {} },
+    };
+    await state.storage.put('map', snapshot);
+    await state.storage.put('meta', { code:'abc123', closed: false });
+    const host = new FakeSocket();
+    host.serializeAttachment({ clientId: 'host', isHost: true, userId: 1, sessionHash });
+    const viewer = new FakeSocket();
+    viewer.serializeAttachment({ clientId: 'viewer' });
+    sockets.add(host);
+    sockets.add(viewer);
+    const room = new LiveRoomDO(state, env);
+    const submit = (opId: string, op: LiveAtomicOp) => room.webSocketMessage(
+      host as unknown as WebSocket, JSON.stringify({ type: 'op', mapId: 'm', opId, op }),
+    );
+    // The normal assets checkpoint exposes either the active room or its hibernation replay.
+    const checkpoint = async (instance: LiveRoomDO) => {
+      await instance.webSocketMessage(host as unknown as WebSocket, JSON.stringify({ type: 'assets-updated', mapId: 'm', assets: {} }));
+      return (await state.storage.get<LiveMapSnapshot>('map'))!;
+    };
+    return { room, state, env, circle, submit, checkpoint, host, viewer, snapshot };
+  }
+
+  it('超限的嵌套批次整批拒绝，不修改谱面或版本，不广播也不记日志', async () => {
+    const { room, state, circle, submit, checkpoint, host, viewer, snapshot } = await roomAtObjectLimit();
+    await submit('edit', { kind: 'batch', ops: [
+      { kind: 'set-bookmarks', bookmarks: [400] },
+      { kind: 'batch', ops: [{ kind: 'add-objects', objects: [circle('new')] }] },
+    ] });
+    expect(host.sent).toEqual([expect.objectContaining({ type: 'error', opId: 'edit' })]);
+    const rejection = host.sent[0];
+    const correction = rejection.type === 'error' ? rejection.authoritativeMap : undefined;
+    expect(correction?.rev).toBe(1);
+    expect(correction?.mapId).toBe(snapshot.mapId);
+    expect(correction?.beatmap.hitObjects.map(o => o.id)).toEqual(snapshot.beatmap.hitObjects.map(o => o.id));
+    expect(viewer.sent).toEqual([]);
+    expect(await state.storage.get('oplog')).toBeUndefined();
+    const active = await checkpoint(room);
+    expect(active.rev).toBe(1);
+    expect(active.beatmap.editor.bookmarks).toEqual(snapshot.beatmap.editor.bookmarks);
+    expect(active.beatmap.hitObjects.map(o => o.id)).toEqual(snapshot.beatmap.hitObjects.map(o => o.id));
+  });
+
+  it('按操作顺序计算最终数量，重复添加不占额，同一空位只能被一个新物件占用', async () => {
+    const { room, state, env, circle, submit, checkpoint, viewer, host, snapshot } = await roomAtObjectLimit();
+    await submit('duplicates', { kind: 'add-objects', objects: [circle('0'), circle('0')] });
+    await submit('swap', { kind: 'batch', ops: [
+      { kind: 'add-objects', objects: [circle('swap'), circle('swap')] },
+      { kind: 'batch', ops: [{ kind: 'remove-objects', ids: ['0', '0', 'missing'] }] },
+    ] });
+    await submit('same-id', { kind: 'batch', ops: [
+      { kind: 'remove-objects', ids: ['swap'] },
+      { kind: 'add-objects', objects: [circle('swap', 7)] },
+    ] });
+    await submit('free', { kind: 'remove-objects', ids: ['1'] });
+    await Promise.all(['left', 'right'].map(id => submit(id, { kind: 'add-objects', objects: [circle(id)] })));
+    const ops = viewer.sent.filter(m => m.type === 'op');
+    expect(ops.map(m => m.rev)).toEqual([2, 3, 4, 5, 6]);
+    expect(host.sent.filter(m => m.type === 'error')).toHaveLength(1);
+    expect(await state.storage.get('oplog')).toHaveLength(5);
+    for (const m of ops) applyLiveOpToData(snapshot.beatmap, snapshot.assets, m.op);
+    const restored = await checkpoint(new LiveRoomDO(state, env));
+    const active = await checkpoint(room);
+    for (const map of [restored, active]) {
+      expect(map.rev).toBe(6);
+      expect(map.beatmap.hitObjects).toHaveLength(LIVE_MAX_HIT_OBJECTS);
+      expect(map.beatmap.hitObjects.map(o => o.id)).toEqual(snapshot.beatmap.hitObjects.map(o => o.id));
+      expect(map.beatmap.hitObjects.find(o => o.id === 'swap')?.time).toBe(7);
+    }
+  });
+
+  it('旧日志按当时每个版本的排序与截断规则恢复，然后按序重放后续编辑', async () => {
+    const { room, state, circle, checkpoint } = await roomAtObjectLimit();
+    const oldLog: { rev: number; op: LiveAtomicOp }[] = [
+      { rev: 2, op: { kind: 'batch', ops: [
+        { kind: 'add-objects', objects: [circle('early', 0)] },
+        { kind: 'set-bookmarks', bookmarks: [400] },
+      ] } },
+      { rev: 3, op: { kind: 'remove-objects', ids: ['early'] } },
+    ];
+    await state.storage.put('oplog', oldLog);
+    const map = await checkpoint(room);
+    expect(map.rev).toBe(3);
+    expect(map.beatmap.editor.bookmarks).toEqual([400]);
+    expect(map.beatmap.hitObjects).toHaveLength(LIVE_MAX_HIT_OBJECTS - 1);
+    expect(map.beatmap.hitObjects.at(-1)?.id).toBe(String(LIVE_MAX_HIT_OBJECTS - 2));
+  });
+
+  it('建房、免登进房、协同授权、R2 去重上传/Range 读取与定时清理全流程', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,1001,'HostUser','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+
+    // 1. 未登录不能开播
+    const unauth = await apiLiveRoomCreate(new Request('https://hitsoundbox.com/api/live/rooms', { method: 'POST' }), envCtx.env);
+    expect(unauth.status).toBe(401);
+
+    // 2. 主播建房，拿到短链与 wsUrl
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Artist - Song' }),
+      }),
+      envCtx.env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { code: string; shareUrl: string; wsUrl: string; editToken: string };
+    expect(created.shareUrl).toBe(`https://hitsoundbox.com/l/${created.code}`);
+    expect(created.wsUrl).toContain(`wss://hitsoundbox.com/api/live/rooms/${created.code}/ws?ticket=`);
+
+    // 3. 拦截 WebSocketPair 模拟主播与游客 WS 连接
+    const createdPairs: Array<[FakeSocket, FakeSocket]> = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = new FakeSocket();
+          this[1] = new FakeSocket();
+          createdPairs.push([this[0], this[1]]);
+        }
+      },
+    );
+    const origResponse = globalThis.Response;
+    vi.stubGlobal(
+      'Response',
+      class extends origResponse {
+        webSocket?: FakeSocket;
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: FakeSocket }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+          if (init?.webSocket) this.webSocket = init.webSocket;
+        }
+      },
+    );
+
+    const { room } = envCtx.getRoom(created.code);
+    const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
+    const hostWsRes = await room.fetch(
+      new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }),
+    );
+    expect((hostWsRes as unknown as { webSocket: FakeSocket }).webSocket).toBeDefined();
+    const hostServerWs = createdPairs.at(-1)![1];
+    expect(hostServerWs.sent[0]?.type).toBe('welcome');
+
+    // 4. 主播推初始谱面快照
+    const initialBeatmap = createEmptyBeatmapData();
+    const circle = createCircle({ id: 'c-1', x: 128, y: 128, time: 1000 });
+    initialBeatmap.hitObjects.push(circle);
+    await room.webSocketMessage(
+      hostServerWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'map-snapshot',
+        snapshot: {
+          mapId: 'map-1',
+          rev: 1,
+          beatmap: initialBeatmap,
+          formatVersion: 14,
+          sampleMap: {},
+          assets: { audio: null, background: null, embeddedSamples: {} },
+        },
+      }),
+    );
+
+    // 5. 未登录游客秒进房间
+    const guestTicketRes = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestName: '小明' }),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    expect(guestTicketRes.status).toBe(200);
+    const guestJoined = (await guestTicketRes.json()) as { wsUrl: string; self: { clientId: string; username: string; isGuest: boolean } };
+    expect(guestJoined.self.username).toBe('小明');
+    expect(guestJoined.self.isGuest).toBe(true);
+
+    const guestTicket = new URL(guestJoined.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${guestTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const guestServerWs = createdPairs.at(-1)![1];
+    const guestWelcome = guestServerWs.sent[0];
+    expect(guestWelcome?.type).toBe('welcome');
+    if (guestWelcome?.type === 'welcome') {
+      expect(guestWelcome.map?.beatmap.hitObjects).toHaveLength(1);
+      expect(guestWelcome.self.canEdit).toBe(false);
+    }
+
+    // 6. 未授权时游客不能发送协同编辑 op
+    await room.webSocketMessage(
+      guestServerWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'op',
+        opId: 'op-denied',
+        mapId: 'map-1',
+        op: { kind: 'set-bookmarks', bookmarks: [2000] },
+      }),
+    );
+    expect(guestServerWs.sent.at(-1)).toMatchObject({ type: 'error', opId: 'op-denied' });
+
+    // 7. 主播授予游客编辑权 -> 收到 edit-token -> 游客可提交原子编辑并上传临时 R2 资源
+    await room.webSocketMessage(
+      hostServerWs as unknown as WebSocket,
+      JSON.stringify({ type: 'set-permissions', targetClientId: guestJoined.self.clientId, canEdit: true }),
+    );
+    const tokenMsg = guestServerWs.sent.find((m) => m.type === 'edit-token');
+    expect(tokenMsg?.type).toBe('edit-token');
+    const guestEditToken = tokenMsg?.type === 'edit-token' ? tokenMsg.editToken : null;
+    expect(guestEditToken).toBeTruthy();
+
+    await room.webSocketMessage(
+      guestServerWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'op',
+        opId: 'op-ok',
+        mapId: 'map-1',
+        op: { kind: 'set-bookmarks', bookmarks: [2000] },
+      }),
+    );
+    expect(hostServerWs.sent.at(-1)).toMatchObject({ type: 'op', rev: 2, opId: 'op-ok' });
+
+    // 8. R2 临时资产去重检查 + 上传 + Range 拉取
+    const sampleBytes = new TextEncoder().encode('RIFF-fake-wav-data');
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', sampleBytes));
+    const sha = [...digest].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+    const checkRes = await apiLiveBlobsCheck(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/blobs/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Live-Token': guestEditToken! },
+        body: JSON.stringify({ hashes: [sha] }),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    expect(await checkRes.json()).toEqual({ existing: [], missing: [sha] });
+
+    const putRes = await apiLiveBlobPut(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/blobs/${sha}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'audio/wav', 'X-Live-Token': guestEditToken! },
+        body: sampleBytes,
+      }),
+      envCtx.env,
+      created.code,
+      sha,
+    );
+    expect(putRes.status).toBe(201);
+
+    const rangeRes = await apiLiveBlobGet(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/blobs/${sha}`, {
+        headers: { Range: 'bytes=0-3' },
+      }),
+      envCtx.env,
+      created.code,
+      sha,
+    );
+    expect(rangeRes.status).toBe(206);
+    expect(new TextDecoder().decode(await rangeRes.arrayBuffer())).toBe('RIFF');
+
+    // 9. 主播关房 + Cron 清理 R2 临时资产
+    const closeRes = await apiLiveRoomClose(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}`, {
+        method: 'DELETE',
+        headers: { Cookie: hostCookie },
+      }),
+      envCtx.env,
+      created.code,
+    );
+    expect(closeRes.status).toBe(200);
+    expect(guestServerWs.sent.at(-1)).toMatchObject({ type: 'room-closed', reason: 'host-closed' });
+
+    envCtx.sqlite.prepare('UPDATE live_rooms SET expires_at = ? WHERE code = ?').run(Date.now() - 1000, created.code);
+    const cleaned = await cleanupExpiredLiveRooms(envCtx.env);
+    expect(cleaned).toBe(1);
+    expect(envCtx.objects.size).toBe(0);
+  });
+
+  it('直播聊天广播、历史回放、观众发言开关、冷却限频与切图保留', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,1001,'HostUser','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Chat Room' }),
+      }),
+      envCtx.env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { code: string; wsUrl: string };
+
+    const createdPairs: Array<[FakeSocket, FakeSocket]> = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = new FakeSocket();
+          this[1] = new FakeSocket();
+          createdPairs.push([this[0], this[1]]);
+        }
+      },
+    );
+    const origResponse = globalThis.Response;
+    vi.stubGlobal(
+      'Response',
+      class extends origResponse {
+        webSocket?: FakeSocket;
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: FakeSocket }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+          if (init?.webSocket) this.webSocket = init.webSocket;
+        }
+      },
+    );
+
+    const { room } = envCtx.getRoom(created.code);
+    const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const hostServerWs = createdPairs.at(-1)![1];
+    expect(hostServerWs.sent[0]).toMatchObject({
+      type: 'welcome',
+      room: { allowViewerChat: true },
+      chatHistory: [],
+    });
+
+    // 1. 游客 1 加入并发送聊天消息
+    const guest1TicketRes = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestName: '观众A' }),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    const guest1Joined = (await guest1TicketRes.json()) as { wsUrl: string; self: { clientId: string; color: string } };
+    const guest1Ticket = new URL(guest1Joined.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${guest1Ticket}`, { headers: { Upgrade: 'websocket' } }));
+    const guest1ServerWs = createdPairs.at(-1)![1];
+
+    await room.webSocketMessage(
+      guest1ServerWs as unknown as WebSocket,
+      JSON.stringify({ type: 'chat', clientMsgId: 'c1', text: '  看看 01:23:456\n这里加个 clap  ' }),
+    );
+    const hostChatMsg = hostServerWs.sent.at(-1);
+    expect(hostChatMsg).toMatchObject({
+      type: 'chat',
+      message: {
+        clientMsgId: 'c1',
+        from: guest1Joined.self.clientId,
+        username: '观众A',
+        color: guest1Joined.self.color,
+        isHost: false,
+        text: '看看 01:23:456 这里加个 clap',
+      },
+    });
+    expect(guest1ServerWs.sent.at(-1)).toEqual(hostChatMsg);
+
+    // 2. 350ms 内连发触发限频错误并携带 clientMsgId
+    await room.webSocketMessage(
+      guest1ServerWs as unknown as WebSocket,
+      JSON.stringify({ type: 'chat', clientMsgId: 'c2-fast', text: '刷屏测试' }),
+    );
+    expect(guest1ServerWs.sent.at(-1)).toMatchObject({ type: 'error', clientMsgId: 'c2-fast' });
+
+    // 3. 主播切图（map-snapshot）保留聊天记录
+    await room.webSocketMessage(
+      hostServerWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'map-snapshot',
+        snapshot: {
+          mapId: 'map-2',
+          rev: 1,
+          beatmap: createEmptyBeatmapData(),
+          formatVersion: 14,
+          sampleMap: {},
+          assets: { audio: null, background: null, embeddedSamples: {} },
+        },
+      }),
+    );
+
+    // 4. 晚进观众 2 收到完整 chatHistory
+    const guest2TicketRes = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestName: '观众B' }),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    const guest2Joined = (await guest2TicketRes.json()) as { wsUrl: string };
+    const guest2Ticket = new URL(guest2Joined.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${guest2Ticket}`, { headers: { Upgrade: 'websocket' } }));
+    const guest2ServerWs = createdPairs.at(-1)![1];
+    expect(guest2ServerWs.sent[0]).toMatchObject({
+      type: 'welcome',
+      chatHistory: [
+        {
+          username: '观众A',
+          text: '看看 01:23:456 这里加个 clap',
+        },
+      ],
+    });
+
+    // 5. 主播关闭「允许观众发言」后，观众发送被拒并带 clientMsgId，主播仍可发言
+    await room.webSocketMessage(
+      hostServerWs as unknown as WebSocket,
+      JSON.stringify({ type: 'set-permissions', allowViewerChat: false }),
+    );
+    expect(guest2ServerWs.sent.at(-1)).toMatchObject({
+      type: 'room-settings',
+      room: { allowViewerChat: false },
+    });
+
+    await room.webSocketMessage(
+      guest2ServerWs as unknown as WebSocket,
+      JSON.stringify({ type: 'chat', clientMsgId: 'g2-blocked', text: '被禁言了' }),
+    );
+    expect(guest2ServerWs.sent.at(-1)).toMatchObject({ type: 'error', clientMsgId: 'g2-blocked' });
+
+    await room.webSocketMessage(
+      hostServerWs as unknown as WebSocket,
+      JSON.stringify({ type: 'chat', clientMsgId: 'h1', text: '主播发言不受禁言影响' }),
+    );
+    expect(guest2ServerWs.sent.at(-1)).toMatchObject({
+      type: 'chat',
+      message: {
+        clientMsgId: 'h1',
+        username: 'HostUser',
+        isHost: true,
+        text: '主播发言不受禁言影响',
+      },
+    });
+  });
+
+  it('谱面集多难度快照、application/json 难度资产与 presence.difficultyId 完整透传', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,3001,'HostDiff','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Multi-Diff Mapset' }),
+      }),
+      envCtx.env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { code: string; wsUrl: string; editToken: string };
+
+    const createdPairs: Array<[FakeSocket, FakeSocket]> = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = new FakeSocket();
+          this[1] = new FakeSocket();
+          createdPairs.push([this[0], this[1]]);
+        }
+      },
+    );
+    const origResponse = globalThis.Response;
+    vi.stubGlobal(
+      'Response',
+      class extends origResponse {
+        webSocket?: FakeSocket;
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: FakeSocket }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+          if (init?.webSocket) this.webSocket = init.webSocket;
+        }
+      },
+    );
+
+    const { room } = envCtx.getRoom(created.code);
+    const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const hostServerWs = createdPairs.at(-1)![1];
+
+    // 1. 主播上传 application/json 其余难度数据到直播 R2 临时池
+    const siblingPayload = new TextEncoder().encode(JSON.stringify({ kind: 'beatmap', formatVersion: 14, sampleMap: {}, beatmap: createEmptyBeatmapData() }));
+    const shaBuf = await crypto.subtle.digest('SHA-256', siblingPayload);
+    const diffSha = [...new Uint8Array(shaBuf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const bgSha = 'b'.repeat(64);
+
+    const putRes = await apiLiveBlobPut(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/blobs/${diffSha}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Live-Token': created.editToken,
+        },
+        body: siblingPayload,
+      }),
+      envCtx.env,
+      created.code,
+      diffSha,
+    );
+    expect(putRes.status).toBe(201);
+
+    const getRes = await apiLiveBlobGet(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/blobs/${diffSha}`),
+      envCtx.env,
+      created.code,
+      diffSha,
+    );
+    expect(getRes.status).toBe(200);
+    expect(new Uint8Array(await getRes.arrayBuffer())).toEqual(siblingPayload);
+
+    // 2. 主播推送带 setId + difficultySet 的 map-snapshot 与带 difficulties/backgroundFiles 的 assets-updated
+    const mapData = createEmptyBeatmapData();
+    mapData.metadata.version = 'Hard';
+    await room.webSocketMessage(
+      hostServerWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'map-snapshot',
+        snapshot: {
+          mapId: 'map-multi-1',
+          rev: 1,
+          beatmap: mapData,
+          formatVersion: 14,
+          sampleMap: {},
+          setId: 'p_set_1',
+          difficultySet: {
+            currentId: 'd1',
+            entries: [
+              { id: 'd1', version: 'Hard', filename: 'song [Hard].osu', mode: 0, objectCount: 10 },
+              { id: 'd2', version: 'Insane', filename: 'song [Insane].osu', mode: 0, objectCount: 25 },
+              { id: 'd3', version: 'Taiko', filename: 'song [Taiko].osu', mode: 1, objectCount: 15 },
+            ],
+          },
+          assets: { audio: null, background: null, embeddedSamples: {} },
+        },
+      }),
+    );
+
+    await room.webSocketMessage(
+      hostServerWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'assets-updated',
+        mapId: 'map-multi-1',
+        assets: {
+          audio: null,
+          background: null,
+          embeddedSamples: {},
+          difficulties: {
+            d2: { filename: 'song [Insane].osu', sha256: diffSha, size: siblingPayload.byteLength, contentType: 'application/json' },
+          },
+          backgroundFiles: {
+            'BG_Insane.jpg': { filename: 'BG_Insane.jpg', sha256: bgSha, size: 1234, contentType: 'image/jpeg' },
+          },
+        },
+      }),
+    );
+
+    // 3. 观众加入后 welcome 包含完整 setId、difficultySet、difficulties 和小写化 backgroundFiles
+    const guestTicketRes = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestName: '观众多难度' }),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    const guestJoined = (await guestTicketRes.json()) as { wsUrl: string; self: { clientId: string } };
+    const guestTicket = new URL(guestJoined.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${guestTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const guestServerWs = createdPairs.at(-1)![1];
+    const welcome = guestServerWs.sent[0];
+    expect(welcome?.type).toBe('welcome');
+    if (welcome?.type === 'welcome') {
+      expect(welcome.map?.setId).toBe('p_set_1');
+      expect(welcome.map?.difficultySet?.entries).toHaveLength(3);
+      expect(welcome.map?.assets.difficulties?.d2?.sha256).toBe(diffSha);
+      expect(welcome.map?.assets.backgroundFiles?.['bg_insane.jpg']?.sha256).toBe(bgSha);
+    }
+
+    // 4. 观众切到本地查看 d2 后发送带 difficultyId 的 presence，主播能收到该 difficultyId
+    await room.webSocketMessage(
+      guestServerWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'ephemeral',
+        payload: {
+          kind: 'presence',
+          from: guestJoined.self.clientId,
+          timeMs: 1200,
+          isPlaying: false,
+          rate: 1,
+          followClientId: null,
+          difficultyId: 'd2',
+          area: 'playfield',
+          cursor: { x: 200, y: 150 },
+          selectedIds: [],
+        },
+      }),
+    );
+    expect(hostServerWs.sent.at(-1)).toMatchObject({
+      type: 'ephemeral',
+      payload: {
+        kind: 'presence',
+        from: guestJoined.self.clientId,
+        difficultyId: 'd2',
+      },
+    });
+  });
+
+  it('小文件批量打包上传 /blobs/batch：去重、校验 SHA-256、不可变缓存头与拒绝篡改', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,4001,'BatchHost','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Batch Room' }),
+      }),
+      envCtx.env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { code: string; editToken: string };
+
+    const bytesA = new TextEncoder().encode('sample-A-payload');
+    const bytesB = new TextEncoder().encode('sample-B-payload-longer');
+    const shaA = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytesA))]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const shaB = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytesB))]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+
+    const payload = await encodeLiveBlobBatch([
+      { sha256: shaA, contentType: 'audio/wav', blob: new Blob([bytesA], { type: 'audio/wav' }) },
+      { sha256: shaB, contentType: 'audio/ogg', blob: new Blob([bytesB], { type: 'audio/ogg' }) },
+    ]);
+
+    const batchRes = await apiLiveBlobsBatchPut(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/blobs/batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Live-Token': created.editToken },
+        body: payload,
+      }),
+      envCtx.env,
+      created.code,
+    );
+    expect(batchRes.status).toBe(201);
+    expect(await batchRes.json()).toEqual({ uploaded: [shaA, shaB], deduplicated: [] });
+
+    // 二次重传自动去重
+    const retryRes = await apiLiveBlobsBatchPut(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/blobs/batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Live-Token': created.editToken },
+        body: payload,
+      }),
+      envCtx.env,
+      created.code,
+    );
+    expect(retryRes.status).toBe(200);
+    expect(await retryRes.json()).toEqual({ uploaded: [], deduplicated: [shaA, shaB] });
+
+    // 拉取验证内容与 immutable 缓存头
+    const getA = await apiLiveBlobGet(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/blobs/${shaA}`),
+      envCtx.env,
+      created.code,
+      shaA,
+    );
+    expect(getA.status).toBe(200);
+    expect(getA.headers.get('Cache-Control')).toContain('immutable');
+    expect(new Uint8Array(await getA.arrayBuffer())).toEqual(bytesA);
+
+    // 篡改 SHA-256 被 400 拦截
+    const badSha = 'f'.repeat(64);
+    const badPayload = await encodeLiveBlobBatch([
+      { sha256: badSha, contentType: 'audio/wav', blob: new Blob([bytesA], { type: 'audio/wav' }) },
+    ]);
+    const badRes = await apiLiveBlobsBatchPut(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/blobs/batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Live-Token': created.editToken },
+        body: badPayload,
+      }),
+      envCtx.env,
+      created.code,
+    );
+    expect(badRes.status).toBe(400);
+  });
+
+  it('apiLiveBlobsCheck 同账号服务端 R2 零上传复用（历史直播房 + 个人云端存档）且严格隔离跨账号', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,5001,'HostOne','user','normal')");
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(2,5002,'OtherHost','user','normal')");
+    const host1Cookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+    const host2Cookie = `osl_session=${await createSession(envCtx.db, 2)}`;
+
+    // 1. 主播 1 在房间 1 上传 blob1
+    const r1Res = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: host1Cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Room 1' }),
+      }),
+      envCtx.env,
+    );
+    const r1 = (await r1Res.json()) as { code: string; editToken: string };
+    const b1 = new TextEncoder().encode('host1-previous-live-audio');
+    const sha1 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', b1))]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const put1 = await apiLiveBlobPut(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${r1.code}/blobs/${sha1}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'audio/mpeg', 'X-Live-Token': r1.editToken },
+        body: b1,
+      }),
+      envCtx.env,
+      r1.code,
+      sha1,
+    );
+    expect(put1.status).toBe(201);
+
+    // 2. 主播 1 在个人 editor_blobs 中有 blob2（有效）和 blob3（已在 editor_blob_deletions 中）
+    await ensureEditorReservations(envCtx.env);
+    const b2 = new TextEncoder().encode('host1-cloud-save-audio');
+    const sha2 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', b2))]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const b3 = new TextEncoder().encode('host1-deleted-cloud-audio');
+    const sha3 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', b3))]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const key2 = `editor/1/${sha2}`;
+    const key3 = `editor/1/${sha3}`;
+    await envCtx.env.SOUNDS.put(key2, b2, { httpMetadata: { contentType: 'audio/wav' } });
+    await envCtx.env.SOUNDS.put(key3, b3, { httpMetadata: { contentType: 'audio/wav' } });
+    envCtx.sqlite
+      .prepare('INSERT INTO editor_blobs(user_id,sha256,size,created_at) VALUES(?,?,?,?)')
+      .run(1, sha2, b2.byteLength, Date.now());
+    envCtx.sqlite
+      .prepare('INSERT INTO editor_blobs(user_id,sha256,size,created_at) VALUES(?,?,?,?)')
+      .run(1, sha3, b3.byteLength, Date.now());
+    envCtx.sqlite
+      .prepare('INSERT INTO editor_blob_deletions(user_id,sha256,object_key,token,created_at) VALUES(?,?,?,?,?)')
+      .run(1, sha3, key3, 'tok-del', Date.now());
+
+    // 3. 仅持 editToken 的协作者（无主播 Cookie）不能触发复用主播私密云存档
+    const r2Res = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: host1Cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Room 2' }),
+      }),
+      envCtx.env,
+    );
+    const r2 = (await r2Res.json()) as { code: string; editToken: string };
+    const checkGuestTokenOnly = await apiLiveBlobsCheck(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${r2.code}/blobs/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Live-Token': r2.editToken },
+        body: JSON.stringify({ hashes: [sha1, sha2, sha3] }),
+      }),
+      envCtx.env,
+      r2.code,
+    );
+    expect(checkGuestTokenOnly.status).toBe(200);
+    expect(await checkGuestTokenOnly.json()).toEqual({ existing: [], missing: [sha1, sha2, sha3] });
+
+    // 4. 主播 1 凭本人会话 Cookie check [sha1, sha2, sha3] -> sha1/sha2 服务端零上传复用，sha3 保持 missing
+    const checkHost1 = await apiLiveBlobsCheck(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${r2.code}/blobs/check`, {
+        method: 'POST',
+        headers: { Cookie: host1Cookie, 'Content-Type': 'application/json', 'X-Live-Token': r2.editToken },
+        body: JSON.stringify({ hashes: [sha1, sha2, sha3] }),
+      }),
+      envCtx.env,
+      r2.code,
+    );
+    expect(checkHost1.status).toBe(200);
+    const body1 = (await checkHost1.json()) as { existing: string[]; missing: string[] };
+    expect(new Set(body1.existing)).toEqual(new Set([sha1, sha2]));
+    expect(body1.missing).toEqual([sha3]);
+
+    // 复用后的 blob2 可直接从房间 2 读取
+    const getReused = await apiLiveBlobGet(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${r2.code}/blobs/${sha2}`),
+      envCtx.env,
+      r2.code,
+      sha2,
+    );
+    expect(getReused.status).toBe(200);
+    expect(new Uint8Array(await getReused.arrayBuffer())).toEqual(b2);
+
+    // 5. 主播 2 开房间 3 并 check [sha1, sha2] -> 严禁跨账号复用
+    const r3Res = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: host2Cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Room 3' }),
+      }),
+      envCtx.env,
+    );
+    const r3 = (await r3Res.json()) as { code: string; editToken: string };
+    const checkHost2 = await apiLiveBlobsCheck(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${r3.code}/blobs/check`, {
+        method: 'POST',
+        headers: { Cookie: host2Cookie, 'Content-Type': 'application/json', 'X-Live-Token': r3.editToken },
+        body: JSON.stringify({ hashes: [sha1, sha2] }),
+      }),
+      envCtx.env,
+      r3.code,
+    );
+    expect(checkHost2.status).toBe(200);
+    expect(await checkHost2.json()).toEqual({ existing: [], missing: [sha1, sha2] });
+  });
+
+  it('LiveRoomDO 在 map-snapshot 与 assets-updated 中保留合法 mirrorSetId 并过滤非法值', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,6001,'MirrorHost','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Mirror Room' }),
+      }),
+      envCtx.env,
+    );
+    const created = (await createRes.json()) as { code: string; wsUrl: string };
+
+    const createdPairs: Array<[FakeSocket, FakeSocket]> = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = new FakeSocket();
+          this[1] = new FakeSocket();
+          createdPairs.push([this[0], this[1]]);
+        }
+      },
+    );
+    const origResponse = globalThis.Response;
+    vi.stubGlobal(
+      'Response',
+      class extends origResponse {
+        webSocket?: FakeSocket;
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: FakeSocket }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+          if (init?.webSocket) this.webSocket = init.webSocket;
+        }
+      },
+    );
+
+    const { room } = envCtx.getRoom(created.code);
+    const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const hostWs = createdPairs.at(-1)![1];
+
+    // 1. 推送带合法 mirrorSetId=43107 的 map-snapshot
+    await room.webSocketMessage(
+      hostWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'map-snapshot',
+        snapshot: {
+          mapId: 'map-mirror-1',
+          rev: 1,
+          beatmap: createEmptyBeatmapData(),
+          formatVersion: 14,
+          sampleMap: {},
+          assets: { audio: null, background: null, embeddedSamples: {}, mirrorSetId: 43107, mirrorHashes: { audio: 'a'.repeat(64), invalid: 'bad' } },
+        },
+      }),
+    );
+
+    // 2. 观众进房收到 mirrorSetId=43107
+    const guestRes = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestName: '镜像观众' }),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    const guest = (await guestRes.json()) as { wsUrl: string };
+    const guestTicket = new URL(guest.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${guestTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const guestWs = createdPairs.at(-1)![1];
+    expect(guestWs.sent[0]).toMatchObject({
+      type: 'welcome',
+      map: { assets: { mirrorSetId: 43107, mirrorHashes: { audio: 'a'.repeat(64) } } },
+    });
+
+    const hello = hostWs.sent.find((msg) => msg.type === 'welcome');
+    if (hello?.type !== 'welcome') throw new Error('host not connected');
+    const signal = { kind: 'asset-fallback', mapId: 'map-mirror-1', missingHashes: ['a'.repeat(64)] };
+    await room.webSocketMessage(guestWs as unknown as WebSocket, JSON.stringify({ type: 'rtc-signal', to: hello.self.clientId, signal }));
+    expect(hostWs.sent.at(-1)).toMatchObject({ type: 'rtc-signal', signal });
+    const sentCount = hostWs.sent.length;
+    await room.webSocketMessage(guestWs as unknown as WebSocket, JSON.stringify({
+      type: 'rtc-signal', to: hello.self.clientId, signal: { ...signal, missingHashes: ['bad'] },
+    }));
+    expect(hostWs.sent).toHaveLength(sentCount);
+
+    // 3. assets-updated 携带非法 mirrorSetId=-5 时被丢弃，但先前合法值仍保留或仅接受正整数
+    await room.webSocketMessage(
+      hostWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'assets-updated',
+        mapId: 'map-mirror-1',
+        assets: { audio: null, background: null, embeddedSamples: {}, mirrorSetId: -5 },
+      }),
+    );
+    const updatedMsg = guestWs.sent.at(-1);
+    expect(updatedMsg?.type).toBe('assets-updated');
+    if (updatedMsg?.type === 'assets-updated') {
+      expect(updatedMsg.assets.mirrorSetId).toBe(43107);
+    }
+  });
+
+  it('已登录玩家多端顶号：只保留 1 条连接并继承颜色与单独编辑权限，同时透传头像', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,avatar,role,status) VALUES(1,7001,'HostPlayer','https://a.ppy.sh/7001','user','normal')");
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,avatar,role,status) VALUES(2,7002,'ViewerPlayer','https://a.ppy.sh/7002','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+    const viewerCookie = `osl_session=${await createSession(envCtx.db, 2)}`;
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie },
+      }),
+      envCtx.env,
+    );
+    const created = (await createRes.json()) as { code: string; wsUrl: string; self: { avatar?: string | null } };
+    expect(created.self.avatar).toBeTruthy();
+
+    const createdPairs: Array<[FakeSocket, FakeSocket]> = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = new FakeSocket();
+          this[1] = new FakeSocket();
+          createdPairs.push([this[0], this[1]]);
+        }
+      },
+    );
+    const origResponse = globalThis.Response;
+    vi.stubGlobal(
+      'Response',
+      class extends origResponse {
+        webSocket?: FakeSocket;
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: FakeSocket }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+          if (init?.webSocket) this.webSocket = init.webSocket;
+        }
+      },
+    );
+
+    const { room } = envCtx.getRoom(created.code);
+    const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const hostWs = createdPairs.at(-1)![1];
+
+    // 观众账号在设备 A 进房
+    const resA = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { Cookie: viewerCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    const dataA = (await resA.json()) as { wsUrl: string; self: { clientId: string; color: string; avatar?: string | null } };
+    expect(dataA.self.avatar).toBeTruthy();
+    const ticketA = new URL(dataA.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${ticketA}`, { headers: { Upgrade: 'websocket' } }));
+    const wsA = createdPairs.at(-1)![1];
+
+    // 主播单独授予设备 A 编辑权
+    await room.webSocketMessage(
+      hostWs as unknown as WebSocket,
+      JSON.stringify({ type: 'set-permissions', targetClientId: dataA.self.clientId, canEdit: true }),
+    );
+
+    // 同一账号在设备 B 进房 -> 顶掉设备 A，并继承原颜色与编辑权
+    const resB = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { Cookie: viewerCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    const dataB = (await resB.json()) as { wsUrl: string; self: { clientId: string; color: string; canEdit: boolean } };
+    expect(dataB.self.color).toBe(dataA.self.color);
+    expect(dataB.self.canEdit).toBe(true);
+    const ticketB = new URL(dataB.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${ticketB}`, { headers: { Upgrade: 'websocket' } }));
+    const wsB = createdPairs.at(-1)![1];
+
+    expect(wsA.closed).toBe(true);
+    expect(wsA.closeCode).toBe(4001);
+    expect(wsA.sent.at(-1)).toEqual({ type: 'room-closed', reason: 'replaced' });
+
+    const welcomeB = wsB.sent[0];
+    expect(welcomeB?.type).toBe('welcome');
+    if (welcomeB?.type === 'welcome') {
+      // 房间中仅主播 + 设备 B 共 2 人，无重复玩家
+      expect(welcomeB.participants.length).toBe(2);
+      expect(welcomeB.self.color).toBe(dataA.self.color);
+      expect(welcomeB.self.canEdit).toBe(true);
+    }
+
+    // 旧连接若晚触发 webSocketClose，不应再广播重复离开
+    const hostMsgCountBefore = hostWs.sent.length;
+    await room.webSocketClose(wsA as unknown as WebSocket);
+    expect(hostWs.sent.length).toBe(hostMsgCountBefore);
+  });
+
+  it('游客同浏览器按 guestId 单端顶号，跨设备同 IP 限制最多 4 个并发游客', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,avatar,role,status) VALUES(1,7010,'GuestRoomHost','https://a.ppy.sh/7010','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie },
+      }),
+      envCtx.env,
+    );
+    const created = (await createRes.json()) as { code: string; wsUrl: string };
+
+    const createdPairs: Array<[FakeSocket, FakeSocket]> = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = new FakeSocket();
+          this[1] = new FakeSocket();
+          createdPairs.push([this[0], this[1]]);
+        }
+      },
+    );
+    const origResponse = globalThis.Response;
+    vi.stubGlobal(
+      'Response',
+      class extends origResponse {
+        webSocket?: FakeSocket;
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: FakeSocket }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+          if (init?.webSocket) this.webSocket = init.webSocket;
+        }
+      },
+    );
+
+    const { room } = envCtx.getRoom(created.code);
+    const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }));
+
+    const joinGuest = async (guestId: string, ip: string, name: string) => {
+      const res = await apiLiveRoomTicket(
+        new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+          body: JSON.stringify({ guestName: name, guestId }),
+        }),
+        envCtx.env,
+        created.code,
+      );
+      if (!res.ok) return { res, ws: null as FakeSocket | null, data: null as { self: { color: string } } | null };
+      const data = (await res.json()) as { wsUrl: string; self: { color: string; avatar?: string | null } };
+      expect(data.self.avatar).toBeUndefined();
+      const ticket = new URL(data.wsUrl).searchParams.get('ticket')!;
+      await room.fetch(new Request(`https://live.internal/ws?ticket=${ticket}`, { headers: { Upgrade: 'websocket' } }));
+      return { res, ws: createdPairs.at(-1)![1], data };
+    };
+
+    // 同浏览器 guestId 进 2 个标签页 -> 第 2 个顶掉第 1 个且颜色不变
+    const g1a = await joinGuest('g_browser_alpha_0001', '203.0.113.10', '游客A');
+    const g1b = await joinGuest('g_browser_alpha_0001', '203.0.113.10', '游客A');
+    expect(g1a.ws?.closed).toBe(true);
+    expect(g1a.ws?.closeCode).toBe(4001);
+    expect(g1b.data?.self.color).toBe(g1a.data?.self.color);
+
+    // 同 IP 下再进 3 个不同设备游客（累计 4 个）均成功
+    const g2 = await joinGuest('g_browser_beta__0002', '203.0.113.10', '游客B');
+    const g3 = await joinGuest('g_browser_gamma_0003', '203.0.113.10', '游客C');
+    const g4 = await joinGuest('g_browser_delta_0004', '203.0.113.10', '游客D');
+    expect(g2.res.status).toBe(200);
+    expect(g3.res.status).toBe(200);
+    expect(g4.res.status).toBe(200);
+
+    // 同 IP 第 5 个不同游客 -> 429 拒绝，且前面 4 个均不被误踢
+    const g5 = await joinGuest('g_browser_epsil_0005', '203.0.113.10', '游客E');
+    expect(g5.res.status).toBe(429);
+    expect(g1b.ws?.closed).toBe(false);
+    expect(g2.ws?.closed).toBe(false);
+
+    // 同 IP 下已有 guestId 刷新顶号仍放行（不因满 4 人误拒）
+    const g1c = await joinGuest('g_browser_alpha_0001', '203.0.113.10', '游客A');
+    expect(g1c.res.status).toBe(200);
+    expect(g1b.ws?.closed).toBe(true);
+
+    // 另一 IP 的游客仍可正常加入
+    const otherIp = await joinGuest('g_other_ip_guest_001', '198.51.100.7', '远端游客');
+    expect(otherIp.res.status).toBe(200);
+  });
+
+  it('非主播成员断连后立即吊销 editToken，即使 allowAllEdit 开启也不能继续上传', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,7020,'HostUser','user','normal')");
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(2,7021,'GuestEditor','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+    const editorCookie = `osl_session=${await createSession(envCtx.db, 2)}`;
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie },
+      }),
+      envCtx.env,
+    );
+    const created = (await createRes.json()) as { code: string; wsUrl: string };
+
+    const createdPairs: Array<[FakeSocket, FakeSocket]> = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = new FakeSocket();
+          this[1] = new FakeSocket();
+          createdPairs.push([this[0], this[1]]);
+        }
+      },
+    );
+    const origResponse = globalThis.Response;
+    vi.stubGlobal(
+      'Response',
+      class extends origResponse {
+        webSocket?: FakeSocket;
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: FakeSocket }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+          if (init?.webSocket) this.webSocket = init.webSocket;
+        }
+      },
+    );
+
+    const { room } = envCtx.getRoom(created.code);
+    const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const hostWs = createdPairs.at(-1)![1];
+
+    // 主播开启 allowAllEdit
+    await room.webSocketMessage(
+      hostWs as unknown as WebSocket,
+      JSON.stringify({ type: 'set-permissions', allowAllEdit: true }),
+    );
+
+    // 成员进房从 welcome 消息获得 editToken
+    const ticketRes = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { Cookie: editorCookie },
+      }),
+      envCtx.env,
+      created.code,
+    );
+    const ticketData = (await ticketRes.json()) as { wsUrl: string };
+    const memberTicket = new URL(ticketData.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${memberTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const memberWs = createdPairs.at(-1)![1];
+    const welcome = memberWs.sent.find((m) => m.type === 'welcome') as { type: 'welcome'; editToken: string | null } | undefined;
+    expect(welcome?.editToken).toBeTruthy();
+    const editToken = welcome!.editToken!;
+
+    // 断连前 token 有效
+    const verifyBefore = await room.fetch(
+      new Request('https://live.internal/internal/verify-edit-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: editToken }),
+      }),
+    );
+    expect(verifyBefore.status).toBe(200);
+
+    // 成员断连后立即吊销
+    await room.webSocketClose(memberWs as unknown as WebSocket);
+    const verifyAfter = await room.fetch(
+      new Request('https://live.internal/internal/verify-edit-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: editToken }),
+      }),
+    );
+    expect(verifyAfter.status).toBe(403);
+  });
+
+  it('op 增量日志在休眠唤醒后可重放还原，且超过 32 条后自动压缩回完整快照', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,7030,'HostUser','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie },
+      }),
+      envCtx.env,
+    );
+    const created = (await createRes.json()) as { code: string; wsUrl: string };
+
+    const createdPairs: Array<[FakeSocket, FakeSocket]> = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = new FakeSocket();
+          this[1] = new FakeSocket();
+          createdPairs.push([this[0], this[1]]);
+        }
+      },
+    );
+    const origResponse = globalThis.Response;
+    vi.stubGlobal(
+      'Response',
+      class extends origResponse {
+        webSocket?: FakeSocket;
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: FakeSocket }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+          if (init?.webSocket) this.webSocket = init.webSocket;
+        }
+      },
+    );
+
+    const { room, fake } = envCtx.getRoom(created.code);
+    const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const hostWs = createdPairs.at(-1)![1];
+
+    const initialBeatmap = createEmptyBeatmapData();
+    await room.webSocketMessage(
+      hostWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'map-snapshot',
+        snapshot: {
+          mapId: 'map-oplog',
+          rev: 1,
+          beatmap: initialBeatmap,
+          formatVersion: 14,
+          sampleMap: {},
+          assets: { audio: null, background: null, embeddedSamples: {} },
+        },
+      }),
+    );
+
+    // 发送 5 条 op（未达 32 条上限，应仅写 oplog）
+    for (let i = 1; i <= 5; i++) {
+      const c = createCircle({ id: `op-${i}`, x: 100 + i, y: 120, time: i * 500 });
+      await room.webSocketMessage(
+        hostWs as unknown as WebSocket,
+        JSON.stringify({
+          type: 'op',
+          mapId: 'map-oplog',
+          opId: `opid-${i}`,
+          op: { kind: 'add-objects', objects: [c] },
+        }),
+      );
+    }
+    const storedMapBeforeCompact = await fake.state.storage.get<{ rev: number }>('map');
+    const storedLogBeforeCompact = await fake.state.storage.get<unknown[]>('oplog');
+    expect(storedMapBeforeCompact?.rev).toBe(1);
+    expect(storedLogBeforeCompact?.length).toBe(5);
+
+    // 模拟休眠唤醒：用同一 DurableObjectState 实例化全新 LiveRoomDO，新访客进房应拿到 rev=6 且含全部 5 个物件
+    const wokeRoom = new LiveRoomDO(fake.state, envCtx.env);
+    const guestRes = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestName: 'WokeViewer' }),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    const guestData = (await guestRes.json()) as { wsUrl: string };
+    const guestTicket = new URL(guestData.wsUrl).searchParams.get('ticket')!;
+    await wokeRoom.fetch(new Request(`https://live.internal/ws?ticket=${guestTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const guestWs = createdPairs.at(-1)![1];
+    const guestWelcome = guestWs.sent.find((m) => m.type === 'welcome') as {
+      type: 'welcome';
+      map: { rev: number; beatmap: { hitObjects: Array<{ id: string }> } } | null;
+    };
+    expect(guestWelcome.map?.rev).toBe(6);
+    expect(guestWelcome.map?.beatmap.hitObjects.length).toBe(5);
+
+    // 再发 27 条 op（累计第 32 条触发压缩写回 map 并清空 oplog）
+    for (let i = 6; i <= 32; i++) {
+      const c = createCircle({ id: `op-${i}`, x: 100 + i, y: 120, time: i * 500 });
+      await wokeRoom.webSocketMessage(
+        hostWs as unknown as WebSocket,
+        JSON.stringify({
+          type: 'op',
+          mapId: 'map-oplog',
+          opId: `opid-${i}`,
+          op: { kind: 'add-objects', objects: [c] },
+        }),
+      );
+    }
+    const storedMapAfterCompact = await fake.state.storage.get<{ rev: number; beatmap: { hitObjects: unknown[] } }>('map');
+    const storedLogAfterCompact = await fake.state.storage.get<unknown[]>('oplog');
+    expect(storedMapAfterCompact?.rev).toBe(33);
+    expect(storedMapAfterCompact?.beatmap.hitObjects.length).toBe(32);
+    expect(storedLogAfterCompact?.length).toBe(0);
+  });
+
+  it('LiveRoomDO 安全边界：拦截超大/非法/超频 ephemeral、畸形 snapshot 与未登录刷票膨胀', async () => {
+    const envCtx = setupEnv();
+    envCtx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,1001,'HostUser','user','normal')");
+    const hostCookie = `osl_session=${await createSession(envCtx.db, 1)}`;
+
+    const createdPairs: Array<[FakeSocket, FakeSocket]> = [];
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0: FakeSocket;
+        1: FakeSocket;
+        constructor() {
+          this[0] = new FakeSocket();
+          this[1] = new FakeSocket();
+          createdPairs.push([this[0], this[1]]);
+        }
+      },
+    );
+    const origResponse = globalThis.Response;
+    vi.stubGlobal(
+      'Response',
+      class extends origResponse {
+        webSocket?: FakeSocket;
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: FakeSocket }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+          if (init?.webSocket) this.webSocket = init.webSocket;
+        }
+      },
+    );
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Hardening Test' }),
+      }),
+      envCtx.env,
+    );
+    const created = (await createRes.json()) as { code: string; wsUrl: string };
+    const { room, fake } = envCtx.getRoom(created.code);
+    const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }));
+    const hostWs = createdPairs.at(-1)![1];
+
+    // 1. 畸形 map-snapshot 被拒绝（包含原型保留键与非法 hitObjects）
+    await room.webSocketMessage(
+      hostWs as unknown as WebSocket,
+      '{"type":"map-snapshot","snapshot":{"mapId":"bad-map","rev":1,"beatmap":{"metadata":{},"difficulty":{},"editor":{},"sampleFiles":{"__proto__":{}},"hitObjects":[],"timingPoints":[]},"formatVersion":14,"sampleMap":{},"assets":{"audio":null,"background":null,"embeddedSamples":{}}}}',
+    );
+    expect(hostWs.sent.some((m) => m.type === 'error' && m.message.includes('不合法'))).toBe(true);
+
+    // 合法快照后启用 allowAllEdit
+    await room.webSocketMessage(
+      hostWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'map-snapshot',
+        snapshot: {
+          mapId: 'good-map',
+          rev: 1,
+          beatmap: createEmptyBeatmapData(),
+          formatVersion: 14,
+          sampleMap: {},
+          assets: { audio: null, background: null, embeddedSamples: {} },
+        },
+      }),
+    );
+    await room.webSocketMessage(
+      hostWs as unknown as WebSocket,
+      JSON.stringify({ type: 'set-permissions', allowAllEdit: true }),
+    );
+
+    // 2. 连刷 80 次 guest ticket：KEY_TICKETS 不超过 64，且 guest 未连 WS 时 tokens 不膨胀
+    for (let i = 0; i < 80; i++) {
+      await apiLiveRoomTicket(
+        new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ guestId: `guest_ticket_${String(i).padStart(4, '0')}` }),
+        }),
+        envCtx.env,
+        created.code,
+      );
+    }
+    const storedTickets = await fake.state.storage.get<Record<string, unknown>>('tickets');
+    const storedTokens = await fake.state.storage.get<Record<string, unknown>>('tokens');
+    expect(Object.keys(storedTickets ?? {}).length).toBeLessThanOrEqual(64);
+    expect(Object.keys(storedTokens ?? {}).length).toBe(1); // 只有 host 的 token
+
+    // 3. 游客连接后测试 ephemeral 校验：非法 kind、超大帧、多余字段剥离、速率限制
+    const joinRes = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestName: 'SpamGuest', guestId: 'guest_real_tester_01' }),
+      }),
+      envCtx.env,
+      created.code,
+    );
+    const joinData = (await joinRes.json()) as { wsUrl: string };
+    await room.fetch(
+      new Request(`https://live.internal/ws?ticket=${new URL(joinData.wsUrl).searchParams.get('ticket')!}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+    );
+    const guestWs = createdPairs.at(-1)![1];
+    hostWs.sent.length = 0;
+
+    // 3a. 未知 kind 被直接丢弃
+    await room.webSocketMessage(
+      guestWs as unknown as WebSocket,
+      JSON.stringify({ type: 'ephemeral', payload: { kind: 'evil-kind', junk: 'x'.repeat(2000) } }),
+    );
+    expect(hostWs.sent.filter((m) => m.type === 'ephemeral')).toHaveLength(0);
+
+    // 3b. 超大 presence (>4KB) 被丢弃
+    await room.webSocketMessage(
+      guestWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'ephemeral',
+        payload: {
+          kind: 'presence',
+          timeMs: 100,
+          isPlaying: false,
+          rate: 1,
+          followClientId: null,
+          area: null,
+          cursor: null,
+          selectedIds: Array.from({ length: 200 }, (_, idx) => `id_${idx}_${'x'.repeat(30)}`),
+        },
+      }),
+    );
+    expect(hostWs.sent.filter((m) => m.type === 'ephemeral')).toHaveLength(0);
+
+    // 3c. 正常 presence 会剥离额外字段
+    await room.webSocketMessage(
+      guestWs as unknown as WebSocket,
+      JSON.stringify({
+        type: 'ephemeral',
+        payload: {
+          kind: 'presence',
+          from: 'spoofed-host',
+          timeMs: 250,
+          isPlaying: true,
+          rate: 1.5,
+          followClientId: null,
+          area: 'playfield',
+          cursor: { x: 100, y: 200 },
+          selectedIds: ['obj-1'],
+          extraSmuggledField: 'should-not-broadcast',
+        },
+      }),
+    );
+    const ephMsgs = hostWs.sent.filter((m) => m.type === 'ephemeral') as Array<{
+      type: 'ephemeral';
+      payload: Record<string, unknown>;
+    }>;
+    expect(ephMsgs).toHaveLength(1);
+    expect(ephMsgs[0].payload.from).not.toBe('spoofed-host');
+    expect('extraSmuggledField' in ephMsgs[0].payload).toBe(false);
+
+    // 3d. 同秒内超频发 ephemeral 被限流截断（上限 60/s）
+    hostWs.sent.length = 0;
+    for (let i = 0; i < 80; i++) {
+      await room.webSocketMessage(
+        guestWs as unknown as WebSocket,
+        JSON.stringify({
+          type: 'ephemeral',
+          payload: {
+            kind: 'presence',
+            timeMs: i,
+            isPlaying: false,
+            rate: 1,
+            followClientId: null,
+            area: null,
+            cursor: null,
+            selectedIds: [],
+          },
+        }),
+      );
+    }
+    expect(hostWs.sent.filter((m) => m.type === 'ephemeral').length).toBeLessThanOrEqual(60);
+
+    // 4. liveApi create 超大 body 返回 413
+    const hugeCreate = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: hostCookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'x'.repeat(100_000) }),
+      }),
+      envCtx.env,
+    );
+    expect(hugeCreate.status).toBe(413);
+  });
+});
+
+describe('直播上传和房间租期的并发约束', () => {
+  async function hostFixture() {
+    const ctx=setupEnv();
+    ctx.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,1001,'Host','user','normal')");
+    const cookie='osl_session='+await createSession(ctx.db,1);
+    const create=async()=>apiLiveRoomCreate(new Request('https://hitsoundbox.com/api/live/rooms',{method:'POST',headers:{cookie}}),ctx.env);
+    const initial=await create();
+    expect(initial.status).toBe(201);
+    const {code}=await initial.json() as {code:string};
+    return {...ctx,code,cookie,create};
+  }
+
+  it('pending 资源不能查重、读取或竞争最后一个配额，已提交的同批文件保留', async()=>{
+    const {env,sqlite,code}=await hostFixture();
+    const insert=sqlite.prepare("INSERT INTO live_blob_writes VALUES(?,?,?,?,?,?,'ready')");
+    for(let i=0;i<298;i++) insert.run(code,String(i),`test-key-${i}`,1,'audio/wav',Date.now());
+    let started!:()=>void,release!:()=>void;
+    const start=new Promise<void>(r=>{started=r}),gate=new Promise<void>(r=>{release=r});
+    const item={sha256:'a'.repeat(64),size:1,contentType:'audio/wav'};
+    const pending=storeLiveBlob(env,code,item,null,async key=>{started();await gate;await env.SOUNDS.put(key,new Uint8Array(1))});
+    await start;
+    expect((await liveBlobInventory(env,code,[item.sha256])).existing.size).toBe(0);
+    const earlyGet=await apiLiveBlobGet(new Request('https://test.invalid'),env,code,item.sha256);
+    expect(earlyGet.status).toBe(404);
+    await expect(storeLiveBlob(env,code,item,null,async()=>{})).rejects.toMatchObject({status:409});
+    const candidates=['b','c'].map(c=>({...item,sha256:c.repeat(64)}));
+    const concurrent=await Promise.allSettled(candidates.map(i=>storeLiveBlob(env,code,i,null,async key=>{await env.SOUNDS.put(key,new Uint8Array(1))})));
+    expect(concurrent.map(r=>r.status).sort()).toEqual(['fulfilled','rejected']);
+    release();await pending;
+    expect((await liveBlobInventory(env,code,[item.sha256])).existing.get(item.sha256)).toBe(1);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM live_blob_inventory WHERE room_code=?').get(code)?.n).toBe(300);
+  });
+
+  it('最后一个可用字节只允许一个并发预留',async()=>{
+    const {env,sqlite,code}=await hostFixture();
+    sqlite.prepare("INSERT INTO live_blob_writes VALUES(?,?,?,?,?,?,'ready')").run(code,'base','base-key',LIVE_MAX_ROOM_BYTES-1,'audio/wav',Date.now());
+    const outcomes=await Promise.allSettled(['a','b'].map(id=>storeLiveBlob(env,code,
+      {sha256:id.repeat(64),size:1,contentType:'audio/wav'},null,async key=>{await env.SOUNDS.put(key,new Uint8Array(1))})));
+    expect(outcomes.map(r=>r.status).sort()).toEqual(['fulfilled','rejected']);
+    expect((await liveBlobInventory(env,code,[])).currentBytes).toBe(LIVE_MAX_ROOM_BYTES);
+  });
+
+  it('批量上传两份音频时，第二份失败不会丢失已成功的文件或它的配额',async()=>{
+    const {env,objects,code,cookie}=await hostFixture();
+    const make=async(v:number)=>{
+      const bytes=new Uint8Array([v]);
+      const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+      return {sha256,bytes,contentType:'audio/wav'};
+    };
+    const items=await Promise.all([make(1),make(2)]);
+    const original=env.SOUNDS.put.bind(env.SOUNDS);
+    vi.spyOn(env.SOUNDS,'put').mockImplementation(async(key,data,options)=>{
+      if(data instanceof Uint8Array && data[0]===2) throw Error('simulated R2 error');
+      return original(key,data,options as Exclude<typeof options,undefined>);
+    });
+    const body=await encodeLiveBlobBatch(items.map(i=>({...i,size:i.bytes.length,blob:new Blob([i.bytes])})));
+    const r=await apiLiveBlobsBatchPut(new Request('https://live.invalid',{method:'POST',headers:{Cookie:cookie},body}),env,code);
+    expect(r.status).toBe(502);
+    const inventory=await liveBlobInventory(env,code,items.map(i=>i.sha256));
+    expect([...inventory.existing.keys()]).toEqual([items[0].sha256]);
+    expect(inventory.currentBytes).toBe(1); expect(objects.size).toBe(1);
+  });
+
+  it('R2 写完后异常只清理本次对象，回收任务也识别无账本的迟到写入',async()=>{
+    const {env,objects,code}=await hostFixture();
+    const item={sha256:'a'.repeat(64),size:1,contentType:'audio/wav'};
+    await storeLiveBlob(env,code,item,null,async key=>{await env.SOUNDS.put(key,new Uint8Array(1))});
+    await expect(storeLiveBlob(env,code,{...item,sha256:'b'.repeat(64)},null,async key=>{
+      await env.SOUNDS.put(key,new Uint8Array(1)); throw Error('simulated write failure');
+    })).rejects.toThrow();
+    const orphan='live/'+code+'/uploads/'+crypto.randomUUID();
+    await env.SOUNDS.put(orphan,new Uint8Array(1));
+    await reapLiveBlobWrites(env,Date.now());
+    expect(objects.size).toBe(1);expect(objects.has(orphan)).toBe(false);
+    expect((await liveBlobInventory(env,code,[item.sha256])).existing.has(item.sha256)).toBe(true);
+  });
+
+  it('并发开房保持两个活跃名额，初始化失败不驱逐现有房间',async()=>{
+    const ctx=await hostFixture();
+    const statuses=await Promise.all([ctx.create(),ctx.create(),ctx.create()]);
+    expect(statuses.map(r=>r.status)).toEqual([201,201,201]);
+    const active=()=>ctx.sqlite.prepare("SELECT code FROM live_rooms WHERE status='active' ORDER BY code").all().map(r=>r.code);
+    const previous=active(); expect(previous).toHaveLength(2);
+    vi.spyOn(ctx.env.LIVE_ROOMS!,'get').mockImplementationOnce(()=>({fetch:async()=>new Response(null,{status:503})}) as unknown as DurableObjectStub);
+    expect((await ctx.create()).status).toBe(502);expect(active()).toEqual(previous);
+  });
+
+  it('上传延长 D1 与 DO 租期，旧闹钟不会关掉仍有效房间；签票不产生游离令牌',async()=>{
+    const ctx=await hostFixture(), {room,fake}=ctx.getRoom(ctx.code);
+    const now=Date.now(), clock=vi.spyOn(Date,'now');
+    try {
+      const before=await fake.state.storage.get<Record<string,unknown>>('meta');
+      const tickets=()=>room.fetch(new Request('https://live.internal/internal/ticket',{method:'POST',body:JSON.stringify({userId:1,osuId:1001,username:'Host'})}));
+      for(let i=0;i<8;i++) expect((await tickets()).status).toBe(200);
+      expect(Object.keys((await fake.state.storage.get<Record<string,string>>('tokens'))??{})).toHaveLength(1);
+      clock.mockReturnValue(now+10*60_000);
+      await tickets();
+      expect(Object.keys((await fake.state.storage.get<Record<string,string>>('tokens'))??{})).toHaveLength(0);
+      // Represent a connected host so its separate disconnect-grace timer does not fire.
+      await fake.state.storage.put('meta',{...before,hostDisconnectedAt:null});
+      const resumed=new LiveRoomDO(fake.state,ctx.env);
+      const item={sha256:'a'.repeat(64),size:1,contentType:'audio/wav'};
+      await storeLiveBlob(ctx.env,ctx.code,item,null,async key=>{await ctx.env.SOUNDS.put(key,new Uint8Array(1))});
+      const expires=Number(ctx.sqlite.prepare('SELECT expires_at FROM live_rooms WHERE code=?').get(ctx.code)?.expires_at);
+      expect(expires).toBe(now+10*60_000+LIVE_ROOM_TTL_MS);
+      // Simulate hibernation with an old local expiry after the D1 renewal was committed.
+      await fake.state.storage.put('meta',{...before,hostDisconnectedAt:null});
+      clock.mockReturnValue(now+LIVE_ROOM_TTL_MS+1);
+      await resumed.alarm();
+      expect((await fake.state.storage.get<{closed:boolean,expiresAt:number}>('meta'))?.expiresAt).toBe(expires);
+      expect(fake.getAlarm()).toBe(expires);
+      const socket=new FakeSocket();
+      socket.serializeAttachment({clientId:before?.hostClientId,generation:before?.generation,isHost:true,userId:1,sessionHash:await hashSessionToken(ctx.cookie.split('=')[1])});
+      await resumed.webSocketMessage(socket as unknown as WebSocket,JSON.stringify({type:'ping'}));
+      expect(Number(ctx.sqlite.prepare('SELECT expires_at FROM live_rooms WHERE code=?').get(ctx.code)?.expires_at)).toBe(Date.now()+LIVE_ROOM_TTL_MS);
+      expect(fake.getAlarm()).toBe(Date.now()+LIVE_ROOM_TTL_MS);
+    } finally {clock.mockRestore();}
+  });
+});
+describe('直播切谱、权限与跨存储状态回归', () => {
+  async function openRoom() {
+    const ctx = setupEnv();
+    ctx.sqlite.exec("INSERT INTO users(id,osu_id,username) VALUES(1,101,'Host'),(2,102,'Editor')");
+    const cookieFor = async (id: number) => 'osl_session='+await createSession(ctx.db,id);
+    const hostCookie = await cookieFor(1), editorCookie = await cookieFor(2);
+    const rooms = 'https://example.test/api/live/rooms';
+    const created = await apiLiveRoomCreate(new Request(rooms, {method:'POST',headers:{cookie:hostCookie}}),ctx.env);
+    expect(created.status).toBe(201);
+    const {code,wsUrl,editToken} = await created.json() as {code:string;wsUrl:string;editToken:string};
+    const {room,fake} = ctx.getRoom(code);
+    const pairs: FakeSocket[] = [];
+    vi.stubGlobal('WebSocketPair',class {0=new FakeSocket(); 1=new FakeSocket(); constructor(){pairs.push(this[1]);}});
+    const OrigResponse=Response;
+    vi.stubGlobal('Response',class extends OrigResponse {
+      constructor(body?:BodyInit|null,init?:ResponseInit) {super(body,init?.status===101?{...init,status:200}:init);}
+    });
+    const issue=async(cookie:string) => {
+      const res=await apiLiveRoomTicket(new Request(rooms+'/'+code+'/ticket',{method:'POST',headers:{cookie}}),ctx.env,code);
+      expect(res.status).toBe(200);
+      return ((await res.json()) as {wsUrl:string}).wsUrl;
+    };
+    const redeem=(url:string) => room.fetch(new Request('https://room/ws'+new URL(url).search,{headers:{Upgrade:'websocket'}}));
+    const connect=async(url:string)=>{expect((await redeem(url)).status).toBe(200); return pairs.at(-1)!;};
+    const verify=(token:string) => room.fetch(new Request('https://room/internal/verify-edit-token',{method:'POST',body:JSON.stringify({token})}));
+    const message=(ws:FakeSocket,value:unknown,instance=room) => instance.webSocketMessage(ws as unknown as WebSocket,JSON.stringify(value));
+    const snapshot=(mapId:string)=>({type:'map-snapshot',snapshot:{mapId,rev:1,beatmap:createEmptyBeatmapData(),formatVersion:14,sampleMap:{},assets:{audio:null,background:null,embeddedSamples:{}}}});
+    const op=(mapId:string,n:number)=>({type:'op',opId:'mark',mapId,op:{kind:'set-bookmarks',bookmarks:[n]}});
+    return {...ctx,room,fake,code,hostCookie,editorCookie,cookieFor,hostUrl:wsUrl,editToken,issue,redeem,connect,verify,message,snapshot,op};
+  }
+
+  it('切谱写入中断后休眠仍保留完整旧谱，重试后只恢复新谱和自己的日志',async()=>{
+    const f=await openRoom(), host=await f.connect(f.hostUrl), storage=f.fake.state.storage;
+    await f.message(host,f.snapshot('old'));
+    await f.message(host,f.op('old',123));
+    const original=storage.put.bind(storage);
+    const failure=vi.spyOn(storage,'put').mockImplementation(async (key:string|Record<string,unknown>,value?:unknown) => {
+      // Interrupt either the atomic checkpoint or the old implementation's second write.
+      if ((typeof key!=='string' && 'map' in key) || key==='oplog') throw new Error('checkpoint unavailable');
+      if (typeof key==='string') await original(key,value); else await original(key);
+    });
+    await expect(f.message(host,f.snapshot('new'))).rejects.toThrow('checkpoint unavailable');
+    failure.mockRestore();
+    const cold=new LiveRoomDO(f.fake.state,f.env);
+    const check=async(instance:LiveRoomDO,mapId:string)=>{
+      await f.message(host,{type:'assets-updated',mapId,assets:{}},instance);
+      return (await storage.get<LiveMapSnapshot>('map'))!;
+    };
+    const old=await check(cold,'old');
+    expect([old.mapId,old.rev,old.beatmap.editor.bookmarks]).toEqual(['old',2,[123]]);
+    await f.message(host,f.snapshot('new'),cold);
+    expect(await storage.get('oplog')).toEqual([]);
+    await f.message(host,f.op('new',456),cold);
+    const fresh=await check(new LiveRoomDO(f.fake.state,f.env),'new');
+    expect([fresh.mapId,fresh.rev,fresh.beatmap.editor.bookmarks]).toEqual(['new',2,[456]]);
+  });
+
+  it('编辑或资产持久化失败后同一个房间继续写入，缓存与冷启动结果均不含失败的改动',async()=>{
+    const f=await openRoom(),host=await f.connect(f.hostUrl),storage=f.fake.state.storage;
+    await f.message(host,f.snapshot('map'));
+    for (const message of [f.op('map',1),{type:'assets-updated',mapId:'map',assets:{mirrorSetId:44}}]) {
+      vi.spyOn(storage,'put').mockRejectedValueOnce(new Error('disk busy'));
+      await expect(f.message(host,message)).rejects.toThrow('disk busy');
+    }
+    await f.message(host,f.op('map',2));
+    expect(await storage.get('oplog')).toEqual([expect.objectContaining({rev:2,op:{kind:'set-bookmarks',bookmarks:[2]}})]);
+    await f.message(host,{type:'assets-updated',mapId:'map',assets:{}});
+    const saved=await storage.get<LiveMapSnapshot>('map');
+    expect(saved?.assets.mirrorSetId).toBeUndefined();
+    expect(saved?.beatmap.editor.bookmarks).toEqual([2]);
+    const cold=new LiveRoomDO(f.fake.state,f.env);
+    await f.message(host,f.op('map',3),cold);
+    expect(await storage.get('oplog')).toEqual([expect.objectContaining({rev:3})]);
+  });
+
+  it('日志提交成功但确认丢失，同一实例下一笔编辑先读回实际版本',async()=>{
+    const f=await openRoom(), host=await f.connect(f.hostUrl), storage=f.fake.state.storage;
+    await f.message(host,f.snapshot('map'));
+    const put=storage.put.bind(storage);
+    vi.spyOn(storage,'put').mockImplementationOnce(async(key:string|Record<string,unknown>,value?:unknown)=>{
+      if(typeof key==='string') await put(key,value); else await put(key);
+      throw new Error('ack lost');
+    });
+    await expect(f.message(host,f.op('map',1))).rejects.toThrow('ack lost');
+    await f.message(host,f.op('map',2));
+    expect(await storage.get('oplog')).toEqual([
+      expect.objectContaining({rev:2,op:{kind:'set-bookmarks',bookmarks:[1]}}),
+      expect.objectContaining({rev:3,op:{kind:'set-bookmarks',bookmarks:[2]}}),
+    ]);
+  });
+
+  it('封禁前签发的主播或编辑票、连接和上传凭据均失效，解封后只能使用新会话',async()=>{
+    const f=await openRoom(), host=await f.connect(f.hostUrl), editor=await f.connect(await f.issue(f.editorCookie));
+    const pendingEditor=await f.issue(f.editorCookie), pendingHost=await f.issue(f.hostCookie);
+    await f.message(host,f.snapshot('song'));
+    await f.message(host,{type:'set-permissions',allowAllEdit:true});
+    const token=editor.sent.findLast(m=>m.type==='edit-token');
+    if(token?.type!=='edit-token'||!token.editToken) throw new Error('expected editor token');
+    expect((await f.verify(token.editToken)).status).toBe(200);
+    await f.message(editor,f.op('song',42));
+    await setUserStatus(f.db,2,'banned','test',1);
+    expect((await f.verify(token.editToken)).status).toBe(403);
+    const staleGuest=await apiLiveRoomTicket(new Request('https://example.test/ticket',{method:'POST',headers:{cookie:f.editorCookie}}),f.env,f.code);
+    expect(staleGuest.status).toBe(401);
+    await f.message(editor,f.op('song',80));
+    expect(editor.closed).toBe(true);
+    await setUserStatus(f.db,2,'normal','test',1);
+    expect((await f.redeem(pendingEditor)).status).toBe(403);
+    await f.connect(await f.issue(await f.cookieFor(2)));
+    await setUserStatus(f.db,1,'banned','test',1);
+    expect((await f.verify(f.editToken)).status).toBe(403);
+    expect((await f.redeem(pendingHost)).status).toBe(403);
+    await f.message(host,f.snapshot('replacement'));
+    expect(host.closed).toBe(true);
+    expect((await f.fake.state.storage.get<LiveMapSnapshot>('map'))?.mapId).toBe('song');
+    expect(await f.fake.state.storage.get('oplog')).toEqual([expect.objectContaining({mapId:'song',rev:2,op:{kind:'set-bookmarks',bookmarks:[42]}})]);
+  });
+
+  it('上传已写入 R2 但尚未提交时封禁主播，清理本次对象并释放配额',async()=>{
+    const f=await openRoom();
+    const bytes=new Uint8Array([42]);
+    const sha=Buffer.from(await crypto.subtle.digest('SHA-256',bytes)).toString('hex');
+    const put=f.env.SOUNDS.put.bind(f.env.SOUNDS);
+    const hook=vi.spyOn(f.env.SOUNDS,'put').mockImplementation(async(...args:Parameters<typeof put>)=>{
+      const result=await put(...args);
+      await setUserStatus(f.db,1,'banned','test',1);
+      return result;
+    });
+    const response=await apiLiveBlobPut(new Request('https://example.test/blob',{method:'PUT',body:bytes,headers:{cookie:f.hostCookie}}),f.env,f.code,sha);
+    expect(response.status).toBe(403);
+    expect(hook).toHaveBeenCalledOnce();
+    expect(f.objects.size).toBe(0);
+    expect(f.sqlite.prepare('SELECT COUNT(*) n FROM live_blob_inventory').get()?.n).toBe(0);
+  });
+
+  it('DO 无法向 D1 关房时保留关闭记录，重启并推进闹钟后完成',async()=>{
+    const f=await openRoom(), host=await f.connect(f.hostUrl);
+    f.sqlite.exec("CREATE TRIGGER fail_close BEFORE UPDATE OF status ON live_rooms WHEN NEW.status='closed' BEGIN SELECT RAISE(FAIL,'D1 temporarily unavailable'); END");
+    await f.message(host,{type:'close-room'});
+    expect(host.closed).toBe(true);
+    expect((await f.fake.state.storage.get<{closed:boolean}>('meta'))?.closed).toBe(true);
+    expect(f.sqlite.prepare('SELECT status FROM live_rooms WHERE code=?').get(f.code)?.status).toBe('active');
+    const retry=f.fake.getAlarm()!;
+    f.sqlite.exec('DROP TRIGGER fail_close');
+    const time=vi.spyOn(Date,'now').mockReturnValue(retry+1);
+    try { await new LiveRoomDO(f.fake.state,f.env).alarm(); } finally {time.mockRestore();}
+    expect(await f.fake.state.storage.get('meta')).toBeUndefined();
+    expect(f.sqlite.prepare('SELECT status FROM live_rooms WHERE code=?').get(f.code)?.status).toBe('closed');
+  });
+
+  it('D1 关房后 DO 暂时不可达时返回 202，cron 重试后才回收',async()=>{
+    const f=await openRoom(), host=await f.connect(f.hostUrl);
+    await f.message(host,f.snapshot('current'));
+    vi.spyOn(f.env.LIVE_ROOMS!,'get').mockImplementationOnce(()=>({fetch:async()=>new Response(null,{status:503})}) as unknown as DurableObjectStub);
+    const response=await apiLiveRoomClose(new Request('https://example.test/close',{method:'DELETE',headers:{cookie:f.hostCookie}}),f.env,f.code);
+    expect(response.status).toBe(202);
+    expect(f.sqlite.prepare('SELECT status FROM live_rooms WHERE code=?').get(f.code)?.status).toBe('closing');
+    expect(host.closed).toBe(false);
+    await cleanupExpiredLiveRooms(f.env);
+    expect(host.closed).toBe(true);
+    expect(f.sqlite.prepare('SELECT status FROM live_rooms WHERE code=?').get(f.code)?.status).toBe('closed');
+    expect(await f.fake.state.storage.get('meta')).toBeUndefined();
+  });
+
+  it('D1 已受理关房但 DO 还没收到通知时，打开的连接不能再提交编辑',async()=>{
+    const f=await openRoom(),host=await f.connect(f.hostUrl);
+    await f.message(host,f.snapshot('song'));
+    vi.spyOn(f.env.LIVE_ROOMS!,'get').mockImplementationOnce(()=>({fetch:async()=>{throw new Error('interrupted');}}) as unknown as DurableObjectStub);
+    const close=await apiLiveRoomClose(new Request('https://example.test/close',{method:'DELETE',headers:{cookie:f.hostCookie}}),f.env,f.code);
+    expect(close.status).toBe(202);
+    await f.message(host,f.op('song',77));
+    expect(host.closed).toBe(true);
+    expect(host.sent.some(m=>m.type==='op' && m.opId==='mark')).toBe(false);
+    expect(f.sqlite.prepare('SELECT status FROM live_rooms WHERE code=?').get(f.code)?.status).toBe('closed');
+  });
+
+  it('旧房状态查询迟到的 404 不会把同短码的新房标成关闭',async()=>{
+    const f=await openRoom();
+    const generation=Number(f.sqlite.prepare('SELECT created_at FROM live_rooms WHERE code=?').get(f.code)?.created_at);
+    vi.spyOn(f.env.LIVE_ROOMS!,'get').mockImplementationOnce(()=>({fetch:async()=>{
+      f.sqlite.prepare('UPDATE live_rooms SET created_at=? WHERE code=?').run(generation+1,f.code);
+      return new Response(null,{status:404});
+    }}) as unknown as DurableObjectStub);
+    const res=await apiLiveRoomStatus(new Request('https://example.test/status'),f.env,f.code);
+    expect(res.status).toBe(200);
+    expect(f.sqlite.prepare('SELECT status FROM live_rooms WHERE code=?').get(f.code)?.status).toBe('active');
+  });
+
+  it('状态读取失败返回可重试 503，账本仍为活跃，服务恢复后可再次读取',async()=>{
+    const f=await openRoom();
+    const read=()=>apiLiveRoomStatus(new Request('https://example.test/status'),f.env,f.code);
+    vi.spyOn(f.db,'prepare').mockImplementationOnce(()=>{throw new Error('D1 unavailable');});
+    expect((await read()).status).toBe(503);
+    for(const result of [async()=>new Response(null,{status:500}),async()=>{throw new Error('unavailable')},async()=>Response.json({})]){
+      vi.spyOn(f.env.LIVE_ROOMS!,'get').mockImplementationOnce(()=>({fetch:result}) as unknown as DurableObjectStub);
+      const response=await read();
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBeTruthy();
+      expect((await response.json()) as object).not.toHaveProperty('status','ended');
+    }
+    expect(f.sqlite.prepare('SELECT status FROM live_rooms WHERE code=?').get(f.code)?.status).toBe('active');
+    expect((await read()).status).toBe(200);
+  });
+});

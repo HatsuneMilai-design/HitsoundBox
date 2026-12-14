@@ -1,0 +1,104 @@
+/* lazer 视觉（2026-11-25）：编辑器面板玻璃化、渐变选中态与发光主按钮。
+   画布区（playfield / timeline canvas）保持实色，保证编辑可读性与性能；只美化外围 chrome。
+   回退值保证网页端独立加载编辑器时（无全局 lazer.css）也能正常显示。 */
+.editor-view, .editor-app-menu {
+  --ed-grad: var(--hsb-grad, linear-gradient(135deg, #ff66ab 0%, #e263d6 55%, #a971ff 100%));
+  --ed-grad-soft: linear-gradient(135deg, rgb(255 102 171 / 22%), rgb(169 113 255 / 12%));
+  --ed-glass-line: rgb(200 190 255 / 10%);
+  --ed-card-bg: linear-gradient(180deg, rgb(30 27 50 / 94%) 0%, rgb(21 19 36 / 94%) 100%);
+  --ed-card-shadow: inset 0 1px 0 rgb(255 255 255 / 4%), 0 12px 32px -16px rgb(0 0 0 / 75%);
+  --ed-glow: 0 0 0 1px rgb(255 102 171 / 38%), 0 8px 24px -8px rgb(255 102 171 / 60%);
+  --ed-radius-panel: 14px;
+  --ed-radius-control: 8px;
+}
+
+/* 顶栏 */
+.editor-view .editor-main-header {
+  border-bottom: 1px solid var(--ed-glass-line, rgb(200 190 255 / 10%));
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 2.5%), transparent 70%),
+    linear-gradient(180deg, rgb(24 21 40 / 80%) 0%, rgb(17 15 30 / 66%) 100%);
+  box-shadow: 0 10px 24px -18px rgb(0 0 0 / 80%);
+}
+.editor-view .editor-menu-trigger { transition: background-color 150ms ease, color 150ms ease; }
+.editor-view .editor-menu-trigger:hover, .editor-view .editor-menu-trigger[aria-expanded='true'] { background: rgb(255 255 255 / 6%); }
+.editor-view .editor-mode-tabs { border-color: var(--ed-glass-line); background: rgb(10 9 20 / 55%); }
+.editor-view .editor-mode-tabs > button { border-radius: 7px; transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease; }
+.editor-view .editor-mode-tabs > button[aria-selected='true'] { background: var(--ed-grad-soft); color: #ffc2de; box-shadow: inset 0 0 0 1px rgb(255 102 171 / 35%), 0 6px 18px -10px rgb(255 102 171 / 75%); }
+.editor-view .editor-current-difficulty, .editor-view .editor-save-status { border-color: var(--ed-glass-line); background: rgb(255 255 255 / 5%); }
+.editor-view .editor-current-difficulty:hover { border-color: rgb(255 102 171 / 35%); }
+.editor-workspace-label { color: var(--ed-muted); }
+.editor-view .beatmap-link-box { border-color: var(--ed-glass-line); background: rgb(10 9 20 / 55%); }
+.editor-view .beatmap-link-box:has(input:focus-visible) { border-color: rgb(255 102 171 / 60%); box-shadow: 0 0 0 3px rgb(255 102 171 / 20%); }
+
+/* 时间轴 / 舞台外框 */
+.editor-view .editor-timeline-row { border-color: var(--ed-glass-line); box-shadow: var(--ed-card-shadow); }
+.editor-view [data-testid='timeline-host'] { border-radius: 13px 0 0 13px; }
+.editor-view [data-testid='timeline-controls'] { border-radius: 0 13px 13px 0; border-color: var(--ed-glass-line); background: var(--ed-card-bg); }
+.editor-view [data-testid='divisor-select'] { padding: 0 4px; gap: 2px; border: 1px solid var(--ed-glass-line); border-radius: 7px; background: rgb(10 9 20 / 55%); color: var(--ed-text); font-family: var(--ed-mono); font-size: 11px; transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease; }
+.editor-view [data-testid='divisor-select']:hover { border-color: rgb(255 102 171 / 35%); background: rgb(255 255 255 / 7%); }
+.editor-view [data-testid='divisor-select'][data-state='open'] { border-color: rgb(255 102 171 / 60%); box-shadow: 0 0 0 2px rgb(255 102 171 / 20%); }
+.editor-view [data-testid='divisor-select'] .hsb-select-icon { width: 10px; height: 10px; }
+.editor-view [data-testid='editor-stage'] { border-color: var(--ed-glass-line); box-shadow: var(--ed-card-shadow); }
+.editor-view [data-testid='tool-rail'] { background: var(--ed-card-bg); border-color: var(--ed-glass-line); }
+.editor-view [data-testid='tool-rail'] > button { border-radius: 10px; transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease; }
+.editor-view [data-testid='tool-rail'] > button:hover:not(:disabled) { background: rgb(255 255 255 / 6%); }
+.editor-view [data-testid='tool-rail'] > button[aria-pressed='true'] { border-color: rgb(255 102 171 / 40%); background: var(--ed-grad-soft); color: #ffc2de; box-shadow: 0 6px 18px -10px rgb(255 102 171 / 80%); }
+.editor-empty-symbol { border-color: rgb(255 102 171 / 40%); background: var(--ed-grad-soft); box-shadow: 0 0 28px -6px rgb(255 102 171 / 55%); }
+.editor-view [data-testid='empty-import-osz'] { border-radius: 10px; background: var(--ed-grad); color: var(--ed-on-accent); box-shadow: var(--ed-glow); transition: filter 150ms ease, transform 150ms ease; }
+.editor-view [data-testid='empty-import-osz']:hover:not(:disabled) { background: var(--ed-grad); filter: brightness(1.08); transform: translateY(-1px); }
+.editor-view [data-testid='empty-import-osz']:active:not(:disabled) { transform: translateY(0) scale(0.98); filter: brightness(0.94); }
+
+/* 面板 */
+.editor-view [data-panel-card] { border-color: var(--ed-glass-line); background: var(--ed-card-bg); box-shadow: var(--ed-card-shadow); }
+.editor-view [data-panel-card][data-floating] { box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%), 0 22px 56px -12px rgb(0 0 0 / 80%), 0 0 0 1px rgb(200 190 255 / 8%); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+.editor-panel-header { background: transparent; border-bottom-color: var(--ed-glass-line); }
+.editor-panel-header > span { font-weight: 700; letter-spacing: .01em; }
+.editor-panel-icon { color: var(--ed-accent); filter: drop-shadow(0 0 5px rgb(255 102 171 / 45%)); }
+.editor-panel-header > button:hover:not(:disabled) { background: rgb(255 255 255 / 7%); }
+.editor-panel-header > button:active:not(:disabled) { transform: scale(0.94); }
+.editor-view .editor-sound-library .sls-search-bar input, .editor-view .editor-sound-library .sls-search-bar > button { border-color: var(--ed-glass-line); background: rgb(10 9 20 / 55%); }
+.editor-view .editor-sound-library .sls-tree-official > .sls-tree-node { background: rgb(255 255 255 / 4%); border-radius: 10px; }
+
+/* Hitsound 面板：按钮略收矮，三个 additions 在默认面板高度内完整显示 */
+.editor-view [data-testid='hs-bank-row'] :is(select, .hsb-select-trigger) { border-color: var(--ed-glass-line); border-radius: 8px; background: rgb(10 9 20 / 55%); padding-inline: 10px; transition: border-color 150ms ease, box-shadow 150ms ease; }
+.editor-view [data-testid='hs-bank-row'] .hsb-select-trigger:hover { border-color: rgb(255 102 171 / 30%); }
+.editor-view [data-testid='hs-bank-row'] .hsb-select-trigger[data-state='open'] { border-color: rgb(255 102 171 / 60%); box-shadow: 0 0 0 3px rgb(255 102 171 / 20%); }
+.editor-view [data-testid='hs-addition-grid'] > button { height: 56px; gap: 12px; border-color: var(--ed-glass-line); border-radius: 11px; background: rgb(255 255 255 / 4%); cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, transform 100ms ease; }
+.editor-view [data-testid='hs-addition-grid'] > button > svg { width: 34px; height: 34px; }
+.editor-view [data-testid='hs-addition-grid'] > button:hover:not(:disabled) { border-color: rgb(255 102 171 / 30%); background: rgb(255 255 255 / 7%); }
+.editor-view [data-testid='hs-addition-grid'] > button:active:not(:disabled) { transform: scale(0.98); filter: brightness(0.94); }
+.editor-view [data-testid='hs-addition-grid'] > button[data-state='all'] { border-color: rgb(255 102 171 / 50%); background: var(--ed-grad-soft); box-shadow: 0 8px 22px -12px rgb(255 102 171 / 80%); }
+.editor-view [data-testid='bs-group-grid'] > details { border-color: var(--ed-glass-line); background: rgb(255 255 255 / 3%); border-radius: 10px; }
+.editor-view [data-testid^='bs-apply-']:not(:disabled) { border-color: rgb(255 102 171 / 45%); background: var(--ed-grad-soft); transition: border-color 140ms ease, filter 120ms ease, transform 100ms ease; }
+.editor-view [data-testid^='bs-apply-']:hover:not(:disabled) { border-color: rgb(255 102 171 / 70%); filter: brightness(1.12); }
+.editor-view [data-testid^='bs-apply-']:active:not(:disabled) { transform: scale(0.97); filter: brightness(0.94); }
+
+/* 播放条 */
+.editor-view .editor-transport { border-top-color: var(--ed-glass-line); background: linear-gradient(180deg, rgb(26 23 43 / 92%), rgb(17 15 30 / 96%)); }
+.editor-overview-slot { border-color: var(--ed-glass-line); border-radius: 8px; }
+.editor-overview-slot > [data-testid='overview-host'] { border-radius: 7px; }
+.editor-view .editor-transport-controls > button { border-color: var(--ed-glass-line); border-radius: 10px; background: rgb(255 255 255 / 5%); transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, filter 150ms ease, transform 100ms ease; }
+.editor-view .editor-transport-controls > button:hover:not(:disabled) { background: rgb(255 255 255 / 9%); }
+.editor-view .editor-transport-controls > button:active:not(:disabled) { transform: scale(0.97); filter: brightness(0.94); }
+.editor-view .editor-transport-controls > .editor-play-button { border-color: transparent; background: var(--ed-grad); box-shadow: var(--ed-glow); }
+.editor-view .editor-transport-controls > .editor-play-button:hover:not(:disabled) { background: var(--ed-grad); filter: brightness(1.08); }
+.editor-view .editor-transport-controls > .editor-play-button:active:not(:disabled) { transform: scale(0.97); filter: brightness(0.94); }
+.editor-rate-group { border-color: var(--ed-glass-line); border-radius: 10px; background: rgb(10 9 20 / 55%); }
+.editor-rate-group > button { border-radius: 7px; transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 100ms ease; }
+.editor-rate-group > button:active:not(:disabled) { transform: scale(0.96); }
+.editor-rate-group > button[aria-pressed='true'] { background: var(--ed-grad-soft); color: #ffc2de; box-shadow: inset 0 0 0 1px rgb(255 102 171 / 35%); }
+.editor-view .editor-transport-controls > .editor-loop-button[aria-pressed='true'] { border-color: rgb(255 102 171 / 45%); background: var(--ed-grad-soft); }
+
+/* 菜单与弹窗 */
+.editor-view .anim-menu, .editor-view .anim-dialog, .editor-app-menu { border-color: rgb(200 190 255 / 12%); border-radius: 14px; background: rgb(22 19 38 / 92%); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%), 0 22px 56px -12px rgb(0 0 0 / 80%); }
+.editor-view .anim-menu [role^='menuitem'] { border-radius: 8px; transition: background-color 120ms ease; }
+.editor-view .anim-menu [role^='menuitem']:hover:not(:disabled) { background: var(--ed-grad-soft); }
+.editor-view .anim-menu [role^='menuitem']:active:not(:disabled) { background: rgb(255 102 171 / 24%); }
+.editor-view .anim-dialog :where(input:not([type='checkbox']):not([type='range']), select, .hsb-select-trigger, textarea) { border-color: var(--ed-glass-line); border-radius: 8px; background: rgb(10 9 20 / 60%); }
+.editor-view .anim-dialog :where(input:not([type='checkbox']):not([type='range']), textarea):focus-visible, .editor-view .anim-dialog .hsb-select-trigger:focus-visible, .editor-view .anim-dialog .hsb-select-trigger[data-state='open'] { border-color: rgb(255 102 171 / 60%); outline: none; box-shadow: 0 0 0 3px rgb(255 102 171 / 20%); }
+.editor-app-menu .editor-app-destination[data-highlighted] { outline-color: rgb(255 102 171 / 35%); background: var(--ed-grad-soft); }
+
+@media (prefers-reduced-transparency: reduce) {
+  .editor-view .anim-menu, .editor-view .anim-dialog, .editor-app-menu, .editor-view [data-panel-card][data-floating] { background: #1a172b; -webkit-backdrop-filter: none; backdrop-filter: none; }
+}

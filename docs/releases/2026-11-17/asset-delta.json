@@ -1,0 +1,322 @@
+[
+  {
+    "Path": "assets\\AbstractID3Parser-7llgkgE1.js",
+    "Previous": null,
+    "New": "F09CB4D252642426B90E0ECF43D16A4787FA9F47C262AE128D54A83CED345A2F"
+  },
+  {
+    "Path": "assets\\AbstractID3Parser-C7zuoBja.js",
+    "Previous": "00F8EC66278739B9A8FD19485DA4E7E6D25D1F11A65CED31499E4B978ABE8D5E",
+    "New": null
+  },
+  {
+    "Path": "assets\\AdminPage-7pDuaZ3g.js",
+    "Previous": "EC31B003471DAE4153418A224F875EFB8379B573034F58266A36D604BDF5929F",
+    "New": null
+  },
+  {
+    "Path": "assets\\AdminPage-DH0ULo4F.js",
+    "Previous": null,
+    "New": "2B14AFCEDA7B1FCEC8FD6A8B9B9627C900AB814323841758B7CE8B34BF778492"
+  },
+  {
+    "Path": "assets\\AiffParser-Cco2SKsW.js",
+    "Previous": "DF8EBBC19793A1FB194A84B4089719F744BDC51CAEF04FDB3A46F9608EAD5C32",
+    "New": null
+  },
+  {
+    "Path": "assets\\AiffParser-Dfh6pWke.js",
+    "Previous": null,
+    "New": "B3FFCC6B6D3CCF4A929A6753D4DF8ADD58F866657071115F3B8D6220A7BD55E9"
+  },
+  {
+    "Path": "assets\\arrow-down-D1XxrH9Z.js",
+    "Previous": "FFD4AF83B54EAE11608A320D1DAE7EAFA659DAB184EBCFFBF968ED8694F8EB90",
+    "New": null
+  },
+  {
+    "Path": "assets\\arrow-down-mrrvc6XZ.js",
+    "Previous": null,
+    "New": "A6AC2D91C905D2787B68CF38445352F443BCE2347B0D3BDD6D7833B66F5692AC"
+  },
+  {
+    "Path": "assets\\AsfParser-BEkc7dLp.js",
+    "Previous": "947E26E2C105DF4BC9B9BBE55D92142DC4BDB8E305AE279C7C4452A501D72822",
+    "New": null
+  },
+  {
+    "Path": "assets\\AsfParser-dtyTX8nT.js",
+    "Previous": null,
+    "New": "0E7C1C8923B10D29DDC0550138763110CF44EE77B53922986D52F8313C04BE17"
+  },
+  {
+    "Path": "assets\\ChangelogPage-CvxWGS1p.js",
+    "Previous": null,
+    "New": "5E652C95C9440B0FA0C0C68E0ED48C1827C58F23852B155BE8D5293DF644D384"
+  },
+  {
+    "Path": "assets\\ChangelogPage-rqyR-qGn.js",
+    "Previous": "08F29C815BEA793EFD081001DE6546283957C28075A3CC6256816126080E6F8E",
+    "New": null
+  },
+  {
+    "Path": "assets\\core-BP-k7y2b.js",
+    "Previous": "F79B297FEE6A0497097F5DEDBDD43098966C46518FE477996D8572304ABC51FB",
+    "New": null
+  },
+  {
+    "Path": "assets\\core-DbzKOXkO.js",
+    "Previous": null,
+    "New": "CA9EFC7CEABAC9258875D0A85C5D7F78FDE9F827847C098EB3C7A9F3369E4CD9"
+  },
+  {
+    "Path": "assets\\DesktopLoginPage-BsKw5XA5.js",
+    "Previous": null,
+    "New": "3648300C097DFA7EAB23CB8E7BF8FD623B859BF6117EF6832484ED2A4FD0688D"
+  },
+  {
+    "Path": "assets\\DsdiffParser-BoOl4A0Q.js",
+    "Previous": null,
+    "New": "415CCE9640AA4A664013D28BB01E26D0444848CE2AC1501F0DB7164FF9F0D9DC"
+  },
+  {
+    "Path": "assets\\DsdiffParser-BSKgOJKw.js",
+    "Previous": "69CEDB8603DEB33C60CB3163AC9AB8FB3501BC8BE4875E8C66EFB5F4EFB40F94",
+    "New": null
+  },
+  {
+    "Path": "assets\\DsfParser-BoEAMw6s.js",
+    "Previous": "50FFB2710E967F715F47E4BAFADD50548FFB471B56F521DB95A2EB4F11E7729D",
+    "New": null
+  },
+  {
+    "Path": "assets\\DsfParser-BYUKGckR.js",
+    "Previous": null,
+    "New": "21B6FF24AF402B7A793878FC44822B038BC1607E1AC88653AE806434426BE71D"
+  },
+  {
+    "Path": "assets\\EditorView-Co-Wc7Ho.js",
+    "Previous": "1CC1143A78C1A62B905FC0F26E992A3FE58A0D60BDD47BB0E518F4865BFE678D",
+    "New": null
+  },
+  {
+    "Path": "assets\\EditorView-Dl_XKmp2.js",
+    "Previous": null,
+    "New": "83E98A5C53557E2AEC8AB5212F1E86CC10ED3CB7CA681B05E87363CB78E4A2C6"
+  },
+  {
+    "Path": "assets\\FlacParser-C4GjS2vg.js",
+    "Previous": null,
+    "New": "889BB34E5AA775EEF51F1EEF045A41513BF72EF494CC8B6FE33C46A36E90DAE1"
+  },
+  {
+    "Path": "assets\\FlacParser-Fwx2K_oN.js",
+    "Previous": "718131394D3BC5DCE1209E04D1D04A7BF70741E5E6D0DC8FD22565BC2CC72608",
+    "New": null
+  },
+  {
+    "Path": "assets\\history---aunf19.js",
+    "Previous": "46E25917C9AF02D99D6EAEFE0E5CA5971A5A18481F7AE69467B1FBCBC03404B9",
+    "New": null
+  },
+  {
+    "Path": "assets\\history-C8HEg-on.js",
+    "Previous": null,
+    "New": "BB0D9367D01AD38CB3AD7DDE148D5B82ABD79519C54A1B76ED4B12F1F8C4BDE8"
+  },
+  {
+    "Path": "assets\\ID3v2Parser-DrAKUKrH.js",
+    "Previous": null,
+    "New": "4D4A127D33E61066CA637D381BBF9021B917D0CBFDEC3B7D7DA215ABA50D5CB7"
+  },
+  {
+    "Path": "assets\\ID3v2Parser-lzjuIA0x.js",
+    "Previous": "06E520C418E45DF5252466B37BC7AE3CF5D92F63FBF6F415509AB223D729561B",
+    "New": null
+  },
+  {
+    "Path": "assets\\index-B4JAAklW.css",
+    "Previous": null,
+    "New": "51125265575C8D9BADE1C46F0823A32E9C86B3EDC66CE5E334B415A93E11A298"
+  },
+  {
+    "Path": "assets\\index-BF6irtYv.css",
+    "Previous": "1CBB8D2EAB292F8BFC0A8AF87701FA5D4232CE906385565ECE9942C11ED25145",
+    "New": null
+  },
+  {
+    "Path": "assets\\index-BMw5oUJg.js",
+    "Previous": null,
+    "New": "924BE8B9B1FBAFE571B712DC0D1BB0D90FD4586AFD6D6678957DD8A448A8A3D8"
+  },
+  {
+    "Path": "assets\\index-CTgex85J.js",
+    "Previous": "541A953D16B13603EAE07936EE2FE0B98D02EEBDEC669B46F16CC1BE5F4ADBAF",
+    "New": null
+  },
+  {
+    "Path": "assets\\library-BGL02Nxs.js",
+    "Previous": null,
+    "New": "14526F3DBFB8CD49680ABB20EB12182253492EF01A65E23472AA6E3E89DF7DB1"
+  },
+  {
+    "Path": "assets\\library-vtHabZIO.js",
+    "Previous": "68F796F54C4A5D8D2AC09B51887DA04FC863C0C335D35C4F638BC3676CFA6D94",
+    "New": null
+  },
+  {
+    "Path": "assets\\lock-Cqyay1kN.js",
+    "Previous": null,
+    "New": "5476BC17A11D459BE055C11D5D12D05182C5490D7ABE33A49D60C9FD4A2BC721"
+  },
+  {
+    "Path": "assets\\lock-QU63yxPY.js",
+    "Previous": "1E9F800C56EF0E91984C982C275C58252C3887B2153AA9EAB4D1D9DC3577B483",
+    "New": null
+  },
+  {
+    "Path": "assets\\MatroskaParser-DqqIuPnV.js",
+    "Previous": null,
+    "New": "E4E3FA7643B6251D7EE168FE3E68AFF07BD22F6E408DC54BE1372C5454C97077"
+  },
+  {
+    "Path": "assets\\MatroskaParser-Dsh8Djxm.js",
+    "Previous": "37CFFBE2456205D68AD1D4B67B6E14E49C1157AB7397256D8CC52325ECD8A50E",
+    "New": null
+  },
+  {
+    "Path": "assets\\MP4Parser-CSqeyFRO.js",
+    "Previous": null,
+    "New": "7C0A151537498A21812205F5D8B0C1CC0A1087D16B9C5F7464F624FB9D02B8DD"
+  },
+  {
+    "Path": "assets\\MP4Parser-DXrcp8rW.js",
+    "Previous": "321D249606C714896671D07E288190D5A10D7BBC4E17B9D91BB051FA08D23C7D",
+    "New": null
+  },
+  {
+    "Path": "assets\\MpegParser-CuRAO9sc.js",
+    "Previous": "7AE254B5F440CEAAD64437FBB0B79E0655E0BFB6BB907CDDC9C2367C9720E975",
+    "New": null
+  },
+  {
+    "Path": "assets\\MpegParser-gqg2BlAa.js",
+    "Previous": null,
+    "New": "7C252D42C0C921C9DE688918AC04C99634E4718416B0CCF7E4A9F99260A7BC66"
+  },
+  {
+    "Path": "assets\\MusepackParser-CTa22QhG.js",
+    "Previous": "1DEFCAB4A94B4D1CFD554EF5B3C638EDFD27A671949E8FA9E17FE444FCA88FB0",
+    "New": null
+  },
+  {
+    "Path": "assets\\MusepackParser-DQhcdrgh.js",
+    "Previous": null,
+    "New": "14B89B187151CBFE30876A83E1B998E7BFD90878CC51E6591E2DF4BEFA0C31A7"
+  },
+  {
+    "Path": "assets\\OggParser-1iSH-SsN.js",
+    "Previous": "FFB551FE5A7BF5F157A778C1F14F1E75BE93C90807879FB1DA543EBD77827D75",
+    "New": null
+  },
+  {
+    "Path": "assets\\OggParser-DpNmynjn.js",
+    "Previous": null,
+    "New": "3AF6338C9AEB20AFA101FD052D427189C7A168339D6CC7DF2763597E5113B5A3"
+  },
+  {
+    "Path": "assets\\ProfilePage-BgmP12oB.js",
+    "Previous": null,
+    "New": "70D978604EF1F05866A92CCEF2815D90C1471359DF434474FF9C7E2D3D33B2BF"
+  },
+  {
+    "Path": "assets\\ProfilePage-BlgYII0m.js",
+    "Previous": null,
+    "New": "F3994A2DF2D51387746192EED9EDAAE436F52A0B89C3190A6FA1D2F73EEF5224"
+  },
+  {
+    "Path": "assets\\ProfilePage-Ck2JbI5s.js",
+    "Previous": "322DF13764BC3324F0BAA94C2208B366AC96718BABE96F1304C5B1F93A00E9CF",
+    "New": null
+  },
+  {
+    "Path": "assets\\ProfilePage-DmwGHeiO.js",
+    "Previous": "7B1D49C503B1E638259D8F88F798B825582A669780B16F30B1C37E0393A41A6D",
+    "New": null
+  },
+  {
+    "Path": "assets\\RevisionPreview-BGdyqSgC.js",
+    "Previous": "55318327EB61C7023604A25B835F08224C985F7225189EF728306B21C96E2E7D",
+    "New": null
+  },
+  {
+    "Path": "assets\\RevisionPreview-Cvf2FzyH.js",
+    "Previous": null,
+    "New": "0FCB60DAC9F405F829B74FED1609C6614584595A617B5A42FC7D75C366897D50"
+  },
+  {
+    "Path": "assets\\save-B76eHGVW.js",
+    "Previous": "A1326B0E55300A88EC80CC1D77D37164174D952A03B139B612AEBC343FEF91A0",
+    "New": null
+  },
+  {
+    "Path": "assets\\save-Dya-I7k5.js",
+    "Previous": null,
+    "New": "F8038E8529C68ED6579429BDBD50AE608DAB85E0133810CB8406180DB81BD822"
+  },
+  {
+    "Path": "assets\\SoundLibraryPanel-CFjzAI_E.js",
+    "Previous": "8547590053080E02FE0F40A3C88FD27397DD25BF0CA0AADC6032C88E24E2C3AD",
+    "New": null
+  },
+  {
+    "Path": "assets\\SoundLibraryPanel-Dlcl7rl2.js",
+    "Previous": null,
+    "New": "6A63ED77A0A7D9FE1B6574CF1439B49C10F2D30967BC11D29BD801B440CBBD91"
+  },
+  {
+    "Path": "assets\\UserProfilePage-CwZFc5Zj.js",
+    "Previous": "9A77649DEAE148A7BC712F322FB3A19B535F11DA1686FDA6E7B8761351BE3EC8",
+    "New": null
+  },
+  {
+    "Path": "assets\\UserProfilePage-DNE-nvWc.js",
+    "Previous": null,
+    "New": "479E285EE5282F89CDF6DEAA3BC5A77659203CABBD7D1968CB861635CD31A0DC"
+  },
+  {
+    "Path": "assets\\WaveParser-Bets6Y2U.js",
+    "Previous": null,
+    "New": "7493998BB79A2D6896702F388FAF3FF016D3C57DABE896EADB6ED19732FA2326"
+  },
+  {
+    "Path": "assets\\WaveParser-D9cRqqAq.js",
+    "Previous": "01D5A4F9EBF0AA7B85A06631848547660B89E7308377504E14708A9F87232B16",
+    "New": null
+  },
+  {
+    "Path": "assets\\WavPackParser-BNu5ZmzS.js",
+    "Previous": null,
+    "New": "EBA9D3687C9CBBC1A136479B64E658A1C03EE9514F3D138BD4A9DC480226E006"
+  },
+  {
+    "Path": "assets\\WavPackParser-CLGrjoYO.js",
+    "Previous": "5D6F7B21352302E1F3AD3C0F9DEF636E8A725E82D062063749970584C0945E64",
+    "New": null
+  },
+  {
+    "Path": "assets\\WorkshopPage-I-FMJGxK.js",
+    "Previous": "AAFAE3D95722FDA4C5D343D125B0D7FB83CD34BA372D3EED3AF4A52BD15755CA",
+    "New": null
+  },
+  {
+    "Path": "assets\\WorkshopPage-wtLyfNYo.js",
+    "Previous": null,
+    "New": "B4D69C910881732EC59F7DD0C6605BC3205D7B538C0E8F9D4CDFE8A86D4B069C"
+  },
+  {
+    "Path": "index.html",
+    "Previous": "A61F21401F08FEEE70B27A82474C0A72BFD73E31A29C5F0E5F8F307FEA1A262F",
+    "New": "10AEB3009ECBE256DEC6E3C95F53EFE2924C43860B19B6F1149B0F20B7CB2CFD"
+  }
+]

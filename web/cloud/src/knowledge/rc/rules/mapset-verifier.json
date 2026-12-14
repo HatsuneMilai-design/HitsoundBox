@@ -1,0 +1,41 @@
+[
+  {
+    "id": "mv-severity-levels",
+    "category": "MapsetVerifier",
+    "title": "MapsetVerifier 严重度分级（Problem / Warning / Minor / Negligible）",
+    "severity": "Info",
+    "mvCheck": "Issue.Level",
+    "keywords": ["mapsetverifier", "mv", "problem", "warning", "minor", "negligible", "严重度", "分级", "标红", "标黄"],
+    "summary": "MapsetVerifier 将检查结果分成四级：Problem（确定违反 RC 必须修改）、Warning（疑似问题或边界情况，需结合听感/谱面上下文人工裁定）、Minor（轻微建议不阻断 Ranked）、Negligible（极微末格式化提示）。",
+    "details": "审图或回应「查 MV / 查 RC」时，严格区分「必须修的 Problem」与「酌情看的 Warning / Minor」，不要把只是提醒性质的 Warning 说成必定不给过审。",
+    "mvExample": "[Problem] 必改违规 / [Warning] 人工复核 / [Minor] 轻微建议",
+    "updatedAt": "2026-11-30",
+    "source": "Naxesss/MapsetVerifier - Issue Levels"
+  },
+  {
+    "id": "mv-report-format-and-timestamps",
+    "category": "MapsetVerifier",
+    "title": "MapsetVerifier 标准审图汇报格式与可点击时间戳规范",
+    "severity": "Info",
+    "mvCheck": "ReportFormat",
+    "keywords": ["汇报格式", "报告", "怎么报告", "mv", "时间戳", "combo", "审图", "分类"],
+    "summary": "标准汇报应包含：`[严重度] 分类（如 Timing / Audio / Resources / Metadata / Spread / Settings / HitSounds / Compose）：问题描述`，并在涉及具体位置时附上标准时间点 `MM:SS:mmm`（例如 `00:29:510`）。",
+    "details": "多条问题按严重度优先排序（Problem -> Warning -> Minor），相同类型聚合并给出 1–3 处代表时间点；在 HitsoundBox 编辑器内写出 `MM:SS:mmm` 会自动生成一键跳转按钮。",
+    "mvExample": "[Problem] Timing: Overlapping inherited timing points at 00:29:510.\n[Warning] Resources: Background \"bg.png\" is 3.2 MB (建议压缩到 <= 2.5 MB).",
+    "updatedAt": "2026-11-30",
+    "source": "Naxesss/MapsetVerifier - Reporting Convention"
+  },
+  {
+    "id": "mv-categories-checklist",
+    "category": "MapsetVerifier",
+    "title": "MapsetVerifier 全分类检查清单（STD）速查",
+    "severity": "Info",
+    "mvCheck": "Checks Overview",
+    "keywords": ["分类", "清单", "checks", "general", "files", "resources", "compose", "spread", "timing"],
+    "summary": "MV 默认检查分为：General/Files（多音频、Unused 文件）、Audio（码率上限、Lead-in、PreviewTime）、Resources（背景尺寸/缺失、视频音轨/分辨率）、Metadata（罗马音/Tag/一致性）、Spread（Drain 分布、跳级）、Settings（AR/CS/OD/HP/Stack）、Timing（红线一致、重叠绿线、Kiai）、HitSounds（静音采样、延迟/缺音）、Compose（超屏、重叠、Unsnapped、转盘）。",
+    "details": "当用户在编辑器询问「帮我按 MV / RC 审图」时，应结合读取到的当前图集文件清单、媒体体积/码率/尺寸、多难度元数据与即时体检结果，按此分类核对并明确列出实测数据，不可编造未测数值。",
+    "mvExample": "[Info] General -> Audio -> Resources -> Metadata -> Spread -> Settings -> Timing -> HitSounds -> Compose",
+    "updatedAt": "2026-11-30",
+    "source": "Naxesss/MapsetVerifier - Built-in Checks"
+  }
+]
