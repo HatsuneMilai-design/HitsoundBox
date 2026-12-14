@@ -549,7 +549,7 @@ export function Sidebar({ defaultMenuOpen = false }: { defaultMenuOpen?: boolean
             onClick={() => {
               setMenuOpen(false);
               setNotifOpen(false);
-              void openExternalUrl('https://github.com/lhm980815-design/HitsoundBox').catch(() => {});
+              void openExternalUrl('https://github.com/HatsuneMilai-design/HitsoundBox').catch(() => {});
             }}
             data-testid="nav-github"
           >

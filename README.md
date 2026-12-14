@@ -16,7 +16,7 @@
   <a href="https://hitsoundbox.com">
     <img src="https://img.shields.io/badge/Web%20App-hitsoundbox.com-ff66ab?style=flat-square&logo=googlechrome&logoColor=white" alt="Web App" />
   </a>
-  <a href="https://github.com/lhm980815-design/HitsoundBox/releases">
+  <a href="https://github.com/HatsuneMilai-design/HitsoundBox/releases">
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20(Windows)-a78bfa?style=flat-square&logo=tauri&logoColor=white" alt="Desktop Tauri v2" />
   </a>
   <img src="https://img.shields.io/badge/Frontend-React%2019%20%2B%20Vite-38bdf8?style=flat-square&logo=react&logoColor=white" alt="React 19" />
@@ -88,7 +88,7 @@
 | 平台 | 适用场景 | 获取与访问 |
 | :--- | :--- | :--- |
 | **网页端（Web / PWA）** | 免安装即开即用，在线挑选采样、编排谱面音效或开启协同直播 | [https://hitsoundbox.com](https://hitsoundbox.com) |
-| **桌面端（Windows）** | 需要直读本地 *osu!* Songs 谱面库与 Skins 目录的离线增强工作流 | [GitHub Releases](https://github.com/lhm980815-design/HitsoundBox/releases) |
+| **桌面端（Windows）** | 需要直读本地 *osu!* Songs 谱面库与 Skins 目录的离线增强工作流 | [GitHub Releases](https://github.com/HatsuneMilai-design/HitsoundBox/releases) |
 
 <details>
 <summary><strong>网页端 vs 桌面端能力对照</strong></summary>

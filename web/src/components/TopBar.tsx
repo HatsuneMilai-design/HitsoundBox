@@ -15,7 +15,7 @@ import guestAvatarUrl from '@/assets/guest-avatar.webp';
 import { BrandLogo } from './BrandLogo';
 import './TopBar.css';
 
-const GITHUB_REPO_URL = 'https://github.com/lhm980815-design/HitsoundBox';
+const GITHUB_REPO_URL = 'https://github.com/HatsuneMilai-design/HitsoundBox';
 
 export default function TopBar() {
   const [settingsOpen, setSettingsOpen] = useState(false);

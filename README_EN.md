@@ -16,7 +16,7 @@
   <a href="https://hitsoundbox.com">
     <img src="https://img.shields.io/badge/Web%20App-hitsoundbox.com-ff66ab?style=flat-square&logo=googlechrome&logoColor=white" alt="Web App" />
   </a>
-  <a href="https://github.com/lhm980815-design/HitsoundBox/releases">
+  <a href="https://github.com/HatsuneMilai-design/HitsoundBox/releases">
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20(Windows)-a78bfa?style=flat-square&logo=tauri&logoColor=white" alt="Desktop Tauri v2" />
   </a>
   <img src="https://img.shields.io/badge/Frontend-React%2019%20%2B%20Vite-38bdf8?style=flat-square&logo=react&logoColor=white" alt="React 19" />
@@ -88,7 +88,7 @@
 | Platform | Best For | Link |
 | :--- | :--- | :--- |
 | **Web App (PWA)** | Zero-install access for sample browsing, online hitsound editing, and live collaboration | [https://hitsoundbox.com](https://hitsoundbox.com) |
-| **Desktop (Windows)** | Direct local *osu!* Songs &amp; Skins directory bridging with offline-capable workflows | [GitHub Releases](https://github.com/lhm980815-design/HitsoundBox/releases) |
+| **Desktop (Windows)** | Direct local *osu!* Songs &amp; Skins directory bridging with offline-capable workflows | [GitHub Releases](https://github.com/HatsuneMilai-design/HitsoundBox/releases) |
 
 <details>
 <summary><strong>Web vs. Windows Desktop Comparison</strong></summary>

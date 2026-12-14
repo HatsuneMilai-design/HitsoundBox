@@ -444,7 +444,7 @@ export default function LicensesPage() {
                   <ArrowUpRight size={13} />
                 </a>
                 <a
-                  href="https://github.com/lhm980815-design/HitsoundBox"
+                  href="https://github.com/HatsuneMilai-design/HitsoundBox"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="lic-action-link is-primary"

@@ -704,7 +704,7 @@ Worker `77f63982-f741-49b3-acf8-3dff4e242794`，部署时间 `2026-10-11T03:22:3
 
 ### 2.16 设备适配生产发布（2026-10-11）
 
-**授权与版本**：用户实际截图验收后明确授权发布。核对私有备份仓库 `lhm980815-design/osu-sound-library` 的 `isPrivate=true`，推送代码 `77d0067` 后，以既有包装脚本及代理部署。生产 Worker `a549bb2d-ee02-4371-97ab-611d22681a4c`，部署 `390f101c-33db-4081-a867-b42f59c8f4b0`，UTC `2026-10-11T06:42:17.234859Z`（北京时间14:42:17）、100%流量，15分钟cron保留。`production-deployments.json` 保存实际列表。回滚参照是 `989bd7b`／Worker `77f63982-f741-49b3-acf8-3dff4e242794`；不能回退到缺少新存储规则的旧版本。
+**授权与版本**：用户实际截图验收后明确授权发布。核对私有备份仓库 `HatsuneMilai-design/osu-sound-library` 的 `isPrivate=true`，推送代码 `77d0067` 后，以既有包装脚本及代理部署。生产 Worker `a549bb2d-ee02-4371-97ab-611d22681a4c`，部署 `390f101c-33db-4081-a867-b42f59c8f4b0`，UTC `2026-10-11T06:42:17.234859Z`（北京时间14:42:17）、100%流量，15分钟cron保留。`production-deployments.json` 保存实际列表。回滚参照是 `989bd7b`／Worker `77f63982-f741-49b3-acf8-3dff4e242794`；不能回退到缺少新存储规则的旧版本。
 
 本次仅前端适配；对比上一上线业务版本，后端、配置、迁移、构建脚本及依赖均无变化。没有生产数据库迁移、内容清理、真实登录或写入探测。发布使用的主资源 `index-zjdlmuk7.js`、编辑器 `EditorView-CnnWijdG.js`、全局样式 `index-vOxASdmU.css`、编辑器样式 `EditorView-CxF6F7cd.css` 均与验收一致。
 
@@ -738,7 +738,7 @@ Worker `77f63982-f741-49b3-acf8-3dff4e242794`，部署时间 `2026-10-11T03:22:3
 
 ### 2.18 电脑原样恢复发布（2026-10-11，真实生产核验）
 
-**授权与发布**：用户对实际旧版／修正版截图明确回复“符合要求，发布到线上”。只读确认GitHub `lhm980815-design/osu-sound-library` 仍为private=true，推送 `40206b8` 后使用现有构建／wrangler包装及代理部署。Worker `71c33b16-6595-46a6-aeaa-e070eb0846e0`，部署 `a0647916-7138-4b50-bf33-385b7e7cabae`，UTC `2026-10-11T07:15:43.667883Z`（北京时间15:15:43）、100%流量、15分钟cron保留。发布重新构建所得 `index-BCu6pFlT.js`／`EditorView-wHbKPRHR.js`、`index-0N6ezRYb.css`／`EditorView-BzY5xeXx.css` 与用户验收完全一致。
+**授权与发布**：用户对实际旧版／修正版截图明确回复“符合要求，发布到线上”。只读确认GitHub `HatsuneMilai-design/osu-sound-library` 仍为private=true，推送 `40206b8` 后使用现有构建／wrangler包装及代理部署。Worker `71c33b16-6595-46a6-aeaa-e070eb0846e0`，部署 `a0647916-7138-4b50-bf33-385b7e7cabae`，UTC `2026-10-11T07:15:43.667883Z`（北京时间15:15:43）、100%流量、15分钟cron保留。发布重新构建所得 `index-BCu6pFlT.js`／`EditorView-wHbKPRHR.js`、`index-0N6ezRYb.css`／`EditorView-BzY5xeXx.css` 与用户验收完全一致。
 
 **范围与回退**：与上一生产业务版本对比，后端、部署配置、迁移、构建脚本与依赖均没有变化；没有生产数据库迁移或内容清理。回滚参照 `a549bb2d-ee02-4371-97ab-611d22681a4c` 会重新带回其电脑端适配改动，因此通常优先前向修复；真正旧版电脑基线仍为 `989bd7b`，不能把回退上一Worker当作恢复用户目标。没有执行回滚。
 
