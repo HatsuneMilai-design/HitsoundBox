@@ -5,7 +5,7 @@
 <h1>HitsoundBox</h1>
 
 <p>
-  <strong>An <em>osu!</em> Hitsound Workshop, Beatmap Audio Editor &amp; Real-Time Collaborative Live Studio</strong>
+  <strong>Couldn't stand the ppy editor any longer, so I built an online editor tailored to my own workflow.</strong>
 </p>
 
 <p>

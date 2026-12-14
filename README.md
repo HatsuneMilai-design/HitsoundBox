@@ -5,7 +5,7 @@
 <h1>HitsoundBox</h1>
 
 <p>
-  <strong>面向 <em>osu!</em> 制图者的音效工坊、谱面音效编辑器与实时协同直播平台</strong>
+  <strong>因实在受不了ppy编辑器，所以自己开发了一个符合个人工作流的在线编辑器</strong>
 </p>
 
 <p>
