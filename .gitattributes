@@ -1,0 +1,4 @@
+docs/** linguist-documentation
+docs/releases/** linguist-generated=true
+docs/audits/** linguist-vendored
+web/ui-audit/** linguist-vendored
