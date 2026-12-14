@@ -164,7 +164,7 @@ async function fetchOAuthJson<T>(url: string, opts: RequestInit, fetchImpl: type
  *    长期不解），此时把 code 发给部署在非 Cloudflare 网络的中继，由中继完成
  *    code→token→/me 并返回归一化 profile。relay 只认 X-Relay-Key 头。
  */
-const OSU_UA = 'osu-sound-library/1.0 (+https://osu-sound-library.ppysb.workers.dev)';
+const OSU_UA = 'HitsoundBox/1.0 (+https://hitsoundbox.com)';
 
 export async function exchangeCodeForUser(
   code: string,
