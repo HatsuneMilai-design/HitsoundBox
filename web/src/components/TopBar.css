@@ -16,7 +16,9 @@
 .site-topbar .site-topbar-brand > span { font-size: 13px; letter-spacing: 0; }
 .site-topbar .site-topbar-brand > span > span { color: #f5f3f7; }
 .site-topbar nav { margin-left: 32px; gap: 8px; }
-.site-topbar nav button { color: #a5a0c0; border-radius: 8px; font-size: 12px; padding: 6px 12px; }
+.site-topbar nav button,
+.site-topbar nav a.site-topbar-github { color: #a5a0c0; border-radius: 8px; font-size: 12px; padding: 6px 12px; }
+.site-topbar nav a.site-topbar-github { padding: 6px 8px; }
 .site-topbar nav button[aria-current="page"] { color: #ff8fc0; background: #36232f; }
 .site-topbar .site-topbar-volume { width: 124px; margin-right: 8px; }
 .site-topbar .site-topbar-upload > button { height: 40px; border: 0; border-radius: 10px; background: #232136; color: #f5f3f7; box-shadow: none; padding-inline: 16px; }
@@ -28,13 +30,15 @@
   .site-topbar .site-topbar-inner { width: calc(100% - 32px); gap: 8px; }
   .site-topbar .site-topbar-brand > span { display: none; }
   .site-topbar nav { margin-left: 0; gap: 0; }
-  .site-topbar nav button { padding-inline: 8px; }
+  .site-topbar nav button,
+  .site-topbar nav a.site-topbar-github { padding-inline: 8px; }
   .site-topbar .site-topbar-volume { display: flex; width: 24px; margin: 0; }
   .site-topbar .site-topbar-volume > [data-slot="slider"] { display: none; }
 }
 @media (max-width: 420px) {
   .site-topbar .site-topbar-inner { gap: 4px; }
-  .site-topbar nav button { padding-inline: 6px; font-size: 11px; }
+  .site-topbar nav button,
+  .site-topbar nav a.site-topbar-github { padding-inline: 6px; font-size: 11px; }
   .site-topbar .site-topbar-upload > button { padding-inline: 8px; }
 }
 
@@ -48,9 +52,12 @@
 
 /* ── lazer 视觉（2026-11-25）：磨砂玻璃顶栏、渐变当前页、细光边按钮 ───────────────── */
 .site-topbar { border-color: transparent; border-bottom-color: var(--hsb-line-glass); background: var(--hsb-glass-strong); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); box-shadow: 0 10px 30px -18px rgb(0 0 0 / 80%); }
-.site-topbar nav button { transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 100ms ease; }
-.site-topbar nav button:hover { background: rgb(255 255 255 / 5%); color: #f5f3fb; }
-.site-topbar nav button:active:not(:disabled) { transform: scale(0.97); }
+.site-topbar nav button,
+.site-topbar nav a.site-topbar-github { transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 100ms ease; }
+.site-topbar nav button:hover,
+.site-topbar nav a.site-topbar-github:hover { background: rgb(255 255 255 / 5%); color: #f5f3fb; }
+.site-topbar nav button:active:not(:disabled),
+.site-topbar nav a.site-topbar-github:active { transform: scale(0.97); }
 .site-topbar nav button[aria-current="page"] { color: var(--hsb-accent-text); background: var(--hsb-grad-soft); box-shadow: inset 0 0 0 1px rgb(255 102 171 / 26%), 0 6px 18px -10px rgb(255 102 171 / 60%); }
 .site-topbar .site-topbar-upload > button { background: rgb(255 255 255 / 5%); box-shadow: inset 0 0 0 1px var(--hsb-line-glass); transition: background-color 150ms ease, box-shadow 150ms ease, transform 100ms ease; }
 .site-topbar .site-topbar-upload > button:hover { background: rgb(255 255 255 / 9%); box-shadow: inset 0 0 0 1px rgb(255 102 171 / 30%); }

@@ -36,7 +36,7 @@ import { eventNotification } from '@/lib/eventNotification';
 import type { NotificationItem } from '@/types';
 import { useDesktopStore } from './desktopStore';
 import { attachSidebarDragListeners, createSidebarHoverGuard } from './sidebarHoverGuard';
-import { authLogout, authRefreshUser } from './tauriApi';
+import { authLogout, authRefreshUser, openExternalUrl } from './tauriApi';
 import { checkForAppUpdate, useUpdaterStore } from './updater';
 import { applyFrontendOtaAndReload, useFrontendOtaStore } from './frontendOta';
 import { openLiveStatusModal } from '@/lib/liveStatusModal';
@@ -538,8 +538,28 @@ export function Sidebar({ defaultMenuOpen = false }: { defaultMenuOpen?: boolean
 
         <div className="hsb-sidebar-spacer" aria-hidden="true" />
 
-        {/* Bottom Utility Navigation (2 items, 36px height, no divider) */}
+        {/* Bottom Utility Navigation (GitHub link + utility items, 36px height, no divider) */}
         <div className="hsb-sidebar-group" role="group" aria-label="实用工具" data-tour="sidebar-utilities">
+          <button
+            type="button"
+            className="hsb-nav-item is-utility"
+            title={expanded ? undefined : 'GitHub 开源仓库'}
+            aria-label="GitHub 开源仓库"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setMenuOpen(false);
+              setNotifOpen(false);
+              void openExternalUrl('https://github.com/lhm980815-design/HitsoundBox').catch(() => {});
+            }}
+            data-testid="nav-github"
+          >
+            <span className="hsb-nav-icon">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+              </svg>
+            </span>
+            <span className="hsb-nav-label">GitHub</span>
+          </button>
           {UTILITY_NAV.map((item) => {
             const Icon = item.icon;
             const active =
