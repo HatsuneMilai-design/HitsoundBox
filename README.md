@@ -5,7 +5,7 @@
 <h1>HitsoundBox</h1>
 
 <p>
-  <strong>因实在受不了ppy编辑器，所以自己开发了一个符合<a href=https://osu.ppy.sh/users/3045895>我</a>个人工作流的在线编辑器</strong>
+  <strong>因实在受不了ppy编辑器，所以用AI自己开发了一个符合<a href=https://osu.ppy.sh/users/3045895>我</a>个人工作流的在线编辑器</strong>
 </p>
 
 <p>
