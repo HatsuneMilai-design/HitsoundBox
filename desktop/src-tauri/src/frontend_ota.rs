@@ -34,6 +34,11 @@ struct BundleState {
     failed_bundles: Vec<String>,
     boot_attempts: u32,
     active_confirmed: bool,
+    // Published atomically with the slot names. Never trust digests from state.json.
+    #[serde(skip)]
+    active_hashes: Option<Arc<AssetHashes>>,
+    #[serde(skip)]
+    good_hashes: Option<Arc<AssetHashes>>,
 }
 
 impl BundleState {
@@ -49,11 +54,14 @@ impl BundleState {
             failed_bundles: Vec::new(),
             boot_attempts: 0,
             active_confirmed: true,
+            active_hashes: None,
+            good_hashes: None,
         }
     }
 
-    fn promote(&mut self, attempts: u32) {
+    fn promote(&mut self, attempts: u32, hashes: Arc<AssetHashes>) {
         self.active_bundle = self.pending_bundle.take();
+        self.active_hashes = Some(hashes);
         self.pending_notes = None;
         self.pending_pub_date = None;
         self.active_confirmed = false;
@@ -109,6 +117,73 @@ fn valid_version(v: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
 }
 
+// Both inputs use valid_version's ASCII alphabet. Compare arbitrarily long decimal runs
+// by significant length and bytes, without parsing into a fixed-width integer.
+fn compare_bundle_versions(mut a: &str, mut b: &str) -> std::cmp::Ordering {
+    fn number(s: &str) -> (&str, &str) {
+        let (digits, rest) = s.split_at(s.bytes().take_while(u8::is_ascii_digit).count());
+        (digits.trim_start_matches('0'), rest)
+    }
+    while !a.is_empty() && !b.is_empty() {
+        let (left, right) = (a.as_bytes()[0], b.as_bytes()[0]);
+        let order = if left.is_ascii_digit() && right.is_ascii_digit() {
+            let (x, rest_a) = number(a);
+            let (y, rest_b) = number(b);
+            (a, b) = (rest_a, rest_b);
+            x.len().cmp(&y.len()).then_with(|| x.cmp(y))
+        } else {
+            (a, b) = (&a[1..], &b[1..]);
+            left.cmp(&right)
+        };
+        if !order.is_eq() {
+            return order;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+fn reject_downgrade(state: &BundleState, candidate: &str) -> Result<(), String> {
+    for v in [&state.active_bundle, &state.last_good_bundle]
+        .into_iter()
+        .flatten()
+    {
+        if !valid_version(v) || (v != candidate && !compare_bundle_versions(candidate, v).is_gt()) {
+            return Err(format!(
+                "拒绝前端包降级或重复版本：{candidate}（已安装 {v}）"
+            ));
+        }
+    }
+    Ok(())
+}
+
+const BUNDLE_MANIFEST: &str = ".hsb-ota-manifest.json";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SignedManifest {
+    kind: String,
+    bundle_version: String,
+    min_shell_version: String,
+    built_for_shell_version: String,
+}
+
+fn validate_signed_manifest(dir: &Path, m: &Manifest, target: &Version) -> Result<(), String> {
+    let file = fs::File::open(dir.join(BUNDLE_MANIFEST)).map_err(|_| "缺少前端包内清单")?;
+    if file.metadata().map_err(message)?.len() > 16 * 1024 {
+        return Err("前端包内清单过大".into());
+    }
+    let signed: SignedManifest =
+        serde_json::from_reader(file.take(16 * 1024)).map_err(|_| "无效的前端包内清单")?;
+    if signed.kind != "frontend-ota"
+        || signed.bundle_version != m.bundle_version
+        || signed.min_shell_version != m.min_shell_version
+        || signed.built_for_shell_version != target.to_string()
+    {
+        return Err("前端包内清单与更新清单不匹配".into());
+    }
+    Ok(())
+}
+
 fn safe_component(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     !name.is_empty()
@@ -160,7 +235,16 @@ fn asset_hashes(root: &Path, version: &str) -> Option<AssetHashes> {
     (hashes.len() <= 2000 && hashes.contains_key("index.html")).then_some(hashes)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ON_VERIFY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 fn verified_asset(root: &Path, version: &str, rel: &str, expected: &str) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if let Some(check) = ON_VERIFY.take() {
+        check();
+    }
     let file = fs::File::open(asset_path(root, version, rel)?).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > ASSET_LIMIT || (rel == "index.html" && meta.len() == 0) {
@@ -172,15 +256,22 @@ fn verified_asset(root: &Path, version: &str, rel: &str, expected: &str) -> Opti
         .then_some(bytes)
 }
 
-fn slot_valid(root: &Path, version: &str) -> bool {
-    asset_hashes(root, version).is_some_and(|assets| {
-        assets
-            .iter()
-            .all(|(name, digest)| verified_asset(root, version, name, digest).is_some())
-    })
+fn verify_slot(root: &Path, version: &str, hashes: &AssetHashes) -> bool {
+    hashes
+        .iter()
+        .all(|(name, digest)| verified_asset(root, version, name, digest).is_some())
 }
 
-fn verify_signature(bytes: &[u8], signature: &str, key: &str) -> Result<(), String> {
+fn verified_inventory(root: &Path, version: &str) -> Option<Arc<AssetHashes>> {
+    let hashes = asset_hashes(root, version)?;
+    verify_slot(root, version, &hashes).then(|| Arc::new(hashes))
+}
+
+fn slot_valid(root: &Path, version: &str) -> bool {
+    verified_inventory(root, version).is_some()
+}
+
+fn verify_signature(bytes: &[u8], signature: &str, key: &str, version: &str) -> Result<(), String> {
     fn unwrap_text(raw: &str) -> Result<String, String> {
         let raw = raw.trim();
         if raw.contains('\n') {
@@ -190,7 +281,15 @@ fn verify_signature(bytes: &[u8], signature: &str, key: &str) -> Result<(), Stri
     }
     let key = PublicKey::decode(&unwrap_text(key)?).map_err(message)?;
     let sig = Signature::decode(&unwrap_text(signature)?).map_err(message)?;
-    key.verify(bytes, &sig, true).map_err(message)
+    key.verify(bytes, &sig, true).map_err(message)?;
+    let mut versions = sig
+        .trusted_comment()
+        .split('\t')
+        .filter_map(|p| p.strip_prefix("version:"));
+    if versions.next() != Some(version) || versions.next().is_some() {
+        return Err("前端包签名版本与更新清单不匹配".into());
+    }
+    Ok(())
 }
 
 fn extract_zip(bytes: &[u8], dir: &Path) -> Result<(), String> {
@@ -204,11 +303,11 @@ fn extract_zip(bytes: &[u8], dir: &Path) -> Result<(), String> {
         let mut entry = zip.by_index(i).map_err(message)?;
         let entry_name = entry.name().map_err(message)?;
         let name = entry_name.strip_suffix('/').unwrap_or(&entry_name);
-        if name
-            .split('/')
-            .next()
-            .is_some_and(|n| n.eq_ignore_ascii_case(INVENTORY))
-            || !name.split('/').all(safe_component)
+        if name.split('/').next().is_some_and(|n| {
+            n.eq_ignore_ascii_case(INVENTORY)
+                || (n.eq_ignore_ascii_case(BUNDLE_MANIFEST)
+                    && (name != BUNDLE_MANIFEST || entry.is_dir()))
+        }) || !name.split('/').all(safe_component)
             || entry.is_symlink()
             || entry.enclosed_name().is_none()
         {
@@ -263,6 +362,8 @@ pub struct FrontendOtaManager {
     root: PathBuf,
     source: Option<UpdateSource>,
     state: Mutex<BundleState>,
+    // Serialize state.json commits and pruning only. Readers never wait on this gate.
+    commit_lock: Mutex<()>,
     check_lock: tokio::sync::Mutex<()>,
 }
 
@@ -272,6 +373,7 @@ impl FrontendOtaManager {
             root: data_root.join("web-bundles"),
             source: None,
             state: Mutex::new(BundleState::embedded(shell_version)),
+            commit_lock: Mutex::new(()),
             check_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -304,8 +406,10 @@ impl FrontendOtaManager {
             state = BundleState::embedded(shell_version);
         }
         if let Some(v) = state.pending_bundle.clone() {
-            if slot_valid(&root, &v) && !state.failed_bundles.contains(&v) {
-                state.promote(0);
+            if let Some(hashes) =
+                verified_inventory(&root, &v).filter(|_| !state.failed_bundles.contains(&v))
+            {
+                state.promote(0, hashes);
             }
             state.pending_bundle = None;
             state.pending_notes = None;
@@ -315,20 +419,38 @@ impl FrontendOtaManager {
             if !state.active_confirmed {
                 state.boot_attempts = state.boot_attempts.saturating_add(1);
             }
-            let valid = slot_valid(&root, &v);
+            if state.active_hashes.is_none() {
+                state.active_hashes = verified_inventory(&root, &v);
+            }
+            let valid = state.active_hashes.is_some();
             if !valid || (!state.active_confirmed && state.boot_attempts > 2) {
                 state.failed_bundles.retain(|item| item != &v);
                 if valid {
                     state.failed_bundles.push(v.clone());
                 }
-                state.active_bundle = state.last_good_bundle.clone().filter(|g| {
-                    g != &v && slot_valid(&root, g) && !state.failed_bundles.contains(g)
-                });
+                state.active_hashes = state
+                    .last_good_bundle
+                    .as_ref()
+                    .filter(|g| *g != &v && !state.failed_bundles.contains(g))
+                    .and_then(|g| verified_inventory(&root, g));
+                state.active_bundle = state
+                    .active_hashes
+                    .as_ref()
+                    .and(state.last_good_bundle.clone());
                 state.last_good_bundle = state.active_bundle.clone();
                 state.active_confirmed = true;
                 state.boot_attempts = 0;
             }
         }
+        state.good_hashes = if state.last_good_bundle == state.active_bundle {
+            state.active_hashes.clone()
+        } else {
+            state
+                .last_good_bundle
+                .as_ref()
+                .and_then(|g| asset_hashes(&root, g))
+                .map(Arc::new)
+        };
         state
             .failed_bundles
             .drain(..state.failed_bundles.len().saturating_sub(16));
@@ -343,10 +465,11 @@ impl FrontendOtaManager {
                 })),
             }),
             state: Mutex::new(state),
+            commit_lock: Mutex::new(()),
             check_lock: tokio::sync::Mutex::new(()),
         };
         {
-            let state = manager.state.lock().unwrap();
+            let state = manager.state.lock().unwrap().clone();
             manager.persist(&state)?;
             manager.prune(&state);
         }
@@ -402,21 +525,33 @@ impl FrontendOtaManager {
         self.state.lock().unwrap().active_bundle.is_some()
     }
 
-    fn retire_corrupt(&self, state: &mut BundleState, version: &str) {
-        if state.active_bundle.as_deref() != Some(version) {
+    fn retire_corrupt(&self, version: &str, hashes: &Arc<AssetHashes>) {
+        let old = self.state.lock().unwrap().clone();
+        let fallback = old
+            .last_good_bundle
+            .as_ref()
+            .zip(old.good_hashes.as_ref())
+            .filter(|(v, h)| *v != version && verify_slot(&self.root, v, h));
+        let _commit = self.commit_lock.lock().unwrap();
+        let mut next = self.state.lock().unwrap().clone();
+        // A concurrent rollback or even a reinstall of the same version wins.
+        if !next
+            .active_hashes
+            .as_ref()
+            .is_some_and(|h| Arc::ptr_eq(h, hashes))
+        {
             return;
         }
-        let mut next = state.clone();
-        next.active_bundle = next
-            .last_good_bundle
-            .clone()
-            .filter(|v| v != version && slot_valid(&self.root, v));
+        let fallback = fallback.filter(|(v, _)| next.last_good_bundle.as_ref() == Some(*v));
+        next.active_bundle = fallback.map(|(v, _)| v.clone());
+        next.active_hashes = fallback.map(|(_, h)| h.clone());
+        next.good_hashes = next.active_hashes.clone();
         next.last_good_bundle = next.active_bundle.clone();
         next.active_confirmed = true;
         next.boot_attempts = 0;
         // Even on a read-only disk stop serving an inconsistent bundle in memory.
         let _ = self.persist(&next);
-        *state = next;
+        *self.state.lock().unwrap() = next;
     }
     pub fn lookup_asset(&self, rel: &str) -> Option<(Vec<u8>, String)> {
         self.resolve_asset(rel, || None)
@@ -426,22 +561,37 @@ impl FrontendOtaManager {
         rel: &str,
         embedded: impl FnOnce() -> Option<(Vec<u8>, String)>,
     ) -> Option<(Vec<u8>, String)> {
-        let mut state = self.state.lock().unwrap();
-        while let Some(v) = state.active_bundle.clone() {
-            if let Some(hashes) = asset_hashes(&self.root, &v) {
-                let digest = hashes.get(rel)?; // unrelated/old URL is an ordinary 404
-                if let Some(bytes) = verified_asset(&self.root, &v, rel, digest) {
+        if rel.eq_ignore_ascii_case(BUNDLE_MANIFEST) {
+            return None;
+        }
+        loop {
+            let slot = {
+                let state = self.state.lock().unwrap();
+                state.active_bundle.clone().zip(state.active_hashes.clone())
+            };
+            let Some((v, hashes)) = slot else {
+                return embedded();
+            };
+            let digest = hashes.get(rel)?; // unrelated/old URL is an ordinary 404
+            if let Some(bytes) = verified_asset(&self.root, &v, rel, digest) {
+                if self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .active_hashes
+                    .as_ref()
+                    .is_some_and(|h| Arc::ptr_eq(h, &hashes))
+                {
                     return Some((bytes, crate::server::mime_type_for_path(rel).into()));
                 }
+            } else {
+                self.retire_corrupt(&v, &hashes);
             }
-            self.retire_corrupt(&mut state, &v);
             // Existing documents must reload to switch versions. Never mix their assets.
             if rel != "index.html" {
                 return None;
             }
         }
-        drop(state);
-        embedded()
     }
 
     fn result(&self, status: &'static str, m: Option<&Manifest>) -> FrontendOtaCheckResult {
@@ -461,22 +611,31 @@ impl FrontendOtaManager {
         self.result("disabledInDev", None)
     }
 
-    fn clear_pending(&self, state: &mut BundleState) -> Result<(), String> {
-        if state.pending_bundle.is_some() || state.pending_notes.is_some() || state.pending_pub_date.is_some() {
+    fn clear_pending(&self) -> Result<(), String> {
+        let _commit = self.commit_lock.lock().unwrap();
+        let mut state = self.state.lock().unwrap().clone();
+        if state.pending_bundle.is_some()
+            || state.pending_notes.is_some()
+            || state.pending_pub_date.is_some()
+        {
             let mut next = state.clone();
             next.pending_bundle = None;
             next.pending_notes = None;
             next.pending_pub_date = None;
             self.persist(&next)?;
-            *state = next;
+            state = next;
+            *self.state.lock().unwrap() = state.clone();
         }
-        self.prune(state);
+        self.prune(&state);
         Ok(())
     }
 
     pub async fn check_and_stage(&self) -> Result<FrontendOtaCheckResult, String> {
         let _check = self.check_lock.lock().await;
-        let source = self.source.as_ref().ok_or("前端更新不可用，正在使用内置前端")?;
+        let source = self
+            .source
+            .as_ref()
+            .ok_or("前端更新不可用，正在使用内置前端")?;
         let url = source
             .origin
             .join("/api/desktop/frontend/latest.json")
@@ -487,14 +646,18 @@ impl FrontendOtaManager {
             .await
             .map_err(message)?;
         if matches!(response.status().as_u16(), 204 | 404) {
-            self.clear_pending(&mut self.state.lock().unwrap())?;
+            self.clear_pending()?;
             return Ok(self.result("upToDate", None));
         }
         let m: Manifest =
             serde_json::from_slice(&bounded_response(response, 1 << 20).await?).map_err(message)?;
         let minimum = Version::parse(&m.min_shell_version).map_err(message)?;
-        let effective_target = m.built_for_shell_version.as_deref()
-            .map(Version::parse).transpose().map_err(message)?
+        let effective_target = m
+            .built_for_shell_version
+            .as_deref()
+            .map(Version::parse)
+            .transpose()
+            .map_err(message)?
             .unwrap_or_else(|| minimum.clone());
         let filename = m
             .filename
@@ -522,18 +685,30 @@ impl FrontendOtaManager {
         {
             return Err("无效的前端更新清单".into());
         }
-        let early = {
-            let mut s = self.state.lock().unwrap();
+        let early = if source.shell < minimum {
+            Some("shellTooOld")
+        } else if source.shell > effective_target {
+            self.clear_pending()?;
+            Some("upToDate")
+        } else {
+            let mut s = self.state.lock().unwrap().clone();
+            reject_downgrade(&s, &m.bundle_version)?;
             let v = Some(&m.bundle_version);
             if s.active_bundle.as_ref() == v && !slot_valid(&self.root, &m.bundle_version) {
-                self.retire_corrupt(&mut s, &m.bundle_version);
+                if let Some(hashes) = &s.active_hashes {
+                    self.retire_corrupt(&m.bundle_version, hashes);
+                    s = self.state.lock().unwrap().clone();
+                }
             }
-            if source.shell < minimum {
-                Some("shellTooOld")
-            } else if source.shell > effective_target || s.active_bundle.as_ref() == v {
-                self.clear_pending(&mut s)?;
+            if s.active_bundle.as_ref() == v {
+                self.clear_pending()?;
                 Some("upToDate")
             } else if s.pending_bundle.as_ref() == v && slot_valid(&self.root, &m.bundle_version) {
+                validate_signed_manifest(
+                    &self.root.join("slots").join(&m.bundle_version),
+                    &m,
+                    &effective_target,
+                )?;
                 Some("readyToApply")
             } else if s.failed_bundles.contains(&m.bundle_version) {
                 Some("skippedFailed")
@@ -553,14 +728,17 @@ impl FrontendOtaManager {
         if bytes.len() as u64 != m.size || format!("{:x}", Sha256::digest(&bytes)) != m.sha256 {
             return Err("前端包摘要或长度不符".into());
         }
-        verify_signature(&bytes, &m.signature, &source.key)?;
+        verify_signature(&bytes, &m.signature, &source.key, &m.bundle_version)?;
         let staging = Builder::new()
             .prefix(&format!("{}-", m.bundle_version))
             .tempdir_in(self.root.join("staging"))
             .map_err(message)?;
         extract_zip(&bytes, staging.path())?;
+        validate_signed_manifest(staging.path(), &m, &effective_target)?;
         {
-            let mut state = self.state.lock().unwrap();
+            let _commit = self.commit_lock.lock().unwrap();
+            let state = self.state.lock().unwrap().clone();
+            reject_downgrade(&state, &m.bundle_version)?;
             let slot = self.root.join("slots").join(&m.bundle_version);
             if slot.try_exists().map_err(message)? {
                 // A crash can leave an unreferenced slot before state.json is committed.
@@ -579,30 +757,36 @@ impl FrontendOtaManager {
             next.pending_notes = Some(m.notes.clone());
             next.pending_pub_date = Some(m.pub_date.clone());
             self.persist(&next)?;
-            *state = next;
-            self.prune(&state);
+            *self.state.lock().unwrap() = next.clone();
+            self.prune(&next);
         }
         Ok(self.result("readyToApply", Some(&m)))
     }
 
     pub fn apply_pending(&self) -> Result<FrontendOtaStatus, String> {
         // A check may withdraw or replace this slot while waiting for its manifest.
-        let _check = self.check_lock.try_lock().map_err(|_| "正在检查前端更新，请稍后重试")?;
-        let mut state = self.state.lock().unwrap();
+        let _check = self
+            .check_lock
+            .try_lock()
+            .map_err(|_| "正在检查前端更新，请稍后重试")?;
+        let state = self.state.lock().unwrap().clone();
         if let Some(v) = &state.pending_bundle {
-            if !slot_valid(&self.root, v) || state.failed_bundles.contains(v) {
+            let hashes = verified_inventory(&self.root, v).ok_or("待应用的前端包不可用")?;
+            if state.failed_bundles.contains(v) {
                 return Err("待应用的前端包不可用".into());
             }
-            let mut next = state.clone();
-            next.promote(1);
+            let _commit = self.commit_lock.lock().unwrap();
+            let mut next = self.state.lock().unwrap().clone();
+            next.promote(1, hashes);
             self.persist(&next)?;
-            *state = next;
+            *self.state.lock().unwrap() = next;
         }
-        Ok(self.snapshot(&state))
+        Ok(self.status())
     }
 
     pub fn confirm_boot_ok(&self) -> Result<FrontendOtaStatus, String> {
-        let mut state = self.state.lock().unwrap();
+        let _commit = self.commit_lock.lock().unwrap();
+        let state = self.state.lock().unwrap().clone();
         if self.source.is_none() {
             return Ok(self.snapshot(&state));
         }
@@ -610,10 +794,11 @@ impl FrontendOtaManager {
         next.active_confirmed = true;
         next.boot_attempts = 0;
         next.last_good_bundle = next.active_bundle.clone();
+        next.good_hashes = next.active_hashes.clone();
         self.persist(&next)?;
-        *state = next;
-        self.prune(&state);
-        Ok(self.snapshot(&state))
+        *self.state.lock().unwrap() = next.clone();
+        self.prune(&next);
+        Ok(self.snapshot(&next))
     }
 }
 
@@ -640,11 +825,16 @@ mod tests {
     use std::io::{Cursor, Write};
     use tempfile::tempdir;
 
-    // A DEFLATE archive signed with an ephemeral test key.
-    const ARCHIVE: &str = "UEsDBBQAAAAIAAAAIVC5+otbBQAAAAMAAAAKAAAAaW5kZXguaHRtbPMPcQQAUEsBAhQAFAAAAAgAAAAhULn6i1sFAAAAAwAAAAoAAAAAAAAAAAAAAAAAAAAAAGluZGV4Lmh0bWxQSwUGAAAAAAEAAQA4AAAALQAAAAAA";
-    const KEY: &str =
-        "untrusted comment: test\nRWQxMjM0NTY3OKDj9ps2ZCb7Wplr45A19dQ2eWbprczaSlmbKERJkfN5";
-    const SIG: &str = "untrusted comment: test\nRUQxMjM0NTY3OAIJ5xqxbYqCUgypQXIJUhbYmKNWVwlq/qOrMZZausRkjY4fFpgYORx4ZokdMSq0lTE23M7yOsp3KclgguL64Qk=\ntrusted comment: test fixture\n0fMNFKSccnYPSWQB2Gi1UEVCRBrn2J55rq6WKVHco/Ez71c71Q0twoN/rFWWLlAEIsm9Sz5OhVX/z6wH7I2CBw==";
+    // Offline fixtures signed with a disposable Tauri CLI key (--app-version).
+    const KEY: &str = "untrusted comment: minisign public key: 9048EB7FD0FDDBE1\nRWTh2/3Qf+tIkJ1B++QqDjTwynzKkzxyE0AYB78o8A8eRUAkkRYXdJh6";
+    const ARCHIVE: &str = "UEsDBBQAAAAIAKoQj125+otbBQAAAAMAAAAKAAAAaW5kZXguaHRtbPMPcQQAUEsDBBQAAAAIAKoQj11nJ8N0SQAAAGwAAAAWAAAALmhzYi1vdGEtbWFuaWZlc3QuanNvbqtWys7MS1GyUlBKK8rPK0nNS9HNL0lU0lFQSirNS8lJDUstKs7MzwMpSDIECedm5gVnpObkIEkY6hnqGUC0ZOaUuOUXYVdQCwBQSwECFAAUAAAACACqEI9dufqLWwUAAAADAAAACgAAAAAAAAAAAAAAgAEAAAAAaW5kZXguaHRtbFBLAQIUABQAAAAIAKoQj11nJ8N0SQAAAGwAAAAWAAAAAAAAAAAAAACAAS0AAAAuaHNiLW90YS1tYW5pZmVzdC5qc29uUEsFBgAAAAACAAIAfAAAAKoAAAAAAA==";
+    const SIG: &str = "untrusted comment: signature from tauri secret key\nRUTh2/3Qf+tIkEiRtqL7DHDTFBFpUF9SDBJDSlyFKegCQEVaTgV0JMqQqiyhmsmpxDj3f70P8DQ3MrlKiYwI6KlRdOLsnhTCSAE=\ntrusted comment: timestamp:1797271521\tfile:frontend.zip\tversion:b1\nEPoKVOfnZd+6p13Hi2wXf5s/R3rE1m0zhTRH9xq1Evx/Q1x9WIRxG63xA7WxwvrmljzL24WdVJ5Bs8RLdX9eDA==";
+    const CANDIDATE_ARCHIVE: &str = "UEsDBBQAAAAIAKoQj125+otbBQAAAAMAAAAKAAAAaW5kZXguaHRtbPMPcQQAUEsDBBQAAAAIAKoQj13jBCLgUwAAAHMAAAAWAAAALmhzYi1vdGEtbWFuaWZlc3QuanNvbqtWys7MS1GyUlBKK8rPK0nNS9HNL0lU0lFQSirNS8lJDUstKs7MzwMpSE7MS8lMSSxJBcnmZuYFZ6Tm5CDJG+oZ6BlAdGbmlLjlF2EqMAIqqAUAUEsBAhQAFAAAAAgAqhCPXbn6i1sFAAAAAwAAAAoAAAAAAAAAAAAAAIABAAAAAGluZGV4Lmh0bWxQSwECFAAUAAAACACqEI9d4wQi4FMAAABzAAAAFgAAAAAAAAAAAAAAgAEtAAAALmhzYi1vdGEtbWFuaWZlc3QuanNvblBLBQYAAAAAAgACAHwAAAC0AAAAAAA=";
+    const CANDIDATE_SIG: &str = "untrusted comment: signature from tauri secret key\nRUTh2/3Qf+tIkH9w/V+PpYjZPlACvzcNAi+rRuRH7I5EgRn5UVmSBZkOf5JqpBYb1u+RHspk3EtDKFUo7aMjxBFKj7wltodylwE=\ntrusted comment: timestamp:1797271522\tfile:frontend.zip\tversion:candidate\n2EkIb/InOZJKAzFDMdZcMWzOH5w89FgdeeoYFknrRE+4vMH+N4aez4so2dW+GcXxJ1MaKraWTCVML91FLaf4Ag==";
+    const MISSING_ARCHIVE: &str = "UEsDBBQAAAAIAKsQj125+otbBQAAAAMAAAAKAAAAaW5kZXguaHRtbPMPcQQAUEsBAhQAFAAAAAgAqxCPXbn6i1sFAAAAAwAAAAoAAAAAAAAAAAAAAIABAAAAAGluZGV4Lmh0bWxQSwUGAAAAAAEAAQA4AAAALQAAAAAA";
+    const MISSING_SIG: &str = "untrusted comment: signature from tauri secret key\nRUTh2/3Qf+tIkBYlmUh56+vA9lwjQoXZGVS8c3oxP/vCcDLFuUfVTAbKuXIPv7XCQEay9qvrobjSJLAoBcujNfJJTelnNiUmYQU=\ntrusted comment: timestamp:1797271522\tfile:frontend.zip\tversion:b1\nW3q0O1Ma9/J/99j+n3dHADXtNupVjXDtq1TorFkjWISuWZoph5zB/vzxApRNrAlEBhfvfkw1BlVIQXIT4J2jAg==";
+    const WRONG_ARCHIVE: &str = "UEsDBBQAAAAIAKsQj125+otbBQAAAAMAAAAKAAAAaW5kZXguaHRtbPMPcQQAUEsDBBQAAAAIAKsQj11eKAOXQAAAAGUAAAAWAAAALmhzYi1vdGEtbWFuaWZlc3QuanNvbqtWys7MS1GyUlAqzkjNyVHSUVBKKs1LyUkNSy0qzszPA8kkGYKEczPzgkFKkCQM9Qz1DCBaMnNK3PKLsCuoBQBQSwECFAAUAAAACACrEI9dufqLWwUAAAADAAAACgAAAAAAAAAAAAAAgAEAAAAAaW5kZXguaHRtbFBLAQIUABQAAAAIAKsQj11eKAOXQAAAAGUAAAAWAAAAAAAAAAAAAACAAS0AAAAuaHNiLW90YS1tYW5pZmVzdC5qc29uUEsFBgAAAAACAAIAfAAAAKEAAAAAAA==";
+    const WRONG_SIG: &str = "untrusted comment: signature from tauri secret key\nRUTh2/3Qf+tIkGhzvv6D8iW+J8tlDrvlcBJPQgmCqbga01vsNLFOvzMu+2zkojdf8RN/TuVDi6yFj7TWvmi25TzYSRWEg4OqEQU=\ntrusted comment: timestamp:1797271522\tfile:frontend.zip\tversion:b1\nYG5/KXw+8etLA278OKqfTC3y2y/hdoK9K52dkpC9OQkSPTX1XmVMjCIQ5VLAElxte9nBIbXfrePdlEQMrpDhAQ==";
 
     fn open(root: &Path, shell: &str) -> FrontendOtaManager {
         FrontendOtaManager::new(root, shell, "http://127.0.0.1", KEY).unwrap()
@@ -668,6 +858,40 @@ mod tests {
             "pending_bundle":pending,"last_good_bundle":good,"failed_bundles":[],
             "boot_attempts":0,"active_confirmed":true,"pending_notes":"notes","pending_pub_date":null
         }).to_string()).unwrap();
+    }
+
+    #[test]
+    fn slot_inventory_is_cached_but_asset_contents_are_reverified() {
+        let dir = tempdir().unwrap();
+        seed(dir.path(), Some("new"), None, Some("old"));
+        let ota = open(dir.path(), "1.1.0");
+        assert_eq!(ota.lookup_asset("index.html").unwrap().0, b"new");
+        for slot in ["new", "old"] {
+            fs::remove_file(ota.root.join("slots").join(slot).join(INVENTORY)).unwrap();
+        }
+        assert_eq!(ota.lookup_asset("index.html").unwrap().0, b"new");
+        fs::write(ota.root.join("slots/new/index.html"), b"bad").unwrap();
+        assert_eq!(ota.lookup_asset("index.html").unwrap().0, b"old");
+    }
+
+    #[test]
+    fn disk_verification_allows_concurrent_state_access() {
+        let dir = tempdir().unwrap();
+        seed(dir.path(), Some("new"), None, None);
+        let ota = Arc::new(open(dir.path(), "1.1.0"));
+        let other = ota.clone();
+        ON_VERIFY.set(Some(Box::new(move || {
+            std::thread::spawn(move || {
+                assert!(
+                    other.state.try_lock().is_ok(),
+                    "state locked during asset IO"
+                );
+            })
+            .join()
+            .unwrap();
+        })));
+        assert_eq!(ota.lookup_asset("index.html").unwrap().0, b"new");
+        assert!(ON_VERIFY.take().is_none());
     }
 
     #[test]
@@ -850,11 +1074,25 @@ mod tests {
     }
 
     #[test]
+    fn bundle_order_compares_each_decimal_run_without_overflow() {
+        for (old, new) in [
+            ("web-20261215.1", "web-20261215.2"),
+            ("web-20261215.2", "web-20261215.10"),
+            ("web-9.100", "web-10.1"),
+            ("b999999999999999999999", "b1000000000000000000000"),
+        ] {
+            assert!(compare_bundle_versions(old, new).is_lt());
+            assert!(compare_bundle_versions(new, old).is_gt());
+        }
+        assert!(compare_bundle_versions("web-01", "web-1").is_eq());
+    }
+
+    #[test]
     fn verifies_raw_and_wrapped_signatures_and_rejects_changed_bytes() {
         let bytes = STANDARD.decode(ARCHIVE).unwrap();
         for sig in [SIG.to_owned(), STANDARD.encode(SIG)] {
-            assert!(verify_signature(&bytes, &sig, &STANDARD.encode(KEY)).is_ok());
-            assert!(verify_signature(b"changed", &sig, KEY).is_err());
+            assert!(verify_signature(&bytes, &sig, &STANDARD.encode(KEY), "b1").is_ok());
+            assert!(verify_signature(b"changed", &sig, KEY, "b1").is_err());
         }
     }
 
@@ -937,6 +1175,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signed_ota_rejects_relabelled_missing_mismatched_and_older_bundles() {
+        use axum::{routing::get, Json, Router};
+        let mut failures = Vec::new();
+        for (archive, signature, version, minimum, target, active, good, reason) in [
+            (ARCHIVE, SIG, "b2", "1.1.0", "1.1.0", None, None, "签名版本"),
+            (
+                MISSING_ARCHIVE,
+                MISSING_SIG,
+                "b1",
+                "1.1.0",
+                "1.1.0",
+                None,
+                None,
+                "包内清单",
+            ),
+            (
+                WRONG_ARCHIVE,
+                WRONG_SIG,
+                "b1",
+                "1.1.0",
+                "1.1.0",
+                None,
+                None,
+                "包内清单",
+            ),
+            (ARCHIVE, SIG, "b1", "1.0.0", "1.1.0", None, None, "包内清单"),
+            (ARCHIVE, SIG, "b1", "1.1.0", "1.2.0", None, None, "包内清单"),
+            (
+                ARCHIVE,
+                SIG,
+                "web-20261215.2",
+                "1.1.0",
+                "1.1.0",
+                Some("web-20261215.10"),
+                None,
+                "降级",
+            ),
+            (
+                ARCHIVE,
+                SIG,
+                "web-20261215.1",
+                "1.1.0",
+                "1.1.0",
+                Some("b1"),
+                Some("web-20261215.2"),
+                "降级",
+            ),
+        ] {
+            let dir = tempdir().unwrap();
+            if active.is_some() {
+                seed(dir.path(), active, None, good);
+            }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let bytes = STANDARD.decode(archive).unwrap();
+            let manifest = serde_json::json!({"bundleVersion":version,"minShellVersion":minimum,
+                "builtForShellVersion":target, "pubDate":"2026-12-01","notes":"","filename":"HitsoundBox-frontend_b1.zip",
+                "size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"signature":signature,
+                "url":format!("{origin}/zip")});
+            let app = Router::new()
+                .route(
+                    "/api/desktop/frontend/latest.json",
+                    get(move || async { Json(manifest) }),
+                )
+                .route("/zip", get(move || async move { bytes }));
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let ota = FrontendOtaManager::new(dir.path(), "1.1.0", &origin, KEY).unwrap();
+            let error = ota.check_and_stage().await.err();
+            if !error.as_ref().is_some_and(|e| e.contains(reason))
+                || ota.status().pending_bundle_version.is_some()
+            {
+                failures.push((version, reason, error));
+            }
+            server.abort();
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[tokio::test]
     async fn withdrawal_clears_only_pending_and_transport_errors_keep_it_applicable() {
         use axum::{http::StatusCode, routing::get, Json, Router};
         use std::sync::{Arc, RwLock};
@@ -945,30 +1262,50 @@ mod tests {
         seed(dir.path(), Some("active"), None, Some("active"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let bytes = STANDARD.decode(ARCHIVE).unwrap();
+        let bytes = STANDARD.decode(CANDIDATE_ARCHIVE).unwrap();
         let manifest = serde_json::json!({
             "bundleVersion":"candidate", "minShellVersion":"1.0.0", "builtForShellVersion":"1.2.0",
             "pubDate":"2026-12-08T00:00:00Z","notes":"notes","filename":"HitsoundBox-frontend_candidate.zip",
-            "size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"signature":SIG,
+            "size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"signature":CANDIDATE_SIG,
             "url":format!("{origin}/zip")
         });
         let reply = Arc::new(RwLock::new((StatusCode::OK, manifest.clone())));
         let current = reply.clone();
         let app = Router::new()
-            .route("/api/desktop/frontend/latest.json", get(move || async move {
-                let (code, manifest) = current.read().unwrap().clone();
-                (code, Json(manifest))
-            }))
+            .route(
+                "/api/desktop/frontend/latest.json",
+                get(move || async move {
+                    let (code, manifest) = current.read().unwrap().clone();
+                    (code, Json(manifest))
+                }),
+            )
             .route("/zip", get(move || async move { bytes }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let ota = FrontendOtaManager::new(dir.path(), "1.1.0", &origin, KEY).unwrap();
+        // Stage the signed candidate first. Startup would promote a pre-seeded pending slot.
+        assert_eq!(ota.check_and_stage().await.unwrap().status, "readyToApply");
+        let mut older = manifest.clone();
+        older["bundleVersion"] = "a-prior".into();
+        *reply.write().unwrap() = (StatusCode::OK, older.clone());
+        let error = ota.check_and_stage().await.err().unwrap();
+        assert!(error.contains("拒绝前端包降级"));
+        assert_eq!(
+            ota.status().pending_bundle_version.as_deref(),
+            Some("candidate")
+        );
+        older["builtForShellVersion"] = "1.0.9".into();
+
         let mut old_target = manifest.clone();
         old_target["builtForShellVersion"] = "1.0.9".into();
         let mut legacy = manifest.clone();
-        legacy.as_object_mut().unwrap().remove("builtForShellVersion");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("builtForShellVersion");
         let mut active = manifest.clone();
         active["bundleVersion"] = "active".into();
         for withdrawal in [
+            (StatusCode::OK, older),
             (StatusCode::NO_CONTENT, serde_json::Value::Null),
             (StatusCode::NOT_FOUND, serde_json::Value::Null),
             (StatusCode::OK, old_target),
@@ -983,20 +1320,34 @@ mod tests {
             fs::rename(&path, &backup).unwrap();
             fs::create_dir(&path).unwrap();
             assert!(ota.check_and_stage().await.is_err());
-            assert_eq!(ota.status().pending_bundle_version.as_deref(), Some("candidate"));
+            assert_eq!(
+                ota.status().pending_bundle_version.as_deref(),
+                Some("candidate")
+            );
             assert!(ota.root.join("slots/candidate/index.html").is_file());
             fs::remove_dir(&path).unwrap();
             fs::rename(backup, path).unwrap();
             let result = ota.check_and_stage().await.unwrap();
             assert_eq!(result.status, "upToDate");
             assert!(result.ota_status.pending_bundle_version.is_none());
-            let disk: BundleState = serde_json::from_slice(&fs::read(ota.root.join("state.json")).unwrap()).unwrap();
-            assert!(disk.pending_bundle.is_none() && disk.pending_notes.is_none() && disk.pending_pub_date.is_none());
+            let disk: BundleState =
+                serde_json::from_slice(&fs::read(ota.root.join("state.json")).unwrap()).unwrap();
+            assert!(
+                disk.pending_bundle.is_none()
+                    && disk.pending_notes.is_none()
+                    && disk.pending_pub_date.is_none()
+            );
             assert_eq!(disk.active_bundle.as_deref(), Some("active"));
             assert_eq!(disk.last_good_bundle.as_deref(), Some("active"));
             assert!(ota.root.join("slots/active/index.html").is_file());
             assert!(!ota.root.join("slots/candidate").exists());
-            assert_eq!(open(dir.path(), "1.1.0").status().active_bundle_version.as_deref(), Some("active"));
+            assert_eq!(
+                open(dir.path(), "1.1.0")
+                    .status()
+                    .active_bundle_version
+                    .as_deref(),
+                Some("active")
+            );
         }
         *reply.write().unwrap() = (StatusCode::OK, manifest.clone());
         assert_eq!(ota.check_and_stage().await.unwrap().status, "readyToApply");
@@ -1008,7 +1359,13 @@ mod tests {
         let _ = server.await;
         assert!(ota.check_and_stage().await.is_err());
         assert_eq!(ota.status().pending_notes.as_deref(), Some("notes"));
-        assert_eq!(ota.apply_pending().unwrap().active_bundle_version.as_deref(), Some("candidate"));
+        assert_eq!(
+            ota.apply_pending()
+                .unwrap()
+                .active_bundle_version
+                .as_deref(),
+            Some("candidate")
+        );
     }
 
     #[tokio::test]
@@ -1048,7 +1405,8 @@ mod tests {
         assert_eq!(downloads.load(Ordering::SeqCst), 1);
         assert!(!ota.has_active_bundle());
         // Force the atomic destination replacement to fail and check that retry is safe.
-        let (checked, applied) = tokio::join!(biased; ota.check_and_stage(), async { ota.apply_pending() });
+        let (checked, applied) =
+            tokio::join!(biased; ota.check_and_stage(), async { ota.apply_pending() });
         assert_eq!(checked.unwrap().status, "readyToApply");
         assert!(applied.is_err());
         assert!(!ota.has_active_bundle());
@@ -1069,6 +1427,7 @@ mod tests {
             Some("b1")
         );
         assert!(!ota.apply_pending().unwrap().boot_confirmed);
+        assert!(ota.lookup_asset(".hsb-ota-manifest.json").is_none());
         assert_eq!(ota.lookup_asset("index.html").unwrap().0, b"OTA");
         assert_eq!(ota.check_and_stage().await.unwrap().status, "upToDate");
         assert!(ota.confirm_boot_ok().unwrap().boot_confirmed);

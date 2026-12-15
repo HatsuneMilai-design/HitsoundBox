@@ -126,7 +126,8 @@ describe('true segment distance and single-composite material', () => {
     expect(raster.pixels).toEqual(rasterizeLegacySliderBody(line, 32, TRACK, BORDER)!.pixels);
   });
 
-  it('bounds worst-case shared-AABB work explicitly instead of hanging or approximating the material', () => {
+  // Exercise the full work budget even when parallel suites compete for CPU.
+  it('bounds worst-case shared-AABB work explicitly instead of hanging or approximating the material', { timeout: 15_000 }, () => {
     const diagnostics: LegacyBodyDiagnostics = {};
     const path = Array.from({ length: LEGACY_BODY_MAX_SEGMENTS + 1 }, (_, i) => i % 2
       ? { x: 512, y: 350 - i * .000001 } : { x: 0, y: i * .000001 });

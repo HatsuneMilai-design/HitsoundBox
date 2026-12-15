@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
@@ -18,6 +19,7 @@ pub struct LocalSaveResult {
     pub folder_path: String,
     pub root_path: String,
     pub written_files: usize,
+    pub written_osu_names: Vec<String>,
 }
 
 pub fn resolve_saved_songs_root(default_saved_root: &Path, configured: &str) -> PathBuf {
@@ -675,29 +677,39 @@ fn publish_overwrite(
 /// Unpack a Stored (level-0) ZIP beatmap bundle into `<songs_root>/<folder_name>/`,
 /// overwriting only the files included in the bundle while preserving any extra
 /// user-placed files already in that folder.
-pub fn save_beatmap_zip_to_folder(
+pub fn save_beatmap_zip_to_folder_checked(
     songs_root: &Path,
     existing_folder_name: Option<&str>,
     suggested_folder_name: &str,
     zip_bytes: &[u8],
+    allow_target: impl FnOnce(&Path) -> bool,
 ) -> Result<LocalSaveResult, String> {
     save_beatmap_zip_inner(
         songs_root,
         existing_folder_name,
         suggested_folder_name,
         zip_bytes,
-        false,
+        None,
+        allow_target,
     )
 }
 
 pub fn save_beatmap_zip_to_source(
     songs_root: &Path,
     source: &Path,
+    original_osu_names: &HashSet<String>,
     folder_name: &str,
     zip_bytes: &[u8],
 ) -> Result<LocalSaveResult, String> {
     let source = source.to_str().ok_or("源路径编码无效")?;
-    save_beatmap_zip_inner(songs_root, Some(source), folder_name, zip_bytes, true)
+    save_beatmap_zip_inner(
+        songs_root,
+        Some(source),
+        folder_name,
+        zip_bytes,
+        Some(original_osu_names),
+        |target| target == Path::new(source),
+    )
 }
 
 fn save_beatmap_zip_inner(
@@ -705,7 +717,8 @@ fn save_beatmap_zip_inner(
     existing_folder_name: Option<&str>,
     suggested_folder_name: &str,
     zip_bytes: &[u8],
-    exact_source: bool,
+    original_osu_names: Option<&HashSet<String>>,
+    allow_target: impl FnOnce(&Path) -> bool,
 ) -> Result<LocalSaveResult, String> {
     if zip_bytes.is_empty() {
         return Err("没有可写入的谱面数据".to_string());
@@ -793,8 +806,12 @@ fn save_beatmap_zip_inner(
         suggested_folder_name,
         incoming_set_id,
     )?;
-    if exact_source && existing_folder_name.map(Path::new) != Some(target_dir.as_path()) {
-        return Err("源路径中的谱面身份已更改，已取消写入".into());
+    if !allow_target(&target_dir) {
+        return Err(if original_osu_names.is_some() {
+            "源路径中的谱面身份已更改，已取消写入".into()
+        } else {
+            "本地保存目标属于受保护的根目录或路径不安全，已取消写入".into()
+        });
     }
     if is_symlink_or_reparse(&target_dir) {
         return Err(format!("拒绝写入符号链接目录：{}", target_dir.display()));
@@ -804,6 +821,20 @@ fn save_beatmap_zip_inner(
     } else {
         let journal = pending_save(&target_dir, &staged, &folder_name, &entries)
             .map_err(|e| format!("准备本地保存失败：{e}"))?;
+        // Check the same locked, symlink-checked preimage that the transaction will publish.
+        if let Some(allowed) = original_osu_names {
+            for file in &journal.files {
+                if file.had_original
+                    && file.relative.to_ascii_lowercase().ends_with(".osu")
+                    && !allowed.contains(&file.relative)
+                {
+                    return Err(format!(
+                        "源目录中已有未导入的同名谱面「{}」，已取消保存，未覆盖任何文件",
+                        file.relative
+                    ));
+                }
+            }
+        }
         publish_overwrite(songs_root, staging, &target_dir, journal)
             .map_err(|e| format!("本地保存失败：{e}"))?;
     }
@@ -814,6 +845,11 @@ fn save_beatmap_zip_inner(
         folder_path: target_dir.to_string_lossy().replace('\\', "/"),
         root_path: songs_root.to_string_lossy().replace('\\', "/"),
         written_files,
+        written_osu_names: entries
+            .iter()
+            .map(|(_, path)| path_to_journal_string(path))
+            .filter(|name| name.to_ascii_lowercase().ends_with(".osu"))
+            .collect(),
     })
 }
 
@@ -823,6 +859,15 @@ mod tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
+
+    fn save_beatmap_zip_to_folder(
+        root: &Path,
+        existing: Option<&str>,
+        suggested: &str,
+        bytes: &[u8],
+    ) -> Result<LocalSaveResult, String> {
+        save_beatmap_zip_to_folder_checked(root, existing, suggested, bytes, |_| true)
+    }
 
     #[test]
     fn metadata_scan_limits_the_reader_and_rejects_a_partial_identity() {
@@ -1020,6 +1065,59 @@ mod tests {
     }
 
     #[test]
+    fn source_save_receipt_allows_only_committed_difficulties_on_resave() {
+        let tmp = tempfile::tempdir().unwrap();
+        let map = tmp.path().join("Map");
+        fs::create_dir(&map).unwrap();
+        fs::write(map.join("other.osu"), b"unrelated").unwrap();
+        let mut allowed = HashSet::new();
+        let save = |names: &HashSet<String>, entries: &[(&str, &[u8])]| {
+            save_beatmap_zip_to_source(tmp.path(), &map, names, "Map", &make_stored_zip(entries))
+        };
+        let receipt = save(&allowed, &[("new.osu", b"first"), ("a.wav", b"sample")]).unwrap();
+        let json = serde_json::to_value(receipt).unwrap();
+        assert_eq!(json["writtenOsuNames"], serde_json::json!(["new.osu"]));
+        allowed.extend(
+            serde_json::from_value::<Vec<String>>(json["writtenOsuNames"].clone()).unwrap(),
+        );
+        save(&allowed, &[("new.osu", b"second")]).unwrap();
+        let err = save(&allowed, &[("new.osu", b"third"), ("other.osu", b"wrong")]).unwrap_err();
+        assert!(err.contains("未导入"));
+        assert_eq!(fs::read(map.join("new.osu")).unwrap(), b"second");
+        assert_eq!(fs::read(map.join("other.osu")).unwrap(), b"unrelated");
+    }
+
+    #[test]
+    fn source_save_refuses_unimported_same_name_with_different_audio_before_any_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let map = tmp.path().join("Map");
+        fs::create_dir(&map).unwrap();
+        fs::write(map.join("original.osu"), "[General]\nAudioFilename: a.mp3").unwrap();
+        fs::write(map.join("other.osu"), "[General]\nAudioFilename: b.mp3").unwrap();
+        let zip = make_stored_zip(&[
+            ("original.osu", b"changed"),
+            ("other.osu", b"[General]\nAudioFilename: a.mp3"),
+        ]);
+        let imported = crate::files::pack_local_osu_with_audio(&map.join("original.osu"))
+            .unwrap()
+            .original_osu_names;
+        let err = save_beatmap_zip_to_source(tmp.path(), &map, &imported, "Map", &zip).unwrap_err();
+        assert!(err.contains("other.osu") && err.contains("未导入"), "{err}");
+        assert_eq!(
+            fs::read_to_string(map.join("other.osu")).unwrap(),
+            "[General]\nAudioFilename: b.mp3"
+        );
+        assert_eq!(
+            fs::read_to_string(map.join("original.osu")).unwrap(),
+            "[General]\nAudioFilename: a.mp3"
+        );
+        let valid = make_stored_zip(&[("original.osu", b"edited"), ("new.osu", b"added")]);
+        save_beatmap_zip_to_source(tmp.path(), &map, &imported, "Map", &valid).unwrap();
+        assert_eq!(fs::read(map.join("original.osu")).unwrap(), b"edited");
+        assert_eq!(fs::read(map.join("new.osu")).unwrap(), b"added");
+    }
+
+    #[test]
     fn bound_folder_with_wrong_id_relocates_by_identity_and_exact_source_refuses() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -1030,7 +1128,14 @@ mod tests {
         fs::write(wrong.join("map.osu"), b"[Metadata]\nBeatmapSetID:111").unwrap();
         fs::write(right.join("map.osu"), b"[Metadata]\nBeatmapSetID:222").unwrap();
         let zip = make_stored_zip(&[("map.osu", b"[Metadata]\nBeatmapSetID:222\nchanged")]);
-        assert!(save_beatmap_zip_to_source(root, &wrong, "Map", &zip).is_err());
+        assert!(save_beatmap_zip_to_source(
+            root,
+            &wrong,
+            &HashSet::from(["map.osu".into()]),
+            "Map",
+            &zip
+        )
+        .is_err());
         let saved = save_beatmap_zip_to_folder(root, wrong.to_str(), "Map", &zip).unwrap();
         assert_eq!(saved.folder_name, "renamed");
         assert_eq!(

@@ -1,4 +1,4 @@
-import { StatusBadge } from '@/components/ui';
+import { PlayPauseMorphIcon, StatusBadge } from '@/components/ui';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -15,8 +15,6 @@ import {
   Loader2,
   LogIn,
   Music2,
-  Pause,
-  Play,
   Plus,
   RefreshCw,
   Save,
@@ -569,7 +567,8 @@ export default function NewcomerEventSection({
         <div className="ne-list">
           {filteredSubmissions.map((sub) => {
             const previewRec = toPreviewRec(sub);
-            const previewPlaying = beatmapPreviewId() === (sub.previewUrl ?? '') && Boolean(sub.previewUrl);
+            const previewKey = `newcomer-event:${sub.id}`;
+            const previewPlaying = beatmapPreviewId() === previewKey && Boolean(sub.previewUrl);
             const draft = reviewDrafts[sub.id] ?? initialDraft(sub);
             return (
               <article key={sub.id} className="ne-card">
@@ -586,10 +585,11 @@ export default function NewcomerEventSection({
                       <button
                         type="button"
                         className={`ne-cover-play ${previewPlaying ? 'is-playing' : ''}`}
-                        onClick={() => toggleBeatmapPreview(previewRec)}
+                        onClick={() => toggleBeatmapPreview(previewRec, previewKey)}
                         aria-label={previewPlaying ? '暂停试听' : '试听谱面'}
+                        aria-pressed={previewPlaying}
                       >
-                        {previewPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                        <PlayPauseMorphIcon playing={previewPlaying} className="ne-cover-play-icon h-4 w-4" />
                       </button>
                     )}
                   </div>

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { parseOsu } from '@/editor/import/osuParser';
 import { serializeOsu, WRITE_FORMAT_VERSION } from '@/editor/export/osuWriter';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
+import { compareTimingPoints } from '@/editor/beatmap/controlPoints';
 import { computeSliderPath } from '@/editor/objects/sliderPath';
 import type { EditorBeatmapData } from '@/editor/beatmap/types';
 
@@ -14,7 +15,7 @@ const FIXTURES_DIR = join(__dirname, 'fixtures');
 /** 深度比较正规化：剥编辑器内部 id 与「未修改证明」raw 串（物件级/行级；
  *  raw 串在规范重写后必然变化，语义等价性由模型字段 + 写器冪等文本保证）。
  *  pixelLength=null（自动长度）折算为计算长度比较（写器落盘即该值）。
- *  timing 行按时间稳定排序（writer 排序语义）。 */
+ *  timing 行与写器一致，同刻红线在前，同色保持原序。 */
 function normalize(data: EditorBeatmapData): unknown {
   const clone = JSON.parse(
     JSON.stringify(data, (key, v) => (key === 'id' ? undefined : v)),
@@ -26,7 +27,7 @@ function normalize(data: EditorBeatmapData): unknown {
     }
   }
   for (const r of clone.timingPoints) delete r.raw;
-  clone.timingPoints = [...clone.timingPoints].sort((a, b) => a.time - b.time);
+  clone.timingPoints.sort(compareTimingPoints);
   return clone;
 }
 

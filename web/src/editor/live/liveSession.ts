@@ -40,6 +40,7 @@ import {
   extractMirrorSnapshotAssets,
   findMirrorBackgroundBlob,
   loadDifficultyFromMirrorArchive,
+  mimeTypeForMediaName,
   probeMirrorBeatmapSet,
 } from './liveMirror';
 import type { OszArchive } from '../import/oszImport';
@@ -64,7 +65,9 @@ import {
   LIVE_MAX_BLOB_BYTES,
   LIVE_MAX_DIFFICULTIES,
   LIVE_MAX_DIFFICULTY_BLOB_BYTES,
+  LIVE_MAX_EMBEDDED_SAMPLE_KEYS,
   LIVE_MAX_ROOM_BLOBS,
+  LIVE_MAX_SNAPSHOT_BYTES,
   LIVE_SHA256_RE,
   LIVE_WS_CLOSE_REPLACED,
   applyLiveOpToData,
@@ -72,6 +75,9 @@ import {
   isValidLiveAssetRefInput,
   isValidLiveChatMessage,
   isValidLiveOp,
+  isValidSnapshotBeatmap,
+  liveOpsConflict,
+  fitsLiveOpBytes,
   sanitizeMirrorHashes,
   sanitizeLiveChatText,
   sanitizeLiveDifficultySet,
@@ -97,6 +103,8 @@ import {
   type LiveChatUiMessage,
 } from './liveChatFormat';
 import { LiveRtcMesh } from './rtcMesh';
+
+const HOST_SNAPSHOT_ACK_TIMEOUT_MS = 10_000;
 
 export type LivePhase = 'idle' | 'starting' | 'joining' | 'connected' | 'reconnecting' | 'closed';
 
@@ -148,6 +156,11 @@ export interface LiveLocalAssetsInput {
   mirrorSampleNames?: ReadonlySet<string> | null;
 }
 
+interface HostSnapshotRefresh {
+  isSameProject: () => boolean;
+  refresh: () => void;
+}
+
 export interface LiveMapApplyOptions {
   preserveAudio?: boolean;
   preserveBackground?: boolean;
@@ -176,7 +189,8 @@ export interface LiveSessionCallbacks {
   onReconciledBeatmap?: (beatmap: EditorBeatmapData) => void;
   onRemoteAudio: (filename: string, bytes: ArrayBuffer) => void;
   onRemoteBackground: (blob: Blob | null) => void;
-  onRemoteEmbeddedSample: (filename: string, blob: Blob) => void;
+  onRejectedEmbeddedSample?: (filename: string, rejectedSha256?: string) => void;
+  onRemoteEmbeddedSample: (filename: string, blob: Blob, current?: () => boolean) => void;
   onFollowPlaybackSync: (timeMs: number, isPlaying: boolean, rate: number) => boolean;
   onReadOnlyChange: (readOnly: boolean) => void;
   onToast?: (kind: 'info' | 'success' | 'error' | 'warning', message: string) => void;
@@ -328,12 +342,40 @@ function sanitizeLiveAssetManifestClient(raw: unknown): LiveAssetManifest {
   };
 }
 
+function countHostPublishedSampleKeys(
+  snapshot: LiveMapSnapshot,
+  localAssets: LiveLocalAssetsInput,
+  mirror = positiveSetId(localAssets.mirrorSetId) ?? positiveSetId(snapshot.beatmap.metadata.beatmapSetId),
+): number {
+  const keys = new Set<string>();
+  for (const name of Object.keys(snapshot.assets?.embeddedSamples ?? {})) {
+    if (isSafeLiveRecordKey(name)) keys.add(name.toLowerCase());
+  }
+  for (const { filename } of localAssets.embeddedSamples) {
+    const key = filename.toLowerCase();
+    if (mirror && (!localAssets.mirrorSampleNames || localAssets.mirrorSampleNames.has(key))) continue;
+    if (isSafeLiveRecordKey(key)) keys.add(key);
+  }
+  return keys.size;
+}
+
 function collectOpEmbeddedAssets(op: LiveAtomicOp, out: LiveAssetRef[], depth = 0): void {
   if (depth > 8) return;
   if (op.kind === 'set-sample-file' && isValidLiveAssetRefInput(op.asset)) {
     out.push(op.asset);
   } else if (op.kind === 'batch') {
     for (const child of op.ops) collectOpEmbeddedAssets(child, out, depth + 1);
+  }
+}
+
+function applyLiveOpAssetsToManifest(manifest: LiveAssetManifest, op: LiveAtomicOp): void {
+  if (op.kind === 'batch') {
+    for (const child of op.ops) applyLiveOpAssetsToManifest(manifest, child);
+  } else if (op.kind === 'set-sample-file' && op.asset) {
+    const key = op.asset.filename.toLowerCase();
+    if (!isSafeLiveRecordKey(key)) return;
+    manifest.embeddedSamples[key] = op.asset;
+    if (manifest.mirrorHashes) delete manifest.mirrorHashes[`sample:${key}`];
   }
 }
 
@@ -359,27 +401,50 @@ export class LiveSession {
   private reconnectAttempts = 0;
   private uploadAbort: AbortController | null = null;
   private downloadAbort: AbortController | null = null;
+  // Collaborator samples belong to the project, even while no difficulty is active.
+  private hostSampleAbort: AbortController | null = null;
+  private hostProjectSetId: string | null = null;
+  private readonly pendingHostSampleDownloads = new Map<string, { sha256: string; promise: Promise<void> }>();
+  private readonly failedHostSampleDownloads = new Map<string, string>();
+  private readonly incompleteHostSamples = new Map<string, LiveAssetRef>();
   private downloadMapId: string | null = null;
   private batchUploadSupported = true;
   private readonly downloadedBlobs = new Map<string, Blob>();
-  private readonly inFlightDownloads = new Map<string, Promise<Blob>>();
+  private readonly inFlightDownloads = new Map<string, {
+    job: Promise<Blob>;
+    consumers: Set<() => boolean>;
+  }>();
   private readonly cachedDifficulties = new Map<string, StoredDifficulty>();
   private readonly uploadedAssetRefs = new Map<string, LiveAssetRef>();
+  private unpublishedAssetsMapId: string | null = null;
+  private readonly hostUploadedTasks = new Map<string, { task: LiveUploadTask; versions: ReadonlyMap<string, number> }>();
+  private hostPublishedMirror: {
+    mapId: string;
+    mirrorSetId: number;
+    mirrorHashes: Record<string, string>;
+    versions: ReadonlyMap<string, number>;
+  } | null = null;
   private readonly uploadedToR2Shas = new Set<string>();
   private readonly localAssetBlobs = new Map<string, { blob: Blob; contentType: string }>();
   private localFullManifest: LiveAssetManifest | null = null;
-  private hostLocalAssets: { mapId: string; input: LiveLocalAssetsInput; tasks: LiveUploadTask[] } | null = null;
+  private hostLocalAssets: {
+    mapId: string;
+    tasks: LiveUploadTask[];
+    snapshotSampleVersions: ReadonlyMap<string, number>;
+  } | null = null;
   private hostFullUploadStartedForMapId: string | null = null;
   private preparingFallback: { mapId: string; full: boolean; samples: Set<string>; hashes: Set<string> } | null = null;
   private readonly pendingFallbackTasks = new Set<LiveUploadTask>();
   private fallbackUpload: Promise<void> = Promise.resolve();
   private readonly pendingLocalOps = new Map<string, { mapId: string; op: LiveAtomicOp }>();
-  private recoveringMap: LiveMapSnapshot | null = null;
+  private reconciling = false;
+  private awaitingAuthoritativeMap = false;
   private currentAssets: LiveAssetManifest = { audio: null, background: null, embeddedSamples: {} };
   private p2pAssets: LiveAssetManifest | null = null;
   private hostMapSnapshot: LiveMapSnapshot | null = null;
   private appliedAudioSha: string | null = null;
   private appliedBackgroundSha: string | null = null;
+  private readonly sampleVersions = new Map<string, number>();
   private readonly appliedEmbeddedShas = new Map<string, string>();
   private difficultyLoadSeq = 0;
   private sessionEpoch = 0;
@@ -394,6 +459,7 @@ export class LiveSession {
   private appliedMirrorAudioSetId: number | null = null;
   private appliedMirrorBgKey: string | null = null;
   private readonly appliedMirrorSamples = new Set<string>();
+  private readonly mirrorSampleFilenames = new Map<string, string>();
 
   // WebRTC P2P 二进制资源传输状态
   private nextP2pReqId = 1;
@@ -421,7 +487,25 @@ export class LiveSession {
     cursor: null as { x: number; y: number } | null,
     selectedIds: [] as string[],
   };
-  private pendingHostSnapshot: { snapshot: LiveMapSnapshot; assets: LiveLocalAssetsInput } | null = null;
+  private serverSupportsSnapshotAck = false;
+  private unconfirmedHostSnapshot: {
+    snapshot: LiveMapSnapshot;
+    assets: LiveLocalAssetsInput;
+    code: string;
+    snapshotSampleVersions: ReadonlyMap<string, number>;
+    queuedOps: LiveAtomicOp[];
+    remoteOps: Extract<LiveServerToClientMessage, { type: 'op' }>[];
+    confirmationTimer: ReturnType<typeof setTimeout> | null;
+  } | null = null;
+  private hostMapSwitchPending = false;
+  private pendingHostSnapshot: {
+    snapshot: LiveMapSnapshot;
+    assets: LiveLocalAssetsInput;
+    isCurrent?: () => boolean;
+    retry?: HostSnapshotRefresh;
+    snapshotSampleVersions?: ReadonlyMap<string, number>;
+    queuedOps?: LiveAtomicOp[];
+  } | null = null;
 
   private ui: LiveUiSnapshot = {
     phase: 'idle',
@@ -550,7 +634,7 @@ export class LiveSession {
 
   get canEdit(): boolean {
     if (!this.isActive) return true;
-    if (this.isViewingOtherDifficulty) return false;
+    if (this.ui.phase === 'reconnecting' || this.isViewingOtherDifficulty) return false;
     return Boolean(this.ui.self?.canEdit);
   }
 
@@ -565,8 +649,9 @@ export class LiveSession {
     return Boolean(this.ui.self?.isHost || this.ui.room?.allowViewerChat !== false);
   }
 
+  // Edits target the sent snapshot even while its confirmation is in flight.
   get mapId(): string | null {
-    return this.currentMapId;
+    return this.currentMapId ?? this.unconfirmedHostSnapshot?.snapshot.mapId ?? null;
   }
 
   /** 当前跟随目标是否通过已连通的 WebRTC 直连通道同步（用于播放纠偏容差选择）。 */
@@ -579,14 +664,128 @@ export class LiveSession {
     return hostId !== null && this.rtc.isPeerOpen(hostId);
   }
 
+  private abortHostSampleDownloads(): void {
+    // Teardown may retain the local map. Only its exact, unfinished bindings
+    // should block a save after the transfer queue has been discarded.
+    for (const [key, ref] of Object.entries(this.currentAssets.embeddedSamples)) {
+      if (this.pendingHostSampleDownloads.get(key)?.sha256 === ref.sha256 ||
+          this.failedHostSampleDownloads.get(key) === ref.sha256) this.incompleteHostSamples.set(key, ref);
+    }
+    this.hostSampleAbort?.abort();
+    this.hostSampleAbort = null;
+    this.pendingHostSampleDownloads.clear();
+    this.failedHostSampleDownloads.clear();
+  }
+
+  clearIncompleteHostSamples(): void {
+    this.incompleteHostSamples.clear();
+  }
+
+  hasIncompleteHostSamples(): boolean {
+    return this.pendingHostSampleDownloads.size > 0 || this.failedHostSampleDownloads.size > 0 ||
+      this.incompleteHostSamples.size > 0;
+  }
+
+  async waitForPendingHostSamples(opts?: { requireComplete?: boolean }): Promise<void> {
+    await this.drainHostSampleDownloads();
+    if (!opts?.requireComplete) return;
+
+    const code = this.ui.code;
+    if (code && this.isHost && this.isActive) {
+      for (const [key, ref] of Object.entries(this.currentAssets.embeddedSamples)) {
+        // A cached blob can still need applying under this filename.
+        if (this.failedHostSampleDownloads.get(key) !== ref.sha256) continue;
+        // Registration is synchronous. Drain the retries together, with the same abort guard.
+        void this.downloadSingleSample(code, ref);
+      }
+      // A difficulty switch drops the map manifest but keeps unfinished project samples.
+      for (const [key, ref] of this.incompleteHostSamples) {
+        if (this.pendingHostSampleDownloads.get(key)?.sha256 === ref.sha256 ||
+            this.appliedEmbeddedShas.get(key) === ref.sha256) continue;
+        void this.downloadSingleSample(code, ref, true, true);
+      }
+      await this.drainHostSampleDownloads();
+    }
+
+    // Across a stop or difficulty switch only the project's unfinished bindings survive.
+    const active = this.isHost && this.currentMapId
+      ? Object.entries(this.currentAssets.embeddedSamples).filter(([key]) =>
+        this.sampleVersions.has(key) || this.uploadedAssetRefs.has(key))
+      : [];
+    const missing = this.incompleteHostSamples.values().next().value ?? active.find(([key, ref]) => {
+      const applied = this.appliedEmbeddedShas.get(key) === ref.sha256;
+      const local = this.uploadedAssetRefs.get(key)?.sha256 === ref.sha256 && this.localAssetBlobs.has(ref.sha256);
+      return !applied && !local;
+    })?.[1];
+    if (missing) throw new Error(`协作音效「${missing.filename}」尚未同步完成，请稍后重试保存`);
+  }
+
+  private async drainHostSampleDownloads(): Promise<void> {
+    const signal = this.hostSampleAbort?.signal;
+    if (!signal || !this.pendingHostSampleDownloads.size) return;
+    // A persistence callback may still be awaiting IndexedDB after the project closes.
+    let onAbort!: () => void;
+    const aborted = new Promise<void>(resolve => { onAbort = resolve; });
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      while (!signal.aborted && this.pendingHostSampleDownloads.size) {
+        const pending = [...this.pendingHostSampleDownloads.values()].map(entry => entry.promise);
+        await Promise.race([Promise.allSettled(pending), aborted]);
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private markEmbeddedSampleApplied(key: string, sha256: string): void {
+    this.appliedEmbeddedShas.set(key, sha256);
+    this.failedHostSampleDownloads.delete(key);
+    if (this.incompleteHostSamples.get(key)?.sha256 === sha256) this.incompleteHostSamples.delete(key);
+  }
+
+  private bumpSampleVersion(key: string): void {
+    this.sampleVersions.set(key, (this.sampleVersions.get(key) ?? 0) + 1);
+  }
+
+  invalidateEmbeddedSample(filename: string): void {
+    const key = filename.toLowerCase();
+    if (!isSafeLiveRecordKey(key)) return;
+    this.bumpSampleVersion(key);
+    this.pendingHostSampleDownloads.delete(key);
+    this.failedHostSampleDownloads.delete(key);
+    this.incompleteHostSamples.delete(key);
+    this.appliedEmbeddedShas.delete(key);
+    this.appliedMirrorSamples.delete(key);
+    this.uploadedAssetRefs.delete(key);
+    if (this.hostPublishedMirror) delete this.hostPublishedMirror.mirrorHashes[`sample:${key}`];
+    for (const manifest of [this.currentAssets, this.p2pAssets, this.localFullManifest]) {
+      if (!manifest) continue;
+      delete manifest.embeddedSamples[key];
+      if (manifest.mirrorHashes) delete manifest.mirrorHashes[`sample:${key}`];
+    }
+  }
+
+  private bindEmbeddedSample(key: string, ref: LiveAssetRef | undefined): void {
+    if (!isSafeLiveRecordKey(key)) return;
+    this.invalidateEmbeddedSample(key);
+    if (!ref) return;
+    this.uploadedAssetRefs.set(key, ref);
+    this.currentAssets.embeddedSamples[key] = ref;
+    if (this.localFullManifest) this.localFullManifest.embeddedSamples[key] = ref;
+  }
+
   resolveUploadedAsset(filename: string): LiveAssetRef | undefined {
     return this.uploadedAssetRefs.get(filename.toLowerCase());
   }
 
   /** 主播开播：先秒级建房拿短链并推送谱面 JSON；官网图观众直连镜像，本地图走 P2P + 并发/批量 R2。 */
-  async startHosting(snapshot: LiveMapSnapshot, localAssets: LiveLocalAssetsInput, title?: string): Promise<string | null> {
+  async startHosting(
+    snapshot: LiveMapSnapshot, localAssets: LiveLocalAssetsInput, title?: string,
+    isCurrent?: () => boolean, retry?: HostSnapshotRefresh,
+  ): Promise<string | null> {
     const epoch = ++this.sessionEpoch;
     this.teardownConnections(true);
+    this.hostProjectSetId = snapshot.setId ?? null;
     this.clearChatMessages();
     const { preparedSnapshot, verifiedMirrorId } = this.prepareHostSnapshot(snapshot, localAssets);
     const hostDiffId = preparedSnapshot.difficultySet?.currentId ?? null;
@@ -604,14 +803,14 @@ export class LiveSession {
     });
     try {
       const created = await createLiveRoom(title);
-      if (epoch !== this.sessionEpoch) {
+      if (epoch !== this.sessionEpoch || !(retry?.isSameProject() ?? isCurrent?.() ?? true)) {
+        if (epoch === this.sessionEpoch) this.emitUi({ phase: 'idle' });
         void closeLiveRoom(created.code).catch(() => {});
         return null;
       }
       this.iceServers = created.iceServers;
       this.editToken = created.editToken;
-      this.currentMapId = preparedSnapshot.mapId;
-      this.pendingHostSnapshot = { snapshot: preparedSnapshot, assets: localAssets };
+      this.pendingHostSnapshot = { snapshot: preparedSnapshot, assets: localAssets, isCurrent, retry };
       this.emitUi({
         code: created.code,
         shareUrl: created.shareUrl,
@@ -688,14 +887,47 @@ export class LiveSession {
     }
   }
 
-  /** 主播直播中途切换难度或导入新谱面：保持短链不断线，同步新快照并按需镜像/增量同步资产。 */
-  syncHostMapSwitch(snapshot: LiveMapSnapshot, localAssets: LiveLocalAssetsInput): void {
-    if (!this.isHost || !this.ui.code) return;
-    this.recoveringMap = null;
+  /** Invalidate the old map synchronously, before the editor starts its debounce. */
+  beginHostMapSwitch(): void {
+    if (!this.isHost) return;
+    this.clearUnconfirmedHostSnapshot();
+    this.hostMapSwitchPending = true;
+    this.downloadAbort?.abort();
+    this.downloadAbort = null;
+    this.inFlightDownloads.clear();
+    this.failedHostSampleDownloads.clear();
+    this.appliedEmbeddedShas.clear();
+    this.appliedMirrorSamples.clear();
+    this.mirrorSampleFilenames.clear();
+    this.sampleVersions.clear();
+    this.uploadedAssetRefs.clear();
+    this.hostUploadedTasks.clear();
+    this.hostPublishedMirror = null;
+    this.unpublishedAssetsMapId = null;
     this.pendingLocalOps.clear();
+    this.reconciling = false;
+    this.awaitingAuthoritativeMap = false;
+    this.pendingHostSnapshot = null;
+    this.hostMapSnapshot = null;
+    this.currentMapId = null;
+    this.uploadAbort?.abort();
+  }
+
+  /** 主播直播中途切换难度或导入新谱面：保持短链不断线，同步新快照并按需镜像/增量同步资产。 */
+  syncHostMapSwitch(
+    snapshot: LiveMapSnapshot, localAssets: LiveLocalAssetsInput,
+    isCurrent?: () => boolean, retry?: HostSnapshotRefresh,
+  ): void {
+    if (!this.isHost || !this.ui.code) return;
+    const nextSetId = snapshot.setId ?? null;
+    if (this.hostProjectSetId !== null && nextSetId !== null && nextSetId !== this.hostProjectSetId) {
+      this.abortHostSampleDownloads();
+      this.clearIncompleteHostSamples();
+    }
+    this.hostProjectSetId = nextSetId;
+    this.beginHostMapSwitch();
     const { preparedSnapshot, verifiedMirrorId } = this.prepareHostSnapshot(snapshot, localAssets);
     const hostDiffId = preparedSnapshot.difficultySet?.currentId ?? null;
-    this.currentMapId = preparedSnapshot.mapId;
     this.currentAssets = {
       audio: null,
       background: null,
@@ -715,11 +947,79 @@ export class LiveSession {
       uploadProgress: null,
     });
     this.bumpOverlay();
-    this.pendingHostSnapshot = { snapshot: preparedSnapshot, assets: localAssets };
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.sendWs({ type: 'map-snapshot', snapshot: preparedSnapshot });
-      void this.syncHostAssets(this.ui.code, preparedSnapshot.mapId, localAssets, preparedSnapshot);
+    this.pendingHostSnapshot = { snapshot: preparedSnapshot, assets: localAssets, isCurrent, retry };
+    if (this.ui.phase === 'connected') this.flushHostSnapshot(this.ui.code);
+  }
+
+  private flushHostSnapshot(code: string): void {
+    const pending = this.pendingHostSnapshot;
+    if (!pending) return;
+    if (pending.isCurrent && !pending.isCurrent()) {
+      if (pending.retry?.isSameProject()) {
+        this.beginHostMapSwitch();
+        pending.retry.refresh();
+      } else {
+        void this.stop().catch(() => {});
+      }
+      return;
     }
+    const frame = { type: 'map-snapshot' as const, snapshot: pending.snapshot };
+    if (typeof pending.snapshot.mapId !== 'string' || !pending.snapshot.mapId || pending.snapshot.mapId.length > 80 ||
+        !isValidSnapshotBeatmap(pending.snapshot.beatmap) ||
+        countHostPublishedSampleKeys(pending.snapshot, pending.assets) > LIVE_MAX_EMBEDDED_SAMPLE_KEYS ||
+        !this.fitsHostSnapshotBytes(frame, pending.assets)) {
+      this.disconnectHostPreservingLocal('谱面快照格式不合法或超过 1.75 MB 限制，已断开协作并保留本地工程');
+      return;
+    }
+    if (!this.sendWs(frame)) {
+      this.requestAuthoritativeMap();
+      return;
+    }
+    this.pendingHostSnapshot = null;
+    this.hostMapSwitchPending = true;
+    const entry: NonNullable<typeof this.unconfirmedHostSnapshot> = {
+      snapshot: structuredClone(pending.snapshot), assets: pending.assets, code,
+      snapshotSampleVersions: pending.snapshotSampleVersions ?? new Map(this.sampleVersions),
+      queuedOps: pending.queuedOps ?? [], remoteOps: [], confirmationTimer: null,
+    };
+    this.unconfirmedHostSnapshot = entry;
+    const expectsAck = this.serverSupportsSnapshotAck;
+    entry.confirmationTimer = setTimeout(() => {
+      if (this.unconfirmedHostSnapshot !== entry) return;
+      if (expectsAck) this.disconnectHostPreservingLocal('等待谱面确认超时，已断开协作并保留本地工程');
+      else this.confirmUnconfirmedHostSnapshot();
+    }, expectsAck ? HOST_SNAPSHOT_ACK_TIMEOUT_MS : 600);
+  }
+
+  private clearUnconfirmedHostSnapshot(): void {
+    const entry = this.unconfirmedHostSnapshot;
+    if (entry?.confirmationTimer != null) clearTimeout(entry.confirmationTimer);
+    this.unconfirmedHostSnapshot = null;
+  }
+
+  disconnectHostPreservingLocal(message: string): void {
+    this.teardownConnections(false);
+    this.emitUi({
+      phase: 'closed', closedReason: 'disconnected', error: message,
+      code: null, shareUrl: null, self: null, room: null, participants: [], followClientId: null,
+      hostDifficultyId: null, viewingDifficultyId: null, availableDifficultyIds: [], mirrorSetId: null,
+      penActive: false, audioUnlockNeeded: false, uploadProgress: null, rtcOpenCount: 0,
+    });
+    this.callbacks.onReadOnlyChange(false);
+    this.callbacks.onToast?.('error', message);
+  }
+
+  private confirmUnconfirmedHostSnapshot(rev = 1): void {
+    const entry = this.unconfirmedHostSnapshot;
+    if (!entry) return;
+    this.clearUnconfirmedHostSnapshot();
+    this.currentMapId = entry.snapshot.mapId;
+    this.hostMapSnapshot = { ...entry.snapshot, rev };
+    this.hostMapSwitchPending = false;
+    void this.syncHostAssets(entry.code, entry.snapshot.mapId, entry.assets, entry.snapshot, entry.snapshotSampleVersions);
+    for (const op of entry.queuedOps) this.sendLocalOp(op);
+    // Replay after registering local edits so conflicting writes use the usual projection.
+    for (const msg of entry.remoteOps) this.handleServerMessage(msg);
   }
 
   /** 停止直播（主播关房 / 观众退房）。 */
@@ -760,6 +1060,13 @@ export class LiveSession {
 
   /** 观众切换到本地新谱面后清理上一次直播残留的远端难度缓存。 */
   clearRemoteMapCache(): void {
+    this.abortHostSampleDownloads();
+    this.downloadAbort?.abort();
+    this.downloadAbort = null;
+    this.inFlightDownloads.clear();
+    this.downloadMapId = null;
+    if (!this.isHost) this.currentMapId = null;
+    this.hostProjectSetId = null;
     this.difficultyLoadSeq++;
     this.hostMapSnapshot = null;
     this.cachedDifficulties.clear();
@@ -769,6 +1076,7 @@ export class LiveSession {
     this.appliedMirrorAudioSetId = null;
     this.appliedMirrorBgKey = null;
     this.appliedMirrorSamples.clear();
+    this.mirrorSampleFilenames.clear();
     this.activeMirrorSetId = null;
     this.activeMirrorArchive = null;
     this.mirrorDifficultyEntries.clear();
@@ -999,10 +1307,10 @@ export class LiveSession {
   async prepareEmbeddedSample(filename: string, blob: Blob, owns: () => boolean) {
     const { code } = this.ui;
     const epoch = this.sessionEpoch;
-    const mapId = this.currentMapId;
+    const mapId = this.mapId;
     const token = this.editToken;
     const current = () => this.isActive && this.canEdit && this.sessionEpoch === epoch &&
-      this.ui.code === code && this.currentMapId === mapId;
+      this.ui.code === code && this.mapId === mapId;
     if (!code || !current() || !owns()) return;
     const key = filename.toLowerCase();
     const previous = this.uploadedAssetRefs.get(key) ?? this.currentAssets.embeddedSamples[key];
@@ -1025,14 +1333,7 @@ export class LiveSession {
           this.localAssetBlobs.set(sha256, { blob, contentType: blob.type || 'application/octet-stream' });
           this.uploadedToR2Shas.add(sha256);
         }
-        const binding = forward ? ref : previous;
-        if (binding) this.uploadedAssetRefs.set(key, binding);
-        else this.uploadedAssetRefs.delete(key);
-        for (const manifest of [this.currentAssets, this.localFullManifest]) {
-          if (!manifest) continue;
-          if (binding) manifest.embeddedSamples[key] = binding;
-          else delete manifest.embeddedSamples[key];
-        }
+        this.bindEmbeddedSample(key, forward ? ref : previous);
         if (this.localFullManifest) this.broadcastP2pManifest();
       };
       return { ref, publish };
@@ -1043,15 +1344,48 @@ export class LiveSession {
 
   /** 发送权威协同原子操作（仅在可编辑且已连接时发出）。 */
   sendLocalOp(op: LiveAtomicOp): void {
-    if (!this.isActive || !this.canEdit || !this.currentMapId) return;
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.isActive || !this.canEdit) return;
+    const entry = this.isHost ? this.unconfirmedHostSnapshot : null;
+    const mapId = entry?.snapshot.mapId ?? this.currentMapId;
+    if (!mapId) return;
     const opId = `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    this.pendingLocalOps.set(opId, { mapId: this.currentMapId, op });
-    if (this.pendingLocalOps.size > 256) {
-      const first = this.pendingLocalOps.keys().next().value;
-      if (first) this.pendingLocalOps.delete(first);
+    const frame = { type: 'op' as const, opId, mapId, op };
+    const bytes = new TextEncoder().encode(JSON.stringify(frame)).byteLength;
+    if (!isValidLiveOp(op) || !fitsLiveOpBytes(op, bytes)) {
+      if (entry) {
+        this.disconnectHostPreservingLocal('协同操作格式无效或超出容量限制，已断开协作并保留本地工程');
+        return;
+      }
+      if (this.hostMapSnapshot?.mapId === this.currentMapId && this.callbacks.onReconciledBeatmap) {
+        this.renderReconciledBeatmap(this.hostMapSnapshot);
+      } else {
+        this.requestAuthoritativeMap();
+      }
+      this.callbacks.onToast?.('error', '协同操作格式无效或超出容量限制，已取消本次编辑');
+      return;
     }
-    this.sendWs({ type: 'op', opId, mapId: this.currentMapId, op });
+    if (entry) {
+      if (entry.queuedOps.length >= 256) {
+        this.disconnectHostPreservingLocal('等待谱面确认时操作过多，已断开协作并保留本地工程');
+        return;
+      }
+      entry.queuedOps.push(structuredClone(op));
+      return;
+    }
+    this.pendingLocalOps.set(opId, { mapId, op: structuredClone(op) });
+    // Don't discard the oldest op ID: its later rejection would be untraceable.
+    if (!this.sendWs(frame) || this.pendingLocalOps.size > 256) this.requestAuthoritativeMap();
+  }
+
+  /** A fresh welcome also works with deployed Workers that omit authoritativeMap or opId. */
+  private requestAuthoritativeMap(): void {
+    if (this.ui.phase === 'reconnecting') return;
+    this.awaitingAuthoritativeMap = true;
+    const socket = this.ws;
+    this.ws = null;
+    this.stopHeartbeat();
+    socket?.close(4000, 'resync');
+    this.scheduleReconnect(this.isHost);
   }
 
   /** 更新并发送本地光标/时间/选区状态（主播/协作者高频，只读观众分层降频且静止跟随免发）。 */
@@ -1417,12 +1751,13 @@ export class LiveSession {
     );
   }
 
-  private sendWs(msg: LiveClientToServerMessage): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  private sendWs(msg: LiveClientToServerMessage): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {
       this.ws.send(JSON.stringify(msg));
+      return true;
     } catch {
-      // ignore transient close race
+      return false;
     }
   }
 
@@ -1452,7 +1787,11 @@ export class LiveSession {
   }
 
   private openWebSocket(wsUrl: string, isHost: boolean): void {
-    const ws = new WebSocket(wsUrl);
+    // Older Workers ignore the optional capability. Older peers only parse 5k rows per op.
+    const url = new URL(wsUrl);
+    url.searchParams.set('fullTiming', '1');
+    url.searchParams.set('libraryPipe', '1');
+    const ws = new WebSocket(url.href);
     this.ws = ws;
 
     ws.onopen = () => {
@@ -1503,6 +1842,12 @@ export class LiveSession {
   }
 
   private scheduleReconnect(isHost: boolean): void {
+    // Neither confirmation nor timeout belongs to the next socket. Wait for welcome.
+    const entry = this.unconfirmedHostSnapshot;
+    if (entry?.confirmationTimer != null) {
+      clearTimeout(entry.confirmationTimer);
+      entry.confirmationTimer = null;
+    }
     const code = this.ui.code;
     const epoch = this.sessionEpoch;
     if (!code) return;
@@ -1514,6 +1859,7 @@ export class LiveSession {
     }
     this.reconnectAttempts++;
     this.emitUi({ phase: 'reconnecting' });
+    this.callbacks.onReadOnlyChange(true);
     const delay = Math.min(8000, 800 * Math.pow(1.6, this.reconnectAttempts - 1));
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
@@ -1640,18 +1986,91 @@ export class LiveSession {
     }
   }
 
-  private renderReconciledBeatmap(confirmed: LiveMapSnapshot): void {
+  private async restoreMirrorSample(mapId: string, key: string, sha: string): Promise<void> {
+    const name = `sample:${key}`;
+    const version = this.sampleVersions.get(key) ?? 0;
+    (this.currentAssets.mirrorHashes ??= {})[name] = sha;
+    const mirror = this.hostPublishedMirror;
+    if (this.isHost && mirror?.mapId === mapId) {
+      mirror.mirrorHashes[name] = sha;
+      mirror.versions = new Map(mirror.versions).set(key, version);
+      // Only the matching original task may serve future viewer fallback requests.
+      const local = this.hostLocalAssets;
+      const task = local?.tasks.find(t => t.role === 'sample' && t.filename.toLowerCase() === key && t.sha256 === sha);
+      if (local?.mapId === mapId && task) {
+        local.snapshotSampleVersions = new Map(local.snapshotSampleVersions).set(key, version);
+        if (this.localFullManifest) this.registerTaskIntoManifest(this.localFullManifest, task, false);
+      }
+    }
+
+    const owns = () => this.currentMapId === mapId && (this.sampleVersions.get(key) ?? 0) === version &&
+      !this.currentAssets.embeddedSamples[key] && this.currentAssets.mirrorHashes?.[name] === sha;
+    let filename = this.mirrorSampleFilenames.get(key) ?? key;
+    let blob = this.localAssetBlobs.get(sha)?.blob ?? this.downloadedBlobs.get(sha);
+    const archive = this.activeMirrorArchive;
+    if (!blob && archive) {
+      const entry = Object.keys(archive.entries).find(path => path.toLowerCase() === key);
+      if (entry) {
+        const candidate = new Blob([archive.entries[entry].slice()], { type: mimeTypeForMediaName(entry) });
+        if (await sha256Blob(candidate).catch(() => null) === sha) {
+          filename = entry;
+          blob = candidate;
+        }
+      }
+    }
+    if (!owns() || this.appliedEmbeddedShas.get(key) === sha) return;
+    if (blob) {
+      this.appliedMirrorSamples.add(key);
+      this.markEmbeddedSampleApplied(key, sha);
+      this.callbacks.onRemoteEmbeddedSample(filename, blob, owns);
+      return;
+    }
+    const hostId = this.ui.room?.hostClientId;
+    const setId = this.currentAssets.mirrorSetId ?? this.activeMirrorSetId;
+    if (!this.isHost && hostId && !(setId && this.inFlightMirrorArchives.has(setId))) {
+      this.sendWs({ type: 'rtc-signal', to: hostId, signal: { kind: 'asset-fallback', mapId, missingHashes: [sha] } });
+    }
+  }
+
+  private renderReconciledBeatmap(confirmed: LiveMapSnapshot, manifestChanged = false): void {
     const pending = [...this.pendingLocalOps.values()].filter(entry => entry.mapId === confirmed.mapId);
-    this.recoveringMap = pending.length ? confirmed : null;
+    this.reconciling = pending.length > 0;
     if (this.isViewingOtherDifficulty) return;
     const projected = structuredClone(confirmed);
+    if (this.isHost && confirmed.mapId === this.currentMapId) {
+      this.mergeCurrentHostUploadsIntoManifest(projected.assets, false);
+    }
     for (const entry of pending) applyLiveOpToData(projected.beatmap, projected.assets, entry.op);
     this.callbacks.onReconciledBeatmap?.(projected.beatmap);
+
+    // Replay the same pending edits over the confirmed filename bindings as over the model.
+    const samples = projected.assets.embeddedSamples;
+    const keys = new Set([
+      ...Object.keys(this.currentAssets.embeddedSamples), ...this.uploadedAssetRefs.keys(), ...Object.keys(samples),
+    ]);
+    for (const key of keys) {
+      if (!isSafeLiveRecordKey(key)) continue;
+      const next = samples[key];
+      const uploaded = this.uploadedAssetRefs.get(key);
+      if (this.currentAssets.embeddedSamples[key]?.sha256 === next?.sha256 &&
+          (!uploaded || uploaded.sha256 === next?.sha256)) continue;
+      if (this.localFullManifest && this.localFullManifest.embeddedSamples[key]?.sha256 !== next?.sha256) {
+        manifestChanged = true;
+      }
+      const prev = uploaded ?? this.currentAssets.embeddedSamples[key];
+      this.bindEmbeddedSample(key, next);
+      const mirrorSha = confirmed.assets.mirrorHashes?.[`sample:${key}`];
+      if (!next && !mirrorSha) this.callbacks.onRejectedEmbeddedSample?.(prev?.filename ?? key, prev?.sha256);
+      else if (!next && mirrorSha) void this.restoreMirrorSample(confirmed.mapId, key, mirrorSha);
+      else if (next && this.ui.code) void this.downloadSingleSample(this.ui.code, next);
+    }
+    if (this.isHost && manifestChanged) this.broadcastP2pManifest();
   }
 
   private handleServerMessage(msg: LiveServerToClientMessage): void {
     switch (msg.type) {
       case 'welcome': {
+        this.serverSupportsSnapshotAck = msg.snapshotAck === true;
         this.editToken = msg.editToken;
         if (msg.iceServers) this.iceServers = msg.iceServers;
         const followId = msg.self.isHost || this.isViewingOtherDifficulty ? null : msg.room.hostClientId;
@@ -1690,20 +2109,75 @@ export class LiveSession {
           followClientId: followId,
           error: null,
         });
-        this.callbacks.onReadOnlyChange(!this.canEdit);
         this.initRtcMesh(msg.self, msg.participants);
 
-        if (msg.self.isHost && this.pendingHostSnapshot) {
-          const pending = this.pendingHostSnapshot;
-          this.pendingHostSnapshot = null;
-          this.currentMapId = pending.snapshot.mapId;
-          this.sendWs({ type: 'map-snapshot', snapshot: pending.snapshot });
-          void this.syncHostAssets(msg.code, pending.snapshot.mapId, pending.assets, pending.snapshot);
-        } else if (msg.map && (!msg.self.isHost || !this.currentMapId)) {
-          // Only hydrate room snapshot for viewers, or a host joining their own room from a fresh tab with no local map.
-          // A reconnecting host already holds the authoritative local beatmap, audio, projectId and undo history.
+        const entry = msg.self.isHost ? this.unconfirmedHostSnapshot : null;
+        if (entry) {
+          if (msg.map?.mapId === entry.snapshot.mapId) {
+            this.confirmUnconfirmedHostSnapshot(msg.map.rev);
+          } else {
+            this.clearUnconfirmedHostSnapshot();
+            this.pendingHostSnapshot = {
+              snapshot: entry.snapshot, assets: entry.assets, queuedOps: entry.queuedOps,
+              snapshotSampleVersions: entry.snapshotSampleVersions,
+            };
+          }
+        }
+        // During collection a reconnect may still carry the previous map.
+        if (msg.self.isHost && (this.pendingHostSnapshot || this.hostMapSwitchPending)) {
+          this.flushHostSnapshot(msg.code);
+        } else if (msg.self.isHost && this.currentMapId) {
+          // Never hydrate the host as a viewer: that would detach the local project and media.
+          // Ops flushed by this welcome were never in flight before the reconnect.
+          // Project them over any collaborator changes since the initial revision.
+          const previousRev = entry ? 1 : this.hostMapSnapshot?.rev ?? 0;
+          const uncertain = !entry && this.pendingLocalOps.size > 0;
+          const needsReconcile = this.awaitingAuthoritativeMap || uncertain || (msg.map?.rev ?? 0) > previousRev;
+          if (!msg.map || msg.map.mapId !== this.currentMapId || msg.map.rev < previousRev ||
+              (needsReconcile && !this.callbacks.onReconciledBeatmap)) {
+            this.disconnectHostPreservingLocal('直播间谱面或版本已变化，已断开协作并保留本地工程');
+            return;
+          }
+          const serverAssets = sanitizeLiveAssetManifestClient(msg.map.assets);
+          if (needsReconcile) {
+            // Welcome does not carry acknowledged op IDs. Replaying in-flight edits could duplicate them.
+            if (uncertain) this.pendingLocalOps.clear();
+            // A missing echo is retryable. A changed server binding supersedes the snapshot upload.
+            const prevConfirmedSamples = this.hostMapSnapshot?.assets.embeddedSamples ?? {};
+            // A confirmed sample can still be hashing, with no task or local binding yet.
+            const superseded = new Set(Object.keys(prevConfirmedSamples).filter(key => !serverAssets.embeddedSamples[key]));
+            for (const [taskKey, entry] of this.hostUploadedTasks) {
+              if (entry.task.role !== 'sample') continue;
+              const key = entry.task.filename.toLowerCase();
+              const serverSha = serverAssets.embeddedSamples[key]?.sha256;
+              const prevSha = prevConfirmedSamples[key]?.sha256;
+              if (serverSha !== prevSha && serverSha !== entry.task.sha256) {
+                this.hostUploadedTasks.delete(taskKey);
+                superseded.add(key);
+              }
+            }
+            for (const key of superseded) this.invalidateEmbeddedSample(key);
+            this.hostMapSnapshot = structuredClone(msg.map);
+            this.hostMapSnapshot.assets = serverAssets;
+            const previousSamples = this.currentAssets.embeddedSamples;
+            this.currentAssets = structuredClone(this.hostMapSnapshot.assets);
+            this.currentAssets.embeddedSamples = previousSamples;
+            this.mergeCurrentHostUploadsIntoManifest(this.currentAssets);
+            this.renderReconciledBeatmap(this.hostMapSnapshot, superseded.size > 0);
+            if (uncertain) this.callbacks.onToast?.('warning', '断线前有未确认的编辑，已同步服务器版本，请核对改动');
+          }
+          // Asset announcements are echoed separately and do not advance the map revision.
+          if (this.unpublishedAssetsMapId === this.currentMapId || this.hasUnreflectedHostUploads(serverAssets)) {
+            this.publishHostUploads(this.currentMapId);
+          } else {
+            this.unpublishedAssetsMapId = null;
+          }
+        } else if (msg.map) {
+          if (this.pendingLocalOps.size) this.callbacks.onToast?.('warning', '断线前有未确认的编辑，已同步服务器版本，请核对改动');
           this.applyIncomingMapSnapshot(msg.code, msg.map);
         }
+        this.awaitingAuthoritativeMap = false;
+        this.callbacks.onReadOnlyChange(!this.canEdit);
         this.updateLocalPresence({}, true);
         break;
       }
@@ -1806,8 +2280,15 @@ export class LiveSession {
         break;
       }
 
+      case 'map-snapshot-ack': {
+        if (this.isHost && this.unconfirmedHostSnapshot?.snapshot.mapId === msg.mapId) {
+          this.confirmUnconfirmedHostSnapshot(msg.rev);
+        }
+        break;
+      }
+
       case 'map-snapshot': {
-        if (!this.ui.code) return;
+        if (!this.ui.code || (this.isHost && (this.hostMapSwitchPending || this.pendingHostSnapshot))) return;
         this.applyIncomingMapSnapshot(this.ui.code, msg.snapshot);
         break;
       }
@@ -1815,12 +2296,39 @@ export class LiveSession {
       case 'assets-updated': {
         if (!this.ui.code || msg.mapId !== this.currentMapId) return;
         const prevMirrorSetId = this.activeMirrorSetId;
+        const previousSamples = this.currentAssets.embeddedSamples;
         const previousHashes = this.currentAssets.mirrorHashes;
         const hashesChanged = JSON.stringify(msg.assets.mirrorHashes) !== JSON.stringify(previousHashes);
         this.currentAssets = structuredClone(msg.assets);
         if (!hashesChanged && previousHashes) this.currentAssets.mirrorHashes = previousHashes;
+        if (this.isHost) {
+          // An older echo can itself contain a sample replaced or deleted since the snapshot.
+          for (const key of this.sampleVersions.keys()) {
+            const ref = previousSamples[key];
+            if (ref) this.currentAssets.embeddedSamples[key] = ref;
+            else delete this.currentAssets.embeddedSamples[key];
+            if (this.currentAssets.mirrorHashes) delete this.currentAssets.mirrorHashes[`sample:${key}`];
+          }
+          // A fill-only echo can be the first notice that the server kept another editor's binding.
+          let changed = false;
+          for (const [key, ref] of Object.entries(msg.assets.embeddedSamples)) {
+            if (this.sampleVersions.has(key)) continue;
+            const hostSha = this.hostUploadedTasks.get('sample:' + key)?.task.sha256 ??
+              this.hostPublishedMirror?.mirrorHashes['sample:' + key];
+            if (!hostSha || hostSha === ref.sha256) continue;
+            this.bindEmbeddedSample(key, ref);
+            void this.downloadSingleSample(this.ui.code, ref);
+            changed = true;
+          }
+          if (changed && this.localFullManifest) this.broadcastP2pManifest();
+          this.mergeCurrentHostUploadsIntoManifest(this.currentAssets);
+          if (!this.hasUnreflectedHostUploads(msg.assets)) this.unpublishedAssetsMapId = null;
+        }
         if (this.hostMapSnapshot && this.hostMapSnapshot.mapId === msg.mapId) {
           this.hostMapSnapshot.assets = structuredClone(msg.assets);
+        }
+        for (const entry of this.pendingLocalOps.values()) {
+          if (entry.mapId === msg.mapId) applyLiveOpAssetsToManifest(this.currentAssets, entry.op);
         }
         const nextAvail = this.computeAvailableDifficultyIds();
         const incomingMirrorSetId = positiveSetId(msg.assets.mirrorSetId);
@@ -1847,21 +2355,41 @@ export class LiveSession {
       }
 
       case 'op': {
+        // Legacy Workers can already relay edits while the confirmation timer is running.
+        const entry = this.unconfirmedHostSnapshot;
+        if (entry && msg.mapId === entry.snapshot.mapId) {
+          if (entry.remoteOps.length >= 256) {
+            this.disconnectHostPreservingLocal('等待谱面确认时操作过多，已断开协作并保留本地工程');
+          } else {
+            entry.remoteOps.push(msg);
+          }
+          return;
+        }
         if (msg.mapId !== this.currentMapId || !isValidLiveOp(msg.op)) return;
-        if (this.hostMapSnapshot && this.hostMapSnapshot.mapId === msg.mapId) {
-          applyLiveOpToData(this.hostMapSnapshot.beatmap, this.hostMapSnapshot.assets, msg.op);
-          this.hostMapSnapshot.rev = msg.rev;
+        const confirmed = this.hostMapSnapshot;
+        if (confirmed?.mapId === msg.mapId) {
+          if (msg.rev <= confirmed.rev) return;
+          if (msg.rev !== confirmed.rev + 1) {
+            this.requestAuthoritativeMap();
+            return;
+          }
+          applyLiveOpToData(confirmed.beatmap, confirmed.assets, msg.op);
+          confirmed.rev = msg.rev;
         }
         const ownEcho = msg.actorId === this.ui.self?.clientId && this.pendingLocalOps.delete(msg.opId);
-        const recovery = this.recoveringMap;
-        if (recovery && recovery.mapId === msg.mapId) {
-          if (msg.rev > recovery.rev) {
-            applyLiveOpToData(recovery.beatmap, recovery.assets, msg.op);
-            recovery.rev = msg.rev;
-          }
-          this.renderReconciledBeatmap(recovery);
-        } else if (ownEcho) {
+        // Disjoint writes commute. Preserve undo history unless we need to replay server order.
+        const hasConflict = !ownEcho && !this.reconciling && this.pendingLocalOps.size > 0 &&
+          [...this.pendingLocalOps.values()].some(entry => liveOpsConflict(entry.op, msg.op));
+        const reconcile = this.reconciling || hasConflict;
+        if (reconcile && confirmed?.mapId === msg.mapId && this.callbacks.onReconciledBeatmap) {
+          this.renderReconciledBeatmap(confirmed);
+          // Only the active difficulty was projected. Other difficulties still share sample downloads.
+          if (!this.isViewingOtherDifficulty) return;
+        } else if (ownEcho && !reconcile) {
           return;
+        } else if (!this.isViewingOtherDifficulty) {
+          this.callbacks.onRemoteOp(msg.op, msg.actorId, msg.rev);
+          this.reconciling = reconcile && this.pendingLocalOps.size > 0;
         }
         const opAssets: LiveAssetRef[] = [];
         collectOpEmbeddedAssets(msg.op, opAssets);
@@ -1869,12 +2397,10 @@ export class LiveSession {
           for (const asset of opAssets) {
             const key = asset.filename.toLowerCase();
             if (!isSafeLiveRecordKey(key)) continue;
-            this.currentAssets.embeddedSamples[key] = asset;
+            this.bindEmbeddedSample(key, asset);
             void this.downloadSingleSample(this.ui.code, asset);
           }
-        }
-        if (!recovery && !this.isViewingOtherDifficulty) {
-          this.callbacks.onRemoteOp(msg.op, msg.actorId, msg.rev);
+          if (this.isHost && this.localFullManifest) this.broadcastP2pManifest();
         }
         break;
       }
@@ -1921,15 +2447,32 @@ export class LiveSession {
       }
 
       case 'error': {
-        if (msg.opId) {
-          this.pendingLocalOps.delete(msg.opId);
-          const recovery = msg.authoritativeMap ?? this.recoveringMap;
-          if (recovery && recovery.mapId === this.currentMapId) {
-            if (msg.authoritativeMap && this.hostMapSnapshot?.mapId === recovery.mapId) {
-              this.hostMapSnapshot = structuredClone(recovery);
-            }
-            this.renderReconciledBeatmap(recovery);
+        const entry = this.isHost ? this.unconfirmedHostSnapshot : null;
+        const rejectedMap = msg.snapshotMapId && this.isHost &&
+          (msg.snapshotMapId === entry?.snapshot.mapId || msg.snapshotMapId === this.currentMapId);
+        if (rejectedMap || (entry && !msg.opId && !msg.clientMsgId && !msg.snapshotMapId)) {
+          this.disconnectHostPreservingLocal(msg.message);
+          return;
+        }
+        if (msg.opId && this.pendingLocalOps.delete(msg.opId)) {
+          const recovery = msg.authoritativeMap;
+          if (this.isHost && recovery && recovery.mapId !== this.currentMapId) {
+            this.disconnectHostPreservingLocal(msg.message);
+            return;
           }
+          const confirmed = this.hostMapSnapshot;
+          if (recovery && recovery.mapId === this.currentMapId && this.callbacks.onReconciledBeatmap) {
+            // Never regress to a delayed error's older revision.
+            this.hostMapSnapshot = confirmed?.mapId === recovery.mapId && confirmed.rev > recovery.rev
+              ? confirmed : recovery;
+            this.renderReconciledBeatmap(this.hostMapSnapshot);
+          } else {
+            if (confirmed?.mapId === this.currentMapId) this.renderReconciledBeatmap(confirmed);
+            this.requestAuthoritativeMap();
+          }
+        } else if (!msg.opId && !msg.clientMsgId && !msg.snapshotMapId && this.pendingLocalOps.size) {
+          // Cannot attribute a frame-level rejection to a particular optimistic edit.
+          this.requestAuthoritativeMap();
         }
         if (msg.clientMsgId) {
           this.setChatMessages(removePendingChatMessage(this.chatMessages, msg.clientMsgId));
@@ -2155,6 +2698,8 @@ export class LiveSession {
     localAssets: LiveLocalAssetsInput,
   ): { preparedSnapshot: LiveMapSnapshot; verifiedMirrorId: number | null } {
     const preparedSnapshot = structuredClone(snapshot);
+    // Leave malformed input for the same rejection path as other snapshot validation errors.
+    if (!preparedSnapshot.beatmap?.metadata) return { preparedSnapshot, verifiedMirrorId: null };
     const explicitSetId = positiveSetId(localAssets.mirrorSetId);
     const verifiedMirrorId = localAssets.mirrorVerified && explicitSetId !== null ? explicitSetId : null;
     if (explicitSetId || positiveSetId(snapshot.beatmap.metadata.beatmapSetId)) preparedSnapshot.assets.mirrorHashes = {};
@@ -2165,6 +2710,45 @@ export class LiveSession {
       }
     }
     return { preparedSnapshot, verifiedMirrorId };
+  }
+
+  private fitsHostSnapshotBytes(
+    frame: { type: 'map-snapshot'; snapshot: LiveMapSnapshot }, input: LiveLocalAssetsInput,
+  ): boolean {
+    const encoder = new TextEncoder();
+    const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
+    const frameBytes = bytes(frame);
+    if (frameBytes > LIVE_MAX_SNAPSHOT_BYTES) return false;
+
+    // The worker limits the initial frame, then the stored map without its envelope.
+    const { snapshot } = frame;
+    const envelopeBytes = bytes({ type: frame.type, snapshot: null }) - bytes(null);
+    const budget = LIVE_MAX_SNAPSHOT_BYTES - frameBytes + envelopeBytes + bytes(snapshot.assets);
+    const candidates = this.collectAssetCandidates(input);
+    const mirror = positiveSetId(input.mirrorSetId) ?? positiveSetId(snapshot.beatmap.metadata.beatmapSetId);
+    // Only digest length is needed. Never put placeholder hashes on the wire.
+    const sha256 = '0'.repeat(64);
+    const fits = (mirrorSetId: number | null) => {
+      const assets = structuredClone(snapshot.assets);
+      if (mirrorSetId) {
+        assets.mirrorSetId = mirrorSetId;
+        assets.mirrorHashes = {};
+      }
+      for (const candidate of candidates) {
+        if (mirrorSetId && assets.mirrorHashes) {
+          const { role, filename } = candidate;
+          if (role === 'audio' || role === 'background') assets.mirrorHashes[role] = sha256;
+          if (role !== 'sample') continue;
+          const key = filename.toLowerCase();
+          assets.mirrorHashes['sample:' + key] = sha256;
+          if (!input.mirrorSampleNames || input.mirrorSampleNames.has(key)) continue;
+        }
+        this.registerTaskIntoManifest(assets, { ...candidate, sha256 }, false);
+      }
+      return bytes(assets) <= budget;
+    };
+    // A failed probe switches to ordinary uploads after the snapshot is acknowledged.
+    return fits(mirror) && (!mirror || input.mirrorVerified === true || fits(null));
   }
 
   private computeAvailableDifficultyIds(): string[] {
@@ -2205,7 +2789,9 @@ export class LiveSession {
     const candidates: LiveAssetCandidate[] = [];
     if (input.audio) candidates.push({ role: 'audio', ...input.audio });
     if (input.background) candidates.push({ role: 'background', ...input.background });
-    for (const s of input.embeddedSamples) candidates.push({ role: 'sample', ...s });
+    for (const s of input.embeddedSamples) {
+      if (isSafeLiveRecordKey(s.filename)) candidates.push({ role: 'sample', ...s });
+    }
     for (const d of input.difficulties ?? []) {
       candidates.push({ role: 'difficulty', diffId: d.id, filename: d.filename, blob: d.blob });
     }
@@ -2247,6 +2833,81 @@ export class LiveSession {
     }
   }
 
+  private *currentHostUploads(): Generator<LiveUploadTask> {
+    for (const [key, entry] of this.hostUploadedTasks) {
+      if (!this.isSnapshotTaskCurrent(entry.task, entry.versions)) {
+        this.hostUploadedTasks.delete(key);
+        continue;
+      }
+      yield entry.task;
+    }
+  }
+
+  private currentHostMirror() {
+    const mirror = this.hostPublishedMirror;
+    if (!mirror) return null;
+    for (const name of Object.keys(mirror.mirrorHashes)) {
+      if (!name.startsWith('sample:')) continue;
+      const key = name.slice('sample:'.length);
+      if (this.sampleVersions.get(key) !== mirror.versions.get(key)) delete mirror.mirrorHashes[name];
+    }
+    return mirror;
+  }
+
+  private mergeCurrentHostUploadsIntoManifest(manifest: LiveAssetManifest, recordSampleRef = true): void {
+    const mirror = this.currentHostMirror();
+    if (mirror) {
+      manifest.mirrorSetId = mirror.mirrorSetId;
+      manifest.mirrorHashes = { ...mirror.mirrorHashes };
+    }
+    for (const task of this.currentHostUploads()) {
+      if (task.role === 'sample' && Object.hasOwn(manifest.embeddedSamples, task.filename.toLowerCase())) continue;
+      this.registerTaskIntoManifest(manifest, task, recordSampleRef);
+    }
+  }
+
+  private buildHostUploadManifest(): LiveAssetManifest {
+    // The working manifest also tracks op bindings. Only announce completed snapshot uploads.
+    const { audio, background, mirrorSetId } = this.currentAssets;
+    const assets: LiveAssetManifest = { audio, background, embeddedSamples: {}, ...(mirrorSetId ? { mirrorSetId } : {}) };
+    this.mergeCurrentHostUploadsIntoManifest(assets, false);
+    return assets;
+  }
+
+  private publishHostUploads(mapId: string): void {
+    this.mergeCurrentHostUploadsIntoManifest(this.currentAssets);
+    this.unpublishedAssetsMapId = mapId;
+    this.sendWs({ type: 'assets-updated', mapId, assets: this.buildHostUploadManifest(), fillMissingSamples: true });
+  }
+
+  private hasUnreflectedHostUploads(manifest: LiveAssetManifest): boolean {
+    const mirror = this.currentHostMirror();
+    let missing = mirror !== null && (manifest.mirrorSetId !== mirror.mirrorSetId ||
+      Object.entries(mirror.mirrorHashes).some(([key, hash]) => {
+        // A bound sample takes precedence over its mirror hash in a fill-only echo.
+        if (key.startsWith('sample:') && Object.hasOwn(manifest.embeddedSamples, key.slice(7))) return false;
+        return manifest.mirrorHashes?.[key] !== hash;
+      }));
+    for (const task of this.currentHostUploads()) {
+      let ref: LiveAssetRef | null | undefined;
+      switch (task.role) {
+        case 'audio':
+        case 'background': ref = manifest[task.role]; break;
+        case 'sample': ref = manifest.embeddedSamples[task.filename.toLowerCase()]; break;
+        case 'difficulty': ref = task.diffId ? manifest.difficulties?.[task.diffId] : undefined; break;
+        case 'backgroundFile': ref = manifest.backgroundFiles?.[task.filename.toLowerCase()]; break;
+      }
+      if (ref?.sha256 !== task.sha256) missing = true;
+    }
+    return missing;
+  }
+
+  private isSnapshotTaskCurrent(task: LiveAssetCandidate, versions: ReadonlyMap<string, number>): boolean {
+    if (task.role !== 'sample') return true;
+    const key = task.filename.toLowerCase();
+    return this.sampleVersions.get(key) === versions.get(key);
+  }
+
   /**
    * 主播侧资源同步总编排：
    * 1. 先并行计算本地 SHA-256 并登记本地 P2P 资源池（让 P2P 观众毫秒级可用）；
@@ -2259,6 +2920,7 @@ export class LiveSession {
     mapId: string,
     input: LiveLocalAssetsInput,
     snapshot: LiveMapSnapshot,
+    snapshotSampleVersions: ReadonlyMap<string, number> = new Map(this.sampleVersions),
   ): Promise<void> {
     this.uploadAbort?.abort();
     const controller = new AbortController();
@@ -2267,17 +2929,10 @@ export class LiveSession {
     this.preparingFallback = pending;
 
     try {
-      const candidates = this.collectAssetCandidates(input);
-      const tasks = await hashCandidatesBounded(candidates, controller.signal);
+      const current = (task: LiveAssetCandidate) => this.isSnapshotTaskCurrent(task, snapshotSampleVersions);
+      const candidates = this.collectAssetCandidates(input).filter(current);
+      const hashed = await hashCandidatesBounded(candidates, controller.signal);
       if (controller.signal.aborted || this.currentMapId !== mapId) return;
-
-      for (const task of tasks) {
-        this.localAssetBlobs.set(task.sha256, {
-          blob: task.blob,
-          contentType: task.blob.type || 'application/octet-stream',
-        });
-      }
-      this.hostLocalAssets = { mapId, input, tasks };
 
       const candidateMirrorSetId =
         positiveSetId(input.mirrorSetId) ?? positiveSetId(snapshot.beatmap.metadata.beatmapSetId);
@@ -2292,41 +2947,61 @@ export class LiveSession {
         }
       }
 
+      // Both hashing and the mirror probe can outlive a local or remote sample edit.
+      const tasks = hashed.filter(current);
+      for (const task of tasks) {
+        this.localAssetBlobs.set(task.sha256, {
+          blob: task.blob,
+          contentType: task.blob.type || 'application/octet-stream',
+        });
+      }
+      this.hostLocalAssets = { mapId, tasks, snapshotSampleVersions };
+
+      // After probing, count the actual hashed samples with the resolved mirror policy.
+      const sampleTasks = tasks.filter(t => t.role === 'sample');
+      if (countHostPublishedSampleKeys(snapshot, { ...input, embeddedSamples: sampleTasks }, activeMirrorSetId)
+          > LIVE_MAX_EMBEDDED_SAMPLE_KEYS) {
+        this.disconnectHostPreservingLocal('内嵌音效数量超过房间上限，已断开协作并保留本地工程');
+        return;
+      }
       this.localFullManifest = this.buildManifestFromTasks(tasks, activeMirrorSetId);
+      Object.assign(this.localFullManifest.embeddedSamples, this.currentAssets.embeddedSamples);
 
       if (activeMirrorSetId !== null) {
-        this.currentAssets.mirrorSetId = activeMirrorSetId;
         if (this.ui.mirrorSetId !== activeMirrorSetId) {
           this.emitUi({ mirrorSetId: activeMirrorSetId });
         }
         const hashes: Record<string, string> = {};
         for (const task of tasks) {
           if (task.role === 'audio' || task.role === 'background') hashes[task.role] = task.sha256;
-          if (task.role === 'sample') hashes[`sample:${task.filename.toLowerCase()}`] = task.sha256;
+          if (task.role === 'sample') {
+            const key = task.filename.toLowerCase();
+            hashes[`sample:${key}`] = task.sha256;
+            this.mirrorSampleFilenames.set(key, task.filename);
+          }
         }
-        this.currentAssets.mirrorHashes = hashes;
-        this.sendWs({ type: 'assets-updated', mapId, assets: structuredClone(this.currentAssets) });
+        this.hostPublishedMirror = {
+          mapId, mirrorSetId: activeMirrorSetId, mirrorHashes: { ...hashes }, versions: snapshotSampleVersions,
+        };
+        this.publishHostUploads(mapId);
         this.broadcastP2pManifest();
 
         // 若由镜像链接导入，仅上传主播后续额外添加的非原包自定义音效；否则跳过全部本地上传。
-        const extraSampleTasks =
-          input.mirrorSampleNames != null
-            ? tasks.filter(
-                (t) => t.role === 'sample' && !input.mirrorSampleNames!.has(t.filename.toLowerCase()),
-              )
-            : [];
+        const extraSampleTasks = input.mirrorSampleNames
+          ? sampleTasks.filter(task => !input.mirrorSampleNames!.has(task.filename.toLowerCase()))
+          : [];
         if (extraSampleTasks.length === 0) {
           this.emitUi({ uploadProgress: null });
           return;
         }
-        await this.uploadTasksToR2(code, mapId, extraSampleTasks, controller.signal, true);
+        await this.uploadTasksToR2(code, mapId, extraSampleTasks, controller.signal, snapshotSampleVersions);
         return;
       }
 
       // 非官网图 / 镜像不可用：立即向已连通 P2P 观众广播本地资源清单，并并发上传 R2。
       this.broadcastP2pManifest();
       this.hostFullUploadStartedForMapId = mapId;
-      await this.uploadTasksToR2(code, mapId, tasks, controller.signal, false);
+      await this.uploadTasksToR2(code, mapId, tasks, controller.signal, snapshotSampleVersions);
     } catch (err) {
       if (controller.signal.aborted) return;
       this.emitUi({ uploadProgress: null });
@@ -2350,10 +3025,12 @@ export class LiveSession {
   private async uploadTasksToR2(
     code: string,
     mapId: string,
-    tasks: readonly LiveUploadTask[],
+    candidates: readonly LiveUploadTask[],
     signal: AbortSignal,
-    mergeIntoCurrent: boolean,
+    snapshotSampleVersions: ReadonlyMap<string, number>,
   ): Promise<void> {
+    const current = (task: LiveUploadTask) => this.isSnapshotTaskCurrent(task, snapshotSampleVersions);
+    const tasks = candidates.filter(current);
     if (tasks.length === 0) {
       this.emitUi({ uploadProgress: null });
       return;
@@ -2370,31 +3047,28 @@ export class LiveSession {
       for (const h of missing) missingSet.add(h);
     }
 
-    const manifest: LiveAssetManifest = mergeIntoCurrent
-      ? structuredClone(this.currentAssets)
-      : {
-          audio: null,
-          background: null,
-          embeddedSamples: {},
-          ...(this.currentAssets.mirrorSetId ? { mirrorSetId: this.currentAssets.mirrorSetId } : {}),
-        };
-
+    // Commit only the completed entries. Other bindings may change between any two awaits.
+    const commitTask = (task: LiveUploadTask) => {
+      const key = task.role === 'difficulty' ? (task.diffId ?? '') : task.filename.toLowerCase();
+      if (task.role === 'sample' && !isSafeLiveRecordKey(key)) return;
+      this.hostUploadedTasks.set(`${task.role}:${key}`, { task, versions: snapshotSampleVersions });
+      this.registerTaskIntoManifest(this.currentAssets, task, true);
+    };
+    const publish = () => this.publishHostUploads(mapId);
+    const active = tasks.filter(current);
     const toUpload: LiveUploadTask[] = [];
-    for (const task of tasks) {
+    for (const task of active) {
       if (!missingSet.has(task.sha256)) {
         this.uploadedToR2Shas.add(task.sha256);
-        this.registerTaskIntoManifest(manifest, task, true);
+        commitTask(task);
       } else {
         toUpload.push(task);
       }
     }
 
-    let done = tasks.length - toUpload.length;
-    const total = tasks.length;
-    if (done > 0) {
-      this.currentAssets = structuredClone(manifest);
-      this.sendWs({ type: 'assets-updated', mapId, assets: manifest });
-    }
+    const total = active.length;
+    let done = total - toUpload.length;
+    if (done > 0) publish();
     if (toUpload.length === 0) {
       this.emitUi({ uploadProgress: null });
       return;
@@ -2428,36 +3102,37 @@ export class LiveSession {
 
     emitProgress();
 
-    let notifiedDone = done;
+    const needed = (group: LiveUploadGroup) => group.tasks.some(current);
+    let unannounced = 0;
     const commitGroup = (group: LiveUploadGroup, forceNotify: boolean) => {
-      this.uploadedToR2Shas.add(group.sha256);
+      if (needed(group)) this.uploadedToR2Shas.add(group.sha256);
       inFlightBytes.delete(group.sha256);
       completedBytes += group.blob.size;
       let critical = forceNotify;
       for (const task of group.tasks) {
-        this.registerTaskIntoManifest(manifest, task, true);
         done++;
+        if (!current(task)) continue;
+        commitTask(task);
+        unannounced++;
         if (task.role === 'audio' || task.role === 'background') critical = true;
       }
-      this.currentAssets = structuredClone(manifest);
       emitProgress();
-      if (critical || done === total || done - notifiedDone >= 4) {
-        notifiedDone = done;
-        this.sendWs({ type: 'assets-updated', mapId, assets: structuredClone(manifest) });
+      if (unannounced && (critical || done === total || unannounced >= 4)) {
+        unannounced = 0;
+        publish();
       }
     };
 
     const uploadSingleGroup = async (group: LiveUploadGroup) => {
       if (signal.aborted || this.currentMapId !== mapId) return;
       if (!this.uploadedToR2Shas.has(group.sha256)) {
-        await runWithTransientRetry(
-          () =>
-            uploadLiveBlob(code, group.sha256, group.blob, this.editToken, signal, (loaded) => {
-              inFlightBytes.set(group.sha256, loaded);
-              emitProgress();
-            }),
-          signal,
-        );
+        await runWithTransientRetry(async () => {
+          if (!needed(group)) return;
+          await uploadLiveBlob(code, group.sha256, group.blob, this.editToken, signal, (loaded) => {
+            inFlightBytes.set(group.sha256, loaded);
+            emitProgress();
+          });
+        }, signal);
       }
       if (signal.aborted || this.currentMapId !== mapId) return;
       commitGroup(group, false);
@@ -2476,23 +3151,18 @@ export class LiveSession {
           }
 
           // 小文件打包批量上传；若旧版线上服务端尚未部署 /blobs/batch（404/405），自动降级并发单文件 PUT。
-          const pendingGroups = unit.groups.filter((g) => !this.uploadedToR2Shas.has(g.sha256));
-          if (pendingGroups.length === 0) {
-            for (const g of unit.groups) commitGroup(g, false);
-            continue;
-          }
           if (this.batchUploadSupported) {
             try {
-              await runWithTransientRetry(
-                () =>
-                  uploadLiveBlobBatch(
-                    code,
-                    pendingGroups.map((g) => ({ sha256: g.sha256, blob: g.blob })),
-                    this.editToken,
-                    signal,
-                  ),
-                signal,
-              );
+              await runWithTransientRetry(async () => {
+                const pendingGroups = unit.groups.filter(g => needed(g) && !this.uploadedToR2Shas.has(g.sha256));
+                if (!pendingGroups.length) return;
+                await uploadLiveBlobBatch(
+                  code,
+                  pendingGroups.map((g) => ({ sha256: g.sha256, blob: g.blob })),
+                  this.editToken,
+                  signal,
+                );
+              }, signal);
               if (signal.aborted || this.currentMapId !== mapId) return;
               for (let i = 0; i < unit.groups.length; i++) {
                 commitGroup(unit.groups[i], i === unit.groups.length - 1);
@@ -2513,9 +3183,7 @@ export class LiveSession {
       }),
     );
 
-    if (!signal.aborted && this.currentMapId === mapId && notifiedDone < done) {
-      this.sendWs({ type: 'assets-updated', mapId, assets: structuredClone(manifest) });
-    }
+    if (!signal.aborted && this.currentMapId === mapId && unannounced) publish();
   }
 
   /** 观众镜像拉取失败或缺失主播本地新增音效时的兜底响应：按需仅补传缺失样本或启动全量 R2 同步。 */
@@ -2555,7 +3223,7 @@ export class LiveSession {
       this.uploadAbort = controller;
       this.fallbackUpload = this.fallbackUpload.then(async () => {
         if (!controller.signal.aborted && this.hostLocalAssets === local) {
-          await this.uploadTasksToR2(code, mapId, matchingTasks, controller.signal, true);
+          await this.uploadTasksToR2(code, mapId, matchingTasks, controller.signal, local.snapshotSampleVersions);
         }
       }).catch((err) => {
         if (!controller.signal.aborted) this.callbacks.onToast?.('warning', err instanceof Error ? err.message : '直播素材补传失败');
@@ -2569,7 +3237,7 @@ export class LiveSession {
     this.hostFullUploadStartedForMapId = mapId;
     const controller = this.uploadAbort ?? new AbortController();
     this.uploadAbort = controller;
-    void this.uploadTasksToR2(code, mapId, local.tasks, controller.signal, true).catch((err) => {
+    void this.uploadTasksToR2(code, mapId, local.tasks, controller.signal, local.snapshotSampleVersions).catch((err) => {
       if (controller.signal.aborted) return;
       this.emitUi({ uploadProgress: null });
       this.callbacks.onToast?.('warning', err instanceof Error ? err.message : '回退同步直播资源失败');
@@ -2577,7 +3245,7 @@ export class LiveSession {
   }
 
   private applyIncomingMapSnapshot(code: string, snapshot: LiveMapSnapshot): void {
-    this.recoveringMap = null;
+    this.reconciling = false;
     this.pendingLocalOps.clear();
     const sanitizedSet = sanitizeLiveDifficultySet(snapshot.difficultySet);
     const nextHostDiffId = sanitizedSet?.currentId ?? null;
@@ -2612,6 +3280,11 @@ export class LiveSession {
     // 仅在切换到新 mapId 时重置本图下载上下文；同 mapId 的后续 assets-updated 绝不中断在途下载。
     const mapChanged = this.downloadMapId !== normalizedSnap.mapId;
     if (mapChanged) {
+      this.sampleVersions.clear();
+      this.uploadedAssetRefs.clear();
+      this.hostUploadedTasks.clear();
+      this.hostPublishedMirror = null;
+      this.unpublishedAssetsMapId = null;
       this.downloadAbort?.abort();
       this.inFlightMirrorArchives.clear();
       this.downloadAbort = new AbortController();
@@ -2624,11 +3297,20 @@ export class LiveSession {
     this.currentMapId = normalizedSnap.mapId;
     this.hostMapSnapshot = normalizedSnap;
     this.currentAssets = structuredClone(normalizedSnap.assets);
+    // Same-map welcomes can contain replacements or deletions missed while offline.
+    for (const [key, ref] of [...this.uploadedAssetRefs.entries()]) {
+      const next = normalizedSnap.assets.embeddedSamples[key];
+      if (next?.sha256 === ref.sha256) continue;
+      if (next) this.uploadedAssetRefs.set(key, next);
+      else this.uploadedAssetRefs.delete(key);
+      this.bumpSampleVersion(key);
+    }
     this.previewsMap.clear();
     this.strokesMap.clear();
 
     const sameMirrorSet = resolvedMirrorSetId !== null && resolvedMirrorSetId === this.activeMirrorSetId;
     if (!sameMirrorSet) {
+      this.mirrorSampleFilenames.clear();
       this.activeMirrorSetId = resolvedMirrorSetId;
       this.activeMirrorArchive = resolvedMirrorSetId ? (this.mirrorArchiveCache.get(resolvedMirrorSetId) ?? null) : null;
       this.mirrorDifficultyEntries.clear();
@@ -2716,6 +3398,7 @@ export class LiveSession {
     const controller = this.downloadAbort ?? new AbortController();
     this.downloadAbort = controller;
     const signal = controller.signal;
+    const epoch = this.sessionEpoch;
     const mapId = snapshot.mapId;
 
     try {
@@ -2769,7 +3452,7 @@ export class LiveSession {
         missingKeys.delete(key);
         return true;
       };
-      const current = () => !signal.aborted && this.currentMapId === mapId &&
+      const current = () => !signal.aborted && this.sessionEpoch === epoch && this.currentMapId === mapId &&
         this.hostMapSnapshot === latestSnap && this.currentAssets.mirrorHashes === expected;
       if (extracted.audio && await matches('audio', extracted.audio.buffer) && current() &&
         !this.currentAssets.audio && (expected ? this.appliedAudioSha !== expected.audio :
@@ -2798,12 +3481,17 @@ export class LiveSession {
         if (!current()) return;
         const lower = sample.filename.toLowerCase();
         const key = `sample:${lower}`;
-        if (!await matches(key, sample.blob) || !current() || this.currentAssets.embeddedSamples[lower]) continue;
+        this.mirrorSampleFilenames.set(lower, sample.filename);
+        const sha = expected?.[key];
+        const version = this.sampleVersions.get(lower);
+        const owns = () => current() && this.sampleVersions.get(lower) === version &&
+          !this.currentAssets.embeddedSamples[lower] && expected?.[key] === sha;
+        if (!owns() || !await matches(key, sample.blob) || !owns()) continue;
         if (expected ? this.appliedEmbeddedShas.get(lower) === expected[key] :
           this.appliedEmbeddedShas.has(lower) || this.appliedMirrorSamples.has(lower)) continue;
         this.appliedMirrorSamples.add(lower);
-        if (expected) this.appliedEmbeddedShas.set(lower, expected[key]);
-        this.callbacks.onRemoteEmbeddedSample(sample.filename, sample.blob);
+        if (expected) this.markEmbeddedSampleApplied(lower, expected[key]);
+        this.callbacks.onRemoteEmbeddedSample(sample.filename, sample.blob, owns);
       }
       if (!current()) return;
       const hostId = this.ui.room?.hostClientId;
@@ -2858,18 +3546,31 @@ export class LiveSession {
   private async fetchAssetBlobPreferP2p(
     code: string,
     sha256: string,
-    opts: { r2Available: boolean; p2pAvailable: boolean; signal?: AbortSignal },
+    opts: { r2Available: boolean; p2pAvailable: boolean; signal?: AbortSignal; current?: () => boolean },
   ): Promise<Blob> {
     const cached = this.downloadedBlobs.get(sha256);
     if (cached) return cached;
+    const current = opts.current ?? (() => !opts.signal?.aborted);
     const inflight = this.inFlightDownloads.get(sha256);
-    if (inflight) return inflight;
+    if (inflight) {
+      inflight.consumers.add(current);
+      return inflight.job;
+    }
+
+    // Different filenames (or audio/background) can share a SHA. Stop only
+    // when none of the waiting consumers still owns that content.
+    const consumers = new Set([current]);
+    const checkConsumers = () => {
+      for (const owns of consumers) if (owns()) return;
+      throw new DOMException('Aborted', 'AbortError');
+    };
 
     const job = (async () => {
       const hostId = this.ui.room?.hostClientId ?? null;
       if (opts.p2pAvailable && hostId && this.rtc?.isAssetPeerOpen(hostId)) {
         try {
           const blob = await this.fetchBlobViaP2p(hostId, sha256, opts.signal);
+          checkConsumers();
           this.downloadedBlobs.set(sha256, blob);
           return blob;
         } catch {
@@ -2880,17 +3581,21 @@ export class LiveSession {
       if (!opts.r2Available) {
         throw new Error('直播资源尚未就绪');
       }
+      checkConsumers();
       const res = await fetch(liveBlobUrl(code, sha256), { signal: opts.signal });
+      checkConsumers();
       if (!res.ok) throw new Error(`拉取直播资源失败（${res.status}）`);
       const declaredLen = Number(res.headers.get('Content-Length'));
       if (Number.isFinite(declaredLen) && declaredLen > LIVE_MAX_BLOB_BYTES) {
         throw new Error('直播资源超过大小限制');
       }
       const blob = await res.blob();
+      checkConsumers();
       if (blob.size > LIVE_MAX_BLOB_BYTES) {
         throw new Error('直播资源超过大小限制');
       }
       const actualSha = await sha256Blob(blob);
+      checkConsumers();
       if (actualSha !== sha256) {
         throw new Error('直播资源校验和不匹配');
       }
@@ -2898,33 +3603,69 @@ export class LiveSession {
       return blob;
     })();
 
-    this.inFlightDownloads.set(sha256, job);
+    this.inFlightDownloads.set(sha256, { job, consumers });
     try {
       return await job;
     } finally {
-      if (this.inFlightDownloads.get(sha256) === job) {
+      if (this.inFlightDownloads.get(sha256)?.job === job) {
         this.inFlightDownloads.delete(sha256);
       }
     }
   }
 
-  private async downloadSingleSample(code: string, asset: LiveAssetRef): Promise<void> {
-    const expectedMapId = this.currentMapId;
-    const signal = this.downloadAbort?.signal;
-    if (!expectedMapId || signal?.aborted) return;
-    try {
-      const p2pAvailable = Boolean(this.p2pAssets?.embeddedSamples?.[asset.filename.toLowerCase()]);
-      const blob = await this.fetchAssetBlobPreferP2p(code, asset.sha256, {
-        r2Available: true,
-        p2pAvailable,
-        signal,
+  private async downloadSingleSample(code: string, asset: LiveAssetRef, r2Available = true, allowIncomplete = false): Promise<void> {
+    const mapId = this.currentMapId;
+    const epoch = this.sessionEpoch;
+    const key = asset.filename.toLowerCase();
+    const { sha256 } = asset;
+    const incomplete = () => allowIncomplete && this.isHost && this.incompleteHostSamples.get(key)?.sha256 === sha256;
+    const bound = () => incomplete() ||
+      (this.currentAssets.embeddedSamples[key] ?? (!r2Available ? this.p2pAssets?.embeddedSamples[key] : undefined))?.sha256 === sha256;
+    // Only a retained host binding can be retried while the next map awaits its ACK.
+    if ((!mapId && !incomplete()) || !bound() || this.appliedEmbeddedShas.get(key) === sha256) return;
+    const p2pAvailable = this.p2pAssets?.embeddedSamples[key]?.sha256 === sha256;
+    const download = async (signal: AbortSignal, current: () => boolean) => {
+      try {
+        const blob = this.localAssetBlobs.get(sha256)?.blob ?? this.downloadedBlobs.get(sha256)
+          ?? await this.fetchAssetBlobPreferP2p(code, sha256, { r2Available, p2pAvailable, signal, current });
+        if (!current() || this.appliedEmbeddedShas.get(key) === sha256) return;
+        await this.callbacks.onRemoteEmbeddedSample(asset.filename, blob, current);
+        if (!current()) return;
+        if (this.isHost) this.localAssetBlobs.set(sha256, { blob, contentType: blob.type || 'application/octet-stream' });
+        this.markEmbeddedSampleApplied(key, sha256);
+      } catch {
+        // Viewer delivery is best effort. The host checks completion in finally.
+      }
+    };
+
+    if (this.isHost) {
+      const pending = this.pendingHostSampleDownloads.get(key);
+      if (pending?.sha256 === sha256) return pending.promise;
+      const { signal } = this.hostSampleAbort ??= new AbortController();
+      // Register before fetching: shared transfers check ownership synchronously.
+      const entry = { sha256, promise: Promise.resolve() };
+      this.incompleteHostSamples.set(key, asset);
+      this.pendingHostSampleDownloads.set(key, entry);
+      const current = () => this.isHost && !signal.aborted && this.sessionEpoch === epoch &&
+        this.pendingHostSampleDownloads.get(key) === entry && (this.currentMapId !== mapId || bound());
+      entry.promise = download(signal, current).finally(() => {
+        if (this.pendingHostSampleDownloads.get(key) !== entry) return;
+        this.pendingHostSampleDownloads.delete(key);
+        if (this.currentAssets.embeddedSamples[key]?.sha256 === sha256 && this.appliedEmbeddedShas.get(key) !== sha256) {
+          this.failedHostSampleDownloads.set(key, sha256);
+        }
       });
-      if (signal?.aborted || this.currentMapId !== expectedMapId) return;
-      this.appliedEmbeddedShas.set(asset.filename.toLowerCase(), asset.sha256);
-      this.callbacks.onRemoteEmbeddedSample(asset.filename, blob);
-    } catch {
-      // best effort
+      return entry.promise;
     }
+
+    if (!this.downloadAbort) {
+      this.downloadAbort = new AbortController();
+      this.downloadMapId = mapId;
+    }
+    const signal = this.downloadAbort.signal;
+    const version = this.sampleVersions.get(key);
+    return download(signal, () => !signal.aborted && this.sessionEpoch === epoch &&
+      this.currentMapId === mapId && this.sampleVersions.get(key) === version && bound());
   }
 
   /**
@@ -2939,6 +3680,8 @@ export class LiveSession {
       this.inFlightDownloads.clear();
     }
     const signal = this.downloadAbort.signal;
+    const epoch = this.sessionEpoch;
+    const current = () => !signal.aborted && this.sessionEpoch === epoch && this.currentMapId === mapId;
 
     const mirrorHealthy =
       this.activeMirrorSetId !== null && !this.failedMirrorSetIds.has(this.activeMirrorSetId);
@@ -2954,19 +3697,18 @@ export class LiveSession {
     const bgP2p = mirrorHealthy ? null : (p2p?.background ?? null);
     const bgRef = bgR2 ?? bgP2p;
 
-    const sampleMap = new Map<string, { ref: LiveAssetRef; r2Available: boolean; p2pAvailable: boolean }>();
+    const sampleMap = new Map<string, { ref: LiveAssetRef; r2Available: boolean }>();
     for (const [k, ref] of Object.entries(r2.embeddedSamples)) {
       sampleMap.set(k.toLowerCase(), {
         ref,
         r2Available: true,
-        p2pAvailable: Boolean(p2p?.embeddedSamples?.[k.toLowerCase()]),
       });
     }
     if (!mirrorHealthy && p2p) {
       for (const [k, ref] of Object.entries(p2p.embeddedSamples)) {
         const lower = k.toLowerCase();
         if (!sampleMap.has(lower)) {
-          sampleMap.set(lower, { ref, r2Available: false, p2pAvailable: true });
+          sampleMap.set(lower, { ref, r2Available: false });
         }
       }
     }
@@ -2978,12 +3720,14 @@ export class LiveSession {
         const blob = await this.fetchAssetBlobPreferP2p(code, audioRef.sha256, {
           r2Available: Boolean(audioR2),
           p2pAvailable: Boolean(audioP2p),
-          signal,
+          signal, current,
         });
-        if (signal.aborted || this.currentMapId !== mapId) return;
+        if (!current()) return;
         if (this.appliedAudioSha === audioRef.sha256) return;
+        const bytes = await blob.arrayBuffer();
+        if (!current() || this.appliedAudioSha === audioRef.sha256) return;
         this.appliedAudioSha = audioRef.sha256;
-        this.callbacks.onRemoteAudio(audioRef.filename, await blob.arrayBuffer());
+        this.callbacks.onRemoteAudio(audioRef.filename, bytes);
       });
     }
 
@@ -2993,9 +3737,9 @@ export class LiveSession {
           const blob = await this.fetchAssetBlobPreferP2p(code, bgRef.sha256, {
             r2Available: Boolean(bgR2),
             p2pAvailable: Boolean(bgP2p),
-            signal,
+            signal, current,
           });
-          if (signal.aborted || this.currentMapId !== mapId || this.isViewingOtherDifficulty) return;
+          if (!current() || this.isViewingOtherDifficulty) return;
           if (this.appliedBackgroundSha === bgRef.sha256) return;
           this.appliedBackgroundSha = bgRef.sha256;
           this.callbacks.onRemoteBackground(blob);
@@ -3008,16 +3752,10 @@ export class LiveSession {
 
     for (const [lower, item] of sampleMap.entries()) {
       if (this.appliedEmbeddedShas.get(lower) === item.ref.sha256) continue;
+      const version = this.sampleVersions.get(lower);
       jobs.push(async () => {
-        const blob = await this.fetchAssetBlobPreferP2p(code, item.ref.sha256, {
-          r2Available: item.r2Available,
-          p2pAvailable: item.p2pAvailable,
-          signal,
-        });
-        if (signal.aborted || this.currentMapId !== mapId) return;
-        if (this.appliedEmbeddedShas.get(lower) === item.ref.sha256) return;
-        this.appliedEmbeddedShas.set(lower, item.ref.sha256);
-        this.callbacks.onRemoteEmbeddedSample(item.ref.filename, blob);
+        if (!current() || version !== this.sampleVersions.get(lower)) return;
+        await this.downloadSingleSample(code, item.ref, item.r2Available);
       });
     }
 
@@ -3039,7 +3777,7 @@ export class LiveSession {
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
         while (nextIdx < jobs.length) {
-          if (signal.aborted || this.currentMapId !== mapId) return;
+          if (!current()) return;
           const job = jobs[nextIdx++];
           try {
             await job();
@@ -3047,7 +3785,7 @@ export class LiveSession {
             // 单个资源失败不阻塞其余资源下载
           } finally {
             done++;
-            if (showProgress && !signal.aborted && this.currentMapId === mapId && this.ui.uploadProgress?.mode === 'download') {
+            if (showProgress && current() && this.ui.uploadProgress?.mode === 'download') {
               this.emitUi({
                 uploadProgress:
                   done < total
@@ -3312,6 +4050,10 @@ export class LiveSession {
   }
 
   private teardownConnections(clearCache: boolean): void {
+    this.abortHostSampleDownloads();
+    this.hostProjectSetId = null;
+    this.serverSupportsSnapshotAck = false;
+    this.clearUnconfirmedHostSnapshot();
     this.stopHeartbeat();
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
@@ -3349,17 +4091,23 @@ export class LiveSession {
     this.previewsMap.clear();
     this.strokesMap.clear();
     this.pendingLocalOps.clear();
-    this.recoveringMap = null;
+    this.reconciling = false;
     this.pendingHostSnapshot = null;
+    this.hostMapSwitchPending = false;
+    this.awaitingAuthoritativeMap = false;
     this.pendingBrush = null;
     this.lastWsPresenceSentAt = 0;
     this.lastWsPreviewSentAt = 0;
     this.lastWsRelayPresenceByPeer.clear();
     this.lastSentViewerPresenceKey = null;
     if (clearCache) {
+      this.sampleVersions.clear();
       this.downloadedBlobs.clear();
       this.cachedDifficulties.clear();
       this.uploadedAssetRefs.clear();
+      this.hostUploadedTasks.clear();
+      this.hostPublishedMirror = null;
+      this.unpublishedAssetsMapId = null;
       this.uploadedToR2Shas.clear();
       this.localAssetBlobs.clear();
       this.localFullManifest = null;
@@ -3374,6 +4122,7 @@ export class LiveSession {
       this.appliedMirrorAudioSetId = null;
       this.appliedMirrorBgKey = null;
       this.appliedMirrorSamples.clear();
+      this.mirrorSampleFilenames.clear();
       this.hostMapSnapshot = null;
       this.appliedAudioSha = null;
       this.appliedBackgroundSha = null;

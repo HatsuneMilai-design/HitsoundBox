@@ -241,8 +241,6 @@
 .home-page .redesigned-beatmap--home .redesigned-beatmap-body { background: var(--home-surface); }
 .home-page .redesigned-beatmap--home .redesigned-beatmap-cover { height: 172px; }
 .home-page .redesigned-beatmap--home .redesigned-beatmap-cover::after { content: ''; position: absolute; inset: 50% 0 0; pointer-events: none; background: linear-gradient(transparent, #1a172b80); }
-.home-page .redesigned-beatmap--home .redesigned-beatmap-cover .redesigned-beatmap-play { position: absolute; z-index: 1; bottom: 16px; right: 18px; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; background: #ff66ab; color: #251522; }
-.home-page .redesigned-beatmap-play span { display: none; }
 .home-page .redesigned-beatmap--home .redesigned-beatmap-content { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 0; padding: 18px; }
 .home-page .redesigned-beatmap-heading, .home-page .redesigned-beatmap-metrics, .home-page .redesigned-beatmap-mapper, .home-page .redesigned-beatmap-comment-space { grid-column: 1 / -1; }
 .home-page .redesigned-beatmap-heading h3 { font-size: 17px; line-height: 24px; }
@@ -506,5 +504,4 @@
 .home-page .home-sound-actions > a:active, .home-page .home-sound-actions > button:active:not(:disabled) { transform: scale(0.92); }
 .home-page .redesigned-beatmap--home .redesigned-beatmap-body { border-color: var(--hsb-line-glass); background: var(--hsb-glass); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: var(--hsb-shadow-card); }
 .home-page .redesigned-beatmap--home .redesigned-beatmap-cover::after { background: linear-gradient(transparent, rgb(20 18 34 / 85%)); }
-.home-page .redesigned-beatmap--home .redesigned-beatmap-cover .redesigned-beatmap-play { background: var(--hsb-grad); color: var(--hsb-on-accent); box-shadow: var(--hsb-glow); }
 .home-recommendations-status, .home-page .home-recommendations-status { border-color: var(--hsb-line-glass); background: var(--hsb-glass); }

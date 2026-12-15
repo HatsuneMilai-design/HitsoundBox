@@ -9,8 +9,8 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card';
 import {
-  ChevronDown, ChevronRight, Download, ExternalLink, FileAudio, Folder, FolderOpen,
-  HardDrive, Loader2, Play, Search, SlidersHorizontal, X,
+  AlertCircle, Check, ChevronDown, ChevronRight, Download, ExternalLink, FileAudio, Folder, FolderOpen,
+  Loader2, Play, Search, SlidersHorizontal, X,
 } from 'lucide-react';
 import { OFFICIAL_STABLE_SOUNDS, OFFICIAL_STABLE_TREE, STABLE_INDEX_PREFIX, STABLE_LIBRARY_NAME } from '@/lib/officialStable';
 import { DRUM_LIBRARY_ROOT, SITE_LIBRARY_NAME, useBuiltinDrums } from '@/lib/builtinDrums';
@@ -294,7 +294,13 @@ function UserCategorySection({ user }: { user: UserLibraryGroup }) {
             title={badge.title}
             aria-label="已本地缓存"
           >
-            <HardDrive size={11} />
+            {badge.icon === 'check' ? (
+              <Check size={12} strokeWidth={2.5} />
+            ) : badge.icon === 'loading' ? (
+              <Loader2 size={11} className="animate-spin" />
+            ) : (
+              <AlertCircle size={11} />
+            )}
           </span>
         )}
         <button
@@ -382,7 +388,7 @@ function StableOfficialSection() {
           title="客户端内置音效（本地直出，离线可用）"
           aria-label="客户端内置音效"
         >
-          <HardDrive size={11} />
+          <Check size={12} strokeWidth={2.5} />
         </span>
         <button
           type="button"
@@ -443,7 +449,7 @@ function BuiltinDrumsSection() {
           title="客户端内置音效（本地直出，离线可用）"
           aria-label="客户端内置音效"
         >
-          <HardDrive size={11} />
+          <Check size={12} strokeWidth={2.5} />
         </span>
         <button
           type="button"

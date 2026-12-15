@@ -26,9 +26,12 @@
 .editor-view .beatmap-link-box:has(input:focus-visible) { border-color: rgb(255 102 171 / 60%); box-shadow: 0 0 0 3px rgb(255 102 171 / 20%); }
 
 /* 时间轴 / 舞台外框 */
-.editor-view .editor-timeline-row { border-color: var(--ed-glass-line); box-shadow: var(--ed-card-shadow); }
-.editor-view [data-testid='timeline-host'] { border-radius: 13px 0 0 13px; }
-.editor-view [data-testid='timeline-controls'] { border-radius: 0 13px 13px 0; border-color: var(--ed-glass-line); background: var(--ed-card-bg); }
+.editor-view .editor-timeline-row,
+.editor-view .editor-timeline-volume-row { border-color: var(--ed-glass-line); box-shadow: var(--ed-card-shadow); }
+.editor-view [data-testid='timeline-host'],
+.editor-view [data-testid='timeline-volume-canvas'] { border-radius: 13px 0 0 13px; }
+.editor-view [data-testid='timeline-controls'],
+.editor-view [data-testid='timeline-volume-controls'] { border-radius: 0 13px 13px 0; border-color: var(--ed-glass-line); background: var(--ed-card-bg); }
 .editor-view [data-testid='divisor-select'] { padding: 0 4px; gap: 2px; border: 1px solid var(--ed-glass-line); border-radius: 7px; background: rgb(10 9 20 / 55%); color: var(--ed-text); font-family: var(--ed-mono); font-size: 11px; transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease; }
 .editor-view [data-testid='divisor-select']:hover { border-color: rgb(255 102 171 / 35%); background: rgb(255 255 255 / 7%); }
 .editor-view [data-testid='divisor-select'][data-state='open'] { border-color: rgb(255 102 171 / 60%); box-shadow: 0 0 0 2px rgb(255 102 171 / 20%); }

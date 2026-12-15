@@ -217,4 +217,23 @@ describe('pickQuickTarget（2026-10-09 用户定：− 只对准红绿线本身�
     expect(pickQuickTarget(580, lines([]), ticks, toX, QUICK_ADD_TOLERANCE_PX)).toBeNull();
     expect(pickQuickTarget(-2, lines([]), [{ time: -10, level: 0, color: '#fff' }], toX, QUICK_ADD_TOLERANCE_PX)).toBeNull();
   });
+
+  it('光标停在已有红/绿线的细分线旁 5–10px 内，吸附到该细分线后仍出 − 而不是 +', () => {
+    const g = row(1250, -100); // tick x = 625；光标在 x = 632（距线 7px > 4px，仍在 10px 细分线容差内）
+    expect(pickQuickTarget(632, lines([g]), ticks, toX, QUICK_ADD_TOLERANCE_PX)).toEqual({
+      mode: 'remove',
+      time: 1250,
+      x: 625,
+      red: null,
+      green: g,
+    });
+    const slightlyOffGreen = row(1254, -80); // 绿线偏离细分线 2px（<= 4px），光标在 x = 619（距细分线 6px）
+    expect(pickQuickTarget(619, lines([slightlyOffGreen]), ticks, toX, QUICK_ADD_TOLERANCE_PX)).toEqual({
+      mode: 'remove',
+      time: 1254,
+      x: 627,
+      red: null,
+      green: slightlyOffGreen,
+    });
+  });
 });

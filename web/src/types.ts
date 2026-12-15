@@ -253,6 +253,8 @@ export interface OfficialBeatmapSearchPage {
 }
 
 export interface PublicUserProfile {
+  libraries_total?: number;
+  recommendations_total?: number;
   user: User & {
     is_system_user: boolean;
     follower_count: number;
@@ -304,6 +306,13 @@ export interface BeatmapRecommendation extends OfficialBeatmapMetadata {
 }
 
 /** osu! 官网按上传者及当前状态返回的谱面集，不是本站推荐记录。 */
+export interface ProfileBeatmapCounts {
+  ranked: number | null;
+  pending: number | null;
+  guest: number | null;
+  graveyard: number | null;
+}
+
 export type ProfileBeatmapType = 'ranked' | 'pending' | 'graveyard' | 'guest';
 export type ProfileBeatmap = Pick<BeatmapRecommendation,
   'beatmapset_id' | 'beatmap_id' | 'title' | 'artist' | 'mapper' | 'difficulty' |
@@ -425,6 +434,7 @@ export interface FavoriteRow {
 }
 
 export interface FavoriteGroups {
+  counts?: { library: number; file: number; beatmap: number };
   library?: (FavoriteRow & { name: string | null; cover_image: string | null; owner_id: number | null; available: boolean; is_system: boolean })[];
   file?: (FavoriteRow & SoundContentMetadata & {
     libraryId: number | null;

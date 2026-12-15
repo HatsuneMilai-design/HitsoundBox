@@ -353,10 +353,10 @@ export class EditorProjectStore {
     this.backend = backend ?? (typeof indexedDB !== 'undefined' ? createIdbBackend() : createMemoryBackend());
   }
 
-  /** 保存工程并记录为最后打开。 */
-  async save(project: StoredProject): Promise<void> {
+  /** 保存工程，默认记录为最后打开；后台回写可跳过此记录。 */
+  async save(project: StoredProject, opts?: { updateLastOpened?: boolean }): Promise<void> {
     await this.backend.putProject(project);
-    await this.backend.putMeta(LAST_OPENED_KEY, project.id);
+    if (opts?.updateLastOpened !== false) await this.backend.putMeta(LAST_OPENED_KEY, project.id);
   }
 
   /** 云端恢复的原子提交；不先删除原资产，不发布半份文件。 */
@@ -453,6 +453,14 @@ export class ProjectAssetStore {
   async snapshotAllFor(projectId: string): Promise<StoredProjectAssets> {
     const prefix = projectId + '|';
     const entries = async (store: AssetStoreName) => {
+      if (store === EMBEDDED_STORE) {
+        // A queued undo/redo can replace a pending write while the snapshot waits.
+        for (;;) {
+          const pending = [...this.embeddedWrites].filter(([key]) => key.startsWith(prefix));
+          if (!pending.length) break;
+          await Promise.all(pending.map(([, write]) => write));
+        }
+      }
       const keys = (await this.backend.getAssetKeys(store, projectId)).filter(k => k.startsWith(prefix)).sort();
       return Promise.all(keys.map(async key => ({ key: key.slice(prefix.length), value: await this.backend.getAsset(store, key) })));
     };

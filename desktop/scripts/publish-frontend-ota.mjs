@@ -48,14 +48,18 @@ export function parseArgs(argv, defaultShell = nativeConfig().version) {
   return result;
 }
 
-export function packDistToZip(dir) {
+export function packDistToZip(dir, { bundleVersion, minShellVersion, builtForShellVersion }) {
+  validateVersions(bundleVersion, minShellVersion, builtForShellVersion);
   const files = Object.create(null);
-  let size = 0;
-  let count = 0;
+  const manifest = '.hsb-ota-manifest.json';
+  files[manifest] = Buffer.from(JSON.stringify({ kind: 'frontend-ota', bundleVersion, minShellVersion, builtForShellVersion }));
+  let size = files[manifest].length;
+  let count = 1;
   function visit(rel) {
     const folder = path.join(dir, rel);
     for (const name of readdirSync(folder).sort()) {
       const key = rel ? rel + '/' + name : name;
+      if (!rel && name.toLowerCase() === manifest) throw new Error('构建产物包含保留文件 ' + manifest);
       const abs = path.join(dir, key);
       const stat = lstatSync(abs);
       if (stat.isDirectory()) { visit(key); continue; }
@@ -94,9 +98,9 @@ export function buildFrontendOtaManifest({ bundleVersion, minShellVersion = nati
     r2Key: prefix + '/v' + bundleVersion + '/' + filename };
 }
 
-export function signFrontendZipWithTauriCli(zipPath) {
+export function signFrontendZipWithTauriCli(zipPath, bundleVersion) {
   const cli = path.join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
-  const args = [cli, 'signer', 'sign'];
+  const args = [cli, 'signer', 'sign', '--app-version', bundleVersion];
   if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
     const keyPath = [
       path.join(os.homedir(), '.tauri', 'hitsoundbox-updater.key'),
@@ -142,12 +146,12 @@ function main() {
     if (process.platform === 'win32') execFileSync('cmd.exe', ['/d', '/c', 'npm.cmd run build'], { cwd: root, stdio: 'inherit' });
     else execFileSync('npm', ['run', 'build'], { cwd: root, stdio: 'inherit' });
   }
-  const zip = packDistToZip(path.join(root, 'dist'));
+  const zip = packDistToZip(path.join(root, 'dist'), options);
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'hsb-frontend-release-'));
   try {
     const zipPath = path.join(tmp, 'frontend.zip');
     writeFileSync(zipPath, zip);
-    const signature = signFrontendZipWithTauriCli(zipPath);
+    const signature = signFrontendZipWithTauriCli(zipPath, options.bundleVersion);
     verifyUpdaterSignature(zip, signature, config.plugins.updater.pubkey);
     const manifest = buildFrontendOtaManifest({ ...options, zip, signature });
     console.log(manifest.r2Key, manifest.size, manifest.sha256);

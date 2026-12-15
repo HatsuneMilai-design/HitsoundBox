@@ -328,6 +328,27 @@ describe('库主单文件维护', () => {
   });
   let ownerToken = '';
   beforeEach(async () => { ownerToken = await createSession(fixture.db, 1); });
+  it.each(['数量', '清单大小', '实际大小'])('追加超过单库%s上限时不写新版本', async limit => {
+    const head = vi.spyOn(env.SOUNDS, 'head');
+    if (limit === '数量') {
+      fixture.sqlite.exec(`WITH RECURSIVE nums(n) AS (VALUES(3) UNION ALL SELECT n+1 FROM nums WHERE n<5000)
+        INSERT INTO library_files(library_id,filename,path,category,format,size)
+        SELECT 1,n||'.wav',n||'.wav','','wav',1 FROM nums`);
+    } else if (limit === '清单大小') {
+      fixture.sqlite.exec('UPDATE library_files SET size=536870912');
+    } else {
+      head.mockResolvedValue({ size: 512 * 1024 * 1024 } as R2Object);
+    }
+    const form = new FormData();
+    form.set('file', new File([wav()], 'c.wav'));
+    const res = await apiOwnerFileAdd(ownerRequest('/api/libraries/1/file/add', form), env, '1');
+    expect(res.status).toBe(413);
+    expect(await res.text()).toContain('单库');
+    if (limit !== '实际大小') expect(head).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+    expect((await current()).active_prefix).toBe(approvedPrefix);
+  });
+
   it('重命名后新清单记录实际大小，未知长度的旧声明仍不能自动恢复', async () => {
     fixture.sqlite.exec(`DELETE FROM library_revision_files; DELETE FROM library_revisions;
       UPDATE libraries SET active_prefix=NULL; UPDATE library_files SET size=0 WHERE path='a.wav'`);

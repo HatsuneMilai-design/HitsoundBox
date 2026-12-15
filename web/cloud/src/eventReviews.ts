@@ -9,6 +9,7 @@ import { MOD_QUEUE_GLOBAL_ACTIVE_OSZ_MAX_BYTES, MOD_QUEUE_GLOBAL_ACTIVE_OSZ_MAX_
 import { ensureEventPostsSchema } from './eventPostSchema';
 import { withEventMediaReferences } from './eventMediaLifecycle';
 import { ensureSchemaOnce } from './schemaOnce';
+import { hit, rateLimitsEnabled } from './rateLimit';
 import { extractZipEntry, readZipEntries } from './zipReader';
 
 const QQ_RE = /^[1-9]\d{4,14}$/;
@@ -554,6 +555,9 @@ export const apiEventReviewSubmissionOszGet = endpoint(async (request, env, post
   if (!s) throw fail(404, '附件不存在');
   if (s.submitter_id !== a.user.id && !(await roles(env, postId, a.user)).canReview) throw fail(403, '无权下载');
   if (!s.osz_r2_key || s.osz_expired || (s.osz_expires_at !== null && s.osz_expires_at <= Date.now())) throw fail(410, '附件已过期');
+  if (rateLimitsEnabled(env) && !(await hit(env, 'download', `u:${a.user.id}`))) {
+    return json({ error: '下载太频繁，请稍后再试' }, 429, { 'Retry-After': '60', 'Cache-Control': 'private, no-store' });
+  }
   const obj = request.method === 'HEAD' ? await env.SOUNDS.head(s.osz_r2_key) : await env.SOUNDS.get(s.osz_r2_key);
   if (!obj) {
     await env.DB.prepare(`UPDATE event_review_submissions SET osz_r2_key=NULL, osz_expired=1, updated_at=?

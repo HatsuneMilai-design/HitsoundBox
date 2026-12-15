@@ -5,11 +5,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  AlertCircle,
+  Check,
   ChevronDown,
   ChevronRight,
   Folder,
   FolderOpen,
-  HardDrive,
   Library,
   Link2,
   Loader2,
@@ -594,7 +595,7 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
         title="客户端内置音效（本地直出，离线可用）"
         aria-label="客户端内置音效"
       >
-        <HardDrive size={11} />
+        <Check size={12} strokeWidth={2.5} />
       </span>
     );
 
@@ -661,7 +662,13 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
           title={badge.title}
           aria-label="已本地缓存"
         >
-          <HardDrive size={11} />
+          {badge.icon === 'check' ? (
+            <Check size={12} strokeWidth={2.5} />
+          ) : badge.icon === 'loading' ? (
+            <Loader2 size={11} className="animate-spin" />
+          ) : (
+            <AlertCircle size={11} />
+          )}
         </span>
       ) : undefined;
 

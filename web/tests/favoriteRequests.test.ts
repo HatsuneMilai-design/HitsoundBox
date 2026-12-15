@@ -107,3 +107,28 @@ describe('收藏列表在途合并与身份/写入隔离', () => {
     fresh.resolve(response()); await current;
   });
 });
+
+it('builds the signed-in favorite key cache when the response includes totals', async () => {
+  const { useStore } = await import('@/store');
+  const previous = useStore.getState().user;
+  try {
+    useStore.setState({ user: { id: 7 } as import('@/types').User, myFavoriteKeys: null });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({
+      file: [{ target_type: 'file', target_id: '1:a.wav' }], counts: { library: 0, file: 40, beatmap: 0 },
+    })));
+    await useStore.getState().fetchMyFavoriteKeys();
+    expect(useStore.getState().myFavoriteKeys).toEqual(new Set(['file:1:a.wav']));
+  } finally { useStore.setState({ user: previous }); }
+});
+
+it('separates in-flight key and profile requests and retains the type filter', async () => {
+  const fetcher = vi.fn().mockImplementation(() => Promise.resolve(response()));
+  vi.stubGlobal('fetch', fetcher);
+  const keys = fetchMyFavoritesApi();
+  const profile = fetchMyFavoritesApi(undefined, { includeCounts: true });
+  expect(fetchMyFavoritesApi(undefined, { includeCounts: true })).toBe(profile);
+  await Promise.all([keys, profile, fetchMyFavoritesApi('file', { includeCounts: true })]);
+  expect(fetcher.mock.calls.map(([url]) => String(url).split('/api/')[1])).toEqual([
+    'favorites/mine', 'favorites/mine?include_counts=1', 'favorites/mine?type=file&include_counts=1',
+  ]);
+});

@@ -43,9 +43,11 @@ export default function ProfilePage() {
   const user = useStore((s) => s.user);
   const fetchMe = useStore((s) => s.fetchMe);
   const myLibraries = useStore((s) => s.myLibraries);
+  const myLibrariesTotal = useStore((s) => s.myLibrariesTotal);
   const fetchMine = useStore((s) => s.fetchMine);
   const navigateLibrary = useStore((s) => s.navigateLibrary);
   const recommendations = useStore((s) => s.recommendations);
+  const recommendationsTotal = useStore((s) => s.recommendationsTotal);
   const recommendationsStatus = useStore((s) => s.recommendationsStatus) ?? 'idle';
   const fetchRecommendations = useStore((s) => s.fetchRecommendations);
   const view = useStore((s) => s.view);
@@ -327,7 +329,7 @@ export default function ProfilePage() {
               <section className="profile-recommendations" data-tour="profile-recs" aria-labelledby="profile-recs-title">
                 <div className="profile-section-heading">
                   <h2 id="profile-recs-title">推荐谱面</h2>
-                  <span className="profile-section-count">{String(recommendations.length).padStart(2, '0')}</span>
+                  <span className="profile-section-count">{String(recommendationsTotal ?? recommendations.length).padStart(2, '0')}</span>
                 </div>
                 <div className="profile-recommendation-form">
                   <AddRecommendationRow disabled={false} onAdd={addRec} />
@@ -354,7 +356,7 @@ export default function ProfilePage() {
               <section className="profile-libraries" data-tour="profile-content" aria-labelledby="profile-libraries-title">
                 <div className="profile-section-heading">
                   <h2 id="profile-libraries-title">我的音效库</h2>
-                  <span className="profile-section-count">{String(myLibraries.length).padStart(2, '0')}</span>
+                  <span className="profile-section-count">{String(myLibrariesTotal ?? myLibraries.length).padStart(2, '0')}</span>
                   {myLibraries.length > 0 && (
                     <button
                       type="button"

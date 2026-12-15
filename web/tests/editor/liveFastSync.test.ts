@@ -121,10 +121,16 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<vo
   }
 }
 
+function acknowledgeHostSnapshot(ws: MockWebSocket): void {
+  const sent = ws.sent.find(frame => frame.type === 'map-snapshot');
+  if (!sent || sent.type !== 'map-snapshot') throw new Error('missing host snapshot');
+  ws.onmessage?.({ data: JSON.stringify({ type: 'map-snapshot-ack', mapId: sent.snapshot.mapId, rev: 1 }) });
+}
+
 function sendHostWelcome(ws: MockWebSocket, code: string): void {
   ws.onmessage?.({
     data: JSON.stringify({
-      type: 'welcome',
+      type: 'welcome', snapshotAck: true,
       code,
       editToken: 'tok-host',
       self: {
@@ -166,6 +172,7 @@ function sendHostWelcome(ws: MockWebSocket, code: string): void {
       map: null,
     } satisfies LiveServerToClientMessage),
   });
+  acknowledgeHostSnapshot(ws);
 }
 
 function decodeBatchBody(body: BodyInit | null | undefined): { items: Array<{ sha256: string }> } {
@@ -1481,7 +1488,7 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
     // 双方交换 welcome / member-joined，触发 WebRTC 握手
     hostWs.onmessage?.({
       data: JSON.stringify({
-        type: 'welcome',
+        type: 'welcome', snapshotAck: true,
         code: 'p2p123',
         editToken: 'tok-host',
         self: {
@@ -1536,6 +1543,7 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
       } satisfies LiveServerToClientMessage),
     });
 
+    acknowledgeHostSnapshot(hostWs);
     viewerWs.onmessage?.({
       data: JSON.stringify({
         type: 'welcome',

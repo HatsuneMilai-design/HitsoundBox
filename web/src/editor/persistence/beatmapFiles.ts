@@ -295,12 +295,17 @@ export async function resolveStoredBackground(
   assetStore: ProjectAssetStore,
   projectId: string,
   bgName: string | undefined,
+  strict = false,
 ): Promise<{ filename: string; blob: Blob } | null> {
+  const onReadError = (error: unknown) => {
+    if (strict) throw error;
+    return null;
+  };
   const wanted = bgName?.trim();
   if (!wanted) return null;
-  const exact = await assetStore.loadBackgroundFile(projectId, wanted).catch(() => null);
+  const exact = await assetStore.loadBackgroundFile(projectId, wanted).catch(onReadError);
   if (exact) return exact;
-  const mainBg = await assetStore.loadBackground(projectId).catch(() => null);
+  const mainBg = await assetStore.loadBackground(projectId).catch(onReadError);
   if (
     mainBg &&
     (mainBg.filename.toLowerCase() === wanted.toLowerCase() ||
@@ -308,7 +313,7 @@ export async function resolveStoredBackground(
   ) {
     return mainBg;
   }
-  const fromExtra = await assetStore.loadExtraFile(projectId, wanted).catch(() => null);
+  const fromExtra = await assetStore.loadExtraFile(projectId, wanted).catch(onReadError);
   if (fromExtra) return { filename: wanted, blob: fromExtra };
   return null;
 }

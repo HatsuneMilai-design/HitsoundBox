@@ -41,20 +41,24 @@ function roundAwayFromZero(v: number): number {
   return v < 0 ? -Math.round(-v) : Math.round(v);
 }
 
-/** 第一个 time > t 的下标（upper bound）。 */
-function upperBound(rows: readonly TimingPointRow[], t: number): number {
+export function compareTimingPoints(a: TimingPointRow, b: TimingPointRow): number {
+  return a.time - b.time || Number(b.uninherited) - Number(a.uninherited);
+}
+
+/** 查询默认取同刻所有行之后；插入时取同刻同色行之后。 */
+function upperBound(rows: readonly TimingPointRow[], t: number, insert?: TimingPointRow): number {
   let lo = 0;
   let hi = rows.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (rows[mid].time <= t) lo = mid + 1;
+    if (insert ? compareTimingPoints(rows[mid], insert) <= 0 : rows[mid].time <= t) lo = mid + 1;
     else hi = mid;
   }
   return lo;
 }
 
 export class ControlPoints {
-  /** 全部行，按 time 升序（等时保持插入序）。 */
+  /** 全部行，按 time 升序（同刻红线在前，同色保持插入序）。 */
   readonly rows: TimingPointRow[] = [];
 
   /** 红线视图（uninherited，beatLength>0），随 rows 同步维护。 */
@@ -63,11 +67,11 @@ export class ControlPoints {
   private greenRows: TimingPointRow[] = [];
 
   constructor(rows: TimingPointRow[] = []) {
-    for (const r of [...rows].sort((a, b) => a.time - b.time)) this.add(r);
+    for (const r of [...rows].sort(compareTimingPoints)) this.add(r);
   }
 
   add(row: TimingPointRow): void {
-    this.rows.splice(upperBound(this.rows, row.time), 0, row);
+    this.rows.splice(upperBound(this.rows, row.time, row), 0, row);
     if (row.uninherited) this.redRows.splice(upperBound(this.redRows, row.time), 0, row);
     else this.greenRows.splice(upperBound(this.greenRows, row.time), 0, row);
   }
@@ -77,7 +81,7 @@ export class ControlPoints {
     this.rows.length = 0;
     this.redRows = [];
     this.greenRows = [];
-    for (const r of [...rows].sort((a, b) => a.time - b.time)) this.add(r);
+    for (const r of [...rows].sort(compareTimingPoints)) this.add(r);
   }
 
   remove(row: TimingPointRow): boolean {

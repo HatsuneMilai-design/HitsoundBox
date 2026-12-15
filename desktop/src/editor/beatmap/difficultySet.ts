@@ -19,11 +19,38 @@ export interface DifficultyEntry {
   objectCount: number;
   /** .osz 包内原文件名（非 osu!standard 难度导出时用原名写回）。 */
   filename: string;
+  /** 仅在源目录导入或写入成功后记录，不能从元数据推断覆盖授权。 */
+  sourceOsuFilename?: string;
 }
 
 export interface DifficultySet {
   currentId: string;
   entries: DifficultyEntry[];
+}
+
+export function bindSourceOsuNames(set: DifficultySet): void {
+  for (const entry of set.entries) entry.sourceOsuFilename = entry.filename;
+}
+
+export function sourceSaveNames(set: DifficultySet | null, siblings: readonly { id: string }[]): (string | undefined)[] {
+  const byId = new Map(set?.entries.map(entry => [entry.id, entry.sourceOsuFilename]));
+  return [set?.currentId ?? 'main', ...siblings.map(d => d.id)].map(id => byId.get(id));
+}
+
+/** Match the export plan to the native commit receipt, never to ZIP traversal order. */
+export function bindWrittenSourceNames(
+  set: DifficultySet, ids: readonly string[], osuNames: readonly string[], writtenOsuNames: readonly string[],
+): DifficultySet {
+  const committed = new Set(writtenOsuNames);
+  const byId = new Map(ids.map((id, i) => [id, osuNames[i]]));
+  let changed = false;
+  const entries = set.entries.map(entry => {
+    const name = byId.get(entry.id);
+    if (entry.sourceOsuFilename || !name || !committed.has(name) || !/^[^\\/:]+\.osu$/i.test(name)) return entry;
+    changed = true;
+    return { ...entry, sourceOsuFilename: name };
+  });
+  return changed ? { ...set, entries } : set;
 }
 
 /** 其余难度的存档（IndexedDB difficulties store 的值）。 */

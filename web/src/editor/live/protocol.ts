@@ -26,11 +26,15 @@ export const LIVE_CLOSED_RETAIN_MS = 5 * 60 * 1000;
 export const LIVE_MAX_BLOB_BYTES = 32 * 1024 * 1024;
 export const LIVE_MAX_ROOM_BYTES = 96 * 1024 * 1024;
 export const LIVE_MAX_ROOM_BLOBS = 300;
+export const LIVE_MAX_EMBEDDED_SAMPLE_KEYS = LIVE_MAX_ROOM_BLOBS;
 export const LIVE_BATCH_MAX_ITEMS = 16;
 export const LIVE_BATCH_MAX_BYTES = 4 * 1024 * 1024;
 export const LIVE_BATCH_ITEM_MAX_BYTES = 512 * 1024;
 export const LIVE_MAX_SNAPSHOT_BYTES = 1_750_000;
-export const LIVE_MAX_OP_BYTES = 512_000;
+// Timing replacements carry the full list, including in a batch. Keep the old
+// budget for everything else and the snapshot ceiling for the whole frame.
+export const LIVE_MAX_OP_BYTES = LIVE_MAX_SNAPSHOT_BYTES;
+const LIVE_STANDARD_OP_BYTES = 512_000;
 export const LIVE_MAX_DIFFICULTIES = 64;
 export const LIVE_MAX_BACKGROUND_FILES = 64;
 export const LIVE_MAX_DIFFICULTY_BLOB_BYTES = 8 * 1024 * 1024;
@@ -187,6 +191,67 @@ export type LiveAtomicOp =
   | { kind: 'set-background'; background: string | null | undefined }
   | { kind: 'batch'; ops: LiveAtomicOp[] };
 
+/** A batch conflicts if any of its writes intersects the other operation. */
+export function liveOpsConflict(a: LiveAtomicOp, b: LiveAtomicOp): boolean {
+  const writes = new Set<string>();
+  function visit(op: LiveAtomicOp, check: boolean): boolean {
+    const touch = (key: string) => {
+      if (check) return writes.has(key);
+      writes.add(key);
+      return false;
+    };
+    switch (op.kind) {
+      case 'batch': return op.ops.some(child => visit(child, check));
+      // Stable time sorting preserves insertion order, so ties must follow server order.
+      case 'add-objects':
+      case 'update-objects': return op.objects.some(obj =>
+        touch('object:' + obj.id) || touch('time:' + Math.round(obj.time)));
+      case 'remove-objects': return op.ids.some(id => touch('object:' + id));
+      case 'set-sample-file': {
+        const slot = touch('sample:' + op.key.toLowerCase());
+        const file = op.asset ? touch('asset:' + op.asset.filename.toLowerCase()) : false;
+        return slot || file;
+      }
+      default: return touch(op.kind);
+    }
+  }
+  visit(a, false);
+  return visit(b, true);
+}
+
+function usesPipeLibraryKey(source: BeatmapSampleSource | null | undefined): boolean {
+  return source?.kind === 'library' && source.entryKey.includes('|');
+}
+
+export function liveOpUsesPipeLibraryKey(op: LiveAtomicOp): boolean {
+  switch (op.kind) {
+    case 'batch': return op.ops.some(liveOpUsesPipeLibraryKey);
+    case 'set-sample-file': return usesPipeLibraryKey(op.source);
+    case 'add-objects':
+    case 'update-objects': return op.objects.some(obj => usesPipeLibraryKey(obj.hitSample?.sampleRef));
+    default: return false;
+  }
+}
+
+/** Only call on validated operations. -1 means the operation does not replace timing. */
+export function liveTimingReplacementSize(op: LiveAtomicOp): number {
+  if (op.kind === 'replace-timing-points') return op.timingPoints.length;
+  if (op.kind !== 'batch') return -1;
+  return op.ops.reduce((max, child) => Math.max(max, liveTimingReplacementSize(child)), -1);
+}
+
+export function fitsLiveOpBytes(op: LiveAtomicOp, bytes: number): boolean {
+  if (bytes <= LIVE_STANDARD_OP_BYTES) return true;
+  if (bytes > LIVE_MAX_OP_BYTES) return false;
+  // Discount only the actual timing arrays, never other children in a mixed batch.
+  const timingBytes = (change: LiveAtomicOp): number => {
+    if (change.kind === 'batch') return change.ops.reduce((n, child) => n + timingBytes(child), 0);
+    return change.kind === 'replace-timing-points'
+      ? new TextEncoder().encode(JSON.stringify(change.timingPoints)).byteLength - 2 : 0;
+  };
+  return bytes - timingBytes(op) <= LIVE_STANDARD_OP_BYTES;
+}
+
 export interface LiveParticipant {
   clientId: string;
   username: string;
@@ -279,7 +344,7 @@ export type LiveEphemeralMessage = LivePresencePayload | LivePreviewPayload | Li
 
 export type LiveClientToServerMessage =
   | { type: 'map-snapshot'; snapshot: LiveMapSnapshot }
-  | { type: 'assets-updated'; mapId: string; assets: LiveAssetManifest }
+  | { type: 'assets-updated'; mapId: string; assets: LiveAssetManifest; fillMissingSamples?: boolean }
   | { type: 'op'; opId: string; mapId: string; op: LiveAtomicOp }
   | { type: 'set-permissions'; targetClientId?: string; canEdit?: boolean; allowAllEdit?: boolean; allowViewerDraw?: boolean; allowViewerChat?: boolean }
   | { type: 'chat'; clientMsgId: string; text: string }
@@ -292,6 +357,7 @@ export type LiveClientToServerMessage =
 export type LiveServerToClientMessage =
   | {
       type: 'welcome';
+      snapshotAck?: boolean;
       code: string;
       self: LiveParticipant;
       room: LiveRoomSettings;
@@ -306,6 +372,7 @@ export type LiveServerToClientMessage =
   | { type: 'participant-updated'; participant: LiveParticipant }
   | { type: 'room-settings'; room: LiveRoomSettings }
   | { type: 'edit-token'; editToken: string | null }
+  | { type: 'map-snapshot-ack'; mapId: string; rev: number }
   | { type: 'map-snapshot'; snapshot: LiveMapSnapshot }
   | { type: 'assets-updated'; mapId: string; assets: LiveAssetManifest }
   | { type: 'op'; rev: number; mapId: string; actorId: string; opId: string; op: LiveAtomicOp }
@@ -313,7 +380,7 @@ export type LiveServerToClientMessage =
   | { type: 'rtc-signal'; from: string; signal: LiveRtcSignal }
   | { type: 'ephemeral'; payload: LiveEphemeralMessage }
   | { type: 'room-closed'; reason: string }
-  | { type: 'error'; message: string; opId?: string; clientMsgId?: string; authoritativeMap?: LiveMapSnapshot }
+  | { type: 'error'; message: string; snapshotMapId?: string; opId?: string; clientMsgId?: string; authoritativeMap?: LiveMapSnapshot }
   | { type: 'pong'; t: number };
 
 export interface LiveCreateRoomResponse {
@@ -478,7 +545,15 @@ export function isValidLiveSampleSource(raw: unknown): boolean {
   }
   if (raw.kind === 'library') {
     if (!isSafeControlFreeString(raw.entryKey, 260)) return false;
-    return !raw.entryKey.includes('..') && !raw.entryKey.includes('|') && !raw.entryKey.includes('://') && !raw.entryKey.includes('\\') && !raw.entryKey.startsWith('/') && (raw.localBase === undefined || (isSafeControlFreeString(raw.localBase, 260) && raw.localBase.startsWith('/') && !raw.localBase.startsWith('//') && !raw.localBase.includes('..') && !raw.localBase.includes('://') && !raw.localBase.includes('\\')));
+    const isDot = (part: string) => part === '.' || part === '..';
+    const validBase = (base: string) =>
+      /^\/(?:community\/\d+|sounds|sounds-extra|samples(?:\/[\w.-]+)*)$/.test(base) && !base.split('/').some(isDot);
+    const sep = raw.entryKey.indexOf('|');
+    if (sep > 0 && !validBase(raw.entryKey.slice(0, sep))) return false;
+    const path = raw.entryKey.slice(sep + 1);
+    if (path.includes('|') || path.includes('://') || path.includes('\\') ||
+        path.split('/').some(part => !part || isDot(part))) return false;
+    return raw.localBase === undefined || (isSafeControlFreeString(raw.localBase, 260) && validBase(raw.localBase));
   }
   return false;
 }
@@ -499,6 +574,26 @@ export function isValidLiveAssetRefInput(ref: unknown, maxSize = LIVE_MAX_BLOB_B
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+}
+
+export function isValidSnapshotBeatmap(raw: unknown): raw is EditorBeatmapData {
+  if (!isPlainRecord(raw)) return false;
+  if (!isPlainRecord(raw.metadata) || !isPlainRecord(raw.difficulty) || !isPlainRecord(raw.editor)) return false;
+  if (!isPlainRecord(raw.sampleFiles)) return false;
+  for (const k of Object.keys(raw.sampleFiles)) {
+    if (!isSafeLiveRecordKey(k)) return false;
+  }
+  if (!Array.isArray(raw.hitObjects) || raw.hitObjects.length > LIVE_MAX_HIT_OBJECTS) return false;
+  for (const obj of raw.hitObjects) {
+    if (!isValidLiveHitObject(obj)) return false;
+  }
+  if (!Array.isArray(raw.timingPoints) || raw.timingPoints.length > LIVE_MAX_TIMING_POINTS) return false;
+  for (const tp of raw.timingPoints) {
+    if (!isPlainRecord(tp) || typeof tp.time !== 'number' || !Number.isFinite(tp.time) || typeof tp.beatLength !== 'number' || !Number.isFinite(tp.beatLength)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function hasControlChars(s: string): boolean {
@@ -582,7 +677,7 @@ export function isValidLiveOp(op: unknown, depth = 0): op is LiveAtomicOp {
     case 'remove-objects':
       return Array.isArray(o.ids) && o.ids.length <= 2000 && o.ids.every((id) => typeof id === 'string' && id.length <= 128);
     case 'replace-timing-points':
-      return Array.isArray(o.timingPoints) && o.timingPoints.length <= 5000 && o.timingPoints.every(isValidLiveTimingPoint);
+      return Array.isArray(o.timingPoints) && o.timingPoints.length <= LIVE_MAX_TIMING_POINTS && o.timingPoints.every(isValidLiveTimingPoint);
     case 'set-bookmarks':
       return Array.isArray(o.bookmarks) && o.bookmarks.length <= 4000;
     case 'set-sample-file':

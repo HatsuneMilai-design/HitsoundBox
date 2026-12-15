@@ -30,6 +30,8 @@ export interface OszExportInput {
   fetchSample: (url: string) => Promise<Uint8Array>;
   /** 谱面集其余难度（osu!standard = 谱面 + 它的 sampleMap；其他模式 = 包内原名 + 原文）。 */
   otherDifficulties?: OszOtherDifficulty[];
+  /** 仅用于源路径保存，顺序为当前难度、其余实际打包难度。新难度没有原名。 */
+  sourceOsuNames?: readonly (string | undefined)[];
   /** 其余难度用到、与当前难度不同的背景。 */
   extraBackgrounds?: { filename: string; bytes: Uint8Array }[];
   /** 谱面附带文件（皮肤图 / storyboard）的包内路径（2026-10-09）；字节经 loadExtraFile 取。 */
@@ -67,6 +69,8 @@ export interface OszExportReport {
 }
 
 export interface BeatmapFilesResult {
+  /** Actual reserved names, current difficulty first, then otherDifficulties in input order. */
+  osuNames: string[];
   files: Record<string, Uint8Array>;
   /** 下载文件名（{artist} - {title} ({creator}).osz，净化）。 */
   filename: string;
@@ -127,11 +131,20 @@ export async function buildBeatmapFiles(input: OszExportInput): Promise<BeatmapF
     return candidate;
   };
 
-  const osuName = claim(osuExportFilename(beatmap.metadata), 'beatmap.osu');
+  // Reserve original names before generating names for new difficulties.
+  const originals = input.sourceOsuNames ?? [];
+  for (const name of originals) {
+    if (!name) continue;
+    if (!/\.osu$/i.test(name) || /[\\/:]/.test(name) || used.has(name.toLowerCase())) {
+      throw new Error('源谱面文件名无效或重复，请重新打开谱面');
+    }
+    used.add(name.toLowerCase());
+  }
+  const osuName = originals[0] || claim(osuExportFilename(beatmap.metadata), 'beatmap.osu');
   // 其余难度的 .osu 紧跟当前难度占名（同名去重 -2，不互相覆盖）。
   const others = input.otherDifficulties ?? [];
-  const otherOsuNames = others.map((d) =>
-    claim(d.kind === 'beatmap' ? osuExportFilename(d.beatmap.metadata) : baseName(d.filename), 'beatmap.osu'),
+  const otherOsuNames = others.map((d, i) =>
+    originals[i + 1] || claim(d.kind === 'beatmap' ? osuExportFilename(d.beatmap.metadata) : baseName(d.filename), 'beatmap.osu'),
   );
   const otherBeatmaps = others.flatMap((d) => (d.kind === 'beatmap' ? [d] : []));
 
@@ -288,6 +301,7 @@ export async function buildBeatmapFiles(input: OszExportInput): Promise<BeatmapF
 
   return {
     files,
+    osuNames: [osuName, ...otherOsuNames],
     filename: oszExportFilename(beatmap.metadata),
     report: {
       files: Object.entries(files).map(([name, b]) => ({ name, size: b.length })),

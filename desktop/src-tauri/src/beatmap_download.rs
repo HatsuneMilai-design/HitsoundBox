@@ -1350,8 +1350,8 @@ async fn read_chunk_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::Client;
     use crate::net_proxy::ProxyConfig;
+    use reqwest::Client;
     use std::io::Write;
 
     fn test_pool(proxy: Option<String>) -> ProxyAwareClientPool {

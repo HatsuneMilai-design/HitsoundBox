@@ -36,6 +36,18 @@ if (args[0] === 'dev' && env.HSB_LOCAL_PORT !== undefined) {
   }
 }
 
+if (args[0] === 'dev') {
+  const readConfig = (file) => JSON.parse(readFileSync(path.join(repoRoot, 'src-tauri', file), 'utf8'));
+  const { windows, permissions } = readConfig('capabilities/default.json');
+  const { build, app } = readConfig('tauri.conf.json');
+  const dev = {
+    identifier: 'dev-server', windows, permissions, local: false,
+    remote: { urls: [build.devUrl + '/*'] },
+  };
+  const capabilities = [...app.security.capabilities, dev];
+  args.splice(1, 0, '--config', JSON.stringify({ app: { security: { capabilities } } }));
+}
+
 let res;
 if (args[0] === 'cargo-test') {
   res = spawnSync('cargo', ['test', '--lib', ...args.slice(1)], {

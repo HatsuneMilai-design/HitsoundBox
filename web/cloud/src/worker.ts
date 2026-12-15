@@ -35,13 +35,15 @@ import {
   followingCount,
   isFollowing,
   listRecommendations,
+  countRecommendations,
+  countLibraries,
 } from './db';
 import { ensureFileCounts } from './fileCounts';
 import { ensureLibraryClassification } from './libraryClassification';
 import { LEGACY_EXTRA_PREFIX, libraryFileKey, libraryLivePrefix } from './libraryStorage';
 import { OFFICIAL_STABLE_SOUNDS, STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '../../src/lib/officialStable';
 import { searchAll } from './search';
-import { apiUserBeatmaps } from './profileBeatmaps';
+import { apiUserBeatmaps, apiUserBeatmapCounts } from './profileBeatmaps';
 import { backfillBeatmapMetadata } from './beatmapMetadata';
 import { apiOfficialBeatmapSearch } from './officialBeatmapSearch';
 import { apiMascotChat } from './mascot';
@@ -450,8 +452,10 @@ async function apiLibraries(request: Request, env: Env, url: URL) {
 async function apiLibrariesMine(request: Request, env: Env) {
   const user = await sessionUser(request, env);
   if (!user) return json({ error: '请先登录' }, 401);
+  const filters = { ownerId: (user as any).id, publicOnly: false };
   return json({
-    libraries: await listLibraries(env.DB, { ownerId: (user as any).id, publicOnly: false }),
+    libraries: await listLibraries(env.DB, filters),
+    totalCount: await countLibraries(env.DB, filters),
   });
 }
 
@@ -623,6 +627,8 @@ async function apiUserProfile(request: Request, env: Env, seg: string) {
       is_following: viewer ? await isFollowing(env.DB, (viewer as any).id, (user as any).id) : false,
     },
     libraries,
+    libraries_total: await countLibraries(env.DB, { ownerId: user.id, publicOnly: !self }),
+    recommendations_total: await countRecommendations(env.DB, user.id),
     recommendations: await listRecommendations(env.DB, { userId: (user as any).id }),
   });
 }
@@ -706,7 +712,7 @@ async function apiStatsPlay(request: Request, env: Env) {
   for (const e of entries) {
     const key = `${e.libraryId}\0${e.path}`;
     const prev = merged.get(key);
-    if (prev) prev.n += e.n;
+    if (prev) prev.n = Math.min(PLAY_MAX_N, prev.n + e.n);
     else merged.set(key, { libraryId: e.libraryId, path: e.path, n: e.n });
   }
 
@@ -838,6 +844,7 @@ const CONTENT_ROUTES = [
   /^\/api\/uploads\/multipart\/create$/,
   /^\/api\/libraries$/,
   /^\/api\/libraries\/[^/]+\/(?:comments|rating|versions)$/,
+  /^\/api\/libraries\/[^/]+\/file\/(?:add|replace|rename)$/,
   /^\/api\/events\/posts\/[a-z0-9_-]+\/(?:comments|review\/submissions)$/,
   /^\/api\/events\/newcomer\/submissions$/,
   /^\/api\/mod-queues\/by-user\/[^/]+\/submissions$/,
@@ -1026,6 +1033,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return apiLibraryDetail(request, env, m[1]);
     }
     if ((m = /^\/api\/users\/([^/]+)\/beatmaps$/.exec(path))) return apiUserBeatmaps(request, env, m[1]);
+    if ((m = /^\/api\/users\/([^/]+)\/beatmap-counts$/.exec(path))) return apiUserBeatmapCounts(request, env, m[1]);
     if ((m = /^\/api\/users\/([^/]+)$/.exec(path))) {
       return apiUserProfile(request, env, m[1]);
     }

@@ -963,13 +963,37 @@
   background: rgba(255, 255, 255, 0.08);
 }
 
-.editor-midi-lane-canvas {
+.editor-midi-lane-canvas-wrap {
+  position: relative;
   flex: 1 1 0;
   min-width: 0;
+  height: 100%;
+}
+
+.editor-midi-lane-canvas {
+  width: 100%;
   height: 100%;
   display: block;
   touch-action: none;
   cursor: crosshair;
+}
+
+.editor-midi-lane-readout {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 102, 171, 0.6);
+  background: rgba(21, 19, 34, 0.95);
+  color: #ffd6e9;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
 }
 
 html[data-performance-mode="true"] .editor-midi-layer,

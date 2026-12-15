@@ -240,6 +240,7 @@ export interface LocalSaveResult {
   folderPath: string;
   rootPath: string;
   writtenFiles: number;
+  writtenOsuNames?: string[];
 }
 
 export type LaunchAction =
@@ -441,12 +442,16 @@ export async function saveLocalBeatmapFolder(
   suggestedFolderName: string,
   boundFolderPath: string | null,
   targetSourceFolder?: string | null,
+  sourceOsuNames: readonly string[] = [],
 ): Promise<LocalSaveResult> {
   return invoke<LocalSaveResult>('save_local_beatmap_folder_cmd', zipBytes, {
     headers: {
       'x-hsb-suggested-folder': encodeURIComponent(suggestedFolderName),
       ...(boundFolderPath ? { 'x-hsb-bound-folder-path': encodeURIComponent(boundFolderPath) } : {}),
-      ...(targetSourceFolder ? { 'x-hsb-target-source-folder': encodeURIComponent(targetSourceFolder) } : {}),
+      ...(targetSourceFolder ? {
+        'x-hsb-target-source-folder': encodeURIComponent(targetSourceFolder),
+        'x-hsb-source-osu-names': encodeURIComponent(JSON.stringify(sourceOsuNames)),
+      } : {}),
     },
   });
 }

@@ -212,7 +212,7 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
                   <section className="profile-recommendations" aria-labelledby="public-profile-recs-title">
                     <div className="profile-section-heading">
                       <h2 id="public-profile-recs-title">推荐谱面</h2>
-                      <span className="profile-section-count">{String(data.recommendations.length).padStart(2, '0')}</span>
+                      <span className="profile-section-count">{String(data.recommendations_total ?? data.recommendations.length).padStart(2, '0')}</span>
                     </div>
                     {data.recommendations.length > 0 ? (
                       <div className="profile-recommendation-list">
@@ -233,7 +233,7 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
                   <section className="profile-libraries" aria-labelledby="public-profile-libraries-title">
                     <div className="profile-section-heading">
                       <h2 id="public-profile-libraries-title">音效库</h2>
-                      <span className="profile-section-count">{String(data.libraries.length).padStart(2, '0')}</span>
+                      <span className="profile-section-count">{String(data.libraries_total ?? data.libraries.length).padStart(2, '0')}</span>
                       {data.libraries.length > 0 && (
                         <button
                           type="button"

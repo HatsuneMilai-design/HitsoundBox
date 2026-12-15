@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../cloud/src/archiveReader', () => ({ openArchive: vi.fn() }));
+import { entryKey } from '../../src/lib/api';
 import { LiveRoomDO } from '../../cloud/src/liveRoom';
 import {
   apiLiveBlobGet,
@@ -25,6 +26,8 @@ import { createCircle } from '../../src/editor/objects/hitObject';
 import {
   applyLiveOpToData,
   LIVE_MAX_HIT_OBJECTS,
+  LIVE_MAX_ROOM_BLOBS,
+  LIVE_MAX_SNAPSHOT_BYTES,
   parseLiveRoomCodeFromInput,
   type LiveAtomicOp,
   type LiveMapSnapshot,
@@ -192,7 +195,7 @@ describe('live protocol helpers', () => {
 });
 
 describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
-  async function roomAtObjectLimit() {
+  async function roomAtObjectLimit(compact = false) {
     const { env, db, sqlite } = setupEnv();
     sqlite.exec("INSERT INTO users(id,osu_id,username) VALUES(1,1,'Host')");
     const sessionHash = await hashSessionToken(await createSession(db, 1));
@@ -201,7 +204,10 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
     const { state, sockets } = createFakeDoState();
     const data = createEmptyBeatmapData();
     const circle = (id: string, time = 0) => createCircle({ id, x: 100, y: 120, time });
-    data.hitObjects = Array.from({ length: LIVE_MAX_HIT_OBJECTS }, (_, i) => circle(String(i), i + 1));
+    // Minimal wire objects isolate the count limit from the independent snapshot budget.
+    data.hitObjects = Array.from({ length: LIVE_MAX_HIT_OBJECTS }, (_, i) => compact
+      ? { id: String(i), kind: 'circle', time: i + 1, x: 100, y: 120 } as ReturnType<typeof circle>
+      : circle(String(i), i + 1));
     const snapshot: LiveMapSnapshot = {
       mapId: 'm', rev: 1, beatmap: data, formatVersion: 14, sampleMap: {},
       assets: { audio: null, background: null, embeddedSamples: {} },
@@ -218,10 +224,16 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
     const submit = (opId: string, op: LiveAtomicOp) => room.webSocketMessage(
       host as unknown as WebSocket, JSON.stringify({ type: 'op', mapId: 'm', opId, op }),
     );
-    // The normal assets checkpoint exposes either the active room or its hibernation replay.
+    // The full synthetic 20k-object map exceeds the wire budget. Its log must still replay,
+    // but an assets update cannot checkpoint the oversized result or discard the log.
     const checkpoint = async (instance: LiveRoomDO) => {
+      if (compact) return (instance as unknown as { loadMap(): Promise<LiveMapSnapshot> }).loadMap();
+      const log = await state.storage.get('oplog');
       await instance.webSocketMessage(host as unknown as WebSocket, JSON.stringify({ type: 'assets-updated', mapId: 'm', assets: {} }));
-      return (await state.storage.get<LiveMapSnapshot>('map'))!;
+      expect(host.sent.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('快照') });
+      expect(await state.storage.get('oplog')).toEqual(log);
+      expect((await state.storage.get<LiveMapSnapshot>('map'))?.rev).toBe(1);
+      return (instance as unknown as { loadMap(): Promise<LiveMapSnapshot> }).loadMap();
     };
     return { room, state, env, circle, submit, checkpoint, host, viewer, snapshot };
   }
@@ -247,7 +259,7 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
   });
 
   it('按操作顺序计算最终数量，重复添加不占额，同一空位只能被一个新物件占用', async () => {
-    const { room, state, env, circle, submit, checkpoint, viewer, host, snapshot } = await roomAtObjectLimit();
+    const { room, state, env, circle, submit, checkpoint, viewer, host, snapshot } = await roomAtObjectLimit(true);
     await submit('duplicates', { kind: 'add-objects', objects: [circle('0'), circle('0')] });
     await submit('swap', { kind: 'batch', ops: [
       { kind: 'add-objects', objects: [circle('swap'), circle('swap')] },
@@ -1588,12 +1600,15 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
     await room.fetch(new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }));
     const hostWs = createdPairs.at(-1)![1];
 
+    expect.soft(hostWs.sent.find(m => m.type === 'welcome')).toMatchObject({ snapshotAck: true });
     // 1. 畸形 map-snapshot 被拒绝（包含原型保留键与非法 hitObjects）
     await room.webSocketMessage(
       hostWs as unknown as WebSocket,
       '{"type":"map-snapshot","snapshot":{"mapId":"bad-map","rev":1,"beatmap":{"metadata":{},"difficulty":{},"editor":{},"sampleFiles":{"__proto__":{}},"hitObjects":[],"timingPoints":[]},"formatVersion":14,"sampleMap":{},"assets":{"audio":null,"background":null,"embeddedSamples":{}}}}',
     );
     expect(hostWs.sent.some((m) => m.type === 'error' && m.message.includes('不合法'))).toBe(true);
+
+    expect.soft(hostWs.sent.at(-1)).toMatchObject({ type: 'error', snapshotMapId: 'bad-map' });
 
     // 合法快照后启用 allowAllEdit
     await room.webSocketMessage(
@@ -1610,6 +1625,7 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
         },
       }),
     );
+    expect(hostWs.sent.at(-1)).toEqual({ type: 'map-snapshot-ack', mapId: 'good-map', rev: 1 });
     await room.webSocketMessage(
       hostWs as unknown as WebSocket,
       JSON.stringify({ type: 'set-permissions', allowAllEdit: true }),
@@ -1889,6 +1905,315 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     return {...ctx,room,fake,code,hostCookie,editorCookie,cookieFor,hostUrl:wsUrl,editToken,issue,redeem,connect,verify,message,snapshot,op};
   }
 
+  it.each([false, true])('presence 等待期间保留并发改名、降权和顶号 replaced=%s', async replaced => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const viewer = await f.connect(await f.issue(f.editorCookie));
+    const pending = f.message(host, { type: 'ephemeral', payload: { kind: 'presence', timeMs: 42 } });
+    host.serializeAttachment({ ...host.attachment as object, username: 'changed', canEdit: false, replaced });
+    await pending;
+    expect(host.attachment).toMatchObject({ username: 'changed', canEdit: false, replaced, timeMs: replaced ? 0 : 42 });
+    expect(viewer.sent.some(m => m.type === 'ephemeral')).toBe(!replaced);
+  });
+
+  it('主播续租失败不发布未连接的 hostClientId', async () => {
+    const f = await openRoom();
+    await f.connect(f.hostUrl);
+    const url = await f.issue(f.hostCookie);
+    const before = await f.fake.state.storage.get('meta');
+    const room = f.room as unknown as { syncLease: () => Promise<boolean>; metaCache?: unknown };
+    vi.spyOn(room, 'syncLease').mockResolvedValueOnce(false);
+    expect((await f.redeem(url)).status).toBe(404);
+    expect(await f.fake.state.storage.get('meta')).toEqual(before);
+    expect(room.metaCache).toBeUndefined();
+  });
+
+  const sample = { filename: 'x.wav', sha256: 'a'.repeat(64), size: 1 };
+  const samples = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [i + '.wav', sample]));
+
+  const timingOp = (count: number) => ({
+    kind: 'replace-timing-points',
+    timingPoints: Array.from({ length: count }, (_, time) => ({
+      time, beatLength: 500, meter: 4, sampleSet: 'normal', sampleIndex: 0, volume: 80, uninherited: true, effects: 0,
+    })),
+  });
+
+  it('accepts snapshot-sized timing changes and sends old viewers a readable snapshot', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const viewer = await f.connect(await f.issue(f.editorCookie));
+    await f.message(host, f.snapshot('map'));
+    const op = { kind: 'batch', ops: [timingOp(10_000)] };
+    await f.message(host, { ...f.op('map', 1), op });
+    expect(host.sent.at(-1)?.type).toBe('op');
+    const last = viewer.sent.at(-1);
+    expect(last?.type === 'map-snapshot' && last.snapshot.beatmap.timingPoints.length).toBe(10_000);
+    const saved = await f.fake.state.storage.get<LiveMapSnapshot>('map');
+    expect(saved?.rev).toBe(2);
+    expect(saved?.beatmap.timingPoints).toHaveLength(10_000);
+  });
+
+  it('rejects an over-budget resulting map, invalid count and oversized plain op with authoritative state', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const snap = f.snapshot('map');
+    snap.snapshot.beatmap.metadata.title = '谱'.repeat(235_000);
+    await f.message(host, snap);
+    const overBudget = timingOp(9500);
+    expect(new TextEncoder().encode(JSON.stringify([snap.snapshot, overBudget.timingPoints])).length).toBeGreaterThan(LIVE_MAX_SNAPSHOT_BYTES);
+    for (const op of [overBudget, timingOp(10_001), { kind: 'set-metadata', metadata: { title: '谱'.repeat(180_000) } }]) {
+      await f.message(host, { ...f.op('map', 1), op });
+      const reply = host.sent.at(-1);
+      expect.soft(reply?.type === 'error' && reply.opId === 'mark' && reply.authoritativeMap?.rev).toBe(1);
+    }
+    expect((await f.fake.state.storage.get<LiveMapSnapshot>('map'))?.rev).toBe(1);
+  });
+
+  it('logs a small op without cloning or serializing the whole map, and commits only after storage', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    await f.message(host, f.snapshot('map'));
+    const map = await f.room['loadMap']();
+    const storage = f.fake.state.storage;
+    const put = storage.put.bind(storage);
+    vi.spyOn(storage, 'put').mockImplementationOnce(async (key: string | Record<string, unknown>, value?: unknown) => {
+      expect(map?.rev).toBe(1);
+      expect(map?.beatmap.editor.bookmarks).toEqual([]);
+      if (typeof key === 'string') await put(key, value);
+      else await put(key);
+    });
+    const clone = vi.spyOn(globalThis, 'structuredClone');
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      await f.message(host, f.op('map', 42));
+      expect(clone.mock.calls.some(([value]) => value === map)).toBe(false);
+      expect(stringify.mock.calls.some(([value]) => value && typeof value === 'object' && 'beatmap' in value)).toBe(false);
+    } finally {
+      clone.mockRestore();
+      stringify.mockRestore();
+    }
+    expect(await f.room['loadMap']()).toMatchObject({ rev: 2, beatmap: { editor: { bookmarks: [42] } } });
+  });
+
+  function pipeBinding(nested: boolean): LiveAtomicOp {
+    const source = { kind: 'library' as const, entryKey: '/sounds|kick.wav' };
+    if (!nested) return { kind: 'set-sample-file', key: 'kick', source };
+    const circle = createCircle({ id: 'c', x: 10, y: 20, time: 100 });
+    circle.hitSample.sampleRef = source;
+    return { kind: 'batch', ops: [{ kind: 'set-bookmarks', bookmarks: [15] },
+      { kind: 'batch', ops: [{ kind: 'add-objects', objects: [circle] }] }] };
+  }
+
+  it.each([false, true])('sends a projected snapshot to timing-capable legacy viewers for pipe keys (nested=%s)', async nested => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl + '&libraryPipe=1');
+    const viewer = await f.connect(await f.issue(f.editorCookie) + '&fullTiming=1');
+    const snap = f.snapshot('map');
+    await f.message(host, snap);
+    const op = pipeBinding(nested);
+    await f.message(host, { ...f.op('map', 1), op });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'op', op, rev: 2 });
+    applyLiveOpToData(snap.snapshot.beatmap, snap.snapshot.assets, op);
+    expect(viewer.sent.at(-1)).toEqual({ type: 'map-snapshot', snapshot: { ...snap.snapshot, rev: 2 } });
+    await f.message(host, f.op('map', 2));
+    expect(viewer.sent.at(-1)).toMatchObject({ type: 'op', rev: 3 });
+  });
+
+  it.each([0, 2])('serializes each compatibility frame once for %i legacy viewers', async legacyCount => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl + '&libraryPipe=1');
+    await f.message(host, f.snapshot('map'));
+    const peers = Array.from({ length: 2 + legacyCount }, (_, i) => {
+      const peer = new FakeSocket();
+      peer.serializeAttachment({ clientId: 'viewer-' + i, isHost: false, libraryPipe: i < 2 });
+      f.fake.sockets.add(peer);
+      return peer;
+    });
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      await f.message(host, { ...f.op('map', 1), op: pipeBinding(false) });
+      const frames = stringify.mock.calls.map(([value]) => value);
+      expect.soft(frames.filter(v => v?.type === 'op' && v.rev === 2)).toHaveLength(1);
+      expect.soft(frames.filter(v => v?.type === 'map-snapshot')).toHaveLength(legacyCount ? 1 : 0);
+    } finally {
+      stringify.mockRestore();
+    }
+    for (const [i, peer] of peers.entries()) {
+      expect(peer.sent).toMatchObject([i < 2 ? { type: 'op', rev: 2 } : { type: 'map-snapshot', snapshot: { rev: 2 } }]);
+    }
+  });
+
+  it.each([false, true])('preserves a racing editor binding on fill-only host publish (mirror only=%s)', async mirrorOnly => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const editor = await f.connect(await f.issue(f.editorCookie));
+    await f.message(host, { type: 'set-permissions', allowAllEdit: true });
+    await f.message(host, f.snapshot('map'));
+    const newer = { ...sample, filename: 'X.WAV', sha256: 'b'.repeat(64) };
+    const extra = { ...sample, filename: 'new.wav' };
+    const op = { kind: 'set-sample-file', key: 'kick', source: { kind: 'embedded', filename: newer.filename }, asset: newer };
+    const publish = { type: 'assets-updated', mapId: 'map', fillMissingSamples: true, assets: {
+      embeddedSamples: { ...(!mirrorOnly && { 'X.WAV': sample }), 'new.wav': extra },
+      mirrorSetId: 42, mirrorHashes: { 'sample:X.WAV': sample.sha256, 'sample:new.wav': extra.sha256, audio: sample.sha256 },
+    } };
+    await Promise.all([f.message(editor, { ...f.op('map', 1), op }), f.message(host, publish)]);
+    const saved = await f.fake.state.storage.get<LiveMapSnapshot>('map');
+    expect(saved?.rev).toBe(2);
+    expect.soft(saved?.assets.embeddedSamples).toEqual({ 'x.wav': newer, 'new.wav': extra });
+    expect.soft(saved?.assets.mirrorHashes).toEqual({ 'sample:new.wav': extra.sha256, audio: sample.sha256 });
+    for (const peer of [host, editor]) {
+      expect(peer.sent.at(-1)).toEqual({ type: 'assets-updated', mapId: 'map', assets: saved?.assets });
+    }
+  });
+
+  it('resyncs a legacy editor that sent a pipe key it cannot parse on echo', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl + '&libraryPipe=1');
+    const viewer = await f.connect(await f.issue(f.editorCookie));
+    await f.message(host, { type: 'set-permissions', allowAllEdit: true });
+    await f.message(host, f.snapshot('map'));
+    const op = pipeBinding(false);
+    await f.message(viewer, { ...f.op('map', 1), op });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'op', op, rev: 2 });
+    expect(viewer.sent.at(-1)).toMatchObject({ type: 'map-snapshot', snapshot: { rev: 2,
+      beatmap: { sampleFiles: { kick: { kind: 'library', entryKey: '/sounds|kick.wav' } } } } });
+  });
+
+  it.each([false, true])('rejects pipe edits before commit for a legacy host (nested=%s)', async nested => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl + '&fullTiming=1');
+    const viewer = await f.connect(await f.issue(f.editorCookie) + '&libraryPipe=1');
+    await f.message(host, { type: 'set-permissions', allowAllEdit: true });
+    await f.message(host, f.snapshot('map'));
+    const count = host.sent.length;
+    await f.message(viewer, { ...f.op('map', 1), op: pipeBinding(nested) });
+    expect(viewer.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark',
+      message: '主播客户端版本较旧，暂不支持同步该音效库绑定', authoritativeMap: { rev: 1 } });
+    expect(host.sent).toHaveLength(count);
+    expect((await f.room['loadMap']())?.rev).toBe(1);
+  });
+
+  it.each([false, true])('respects host capabilities during reconnect grace after hibernation (modern=%s)', async modern => {
+    const f = await openRoom();
+    const flags = '&fullTiming=1&libraryPipe=1';
+    const host = await f.connect(f.hostUrl + (modern ? flags : ''));
+    const editor = await f.connect(await f.issue(f.editorCookie) + flags);
+    await f.message(host, { type: 'set-permissions', allowAllEdit: true });
+    await f.message(host, f.snapshot('map'));
+    host.close();
+    await f.room.webSocketClose(host as unknown as WebSocket);
+    expect(editor.sent.at(-1)).toMatchObject({ type: 'room-settings', room: { hostConnected: false } });
+    const resumed = new LiveRoomDO(f.fake.state, f.env);
+    let rev = 1;
+    for (const op of [timingOp(5001), pipeBinding(false)]) {
+      await f.message(editor, { ...f.op('map', 1), op }, resumed);
+      if (modern) expect(editor.sent.at(-1)).toMatchObject({ type: 'op', rev: ++rev });
+      else expect.soft(editor.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark',
+        message: expect.stringContaining('主播客户端版本较旧'), authoritativeMap: { rev } });
+    }
+    await f.message(editor, f.op('map', 3), resumed);
+    expect(editor.sent.at(-1)).toMatchObject({ type: 'op', rev: rev + 1 });
+  });
+
+  it('broadcasts library bindings to viewers and rejects unsafe keys without advancing the map', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl + '&libraryPipe=1');
+    const viewer = await f.connect(await f.issue(f.editorCookie) + '&libraryPipe=1');
+    await f.message(host, f.snapshot('map'));
+    const change = (key: string) => ({ kind: 'set-sample-file', key: 'kick', source: { kind: 'library', entryKey: key } });
+    let rev = 1;
+    for (const entry of [
+      { path: 'kit/hit.wav' }, { baseUrl: '/community/123', path: 'kit/hit.wav' },
+      { baseUrl: '/sounds', path: 'hit.wav' }, { baseUrl: '/samples/pack', path: 'hit.wav' },
+      { baseUrl: '/sounds-extra', path: 'snare.wav' },
+    ]) {
+      const op = change(entryKey(entry));
+      await f.message(host, { ...f.op('map', 1), opId: 'bind-' + rev, op });
+      rev++;
+      expect(host.sent.at(-1)).toMatchObject({ type: 'op', op, rev });
+      expect(viewer.sent.at(-1)).toMatchObject({ type: 'op', op, rev });
+    }
+    for (const key of ['|../hit', '|https://host', '/sounds||hit', '/private|hit']) {
+      await f.message(host, { ...f.op('map', 1), op: change(key) });
+      expect(host.sent.at(-1)).toMatchObject({ type: 'error', authoritativeMap: { rev } });
+      expect(viewer.sent.at(-1)).toMatchObject({ type: 'op', rev });
+    }
+    expect(host.closed || viewer.closed).toBe(false);
+  });
+
+  it('projects nested sample additions without a map clone even on overflow', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const snap = f.snapshot('map');
+    snap.snapshot.assets.embeddedSamples = samples(LIVE_MAX_ROOM_BLOBS - 1);
+    await f.message(host, snap);
+    const map = await f.room['loadMap']();
+    const change = (filename: string) => ({ kind: 'set-sample-file', key: 'kick',
+      source: { kind: 'embedded', filename }, asset: { ...sample, filename } });
+    const clone = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      await f.message(host, { ...f.op('map', 1), op: { kind: 'batch', ops: [change('a.wav'),
+        { kind: 'batch', ops: [change('A.wav'), change('b.wav')] }] } });
+      expect(host.sent.at(-1)).toMatchObject({ type: 'error', authoritativeMap: { rev: 1 } });
+      expect(clone.mock.calls.some(([value]) => value === map)).toBe(false);
+    } finally { clone.mockRestore(); }
+    expect(await f.fake.state.storage.get('oplog')).toEqual([]);
+  });
+
+  it('rejects the 301st embedded key inside a batch without committing earlier children', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const snap = f.snapshot('map');
+    snap.snapshot.assets.embeddedSamples = samples(LIVE_MAX_ROOM_BLOBS);
+    await f.message(host, snap);
+    const change = (filename: string) => ({ kind: 'set-sample-file', key: 'kick',
+      source: { kind: 'embedded', filename }, asset: { ...sample, filename } });
+    await f.message(host, { ...f.op('map', 1), op: { kind: 'batch', ops: [f.op('map', 2).op, change('new.wav')] } });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark',
+      authoritativeMap: { rev: 1, beatmap: { editor: { bookmarks: [] } } } });
+    await f.message(host, { ...f.op('map', 1), op: change('0.WAV') });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'op', rev: 2 });
+  });
+
+  it('checks UTF-8 snapshot bytes before logging even a small non-timing operation', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const snap = f.snapshot('map');
+    snap.snapshot.beatmap.metadata.title = '谱'.repeat(Math.floor((LIVE_MAX_SNAPSHOT_BYTES - 5000) / 3));
+    await f.message(host, snap);
+    const op = { kind: 'set-bookmarks', bookmarks: Array.from({ length: 1000 }, (_, i) => i + 100000) };
+    await f.message(host, { ...f.op('map', 1), op });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark', authoritativeMap: { rev: 1 } });
+    await f.message(host, f.op('map', 2));
+    expect(host.sent.at(-1)).toMatchObject({ type: 'op', rev: 2 });
+  });
+
+  it('初始快照和增量合并均拒绝超出键数的内嵌音效', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const snap = f.snapshot('map');
+    snap.snapshot.assets.embeddedSamples = samples(LIVE_MAX_ROOM_BLOBS + 1);
+    await f.message(host, snap);
+    expect.soft(host.sent.at(-1)?.type).toBe('error');
+    expect.soft(!!await f.fake.state.storage.get('map')).toBe(false);
+    snap.snapshot.assets.embeddedSamples = samples(LIVE_MAX_ROOM_BLOBS);
+    await f.message(host, snap);
+    const update = (key: string) => f.message(host, { type: 'assets-updated', mapId: 'map',
+      assets: { embeddedSamples: { [key]: { ...sample, size: 2 } } } });
+    await update('0.WAV');
+    const before = await f.fake.state.storage.get<LiveMapSnapshot>('map');
+    expect(before?.assets.embeddedSamples['0.wav'].size).toBe(2);
+    host.sent.length = 0;
+    await update('new.wav');
+    expect.soft(host.sent).toMatchObject([{ type: 'error', snapshotMapId: 'map' }]);
+    await f.message(host, { type: 'assets-updated', mapId: 'map',
+      assets: { embeddedSamples: samples(LIVE_MAX_ROOM_BLOBS + 1) } });
+    expect(host.sent[1]).toMatchObject({ type: 'error', snapshotMapId: 'map' });
+    expect(await f.fake.state.storage.get('map')).toEqual(before);
+  });
+
+  it('资产合并按 UTF-8 快照字节拒绝超限，不修改缓存或磁盘', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const snap = f.snapshot('map');
+    snap.snapshot.beatmap.metadata.title = '谱'.repeat(Math.floor((LIVE_MAX_SNAPSHOT_BYTES - 5000) / 3));
+    await f.message(host, snap);
+    const storage = f.fake.state.storage;
+    expect((await storage.get<LiveMapSnapshot>('map'))?.mapId).toBe('map');
+    const update = (embeddedSamples: object) => f.message(host, { type: 'assets-updated', mapId: 'map', assets: { embeddedSamples } });
+    await update(samples(100));
+    expect(host.sent.at(-1)).toMatchObject({ type: 'error', snapshotMapId: 'map' });
+    const readSamples = async () => (await storage.get<LiveMapSnapshot>('map'))?.assets.embeddedSamples;
+    expect(await readSamples()).toEqual({});
+    await update(samples(1));
+    expect(await readSamples()).toEqual(samples(1));
+  });
+
   it('切谱写入中断后休眠仍保留完整旧谱，重试后只恢复新谱和自己的日志',async()=>{
     const f=await openRoom(), host=await f.connect(f.hostUrl), storage=f.fake.state.storage;
     await f.message(host,f.snapshot('old'));
@@ -1921,6 +2246,7 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     for (const message of [f.op('map',1),{type:'assets-updated',mapId:'map',assets:{mirrorSetId:44}}]) {
       vi.spyOn(storage,'put').mockRejectedValueOnce(new Error('disk busy'));
       await expect(f.message(host,message)).rejects.toThrow('disk busy');
+      if (message.type === 'op') expect(host.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark', authoritativeMap: { rev: 1 } });
     }
     await f.message(host,f.op('map',2));
     expect(await storage.get('oplog')).toEqual([expect.objectContaining({rev:2,op:{kind:'set-bookmarks',bookmarks:[2]}})]);
@@ -1942,6 +2268,7 @@ describe('直播切谱、权限与跨存储状态回归', () => {
       throw new Error('ack lost');
     });
     await expect(f.message(host,f.op('map',1))).rejects.toThrow('ack lost');
+    expect(host.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark', authoritativeMap: { rev: 2 } });
     await f.message(host,f.op('map',2));
     expect(await storage.get('oplog')).toEqual([
       expect.objectContaining({rev:2,op:{kind:'set-bookmarks',bookmarks:[1]}}),

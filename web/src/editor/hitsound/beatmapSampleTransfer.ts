@@ -128,6 +128,13 @@ export function resolveDropHitAtPoint(sourceKey: string, x: number, y: number): 
   return null;
 }
 
+interface CommittedEmbeddedEdit {
+  projectId: string;
+  filename: string;
+  version: number;
+  previous: Blob | null;
+}
+
 interface EmbeddedEdit {
   assets: ProjectAssetStore;
   current(): {
@@ -142,7 +149,7 @@ interface EmbeddedEdit {
   dstKey: string;
   filename: string;
   urlFor?(name: string): string | undefined;
-  prepareLive?(blob: Blob, owns: () => boolean): Promise<((forward: boolean) => void) | undefined>;
+  prepareLive?(blob: Blob, owns: () => boolean): Promise<((forward: boolean, committed: CommittedEmbeddedEdit) => void) | undefined>;
   preview(blob: Blob | null, forward: boolean): void;
   commit(command: EditorCommand): void;
   report(error: unknown): void;
@@ -206,10 +213,14 @@ export async function commitEmbeddedEdit(edit: EmbeddedEdit): Promise<void> {
   let initial = true;
   const replay = (forward: boolean) => {
     const blob = forward ? next : previous;
-    if (!initial) void write(blob).catch(report);
+    if (!initial) {
+      void write(blob).catch(report);
+      expected = version();
+    }
     initial = false;
-    publish?.(forward);
+    // Publishing can synchronously reject the edit and restore the old preview.
     preview(blob, forward);
+    publish?.(forward, { projectId, filename, version: expected, previous });
   };
   edit.commit({
     label: '替换内嵌音效字节',

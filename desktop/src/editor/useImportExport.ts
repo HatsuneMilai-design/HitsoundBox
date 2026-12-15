@@ -7,7 +7,7 @@ import { useEffect, useRef, type MutableRefObject } from 'react';
 import { toast } from 'sonner';
 import { renderMetronomeTrack } from './audio/demoTrack';
 import type { AudioBufferLike, TrackPlayer } from './audio/trackPlayer';
-import { refreshCurrentEntry, type DifficultySet, type StoredDifficulty } from './beatmap/difficultySet';
+import { bindSourceOsuNames, refreshCurrentEntry, type DifficultySet, type StoredDifficulty } from './beatmap/difficultySet';
 import type { EditorBeatmap } from './beatmap/editorBeatmap';
 import { getAudioBlob } from '../lib/audioCache';
 import { entryKeyUrl } from '../lib/api';
@@ -44,7 +44,6 @@ import {
   packHsbProject,
   unpackHsbProject,
   type HsbArchiveBlob,
-  type HsbArchiveDifficulty,
   type HsbCustomMidiSample,
 } from './persistence/hsbProjectArchive';
 import type { EditorProjectStore, ProjectAssetStore, StoredProject, StoredProjectAssets } from './persistence/localStore';
@@ -52,6 +51,7 @@ import { createBeatmapDataFromAudio, validateOsuBackgroundImage } from './import
 import { MAX_AUDIO_TRACK_BYTES, MAX_SINGLE_ASSET_BYTES, resolveStoredBackground, sanitizeUploadedBeatmapFilename } from './persistence/beatmapFiles';
 import { createProjectFile, parseProjectFile, PROJECT_FILE_VERSION, projectNameOf, type EditorProjectFile } from './persistence/projectFile';
 import type { BeatmapLinkImportContext, BeatmapLinkImportResult } from './beatmapLinkCache';
+import { samplePathKey } from './import/fileNames';
 import type { LiveViewerAssetsSnapshot } from './live/liveViewerAssets';
 import { buildSampleMap } from './persistence/sampleMap';
 import { pickSaveFileTarget } from '@/lib/saveFile';
@@ -91,7 +91,9 @@ export interface ImportExportDeps {
   onMirrorOriginLoaded?: (origin: MirrorOriginInfo | null) => void;
   /** 当前是否为直播观看中的远端谱面。 */
   isLiveViewerMap?: () => boolean;
-  /** 直播观看态下的内存资产快照（IndexedDB 无本地资产时兜底供导出 .osz 使用）。 */
+  /** 等待直播样本下载完成，避免导出旧的本地字节。 */
+  waitForLiveAssets?: () => Promise<void>;
+  /** 直播观看和主播写入失败时供导出使用的内存资产快照。 */
   getLiveViewerAssets?: () => LiveViewerAssetsSnapshot | null;
   /** 当前难度的 MIDI 音轨与采样器（导出 .osz 时按策略写入谱面包）。 */
   getMidiTrack?: () => MidiTrack | null;
@@ -126,6 +128,21 @@ export interface OszDifficultyDialog {
 }
 
 const u8ToArrayBuffer = (u8: Uint8Array): ArrayBuffer => u8.slice().buffer as ArrayBuffer;
+
+async function resolveEmbeddedSample(
+  assets: LiveViewerAssetsSnapshot | null,
+  filename: string,
+  loadPersisted: () => Promise<Blob | null> | null,
+): Promise<Blob | null> {
+  // Older snapshots expose only one lookup. Preserve their live-first behavior.
+  if (!assets?.getExactEmbeddedSample) return assets?.getEmbeddedSample(filename) ?? loadPersisted();
+  return assets.getExactEmbeddedSample(filename) ?? await loadPersisted() ?? assets.getEmbeddedSample(filename);
+}
+
+function matchingLiveBackground(assets: LiveViewerAssetsSnapshot | null, name: string | undefined) {
+  const bg = assets?.background;
+  return bg && name && samplePathKey(bg.filename) === samplePathKey(name.trim()) ? bg : null;
+}
 
 export function useImportExport(deps: ImportExportDeps) {
   const {
@@ -533,6 +550,7 @@ export function useImportExport(deps: ImportExportDeps) {
         }
         if (!isCurrent()) return 'cancelled';
       }
+      if (localSourceFolder) bindSourceOsuNames(result.difficultySet);
       // 资产仅写到新 id；准备期间没有可供启动恢复的新文件记录，不改旧谱面/音频。
       const now = Date.now();
       const pid = `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -653,6 +671,8 @@ export function useImportExport(deps: ImportExportDeps) {
       progress = toast.loading('正在导出谱面包…', {
         action: { label: '取消', onClick: () => operation.controller.abort() },
       });
+      await deps.waitForLiveAssets?.();
+      operation.check();
       await deps.flushMidiTrack?.().catch(() => false);
       operation.check();
       const snapshot = structuredClone(beatmap.data);
@@ -662,7 +682,7 @@ export function useImportExport(deps: ImportExportDeps) {
       const extraFiles = [...extraFilesRef.current];
       operation.check();
       let exportBeatmap = snapshot;
-      const fallbackAssets = deps.isLiveViewerMap?.() ? (deps.getLiveViewerAssets?.() ?? null) : null;
+      const fallbackAssets = deps.getLiveViewerAssets?.() ?? null;
       // 当前难度的背景按文件名取（谱面集各难度背景可以不同），取不到用主背景；直播观看态兜底读内存资产。
       const bgName = exportBeatmap.events.background;
       const [storedAudio, storedBg] = await Promise.all([
@@ -670,7 +690,7 @@ export function useImportExport(deps: ImportExportDeps) {
         pid ? resolveStoredBackground(assetStore, pid, bgName) : Promise.resolve(null),
       ]);
       const audio = storedAudio ?? fallbackAssets?.audio ?? null;
-      const bg = storedBg ?? (bgName ? fallbackAssets?.background ?? null : null);
+      const bg = storedBg ?? matchingLiveBackground(fallbackAssets, bgName);
       operation.check();
       const toBytes = async (b: Blob) => {
         operation.check();
@@ -702,14 +722,23 @@ export function useImportExport(deps: ImportExportDeps) {
       let midiFiles = new Map<string, Uint8Array>();
       let midiSummary: string | null = null;
       const currentDiffId = set?.currentId ?? 'main';
+      const storedSampleNames = pid && !deps.isLiveViewerMap?.()
+        ? await assetStore.listEmbeddedSamples(pid).catch(() => [] as string[]) : [];
+      operation.check();
+      const storedSampleSet = new Set(storedSampleNames);
+      const storedSampleByKey = new Map<string, string>();
+      for (const name of storedSampleNames) storedSampleByKey.set(samplePathKey(name), name);
+      const loadExistingEmbedded = async (filename: string) => {
+        operation.check();
+        const storedName = storedSampleSet.has(filename) ? filename : (storedSampleByKey.get(samplePathKey(filename)) ?? filename);
+        const resolvedName = fallbackAssets?.getExactEmbeddedSample?.(filename) ? filename : storedName;
+        const blob = await resolveEmbeddedSample(fallbackAssets, resolvedName, () =>
+          pid && !fallbackAssets?.isRemovedEmbeddedSample?.(storedName)
+            ? assetStore.loadEmbeddedSample(pid, storedName).catch(() => null) : null);
+        operation.check();
+        return blob ? toBytes(blob) : null;
+      };
       if (midiSampler) {
-        const loadExistingEmbedded = async (filename: string) => {
-          operation.check();
-          const stored = pid ? await assetStore.loadEmbeddedSample(pid, filename).catch(() => null) : null;
-          const blob = stored ?? fallbackAssets?.getEmbeddedSample(filename) ?? null;
-          operation.check();
-          return blob ? toBytes(blob) : null;
-        };
         const baked = await bakeMultiDifficultyMidi({
           projectId: deps.isLiveViewerMap?.() ? null : pid,
           currentId: currentDiffId,
@@ -818,12 +847,7 @@ export function useImportExport(deps: ImportExportDeps) {
           background: bg ? { filename: bg.filename, bytes: await toBytes(bg.blob) } : null,
           loadEmbeddedSample: async (filename) => {
             operation.check();
-            const generated = midiFiles.get(filename);
-            if (generated) return generated;
-            const stored = pid ? await assetStore.loadEmbeddedSample(pid, filename).catch(() => null) : null;
-            const blob = stored ?? fallbackAssets?.getEmbeddedSample(filename) ?? null;
-            operation.check();
-            return blob ? toBytes(blob) : null;
+            return midiFiles.get(filename) ?? loadExistingEmbedded(filename);
           },
           fetchSample: async (url) => { operation.check(); return toBytes(await getAudioBlob(url)); },
           otherDifficulties,
@@ -871,7 +895,9 @@ export function useImportExport(deps: ImportExportDeps) {
       progress = toast.loading('正在打包 .hsb 工程存档…', {
         action: { label: '取消', onClick: () => operation.controller.abort() },
       });
-      await deps.flushMidiTrack?.().catch(() => false);
+      await deps.waitForLiveAssets?.();
+      operation.check();
+      if (await deps.flushMidiTrack?.() === false) throw new Error('MIDI 轨道写入失败，无法打包完整 .hsb');
       operation.check();
       const snapshot = structuredClone(beatmap.data);
       const sampleMap = buildSampleMap(collectReferencedEntryKeys(snapshot), sampleMapRef.current);
@@ -879,89 +905,63 @@ export function useImportExport(deps: ImportExportDeps) {
       const rawSet = difficultySetRef.current;
       const set = rawSet ? refreshCurrentEntry(structuredClone(rawSet), snapshot) : null;
       const currentDiffId = set?.currentId ?? 'main';
-      const fallbackAssets = deps.isLiveViewerMap?.() ? (deps.getLiveViewerAssets?.() ?? null) : null;
+      const viewer = deps.isLiveViewerMap?.();
+      const fallbackAssets = deps.getLiveViewerAssets?.() ?? null;
 
-      const toBytes = async (b: Blob) => {
-        operation.check();
-        const bytes = new Uint8Array(await b.arrayBuffer());
-        operation.check();
-        return bytes;
+      const readAsset = async <T>(label: string, read: Promise<T>): Promise<T> => {
+        try {
+          return await read;
+        } catch (error) {
+          throw new Error(`${label}读取失败：${error instanceof Error ? error.message : String(error)}`);
+        }
       };
-      const toArchiveBlob = async (filename: string, blob: Blob): Promise<HsbArchiveBlob> => ({
-        filename,
-        mime: blob.type || 'application/octet-stream',
-        bytes: await toBytes(blob),
-      });
+      const toArchiveBlob = async (filename: string, blob: Blob): Promise<HsbArchiveBlob> => {
+        operation.check();
+        const bytes = new Uint8Array(await readAsset(filename, blob.arrayBuffer()));
+        operation.check();
+        return { filename, mime: blob.type || 'application/octet-stream', bytes };
+      };
 
       const [storedAudio, storedMainBg] = await Promise.all([
-        pid ? assetStore.loadAudio(pid).catch(() => null) : Promise.resolve(null),
-        pid ? assetStore.loadBackground(pid).catch(() => null) : Promise.resolve(null),
+        pid ? readAsset('音频', assetStore.loadAudio(pid)) : null,
+        pid ? readAsset('主背景', assetStore.loadBackground(pid)) : null,
       ]);
-      const resolvedBg = storedMainBg ?? (snapshot.events.background && pid
-        ? await resolveStoredBackground(assetStore, pid, snapshot.events.background).catch(() => null)
-        : null);
-      const audioSrc = storedAudio ?? fallbackAssets?.audio ?? null;
-      const bgSrc = resolvedBg ?? (snapshot.events.background ? fallbackAssets?.background ?? null : null);
-
+      const audioSrc = storedAudio ?? fallbackAssets?.audio;
+      if (!audioSrc && snapshot.general.audioFilename.trim()) {
+        throw new Error(`缺少音频「${snapshot.general.audioFilename}」，无法打包完整 .hsb`);
+      }
       const audio = audioSrc ? await toArchiveBlob(audioSrc.filename, audioSrc.blob) : null;
+      const bgName = snapshot.events.background?.trim();
+      const currentBg = bgName && pid
+        ? await readAsset('背景', resolveStoredBackground(assetStore, pid, bgName, true))
+        : null;
+      const resolvedBg = currentBg ?? matchingLiveBackground(fallbackAssets, bgName);
+      if (bgName && !resolvedBg) throw new Error(`缺少背景「${bgName}」，无法打包完整 .hsb`);
+      const bgSrc = storedMainBg ?? (bgName ? resolvedBg : null);
       const background = bgSrc ? await toArchiveBlob(bgSrc.filename, bgSrc.blob) : null;
 
       const backgroundFiles: HsbArchiveBlob[] = [];
-      const bgFileList = pid && !deps.isLiveViewerMap?.()
-        ? await assetStore.listBackgroundFiles(pid).catch(() => [])
-        : [];
+      const bgFileList = pid && !viewer ? await readAsset('背景列表', assetStore.listBackgroundFiles(pid)) : [];
       for (const f of bgFileList) {
         backgroundFiles.push(await toArchiveBlob(f.filename, f.blob));
       }
-
-      const embeddedSamples: HsbArchiveBlob[] = [];
-      const embeddedNames = new Set<string>();
-      if (pid && !deps.isLiveViewerMap?.()) {
-        for (const name of await assetStore.listEmbeddedSamples(pid).catch(() => [])) {
-          const blob = await assetStore.loadEmbeddedSample(pid, name).catch(() => null);
-          if (blob) {
-            embeddedNames.add(name);
-            embeddedSamples.push(await toArchiveBlob(name, blob));
-          }
-        }
-      }
-      for (const src of Object.values(snapshot.sampleFiles ?? {})) {
-        if (src.kind !== 'embedded' || embeddedNames.has(src.filename)) continue;
-        const blob = (pid ? await assetStore.loadEmbeddedSample(pid, src.filename).catch(() => null) : null)
-          ?? fallbackAssets?.getEmbeddedSample(src.filename)
-          ?? null;
-        if (blob) {
-          embeddedNames.add(src.filename);
-          embeddedSamples.push(await toArchiveBlob(src.filename, blob));
-        }
+      if (bgName && resolvedBg && bgSrc?.filename !== resolvedBg.filename &&
+          !backgroundFiles.some(f => f.filename === resolvedBg.filename)) {
+        backgroundFiles.push(await toArchiveBlob(resolvedBg.filename, resolvedBg.blob));
       }
 
-      const extraFiles: HsbArchiveBlob[] = [];
-      const extraNames: string[] = [];
-      const extraCandidates = new Set<string>([
-        ...extraFilesRef.current,
-        ...(pid && !deps.isLiveViewerMap?.() ? await assetStore.listExtraFiles(pid).catch(() => []) : []),
-      ]);
-      for (const name of extraCandidates) {
-        const blob = pid ? await assetStore.loadExtraFile(pid, name).catch(() => null) : null;
-        if (blob) {
-          extraNames.push(name);
-          extraFiles.push(await toArchiveBlob(name, blob));
-        }
-      }
-
-      const difficulties: HsbArchiveDifficulty[] = [];
+      const difficulties: StoredProjectAssets['difficulties'] = [];
       const midiTracks: Record<string, MidiTrack> = {};
       const liveMidi = deps.getMidiTrack?.();
       if (liveMidi) {
         midiTracks[currentDiffId] = liveMidi;
       } else {
         const key = midiTrackKey(pid ?? 'scratch', currentDiffId);
-        const storedMidi = key ? await loadMidiTrack(key).catch(() => null) : null;
+        const storedMidi = key ? await readAsset('MIDI 轨道', loadMidiTrack(key)) : null;
         if (storedMidi) midiTracks[currentDiffId] = storedMidi;
       }
 
-      if (pid && set && !deps.isLiveViewerMap?.()) {
+      if (pid && set && !viewer) {
         for (const e of set.entries) {
           if (e.id === currentDiffId) continue;
           const storedDiff = await assetStore.loadDifficulty(pid, e.id);
@@ -976,6 +976,63 @@ export function useImportExport(deps: ImportExportDeps) {
             midiTracks[e.id] = storedMidi;
           }
         }
+      } else if (set) {
+        // The archive must declare exactly the difficulties it can restore.
+        const current = set.entries.find(entry => entry.id === currentDiffId);
+        if (!current) throw new Error('当前难度不在谱面集中，无法打包 .hsb');
+        set.entries = [current];
+      }
+
+      const embeddedSamples: HsbArchiveBlob[] = [];
+      const storedNames = pid && !viewer ? await readAsset('内嵌音效列表', assetStore.listEmbeddedSamples(pid)) : [];
+      const storedSet = new Set(storedNames);
+      const storedByKey = new Map<string, string>();
+      for (const name of storedNames) storedByKey.set(samplePathKey(name), name);
+      const fallbackSamples = fallbackAssets?.listEmbeddedSamples?.() ?? [];
+      const fallbackByKey = new Map(fallbackSamples.map(({ filename }) => [samplePathKey(filename), filename]));
+      const embeddedByKey = new Map<string, string>();
+      const includeReferences = (files: typeof snapshot.sampleFiles) => {
+        for (const src of Object.values(files ?? {})) {
+          if (src.kind !== 'embedded') continue;
+          const key = samplePathKey(src.filename);
+          if (embeddedByKey.has(key)) continue;
+          const fallbackName = fallbackByKey.get(key);
+          const exact = storedSet.has(src.filename) || fallbackName === src.filename ||
+            (!fallbackName && fallbackAssets?.getExactEmbeddedSample?.(src.filename));
+          embeddedByKey.set(key, exact ? src.filename : (storedByKey.get(key) ?? fallbackName ?? src.filename));
+        }
+      };
+      includeReferences(snapshot.sampleFiles);
+      for (const name of storedNames) {
+        if (fallbackAssets?.isRemovedEmbeddedSample?.(name)) continue;
+        const key = samplePathKey(name);
+        if (!embeddedByKey.has(key)) embeddedByKey.set(key, name);
+      }
+      if (!viewer) {
+        for (const [key, name] of fallbackByKey) {
+          if (!embeddedByKey.has(key)) embeddedByKey.set(key, name);
+        }
+      }
+      for (const name of embeddedByKey.values()) {
+        const blob = await resolveEmbeddedSample(fallbackAssets, name, () =>
+          pid && !fallbackAssets?.isRemovedEmbeddedSample?.(name)
+            ? readAsset(`内嵌音效「${name}」`, assetStore.loadEmbeddedSample(pid, name)) : null);
+        if (!blob) throw new Error(`缺少内嵌音效「${name}」，无法打包完整 .hsb`);
+        embeddedSamples.push(await toArchiveBlob(name, blob));
+      }
+
+      const extraFiles: HsbArchiveBlob[] = [];
+      const extraNames: string[] = [];
+      const extraCandidates = new Set<string>([
+        ...extraFilesRef.current,
+        ...(pid && !viewer ? await readAsset('附带文件列表', assetStore.listExtraFiles(pid)) : []),
+      ]);
+      for (const name of extraCandidates) {
+        const blob = pid ? await readAsset(name, assetStore.loadExtraFile(pid, name)) : null;
+        if (blob) {
+          extraNames.push(name);
+          extraFiles.push(await toArchiveBlob(name, blob));
+        }
       }
 
       const customMidiMap = new Map<string, MidiCustomSample>();
@@ -988,7 +1045,7 @@ export function useImportExport(deps: ImportExportDeps) {
       }
       const customMidiSamples: HsbCustomMidiSample[] = [];
       for (const sample of customMidiMap.values()) {
-        const stored = await loadCustomMidiSample(sample.id).catch(() => null);
+        const stored = await readAsset('自定义 MIDI 音色', loadCustomMidiSample(sample.id));
         if (stored && stored.bytes.byteLength > 0) {
           customMidiSamples.push({
             id: sample.id,
@@ -1001,7 +1058,7 @@ export function useImportExport(deps: ImportExportDeps) {
         if (sample.source === 'library' && sample.entryKey) {
           const url = entryKeyUrl(sample.entryKey);
           if (url) {
-            const blob = await getAudioBlob(url, { maxBytes: 20 * 1024 * 1024 }).catch(() => null);
+            const blob = await readAsset('自定义 MIDI 音频', getAudioBlob(url, { maxBytes: 20 * 1024 * 1024 }));
             operation.check();
             if (blob) {
               const bytes = new Uint8Array(await blob.arrayBuffer());

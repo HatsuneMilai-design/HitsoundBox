@@ -105,6 +105,12 @@ export class EditorBeatmap {
    */
   readonly data: EditorBeatmapData;
   readonly controlPoints: ControlPoints;
+  private timingGeneration = 0;
+
+  /** Only wholesale replacements invalidate earlier add/remove history. */
+  get timingPointGeneration(): number {
+    return this.timingGeneration;
+  }
 
   private comboInfo = new Map<string, ComboInfo>();
   private readonly objectIndex = new Map<string, HitObject>();
@@ -262,6 +268,7 @@ export class EditorBeatmap {
     for (const o of d.hitObjects) this.objectIndex.set(o.id, o);
     reserveObjectIds(next.hitObjects.map((o) => o.id));
     this.controlPoints.replaceAll(next.timingPoints);
+    this.timingGeneration++;
     d.general = next.general;
     d.editor = next.editor;
     d.metadata = next.metadata;
@@ -520,14 +527,23 @@ export class EditorBeatmap {
     this.emit({ type: 'control-points-changed' });
   }
 
-  removeTimingPoint(row: TimingPointRow): void {
-    if (this.controlPoints.remove(row)) this.emit({ type: 'control-points-changed' });
+  replaceTimingPoints(rows: TimingPointRow[]): void {
+    this.controlPoints.replaceAll(structuredClone(rows));
+    this.timingGeneration++;
+    this.emit({ type: 'control-points-changed' });
   }
 
-  updateTimingPoint(before: TimingPointRow, after: TimingPointRow): void {
-    this.controlPoints.remove(before);
+  removeTimingPoint(row: TimingPointRow): boolean {
+    if (!this.controlPoints.remove(row)) return false;
+    this.emit({ type: 'control-points-changed' });
+    return true;
+  }
+
+  updateTimingPoint(before: TimingPointRow, after: TimingPointRow): boolean {
+    if (!this.controlPoints.remove(before)) return false;
     this.controlPoints.add(after);
     this.emit({ type: 'control-points-changed' });
+    return true;
   }
 
   // ---- 元数据 / 难度 ----

@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { CollapsePanel } from '../../packages/shared/src/components/ui/motion';
+import { CollapsePanel, PlayPauseMorphIcon } from '../../packages/shared/src/components/ui/motion';
+import { playPauseMorphFrame } from '../../packages/shared/src/components/ui/playPauseMorph';
 
 const repoRoot = new URL('../../', import.meta.url);
 
@@ -67,5 +68,28 @@ describe('全站统一动效层 motion.css 双端一致与护栏', () => {
     expect(scanUiSourceViolations('web/src/Foo.tsx', `export const X = () => <input {...{ type: 'range' }} />;`)).toHaveLength(1);
     expect(scanUiSourceViolations('packages/shared/src/components/ui/button.tsx', `window.alert('no'); export const R = () => <input type="range" />;`)).toHaveLength(2);
     expect(scanUiSourceViolations('packages/shared/src/components/ui/hsb-slider-view.tsx', `export const R = () => <input type="range" />;`)).toHaveLength(0);
+  });
+
+  it('PlayPauseMorphIcon 使用全浏览器通用顶点插值而非 CSS d: path(...)，支持平滑播放↔暂停变形', () => {
+    const playFrame = playPauseMorphFrame(0);
+    const midFrame = playPauseMorphFrame(0.5);
+    const pauseFrame = playPauseMorphFrame(1);
+
+    expect(playFrame.opacityB).toBe(0);
+    expect(playFrame.dA).toContain('20.00');
+    expect(midFrame.opacityB).toBeGreaterThan(0);
+    expect(midFrame.opacityB).toBeLessThan(1);
+    expect(midFrame.dA).not.toBe(playFrame.dA);
+    expect(midFrame.dA).not.toBe(pauseFrame.dA);
+    expect(pauseFrame.opacityB).toBe(1);
+    expect(pauseFrame.dA).toBe('M 6.00 4.00 L 10.00 4.00 L 10.00 20.00 L 6.00 20.00 Z');
+    expect(pauseFrame.dB).toBe('M 14.00 4.00 L 18.00 4.00 L 18.00 20.00 L 14.00 20.00 Z');
+
+    const playHtml = renderToStaticMarkup(createElement(PlayPauseMorphIcon, { playing: false }));
+    const pauseHtml = renderToStaticMarkup(createElement(PlayPauseMorphIcon, { playing: true }));
+    expect(playHtml).toContain('opacity="0"');
+    expect(pauseHtml).toContain('opacity="1"');
+    expect(pauseHtml).toContain('is-playing');
+    expect(sharedMotion).not.toMatch(/\.hsb-play-morph-[ab]\s*\{[\s\S]*?d:\s*path\(/);
   });
 });

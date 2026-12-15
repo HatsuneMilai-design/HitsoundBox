@@ -9,12 +9,12 @@ import {
   getLibrary,
   getUserByOsuId,
   queryOne,
+  queryAll,
   toggleFavorite,
   listFavorites,
   upsertRating,
   insertComment,
   getComment,
-  listComments,
   deleteComment,
   toggleFollow,
   listFollowees,
@@ -50,14 +50,10 @@ import { readBoundedBody } from './bodyLimit';
 import { syncChangelogNotifications } from './changelogNotifications';
 import { STABLE_INDEX_PREFIX } from '../../src/lib/officialStable';
 
-const fail = (status: number, message: string) => {
-  const err: any = new Error(message);
-  err.status = status;
-  return err;
-};
+const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 /** 读 JSON body（解析失败按 {} 处理；统一 64KiB 上限，避免无界解析）。 */
-async function bodyJson(request: Request): Promise<any> {
+async function bodyJson(request: Request): Promise<Record<string, unknown>> {
   try {
     return JSON.parse(new TextDecoder().decode(await readBoundedBody(request, 64 * 1024)));
   } catch {
@@ -83,7 +79,7 @@ const FAVORITE_TYPES = new Set(['library', 'file', 'beatmap']);
  * library → '<id>'; file → '<libraryId>:<path>'; beatmap → '<beatmapsetId>'.
  * Throws err.status on bad input / missing library.
  */
-function favoriteTargetSyntax(targetType: any, targetId: any): string {
+function favoriteTargetSyntax(targetType: unknown, targetId: unknown): string {
   const type = typeof targetType === 'string' ? targetType : '';
   if (!FAVORITE_TYPES.has(type)) {
     throw fail(422, 'targetType 只能是 library / file / beatmap');
@@ -102,7 +98,7 @@ function favoriteTargetSyntax(targetType: any, targetId: any): string {
   return `${m[1]}:${p}`;
 }
 
-export async function normalizeFavoriteTarget(env: Env, targetType: any, targetId: any, viewer: any = null) {
+export async function normalizeFavoriteTarget(env: Env, targetType: unknown, targetId: unknown, viewer: unknown = null) {
   const raw = favoriteTargetSyntax(targetType, targetId);
   if (targetType === 'beatmap') return raw;
   const libraryId = Number(targetType === 'file' ? raw.slice(0, raw.indexOf(':')) : raw);
@@ -121,7 +117,7 @@ const favoriteFilePath = (path: string, official: boolean) =>
   official && !path.startsWith(STABLE_INDEX_PREFIX) && !path.startsWith('__extra__/') ? STABLE_INDEX_PREFIX + path : path;
 
 /** 早期 stable 卡片曾收藏裸路径；查询原收藏时回到静态索引路径。 */
-async function favoriteFile(db: D1Database, lib: any, libraryId: number, path: string) {
+async function favoriteFile(db: D1Database, lib: { is_system?: number | boolean } | null, libraryId: number, path: string) {
   const select = 'SELECT filename, path, category, format, size, duration FROM library_files WHERE library_id = ? AND path = ?';
   const file = await queryOne(db, select, [libraryId, path]);
   if (file || !lib?.is_system || path.startsWith(STABLE_INDEX_PREFIX) || path.startsWith('__extra__/')) return file;
@@ -134,10 +130,11 @@ export async function apiFavoriteToggle(request: Request, env: Env) {
   if ('res' in a) return a.res;
   try {
     const body = await bodyJson(request);
-    const raw = favoriteTargetSyntax(body?.targetType, body?.targetId);
+    const targetType = typeof body?.targetType === 'string' ? body.targetType : '';
+    const raw = favoriteTargetSyntax(targetType, body?.targetId);
     let canonical = raw;
     let equivalentFileTargetId: string | undefined;
-    if (body.targetType === 'file') {
+    if (targetType === 'file') {
       const [id, path] = [raw.slice(0, raw.indexOf(':')), raw.slice(raw.indexOf(':') + 1)];
       const lib = await getLibrary(env.DB, Number(id));
       if (lib?.is_system) {
@@ -146,18 +143,18 @@ export async function apiFavoriteToggle(request: Request, env: Env) {
         if (normalized.startsWith(STABLE_INDEX_PREFIX)) equivalentFileTargetId = `${id}:${normalized.slice(STABLE_INDEX_PREFIX.length)}`;
       }
     }
-    const existing = await queryOne(env.DB, 'SELECT id FROM favorites WHERE user_id = ? AND target_type = ? AND target_id IN (?, ?)', [a.user.id, body.targetType, canonical, equivalentFileTargetId ?? canonical]);
-    const targetId = existing ? canonical : await normalizeFavoriteTarget(env, body.targetType, canonical, a.user);
+    const existing = await queryOne(env.DB, 'SELECT id FROM favorites WHERE user_id = ? AND target_type = ? AND target_id IN (?, ?)', [a.user.id, targetType, canonical, equivalentFileTargetId ?? canonical]);
+    const targetId = existing ? canonical : await normalizeFavoriteTarget(env, targetType, canonical, a.user);
     let recommendationId: number | undefined;
     let sourceRecommendation: FavoriteBeatmapSource | undefined;
-    if (!existing && body.targetType === 'beatmap' && body.recommendationId != null) {
-      if (!Number.isSafeInteger(body.recommendationId) || body.recommendationId <= 0) throw fail(422, '推荐 ID 非法');
+    if (!existing && targetType === 'beatmap' && body.recommendationId != null) {
+      if (typeof body.recommendationId !== 'number' || !Number.isSafeInteger(body.recommendationId) || body.recommendationId <= 0) throw fail(422, '推荐 ID 非法');
       const source = await queryOne(env.DB, 'SELECT * FROM beatmap_recommendations WHERE id = ? AND beatmapset_id = ?', [body.recommendationId, Number(targetId)]);
       if (!source) throw fail(422, '推荐不属于该谱面集或已删除');
       recommendationId = body.recommendationId;
       sourceRecommendation = source;
     }
-    if (!existing && body.targetType === 'beatmap' && body.recommendationId == null) {
+    if (!existing && targetType === 'beatmap' && body.recommendationId == null) {
       // 官网作品卡没有推荐 ID；优先保留已有服务器元数据，否则在收藏事务前取得官网快照。
       // 取消收藏不进入此分支，官网不可用或原图删除时仍能取消。
       sourceRecommendation = await queryOne(env.DB, 'SELECT * FROM beatmap_recommendations WHERE beatmapset_id = ? ORDER BY id DESC LIMIT 1', [Number(targetId)]) ?? undefined;
@@ -184,9 +181,9 @@ export async function apiFavoriteToggle(request: Request, env: Env) {
         };
       }
     }
-    const r = await toggleFavorite(env.DB, a.user.id, body.targetType, targetId, recommendationId, equivalentFileTargetId, sourceRecommendation);
+    const r = await toggleFavorite(env.DB, a.user.id, targetType, targetId, recommendationId, equivalentFileTargetId, sourceRecommendation);
     return json(r);
-  } catch (err: any) {
+  } catch (err) {
     return errorResponse(err, 'social');
   }
 }
@@ -197,60 +194,102 @@ export async function apiFavoritesMine(request: Request, env: Env, url: URL) {
   if ('res' in a) return a.res;
   const typeQ = url.searchParams.get('type');
   const type = typeQ && FAVORITE_TYPES.has(typeQ) ? typeQ : null;
-  const rows = (await listFavorites(env.DB, a.user.id, type, type === 'file' ? 25 : 500)) ?? [];
-  const grouped: Record<string, any[]> = { library: [], file: [], beatmap: [] };
-  const resolvedFiles = new Set<string>();
-  let fileFavoriteCount = 0;
-  const visibleLibraries = new Map<number, any>();
-  const visibleLibrary = async (id: number) => {
-    if (!visibleLibraries.has(id)) {
-      const found = await getLibrary(env.DB, id);
-      visibleLibraries.set(id, canSeeLibrary(env, found, a.user) ? found : null);
-    }
-    return visibleLibraries.get(id);
-  };
-  for (const f of rows as any[]) {
-    if (f.target_type === 'library') {
-      const lib = await visibleLibrary(Number(f.target_id));
-      grouped.library.push({
-        ...f,
-        name: (lib as any)?.library_name ?? null,
-        cover_image: (lib as any)?.cover_image ?? null,
-        owner_id: (lib as any)?.owner_id ?? null,
-        available: !!lib,
-        is_system: !!lib?.is_system,
-      });
-    } else if (f.target_type === 'file') {
-      if (fileFavoriteCount++ >= 25) continue; // 主站请求不带 type 时也限制 N+1 查询量
-      const m = /^(\d+):(.+)$/.exec(f.target_id);
-      const lib = m ? await visibleLibrary(Number(m[1])) : null;
-      const file = lib && m ? await favoriteFile(env.DB, lib, Number(m[1]), m[2]) : null;
-      const path = file?.path ?? favoriteFilePath(m?.[2] ?? '', !!lib?.is_system);
-      const targetId = m ? `${m[1]}:${path}` : f.target_id;
-      if (resolvedFiles.has(targetId)) continue;
-      resolvedFiles.add(targetId);
-      grouped.file.push({
-        ...f,
-        target_id: targetId,
-        libraryId: m ? Number(m[1]) : null,
-        path,
-        filename: file?.filename ?? m?.[2]?.split('/').pop() ?? '',
-        libraryName: (lib as any)?.library_name ?? null,
-        is_system: !!lib?.is_system,
-        available: !!file,
-        size: file?.size ?? null,
-        format: file?.format ?? null,
-        duration: file?.duration ?? null,
-        category: file?.category ?? null,
-      });
-    }
+  const includeCounts = url.searchParams.get('include_counts') === '1';
+  const [libraries, files, beatmaps] = await Promise.all([
+    !type || type === 'library' ? listFavorites(env.DB, a.user.id, 'library', 500) : [],
+    !type || type === 'file' ? listFavorites(env.DB, a.user.id, 'file', 25) : [],
+    !type || type === 'beatmap' ? listFavoriteBeatmaps(env.DB, a.user.id) : [],
+  ]);
+  type FavoriteFile = { target_id: string; libraryId: number | null; path: string; available: boolean };
+  const grouped: Record<string, unknown[]> & { file: FavoriteFile[] } = { library: [], file: [], beatmap: beatmaps };
+  const fileTargets = (files ?? []).map(f => {
+    const match = /^(\d+):(.+)$/.exec(f.target_id);
+    return { f, rawPrefix: match?.[1] ?? null, libraryId: match ? Number(match[1]) : null, rawPath: match?.[2] ?? '' };
+  });
+  const ids = new Set((libraries ?? []).map(f => Number(f.target_id)));
+  for (const { libraryId } of fileTargets) if (libraryId !== null) ids.add(libraryId);
+  const pageLibraries = ids.size ? await queryAll(env.DB,
+    'SELECT * FROM libraries WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify([...ids])]) : [];
+  const visible = new Map(pageLibraries.filter(lib => canSeeLibrary(env, lib, a.user)).map(lib => [lib.id, lib]));
+  for (const f of libraries ?? []) {
+    const lib = visible.get(Number(f.target_id));
+    grouped.library.push({
+      ...f,
+      name: lib?.library_name ?? null,
+      cover_image: lib?.cover_image ?? null,
+      owner_id: lib?.owner_id ?? null,
+      available: !!lib,
+      is_system: !!lib?.is_system,
+    });
   }
-  if (rows.some((f: any) => f.target_type === 'beatmap')) grouped.beatmap = await listFavoriteBeatmaps(env.DB, a.user.id);
+
+  // Fetch only visible targets. Prefer a legacy exact path before its stable alias.
+  const lookups: [number, string][] = [];
+  for (const { libraryId, rawPath } of fileTargets) {
+    if (libraryId === null || !visible.has(libraryId)) continue;
+    lookups.push([libraryId, rawPath]);
+    const path = favoriteFilePath(rawPath, !!visible.get(libraryId)?.is_system);
+    if (path !== rawPath) lookups.push([libraryId, path]);
+  }
+  const pageFiles = lookups.length ? await queryAll(env.DB, `
+    SELECT f.library_id, f.filename, f.path, f.category, f.format, f.size, f.duration
+    FROM json_each(?) AS t JOIN library_files AS f
+      ON f.library_id = json_extract(t.value, '$[0]') AND f.path = json_extract(t.value, '$[1]')`,
+    [JSON.stringify(lookups)]) : [];
+  const byPath = new Map(pageFiles.map(file => [`${file.library_id}:${file.path}`, file]));
+  const resolvedFiles = new Set<string>();
+  for (const { f, rawPrefix, libraryId, rawPath } of fileTargets) {
+    const lib = libraryId === null ? null : visible.get(libraryId);
+    const path = favoriteFilePath(rawPath, !!lib?.is_system);
+    const targetId = rawPrefix === null ? f.target_id : `${rawPrefix}:${path}`;
+    if (resolvedFiles.has(targetId)) continue;
+    resolvedFiles.add(targetId);
+    const file = byPath.get(`${libraryId}:${rawPath}`) ?? byPath.get(`${libraryId}:${path}`);
+    grouped.file.push({
+      ...f,
+      target_id: targetId,
+      libraryId,
+      path: file?.path ?? path,
+      filename: file?.filename ?? rawPath.split('/').pop() ?? '',
+      libraryName: lib?.library_name ?? null,
+      is_system: !!lib?.is_system,
+      available: !!file,
+      size: file?.size ?? null,
+      format: file?.format ?? null,
+      duration: file?.duration ?? null,
+      category: file?.category ?? null,
+    });
+  }
   const { withSearchSoundMetadata }=await import('./soundContents');
-  const enriched=await withSearchSoundMetadata(env,grouped.file.filter(f=>f.available),a.user);
+  const available = grouped.file.filter((f): f is FavoriteFile & { libraryId: number } => f.available && f.libraryId !== null);
+  const enriched = await withSearchSoundMetadata(env, available, a.user);
   const metadata=new Map(enriched.map(f=>[f.target_id,f]));
   grouped.file=grouped.file.map(f=>metadata.get(f.target_id) ?? f);
-  return json(type ? { [type]: grouped[type] } : grouped);
+  const result = type ? { [type]: grouped[type] } : grouped;
+  if (!includeCounts) return json(result);
+  const totals = await queryAll<{ target_type: 'library' | 'beatmap'; total: number }>(env.DB,
+    "SELECT target_type, COUNT(*) AS total FROM favorites WHERE user_id = ? AND target_type IN ('library','beatmap') GROUP BY target_type", [a.user.id]);
+  const counts = { library: 0, file: 0, beatmap: 0 };
+  for (const row of totals) counts[row.target_type] = row.total;
+  // Match the list's digit-only library lookup while preserving the original prefix in each ID.
+  const fileCount = await queryOne<{ total: number }>(env.DB, `
+    SELECT COUNT(DISTINCT CASE
+      WHEN sep > 1 AND sep < length(target_id)
+        AND substr(target_id, sep + 1, length(?)) <> ?
+        AND substr(target_id, sep + 1, length(?)) <> ?
+        AND EXISTS (
+          SELECT 1 FROM libraries l
+          WHERE substr(target_id, 1, sep - 1) NOT GLOB '*[^0-9]*'
+            AND l.id = CAST(substr(target_id, 1, sep - 1) AS INTEGER) AND l.is_system = 1
+        )
+      THEN substr(target_id, 1, sep) || ? || substr(target_id, sep + 1)
+      ELSE target_id END) AS total
+    FROM (
+      SELECT target_id, instr(target_id, ':') AS sep
+      FROM favorites WHERE user_id = ? AND target_type = 'file'
+    )`, [STABLE_INDEX_PREFIX, STABLE_INDEX_PREFIX, '__extra__/', '__extra__/', STABLE_INDEX_PREFIX, a.user.id]);
+  counts.file = fileCount?.total ?? 0;
+  return json({ ...result, counts });
 }
 
 // ── ratings ──────────────────────────────────────────────────────────────────
@@ -265,13 +304,13 @@ export async function apiRating(request: Request, env: Env, seg: string) {
   if (!canSeeLibrary(env, lib, a.user)) return json({ error: '音效库不存在' }, 404);
   // Phase I2: ops kill switch
   if (!(await ratingsEnabled(env.DB))) return json({ error: '评分功能已暂时关闭' }, 403);
-  if ((lib as any).owner_id === a.user.id) return json({ error: '不能给自己的音效库评分' }, 403);
+  if (lib.owner_id === a.user.id) return json({ error: '不能给自己的音效库评分' }, 403);
   const body = await bodyJson(request);
   const score = Number(body?.score);
   if (!Number.isInteger(score) || score < 1 || score > 5) {
     return json({ error: '评分需为 1–5 的整数' }, 422);
   }
-  return json(await upsertRating(env.DB, a.user.id, (lib as any).id, score));
+  return json(await upsertRating(env.DB, a.user.id, lib.id, score));
 }
 
 // ── comments ─────────────────────────────────────────────────────────────────
@@ -291,26 +330,26 @@ export async function apiCommentPost(request: Request, env: Env, seg: string) {
   if (content.length < 1 || content.length > 1000) {
     return json({ error: '评论内容需为 1–1000 个字符' }, 422);
   }
-  let parent: any = null;
+  let parent: { id: number; library_id: number; user_id: number } | null = null;
   if (body?.parentId != null) {
     const parentId = Number(body.parentId);
     parent = Number.isSafeInteger(parentId) && parentId > 0 ? await getComment(env.DB, parentId) : null;
-    if (!parent || parent.library_id !== (lib as any).id) {
+    if (!parent || parent.library_id !== lib.id) {
       return json({ error: '父评论不存在或不属于该音效库' }, 422);
     }
   }
   const comment = await insertComment(env.DB, {
     user_id: a.user.id,
-    library_id: (lib as any).id,
+    library_id: lib.id,
     parent_id: parent?.id ?? null,
     content,
   });
 
   // notifications: owner on comment, parent author on reply (one per recipient)
   const from = { username: a.user.username, osu_id: a.user.osu_id, avatar: a.user.avatar };
-  const base = { from, libraryId: (lib as any).id, libraryName: (lib as any).library_name };
+  const base = { from, libraryId: lib.id, libraryName: lib.library_name };
   const recipients = new Map<number, string>(); // userId → type
-  if ((lib as any).owner_id !== a.user.id) recipients.set((lib as any).owner_id, 'comment');
+  if (lib.owner_id !== a.user.id) recipients.set(lib.owner_id, 'comment');
   if (parent && parent.user_id !== a.user.id) recipients.set(parent.user_id, 'comment_reply');
   for (const [uid, type] of recipients) await notifyUsers(env.DB, [uid], type, base);
 
@@ -324,7 +363,7 @@ export async function apiCommentDelete(request: Request, env: Env, seg: string) 
   const id = Number(seg);
   const comment = Number.isInteger(id) ? await getComment(env.DB, id) : null;
   if (!comment) return json({ error: '评论不存在' }, 404);
-  if ((comment as any).user_id !== a.user.id && !isAdmin(env, a.user)) {
+  if (comment.user_id !== a.user.id && !isAdmin(env, a.user)) {
     return json({ error: '只有评论作者或管理员可以删除' }, 403);
   }
   await deleteComment(env.DB, id);
@@ -342,8 +381,8 @@ export async function apiFollowToggle(request: Request, env: Env) {
   if (!Number.isInteger(osuId)) return json({ error: 'osuId 非法' }, 422);
   const target = await getUserByOsuId(env.DB, osuId);
   if (!target) return json({ error: '用户不存在' }, 404);
-  if ((target as any).id === a.user.id) return json({ error: '不能关注自己' }, 422);
-  return json(await toggleFollow(env.DB, a.user.id, (target as any).id));
+  if (target.id === a.user.id) return json({ error: '不能关注自己' }, 422);
+  return json(await toggleFollow(env.DB, a.user.id, target.id));
 }
 
 /** GET /api/follows/mine */
@@ -378,7 +417,7 @@ export async function apiNotificationsRead(request: Request, env: Env) {
   } catch (err) {
     return errorResponse(err, 'notifications.read');
   }
-  let body: any;
+  let body: Record<string, unknown>;
   try {
     body = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
@@ -388,7 +427,7 @@ export async function apiNotificationsRead(request: Request, env: Env) {
   const all = body.all === true;
   const raw = Array.isArray(body.ids) ? body.ids : null;
   if (!all && (!raw || raw.length === 0 || raw.length > 1000)) return json({ error: '请求参数不合法' }, 400);
-  const ids = raw ? raw.map(Number).filter((n: any) => Number.isInteger(n)) : null;
+  const ids = raw ? raw.map(Number).filter(Number.isInteger) : null;
   if (!all && (!ids || ids.length === 0)) return json({ error: '请求参数不合法' }, 400);
   const unreadCount = await markNotificationsRead(env.DB, a.user.id, all ? null : ids);
   return json({ ok: true, unreadCount });
@@ -397,12 +436,12 @@ export async function apiNotificationsRead(request: Request, env: Env) {
 // ── file tags ────────────────────────────────────────────────────────────────
 
 
-const normTag = (t: any) => (typeof t === 'string' ? t.trim().toLowerCase() : '');
+const normTag = (t: unknown) => (typeof t === 'string' ? t.trim().toLowerCase() : '');
 
 /** 解析标签请求体 + 库存在 + 库主/管理员鉴权（原 tagAuthz）。 */
-async function fileTagTarget(env: Env, user: any, body: any) {
+async function fileTagTarget(env: Env, user: { id: number }, body: Record<string, unknown>) {
   const libId = Number(body?.libraryId);
-  const lib: any = Number.isSafeInteger(libId) && libId > 0 ? await getLibrary(env.DB, libId) : null;
+  const lib = Number.isSafeInteger(libId) && libId > 0 ? await getLibrary(env.DB, libId) : null;
   if (!lib) throw fail(404, '音效库不存在');
   if (lib.owner_id !== user.id && !isAdmin(env, user)) {
     throw fail(403, '只有库主或管理员可以打标签');
@@ -428,7 +467,7 @@ export async function apiFileTagAdd(request: Request, env: Env) {
       throw fail(422, `每个文件最多 ${FILE_TAG_MAX} 个标签`);
     }
     return json({ ok: true, tags: (await fileTagsMap(env.DB, lib.id))?.[filePath] ?? [] });
-  } catch (err: any) {
+  } catch (err) {
     return errorResponse(err, 'social');
   }
 }
@@ -441,7 +480,7 @@ export async function apiFileTagDelete(request: Request, env: Env) {
     const { lib, filePath, tag } = await fileTagTarget(env, a.user, await bodyJson(request));
     await removeFileTag(env.DB, lib.id, filePath, tag);
     return json({ ok: true, tags: (await fileTagsMap(env.DB, lib.id))?.[filePath] ?? [] });
-  } catch (err: any) {
+  } catch (err) {
     return errorResponse(err, 'social');
   }
 }
@@ -527,7 +566,7 @@ export async function apiBoardDelete(request: Request, env: Env, seg: string) {
   const id = Number(seg);
   const board = Number.isInteger(id) ? await getBoard(env.DB, id) : null;
   if (!board) return json({ error: '试听板不存在' }, 404);
-  if ((board as any).user_id !== a.user.id) return json({ error: '只有创建者可以删除' }, 403);
+  if (board.user_id !== a.user.id) return json({ error: '只有创建者可以删除' }, 403);
   await deleteBoard(env.DB, id);
   return json({ ok: true });
 }

@@ -183,6 +183,7 @@ export async function downloadMidiTimbrePack(
   let completed = 0;
   let totalBytes = 0;
   const manifestSamples: MidiTimbreManifest['samples'] = [];
+  let cacheMutated = false;
   const downloaded: { key: string; blob: Blob }[] = [];
 
   try {
@@ -216,6 +217,7 @@ export async function downloadMidiTimbrePack(
 
     bumpPackEpoch(id);
     loadInflight.delete(id);
+    cacheMutated = true;
     await clearPackCache(id, cache);
 
     for (const item of downloaded) {
@@ -249,9 +251,11 @@ export async function downloadMidiTimbrePack(
     }
     revokeBlobUrls(id);
   } catch (err) {
-    bumpPackEpoch(id);
-    loadInflight.delete(id);
-    await clearPackCache(id, cache);
+    if (cacheMutated) {
+      bumpPackEpoch(id);
+      loadInflight.delete(id);
+      await clearPackCache(id, cache);
+    }
     throw err;
   }
 

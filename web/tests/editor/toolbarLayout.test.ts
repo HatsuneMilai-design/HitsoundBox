@@ -163,13 +163,15 @@ describe('顶部菜单栏（ppy 编辑器：点击弹出下拉菜单，不整页
       'view.panel.queue',
       'view.panel.review',
       'view.timeline-waveform',
+      'view.timeline-volume',
+      'view.timeline-instant-seek',
       'view.footer-autohide',
       'custom-skin',
       'view.reset-layout',
     ]);
     const items = menu('view').items;
     expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(['view.timeline-waveform', 'custom-skin', 'view.reset-layout']);
-    expect(items.filter((i) => i.checkable).map((i) => i.id)).toEqual(menuItemIds(menu('view')).slice(0, 8));
+    expect(items.filter((i) => i.checkable).map((i) => i.id)).toEqual(menuItemIds(menu('view')).slice(0, 10));
     expect(items.find((i) => i.id === 'view.panel.sounds')?.label).toBe(PANEL_TITLES.sounds);
     expect(PANEL_IDS.map((p) => viewMenuPanel(`view.panel.${p}` as MenuItemId))).toEqual([...PANEL_IDS]);
     expect(viewMenuPanel('view.reset-layout')).toBeNull();
@@ -267,7 +269,7 @@ describe('menuItemDisabledReason（2026-10-08：点了也没用的菜单项灰�
   const enabled = (id: MenuItemId, s: MenuState) => menuItemDisabledReason(id, s) === null;
 
   it('导入 / 历史记录 / 视图 / 帮助 / 开发项永远可点', () => {
-    for (const id of ['file.import-osz', 'file.import-osu', 'file.import-hsb', 'file.history', 'view.panel.sounds', 'view.reset-layout', 'help.shortcuts', 'help.guide', 'help.changelog', 'dev.demo-track', 'dev.local-audio'] satisfies MenuItemId[]) {
+    for (const id of ['file.import-osz', 'file.import-osu', 'file.import-hsb', 'file.history', 'view.panel.sounds', 'view.timeline-instant-seek', 'view.reset-layout', 'help.shortcuts', 'help.guide', 'help.changelog', 'dev.demo-track', 'dev.local-audio'] satisfies MenuItemId[]) {
       expect(enabled(id, blank), id).toBe(true);
       expect(enabled(id, loaded), id).toBe(true);
     }

@@ -4,7 +4,7 @@
 // - 批量区：多选时统一修改 SV、音效组、序号、音量、Kiai 与时间偏移 ±ms；
 // - 底栏：谱面预览点（PreviewTime）查看 / 设为当前时间 / 跳转 / 清除。
 
-import { useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Crosshair, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import {
   EmptyState,
@@ -13,7 +13,7 @@ import {
   SampleSetPicker,
   SegmentedControl,
 } from '../components/ui';
-import { CommitNumberInput } from './CommitNumberInput';
+import { CommitNumberInput, DecimalCommitInput } from './CommitNumberInput';
 import { formatTime } from './core/formatTime';
 import {
   bpmFromBeatLength,
@@ -98,67 +98,6 @@ const inputCls =
 
 const subtleBtnCls =
   'inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[7px] border border-[#2b2842] bg-[#1b192e] px-2 text-[11px] text-zinc-200 transition-colors hover:border-[#3c375b] hover:bg-[#25223c] hover:text-white disabled:cursor-not-allowed disabled:opacity-40';
-
-interface DecimalCommitInputProps
-  extends Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type'> {
-  value: number;
-  decimals?: number;
-  onCommit: (value: number) => void;
-}
-
-function formatNumberDraft(value: number, decimals: number): string {
-  if (!Number.isFinite(value)) return '0';
-  return String(Number(value.toFixed(decimals)));
-}
-
-function DecimalCommitInput({ value, decimals = 2, ...rest }: DecimalCommitInputProps) {
-  const formatted = formatNumberDraft(value, decimals);
-  return <DecimalDraftInput key={formatted} value={value} formatted={formatted} {...rest} />;
-}
-
-function DecimalDraftInput({
-  value,
-  formatted,
-  onCommit,
-  onBlur,
-  onKeyDown,
-  ...rest
-}: Omit<DecimalCommitInputProps, 'decimals'> & { formatted: string }) {
-  const [draft, setDraft] = useState(formatted);
-  const commit = () => {
-    const text = draft.trim();
-    if (!text || text === formatted) {
-      setDraft(formatted);
-      return;
-    }
-    const parsed = Number(text);
-    if (!Number.isFinite(parsed) || parsed === value) {
-      setDraft(formatted);
-      return;
-    }
-    onCommit(parsed);
-    setDraft(formatted);
-  };
-  return (
-    <input
-      {...rest}
-      type="number"
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={(e) => {
-        commit();
-        onBlur?.(e);
-      }}
-      onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          commit();
-        }
-        onKeyDown?.(e);
-      }}
-    />
-  );
-}
 
 function computeActiveIds(
   rows: readonly TimingPointRowLike[],

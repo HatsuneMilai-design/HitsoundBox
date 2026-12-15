@@ -30,6 +30,18 @@ export class TimelineViewport {
   private center = 0;
   private contentStart = 0;
   private contentEnd = 0;
+  private listeners = new Set<() => void>();
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  private emit(): void {
+    for (const fn of this.listeners) fn();
+  }
 
   get pxPerMs(): number {
     return this.width / this.visibleMs;
@@ -56,7 +68,10 @@ export class TimelineViewport {
   }
 
   setWidth(width: number): void {
-    this.width = Math.max(1, width);
+    const next = Math.max(1, width);
+    if (next === this.width) return;
+    this.width = next;
+    this.emit();
   }
 
   /** 播放头固定居中公式：内容偏移 contentX = width/2 − time×pxPerMs。 */
@@ -80,6 +95,7 @@ export class TimelineViewport {
     this.visibleMs = next;
     this.center = anchorTime - (anchorX - this.width / 2) / this.pxPerMs;
     this.clampCenter();
+    this.emit();
   }
 
   /** factor>1 放大（可见时长 ÷factor）。 */
@@ -90,19 +106,28 @@ export class TimelineViewport {
 
   /** 谱面内容范围（滚动 clamp 基准，±1 屏余量）。 */
   setContentRange(start: number, end: number): void {
-    this.contentStart = Math.min(start, end);
-    this.contentEnd = Math.max(start, end);
+    const nextStart = Math.min(start, end);
+    const nextEnd = Math.max(start, end);
+    const prevCenter = this.center;
+    this.contentStart = nextStart;
+    this.contentEnd = nextEnd;
     this.clampCenter();
+    if (this.center !== prevCenter) this.emit();
   }
 
   setCenterTime(time: number): void {
+    const prev = this.center;
     this.center = time;
     this.clampCenter();
+    if (this.center !== prev) this.emit();
   }
 
   /** 当前时间对准固定中央标记；时间边界由时钟决定，无音轨自由播放也能继续跟随。 */
   followTime(time: number): void {
-    if (Number.isFinite(time)) this.center = time;
+    if (Number.isFinite(time) && time !== this.center) {
+      this.center = time;
+      this.emit();
+    }
   }
 
   /** 滚轮滚动（像素增量）。 */

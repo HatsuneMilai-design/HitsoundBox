@@ -1,4 +1,5 @@
 import { createElement, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { toast } from 'sonner';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BeatmapCard, AddRecommendationRow } from '@/components/BeatmapCard';
@@ -11,6 +12,7 @@ const h = vi.hoisted(() => ({ effects: [] as (() => void | (() => void))[], upda
   currentPreview: null as number | string | null, togglePreview: vi.fn(),
   navigate: vi.fn(() => true), download: vi.fn(), record: vi.fn(), click: vi.fn(), stop: vi.fn(), createUrl: vi.fn(() => 'blob:download'), revokeUrl: vi.fn(),
 }));
+vi.mock('sonner', () => ({ toast: { info: vi.fn() } }));
 vi.mock('@/lib/useDeviceAdaptation', () => ({ useDeviceAdaptation: () => h.adaptDevice }));
 vi.mock('react', async (original) => ({ ...await original<typeof import('react')>(),
   useState: (initial: unknown) => [typeof initial === 'function' ? (initial as () => unknown)() : initial, (value: unknown) => h.updates.push(value)],
@@ -167,4 +169,50 @@ describe('推荐谱面的原有操作在不同排版下保持一致', () => {
     expect(add).toHaveBeenCalledWith({ url: rec.osu_url, beatmapId: null, comment: null });
     spy.mockRestore();
   });
+
+  it('profile 双击难度列表项直接以对应难度链接打开编辑器，导航未批准时不残留请求', () => {
+    const withDiffs = {
+      ...rec,
+      difficulties: [
+        { id: 1001, version: 'Normal', mode: 'osu', stars: 2.1, bpm: 180, length_seconds: 95 },
+        { id: 1002, version: 'Taiko Oni', mode: 'taiko', stars: 5.4, bpm: 180, length_seconds: 95 },
+      ],
+    } as BeatmapRecommendation;
+    const tree = BeatmapCard({ rec: withDiffs, variant: 'profile' });
+    const rows = elements(tree).filter(
+      (e) => e.type === 'button' && typeof e.props.className === 'string' && (e.props.className as string).includes('profile-diff-row'),
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0].props.title).toBe('双击在编辑器里打开此难度');
+    (rows[0]!.props.onDoubleClick as () => void)();
+    expect(h.navigate).toHaveBeenCalledWith({ view: 'editor', viewUserId: null });
+    expect(h.stop).toHaveBeenCalledTimes(1);
+    expect(getBeatmapEditorIntent()?.url).toBe('https://osu.ppy.sh/beatmapsets/39804#osu/1001');
+    takeBeatmapEditorIntent();
+
+    h.navigate.mockReturnValue(false);
+    (rows[0]!.props.onDoubleClick as () => void)();
+    expect(getBeatmapEditorIntent()).toBeNull();
+  });
+});
+
+it.each(['taiko', 'fruits', 'mania'])('blocks %s double clicks and opens the set from the main action', async mode => {
+  const withDiff = { ...rec, difficulties: [
+    { id: 1002, version: 'Extra', mode, stars: 5.4, bpm: 180, length_seconds: 95 },
+  ] } as BeatmapRecommendation;
+  const react = await import('react');
+  const state = vi.spyOn(react, 'useState').mockImplementation((initial?: unknown) =>
+    [initial === null ? 1002 : initial, vi.fn()]);
+  const tree = elements(BeatmapCard({ rec: withDiff, variant: 'profile' }));
+  state.mockRestore();
+  const row = tree.find(e => typeof e.props.onDoubleClick === 'function' && e.type === 'button')!;
+  (row.props.onDoubleClick as () => void)();
+  expect(h.navigate).not.toHaveBeenCalled();
+  expect(h.stop).not.toHaveBeenCalled();
+  expect(getBeatmapEditorIntent()).toBeNull();
+  expect(toast.info).toHaveBeenCalledWith('当前编辑器仅支持 osu!standard 难度');
+  expect(row.props.title).toBe('编辑器暂仅支持 osu!standard 模式');
+  const open = tree.find(e => e.props['aria-label'] === '在编辑器里打开')!;
+  (open.props.onClick as () => void)();
+  expect(getBeatmapEditorIntent()).toMatchObject({ url: rec.osu_url });
 });

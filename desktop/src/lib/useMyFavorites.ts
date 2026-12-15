@@ -19,7 +19,7 @@ export function useMyFavorites() {
     try {
       while (current()) {
         const revision = favoriteRequestRevision();
-        const groups = await fetchMyFavoritesApi();
+        const groups = await fetchMyFavoritesApi(undefined, { includeCounts: true });
         if (!current()) return;
         // 旧 GET 不能复活已经取消的收藏；读取被并行操作作废后重试。
         if (revision !== favoriteRequestRevision()) continue;

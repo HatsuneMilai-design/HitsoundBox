@@ -71,7 +71,7 @@ export function AdminOperations() {
           <p className="text-xs text-zinc-400">{note}</p>
         </section>)}
       </div>
-      {archive && <p>上次归档时的容量　D1 {size(archive.dbBytes)} · 源桶 {size(archive.bytes)} · 备份桶 {size(archive.vaultBytes)}</p>}
+      {archive && <p>上次归档时的容量&#x3000;D1 {size(archive.dbBytes)} · 源桶 {size(archive.bytes)} · 备份桶 {size(archive.vaultBytes)}</p>}
       {archive?.warnings.map(w=><p className="text-amber-300" key={w}>{w}</p>)}
       <h3 className="font-semibold text-white">每日简报 · {stamp(report?.at)}</h3>
       {report ? <p>过去 24 小时执行 {report.runs} 次，异常 {report.failed} 次。抽检 {report.checked} 项，异常 {report.invalid} 项。清理 {report.sessions} 个过期会话。</p> : <p>北京时间 09:00 后生成首份简报。</p>}

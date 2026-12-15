@@ -56,3 +56,14 @@ describe('收藏列表读取与操作', () => {
     const old = deferred(); h.fetch.mockReturnValueOnce(old.promise); renderHook(); h.effects.forEach((effect) => effect.cleanup?.()); old.resolve(groups); await settle(); expect(renderHook().groups).toBeNull();
   });
 });
+
+it('decrements the full file count once on optimistic removal', async () => {
+  h.fetch.mockResolvedValue({ ...groups, counts: { library: 2, file: 40, beatmap: 5 } });
+  renderHook();
+  const state = await settle();
+  expect(h.fetch).toHaveBeenCalledWith(undefined, { includeCounts: true });
+  state.changed('file', '3:clap.wav', false);
+  expect(renderHook().groups?.counts).toEqual({ library: 2, file: 39, beatmap: 5 });
+  state.changed('file', '3:clap.wav', false);
+  expect(renderHook().groups?.counts?.file).toBe(39);
+});

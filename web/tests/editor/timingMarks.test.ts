@@ -184,4 +184,15 @@ describe('timingPatchPairs（改一条 → 已标记的全部跟着改）', () =
     expect(pairs[1].after).toEqual({ ...targets[1], sampleIndex: 3 });
     expect(pairs[1].after.beatLength).toBe(500);
   });
+
+  it('修改绿线 SV（beatLength）时同步全部已标记绿线并自动跳过红线', () => {
+    const targets = [
+      row(500, false, { beatLength: -100 }),
+      row(1500, true, { beatLength: 500 }),
+      row(2000, false, { beatLength: -50 }),
+    ];
+    const pairs = timingPatchPairs(targets, { beatLength: -50 });
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0]).toEqual({ before: targets[0], after: { ...targets[0], beatLength: -50 } });
+  });
 });

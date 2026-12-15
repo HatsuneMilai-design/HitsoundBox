@@ -18,6 +18,7 @@ function makeProject(id: string, updatedAt = 1000): StoredProject {
     sampleMap: {},
     audioRef: null,
     embeddedSamples: [],
+    difficultySet: null,
     createdAt: 500,
     updatedAt,
   };
@@ -54,6 +55,15 @@ describe('EditorProjectStore CRUD（内存后端）', () => {
     await store.save(makeProject('b'));
     expect((await store.loadLast())?.id).toBe('b');
     expect((await store.loadLast())?.id).toBe('b');
+  });
+
+  it('persists a late project update without changing the last opened project', async () => {
+    const store = new EditorProjectStore(createMemoryBackend());
+    await store.save(makeProject('old'));
+    await store.save(makeProject('imported'));
+    await store.save(makeProject('old', 2000), { updateLastOpened: false });
+    expect((await store.load('old'))?.updatedAt).toBe(2000);
+    expect(await store.lastOpenedId()).toBe('imported');
   });
 
   it('深拷贝隔离：改写返回值不影响库内记录', async () => {

@@ -4,8 +4,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { appendProfileBeatmaps, profileBeatmapCard, profileBeatmapPreviewKey } from '@/lib/profileBeatmaps';
 import type { ProfileBeatmap, ProfileBeatmapType } from '@/types';
 
-const h = vi.hoisted(() => ({ states: {} as Record<string, unknown>, hook: vi.fn(), card: vi.fn() }));
-vi.mock('@/lib/useProfileBeatmaps', () => ({ useProfileBeatmaps: (id: number, type: ProfileBeatmapType) => { h.hook(id, type); return h.states[type]; } }));
+const h = vi.hoisted(() => ({
+  states: {} as Record<string, unknown>,
+  counts: null as Record<ProfileBeatmapType, number | null> | null,
+  hook: vi.fn(),
+  countsHook: vi.fn(),
+  card: vi.fn(),
+}));
+vi.mock('@/lib/useProfileBeatmaps', () => ({
+  useProfileBeatmaps: (id: number, type: ProfileBeatmapType) => { h.hook(id, type); return h.states[type]; },
+  useProfileBeatmapCounts: (id: number, enabled = true) => { h.countsHook(id, enabled); return enabled ? h.counts : null; },
+}));
 vi.mock('@/components/BeatmapCard', () => ({ BeatmapCard: (props: unknown) => { h.card(props); return '谱面卡片'; } }));
 import { ProfileBeatmaps } from '@/components/ProfileBeatmaps';
 
@@ -18,7 +27,7 @@ const beatmap: ProfileBeatmap = {
 };
 const empty = { beatmaps: [], loaded: true, loading: false, nextOffset: null, error: null, loadMore: vi.fn() };
 const render = (props = { osuId: 7 }) => renderToStaticMarkup(createElement(ProfileBeatmaps, props));
-beforeEach(() => { vi.clearAllMocks(); h.states = { ranked: { ...empty }, pending: { ...empty }, guest: { ...empty }, graveyard: { ...empty } }; });
+beforeEach(() => { vi.clearAllMocks(); h.counts = null; h.states = { ranked: { ...empty }, pending: { ...empty }, guest: { ...empty }, graveyard: { ...empty } }; });
 
 describe('官网作品分类呈现与卡片映射', () => {
   it('四种作品都没有时不渲染栏目；没有的单个栏目独立隐藏', () => {
@@ -55,9 +64,21 @@ describe('官网作品分类呈现与卡片映射', () => {
     expect(html).toContain('profile-beatmaps-ranked-more'); expect(html).toContain('继续查找Ranked 谱面');
     expect(html).not.toContain('<section'); expect(html).not.toContain('<h2'); expect(html).not.toContain('profile-beatmaps-ranked-title');
   });
-  it('有图后显示正常栏目与加载更多，数量标记表示已加载', () => {
+  it('有图后显示正常栏目与加载更多，拿到总数后显示完整数量且无 +，拿不到才降级为已加载+', () => {
     h.states.ranked = { ...empty, beatmaps: [beatmap], nextOffset: 12 };
-    const html = render(); expect(html).toContain('01+'); expect(html).toContain('<section'); expect(html).toContain('<h2'); expect(html).toContain('加载更多Ranked 谱面');
+    const fallbackHtml = render();
+    expect(fallbackHtml).toContain('01+'); expect(fallbackHtml).toContain('<section'); expect(fallbackHtml).toContain('<h2'); expect(fallbackHtml).toContain('加载更多Ranked 谱面');
+
+    h.counts = { ranked: 37, pending: null, guest: null, graveyard: null };
+    const totalHtml = render();
+    expect(totalHtml).toContain('>37<');
+    expect(totalHtml).not.toContain('37+');
+    expect(totalHtml).not.toContain('01+');
+
+    h.states.ranked = { ...empty, beatmaps: [beatmap], nextOffset: null };
+    const endHtml = render();
+    expect(endHtml).toContain('>01<');
+    expect(endHtml).not.toContain('>37<');
   });
   it('系统账号和无效 osu ID 不请求官网谱面', () => {
     expect(renderToStaticMarkup(createElement(ProfileBeatmaps, { osuId: 1, isSystemUser: true }))).toBe('');

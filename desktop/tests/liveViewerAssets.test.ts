@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createEmptyBeatmapData } from '../src/editor/beatmap/types';
 import { buildCloudBundle } from '../src/editor/cloud/cloudBundle';
 import { buildOsz } from '../src/editor/export/oszExport';
-import { LiveViewerAssetStore } from '../src/editor/live/liveViewerAssets';
+import { collectHostEmbeddedSamples, LiveViewerAssetStore } from '@/editor/live/liveViewerAssets';
 import { createMemoryBackend, ProjectAssetStore, type StoredProject } from '../src/editor/persistence/localStore';
 import { PROJECT_FILE_VERSION } from '../src/editor/persistence/projectFile';
 
@@ -11,6 +11,35 @@ async function blobBytes(blob: Blob): Promise<Uint8Array> {
 }
 
 describe('LiveViewerAssetStore', () => {
+  it('includes scratch samples without reading storage and skips fallbacks being replaced', async () => {
+    const store = new LiveViewerAssetStore();
+    const assets = new ProjectAssetStore(createMemoryBackend());
+    const list = vi.spyOn(assets, 'listEmbeddedSamples');
+    const blob = new Blob(['scratch']);
+    store.setEmbeddedSample('Kick.wav', blob);
+    store.setEmbeddedSample('old.wav', new Blob(['old']));
+    const replacing = store.writeLocalSample(assets, 'host', 'old.wav', new Blob(['new']));
+    expect(store.listEmbeddedSamples()).toEqual([{ filename: 'Kick.wav', blob }]);
+    const samples = await collectHostEmbeddedSamples(assets, null, store);
+    await replacing;
+    expect(samples).toEqual([{ filename: 'Kick.wav', blob }]);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('overlays failed host writes by exact normalized path without merging sibling files', async () => {
+    const store = new LiveViewerAssetStore();
+    const assets = new ProjectAssetStore(createMemoryBackend());
+    await assets.saveEmbeddedSample('host', 'kick.wav', new Blob(['root']));
+    await assets.saveEmbeddedSample('host', 'sub/kick.wav', new Blob(['stale']));
+    store.setEmbeddedSample('Sub/KICK.wav', new Blob(['new']));
+    vi.spyOn(assets, 'saveEmbeddedSample').mockRejectedValueOnce(new Error('disk'));
+    await expect(store.persistEmbeddedSamplesToAssetStore(assets, 'host')).rejects.toThrow('disk');
+    const samples = await collectHostEmbeddedSamples(assets, 'host', store);
+    expect(samples).toHaveLength(2);
+    expect(await samples.find(s => s.filename === 'kick.wav')?.blob.text()).toBe('root');
+    expect(await samples.find(s => s.filename === 'Sub/KICK.wav')?.blob.text()).toBe('new');
+  });
+
   it('stores cloned audio, background, and case-insensitive embedded samples and isolates snapshots', async () => {
     const store = new LiveViewerAssetStore();
     const audioBuf = new Uint8Array([1, 2, 3, 4]).buffer;

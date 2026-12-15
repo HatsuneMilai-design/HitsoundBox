@@ -296,6 +296,15 @@ pub struct LocalServerState {
 }
 
 impl LocalServerState {
+    async fn lookup_asset(&self, path: &str) -> Option<(Vec<u8>, String)> {
+        let lookup = self.asset_lookup.clone();
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || lookup(&path))
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
@@ -429,6 +438,24 @@ pub async fn start_local_server(
 
     let thumb_dir_bg = state.thumb_cache_dir.clone();
     tokio::task::spawn_blocking(move || prune_thumb_cache_dir(&thumb_dir_bg));
+
+    let weak = Arc::downgrade(&state);
+    tokio::spawn(async move {
+        let interval = if cfg!(test) {
+            Duration::from_millis(25)
+        } else {
+            Duration::from_secs(30)
+        };
+        loop {
+            tokio::time::sleep(interval).await;
+            let Some(server) = weak.upgrade() else { break };
+            // Skip busy ticks. Requests also discard stale entries.
+            if let Ok(mut imports) = server.local_imports.try_lock() {
+                let now = now_ms();
+                imports.retain(|_, entry| entry.expires_ms > now);
+            };
+        }
+    });
 
     let app = Router::new()
         .fallback(any(dispatch_request))
@@ -1547,7 +1574,7 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
         let is_html_path = trimmed.eq_ignore_ascii_case("index.html")
             || trimmed.to_ascii_lowercase().ends_with(".html");
         if !is_html_path {
-            if let Some((bytes, mime)) = (state.asset_lookup)(trimmed) {
+            if let Some((bytes, mime)) = state.lookup_asset(trimmed).await {
                 let is_html_mime = mime
                     .split(';')
                     .next()
@@ -1589,7 +1616,7 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
     }
 
     // 6. SPA index.html fallback with signed-in hint cookie & live-collab-compatible CSP
-    let Some((index_bytes, _)) = (state.asset_lookup)("index.html") else {
+    let Some((index_bytes, _)) = state.lookup_asset("index.html").await else {
         return build_response(
             &method,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2620,6 +2647,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn idle_server_releases_expired_local_imports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = start_local_server(
+            0,
+            tmp.path().into(),
+            tmp.path().join("midi"),
+            tmp.path().join("thumb"),
+            AuthManager::new(
+                tmp.path().into(),
+                url::Url::parse("https://hitsoundbox.com").unwrap(),
+            )
+            .unwrap(),
+            String::new(),
+            String::new(),
+            String::new(),
+            Arc::new(LocalSoundCache::load(
+                tmp.path().join("cache.json"),
+                tmp.path().join("Hitsound"),
+            )),
+            Arc::new(|_| None),
+            Arc::new(|| {}),
+        )
+        .await
+        .unwrap();
+        let expired = server.register_local_import(vec![1], "");
+        let fresh = server.register_local_import(vec![2], "");
+        let key = expired.rsplit('/').next().unwrap();
+        let bytes = {
+            let mut imports = server.local_imports.lock().unwrap();
+            let entry = imports.get_mut(key).unwrap();
+            entry.expires_ms = 0;
+            entry.bytes.clone()
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !bytes.is_unique() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("idle cleanup must release the buffer");
+        let imports = server.local_imports.lock().unwrap();
+        assert!(!imports.contains_key(key));
+        assert!(imports.contains_key(fresh.rsplit('/').next().unwrap()));
+    }
+
+    #[tokio::test]
     async fn spa_routes_never_cache_html_when_asset_resolver_falls_back() {
         let tmp = tempfile::tempdir().unwrap();
         let auth = AuthManager::new(
@@ -2629,16 +2702,24 @@ mod tests {
         .unwrap();
         // Simulate Tauri v2 AssetResolver::get(), which falls back to index.html (text/html)
         // for any non-existent path such as "editor" or "assets/missing.js".
-        let asset_lookup: AssetLookupFn = Arc::new(|rel: &str| match rel {
-            "assets/index-NEW.js" => Some((
-                b"console.log('new')".to_vec(),
-                "application/javascript".to_string(),
-            )),
-            "favicon.svg" => Some((b"<svg/>".to_vec(), "image/svg+xml".to_string())),
-            _ => Some((
-                b"<!doctype html><script src=\"/assets/index-NEW.js\"></script>".to_vec(),
-                "text/html".to_string(),
-            )),
+        let worker = std::thread::current().id();
+        let asset_lookup: AssetLookupFn = Arc::new(move |rel: &str| {
+            assert_ne!(
+                worker,
+                std::thread::current().id(),
+                "lookup blocked async worker: {rel}"
+            );
+            match rel {
+                "assets/index-NEW.js" => Some((
+                    b"console.log('new')".to_vec(),
+                    "application/javascript".to_string(),
+                )),
+                "favicon.svg" => Some((b"<svg/>".to_vec(), "image/svg+xml".to_string())),
+                _ => Some((
+                    b"<!doctype html><script src=\"/assets/index-NEW.js\"></script>".to_vec(),
+                    "text/html".to_string(),
+                )),
+            }
         });
 
         let server = start_local_server(

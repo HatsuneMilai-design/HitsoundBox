@@ -106,11 +106,11 @@ describe('desktop cache wiring', () => {
   });
 
   it.each([
-    [0, false, 'text-amber-400/75', '本地 Hitsound 目录未匹配到索引，请点击同步更新'],
-    [0, true, 'text-zinc-400/85', '正在识别本地 Hitsound 索引…'],
-    [1, false, 'text-amber-400/85', '已缓存 1/2 个本地音效（其余走网络）'],
-    [2, false, 'text-emerald-400/85', '已缓存 2 个本地音效（本地直出）'],
-  ] as const)('renders both disk badges with %i matches and pending=%s', async (matchedFiles, pending, color, title) => {
+    [0, false, 'text-amber-400/75', '本地 Hitsound 目录未匹配到索引，请点击同步更新', 'circle-alert'],
+    [0, true, 'text-zinc-400/85', '正在识别本地 Hitsound 索引…', 'loader-circle'],
+    [1, false, 'text-amber-400/85', '已缓存 1/2 个本地音效（其余走网络）', 'circle-alert'],
+    [2, false, 'text-emerald-400/85', '已缓存 2 个本地音效（本地直出）', 'check'],
+  ] as const)('renders both cache badges with %i matches and pending=%s', async (matchedFiles, pending, color, title, iconClass) => {
     const catalog = { userKey: 'user:42', username: 'Alice', folderName: 'Alice', updatedAt: 1,
       matchedFiles, libraries: [lib], filesByLibrary: files };
     let finish!: (value: null) => void;
@@ -126,7 +126,7 @@ describe('desktop cache wiring', () => {
       const tree = renderToStaticMarkup(createElement(LibraryBrowseTree));
       const panel = renderToStaticMarkup(createElement(SoundLibraryPanel, panelProps));
       for (const [html, suffix] of [[panel, ''], [tree, matchedFiles ? '；点击右侧下载可增量同步更新' : '']]) {
-        const badge = html.match(/<span[^>]+aria-label="已本地缓存"[^>]*><svg[^>]+lucide-hard-drive/)?.[0] ?? '';
+        const badge = html.match(new RegExp(`<span[^>]+aria-label="已本地缓存"[^>]*><svg[^>]+lucide-${iconClass}`))?.[0] ?? '';
         expect(badge).toContain(color);
         expect(badge).toContain(`title="${title}${suffix}"`);
       }

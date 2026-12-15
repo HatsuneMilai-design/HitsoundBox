@@ -263,11 +263,13 @@ export class SetSliderEdgeSetsCommand implements EditorCommand {
 export class AddTimingPointCommand implements EditorCommand {
   readonly label = '添加时间轴点';
   private readonly row: TimingPointRow;
+  private generation?: number;
   constructor(row: TimingPointRow) {
     this.row = row;
   }
   do(bm: EditorBeatmap): void {
-    bm.addTimingPoint(this.row);
+    this.generation ??= bm.timingPointGeneration;
+    if (this.generation === bm.timingPointGeneration) bm.addTimingPoint(this.row);
   }
   undo(bm: EditorBeatmap): void {
     bm.removeTimingPoint(this.row);
@@ -277,14 +279,15 @@ export class AddTimingPointCommand implements EditorCommand {
 export class RemoveTimingPointCommand implements EditorCommand {
   readonly label = '删除时间轴点';
   private readonly row: TimingPointRow;
+  private generation?: number;
   constructor(row: TimingPointRow) {
     this.row = row;
   }
   do(bm: EditorBeatmap): void {
-    bm.removeTimingPoint(this.row);
+    this.generation = bm.removeTimingPoint(this.row) ? bm.timingPointGeneration : undefined;
   }
   undo(bm: EditorBeatmap): void {
-    bm.addTimingPoint(this.row);
+    if (this.generation === bm.timingPointGeneration) bm.addTimingPoint(this.row);
   }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "hitsoundbox-desktop"
-version = "2026.12.15"
+version = "2026.12.16"
 description = "HitsoundBox lightweight desktop client (Tauri v2 + Rust)"
 authors = ["HitsoundBox"]
 edition = "2021"

@@ -244,9 +244,12 @@ fn init_frontend_ota(
     origin: &str,
     pubkey: Option<&str>,
 ) -> frontend_ota::FrontendOtaManager {
-    pubkey.filter(|key| !key.trim().is_empty())
+    pubkey
+        .filter(|key| !key.trim().is_empty())
         .ok_or_else(|| "缺少更新签名公钥".to_owned())
-        .and_then(|key| frontend_ota::FrontendOtaManager::new(data_root, shell_version, origin, key))
+        .and_then(|key| {
+            frontend_ota::FrontendOtaManager::new(data_root, shell_version, origin, key)
+        })
         .unwrap_or_else(|_| {
             let _ = record_startup_event(data_root, "frontend_ota_init_failed");
             frontend_ota::FrontendOtaManager::embedded_fallback(data_root, shell_version)
@@ -363,7 +366,10 @@ pub fn run() {
                 .get("updater")
                 .and_then(|v| v["pubkey"].as_str());
             let frontend_ota = Arc::new(init_frontend_ota(
-                &data_root, env!("CARGO_PKG_VERSION"), origin.as_str(), pubkey,
+                &data_root,
+                env!("CARGO_PKG_VERSION"),
+                origin.as_str(),
+                pubkey,
             ));
             let index_html_bytes = app
                 .asset_resolver()
@@ -458,8 +464,8 @@ pub fn run() {
             let beatmap_downloads = BeatmapDownloadManager::new();
             let user_sound_downloads = Arc::new(UserSoundDownloadManager::new());
 
-            let approved_folders = Mutex::new(HashSet::new());
-            if let Ok(mut guard) = approved_folders.lock() {
+            let approved_settings_roots = Mutex::new(HashSet::new());
+            if let Ok(mut guard) = approved_settings_roots.lock() {
                 for p in [safe_songs_folder.as_str(), safe_skins_folder.as_str()] {
                     if !p.is_empty() {
                         if let Some(key) = commands::normalize_approval_key(Path::new(p)) {
@@ -499,7 +505,9 @@ pub fn run() {
                 beatmap_revision: AtomicU64::new(0),
                 pending_launch,
                 approved_launch_files: approved_files_for_state,
-                approved_folders,
+                approved_settings_roots,
+                approved_beatmap_sources: Mutex::default(),
+                approved_beatmap_source_gen: AtomicU64::new(0),
                 approved_analyzers: Mutex::new(HashSet::new()),
                 loaded_beatmap_audio: Mutex::new(HashSet::new()),
             });
@@ -742,11 +750,18 @@ mod tests {
         std::fs::write(&blocked, "keep").unwrap();
         let ota = init_frontend_ota(dir.path(), "1.1.0", "http://127.0.0.1", Some("key"));
         assert!(!ota.has_active_bundle());
-        assert_eq!(ota.resolve_asset("index.html", || Some((b"embedded".to_vec(), String::new()))).unwrap().0, b"embedded");
+        assert_eq!(
+            ota.resolve_asset("index.html", || Some((b"embedded".to_vec(), String::new())))
+                .unwrap()
+                .0,
+            b"embedded"
+        );
         assert!(ota.confirm_boot_ok().is_ok());
         assert!(ota.check_and_stage().await.is_err());
         assert_eq!(std::fs::read_to_string(blocked).unwrap(), "keep");
-        assert!(std::fs::read_to_string(dir.path().join("startup.log")).unwrap().contains("frontend_ota_init_failed"));
+        assert!(std::fs::read_to_string(dir.path().join("startup.log"))
+            .unwrap()
+            .contains("frontend_ota_init_failed"));
     }
 
     #[cfg(windows)]
@@ -759,14 +774,24 @@ mod tests {
         let state = bundles.join("state.json");
         std::fs::write(&state, "{}").unwrap();
         // Permit reads and writes, but hold off atomic replacement until this handle closes.
-        let _lock = std::fs::OpenOptions::new().read(true).share_mode(3).open(&state).unwrap();
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&state)
+            .unwrap();
         for key in [Some("key"), None] {
             let ota = init_frontend_ota(dir.path(), "1.1.0", "http://127.0.0.1", key);
             assert!(ota.confirm_boot_ok().is_ok());
             assert!(!ota.has_active_bundle());
         }
         assert_eq!(std::fs::read_to_string(state).unwrap(), "{}");
-        assert_eq!(std::fs::read_to_string(dir.path().join("startup.log")).unwrap().matches("frontend_ota_init_failed").count(), 2);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("startup.log"))
+                .unwrap()
+                .matches("frontend_ota_init_failed")
+                .count(),
+            2
+        );
     }
 
     #[test]

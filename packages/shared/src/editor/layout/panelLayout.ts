@@ -43,8 +43,8 @@ export interface EditorLayout {
   /** 最近一次所在位置（关闭后从「视图」重新打开回到这里）。 */
   last: Record<PanelId, { place: PanelPlace; index: number }>;
   sideWidth: Record<DockSide, number>;
-  /** waveform = false 时时间轴只留红绿线标签道 + 物件轨；height 保留，重新打开波形时恢复。 */
-  timeline: { waveform: boolean; height: number };
+  /** waveform = false 时时间轴只留红绿线标签道 + 物件轨；height 保留，重新打开波形时恢复；volumeLane 控制下方音量条显隐。 */
+  timeline: { waveform: boolean; height: number; volumeLane: boolean };
   /** 底栏自动收起：收起时只留细进度条，鼠标靠近底部时浮在编辑区上方展开。 */
   footerAutoHide: boolean;
 }
@@ -62,6 +62,8 @@ export const SNAP_PX = 48;
  * compact = 关波形；minWithWaveform = 开波形时至少留 24px 波形。
  */
 export const TIMELINE_HEIGHTS = { full: 124, compact: 32 + 36, minWithWaveform: 32 + 24 + 36, max: 300 } as const;
+/** 时间轴下方音量条固定高度，与收起频谱后的紧凑时间轴一致（68px）。 */
+export const TIMELINE_VOLUME_LANE_HEIGHT = TIMELINE_HEIGHTS.compact;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -87,7 +89,7 @@ export const DEFAULT_LAYOUT: EditorLayout = Object.freeze({
     review: { place: 'float', index: 0 },
   },
   sideWidth: { left: 224, right: 256 },
-  timeline: { waveform: true, height: TIMELINE_HEIGHTS.full },
+  timeline: { waveform: true, height: TIMELINE_HEIGHTS.full, volumeLane: true },
   footerAutoHide: false,
 }) as EditorLayout;
 
@@ -101,7 +103,7 @@ export type LayoutAction =
   | { type: 'raise'; id: PanelId }
   | { type: 'setWeights'; ids: [PanelId, PanelId]; weights: [number, number] }
   | { type: 'sideWidth'; side: DockSide; width: number }
-  | { type: 'timeline'; waveform?: boolean; height?: number }
+  | { type: 'timeline'; waveform?: boolean; height?: number; volumeLane?: boolean }
   | { type: 'footerAutoHide'; value: boolean }
   | { type: 'reset' };
 
@@ -259,6 +261,7 @@ export function layoutReducer(l: EditorLayout, a: LayoutAction): EditorLayout {
             a.height === undefined
               ? l.timeline.height
               : Math.round(clamp(a.height, TIMELINE_HEIGHTS.minWithWaveform, TIMELINE_HEIGHTS.max)),
+          volumeLane: a.volumeLane ?? l.timeline.volumeLane,
         },
       };
     case 'footerAutoHide':
@@ -380,6 +383,7 @@ export function parseLayout(raw: unknown): EditorLayout {
       height: isNum(tl.height)
         ? Math.round(clamp(tl.height, TIMELINE_HEIGHTS.minWithWaveform, TIMELINE_HEIGHTS.max))
         : DEFAULT_LAYOUT.timeline.height,
+      volumeLane: typeof tl.volumeLane === 'boolean' ? tl.volumeLane : DEFAULT_LAYOUT.timeline.volumeLane,
     },
     footerAutoHide: typeof raw.footerAutoHide === 'boolean' ? raw.footerAutoHide : DEFAULT_LAYOUT.footerAutoHide,
   };

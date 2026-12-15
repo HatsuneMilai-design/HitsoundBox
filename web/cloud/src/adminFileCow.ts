@@ -1,5 +1,6 @@
 /** 文件维护复制当前清单后切换指针，批准的版本对象始终保持原样。 */
 import { getUserById } from './db';
+import { MAX_ENTRIES, MAX_TOTAL_UNCOMPRESSED } from './zipGuard';
 import { ensureRevisionSchema, repairIncompleteLegacyCapture, revisionIndexFiles, type RevisionFile } from './libraryRevisions';
 import { libraryFileKey, libraryLivePrefix, registeredLibraryLiveEntries } from './libraryStorage';
 import { listAllKeys, deleteKeys } from './r2';
@@ -32,6 +33,10 @@ export async function maintainLibraryFile(env: Env, lib: CurrentLibrary, actorId
   const exists = (path: string) => before.some(f => f.path === path);
   const lowerExists = (path: string) => before.some(f => f.path.toLowerCase() === path.toLowerCase());
   if (change.kind === 'add') {
+    if (before.length >= MAX_ENTRIES) throw fail(413, '单库文件数量已达上限');
+    if (before.reduce((sum, file) => sum + file.size, change.bytes.byteLength) > MAX_TOTAL_UNCOMPRESSED) {
+      throw fail(413, '单库文件总大小超过 1 GB 上限');
+    }
     if (!safePath(change.path) || exists(change.path) || lowerExists(change.path)) throw fail(409, '目标路径已存在或非法，请换一个文件名');
   } else if (!exists(change.path)) {
     throw fail(409, '文件清单已变化，请刷新后重试');
@@ -83,8 +88,13 @@ export async function maintainLibraryFile(env: Env, lib: CurrentLibrary, actorId
   if (registeredLibraryLiveEntries({ ...lib, cover_image: null }, files.map(f => f.path)).length !== files.length) {
     throw fail(422, '音效库包含非法文件路径，请先修复索引');
   }
+  // Use the actual R2 sizes, including legacy files with unknown declared lengths.
+  const totalSize = files.reduce((n, f) => n + f.size, 0);
+  if ((change.kind === 'add' || change.kind === 'replace') && totalSize > MAX_TOTAL_UNCOMPRESSED) {
+    throw fail(413, '单库文件总大小超过 1 GB 上限');
+  }
   const indexes = revisionIndexFiles(files);
-  const bytes = files.reduce((n, f) => n + f.size, 0) + indexes.reduce((n, f) => n + f.bytes.byteLength, 0);
+  const bytes = totalSize + indexes.reduce((n, f) => n + f.bytes.byteLength, 0);
   const owner = await getUserById(db, lib.owner_id);
   if (!owner) throw fail(404, '音效库所属账号不存在');
   const reservation = await reservePersistentWrite(env, owner, bytes);
@@ -92,7 +102,7 @@ export async function maintainLibraryFile(env: Env, lib: CurrentLibrary, actorId
   const nonce = crypto.randomUUID();
   const prefix = `community/${lib.id}/revisions/${id}/`;
   const headerArgs = [id, lib.id, lib.version, prefix, actorId, lib.active_prefix ?? null, lib.version,
-    files.length, files.reduce((n, f) => n + f.size, 0), nonce];
+    files.length, totalSize, nonce];
   const insertHeader = (state: string) => db.prepare(`INSERT OR IGNORE INTO library_revisions
     (id,library_id,version,notes,prefix,state,created_by,base_prefix,base_version,file_count,total_size,decision_nonce)
     VALUES(?,?,?,'后台文件维护',?,?,?, ?,?,?,?,?)`).bind(...headerArgs.slice(0, 4), state, ...headerArgs.slice(4));

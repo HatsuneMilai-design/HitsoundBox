@@ -7,9 +7,14 @@ export const FEATURE_PREFS_KEY = 'osl-editor-features';
 export interface EditorFeaturePrefs {
   /** 鼠标右键快速加音效（见 hitsound/quickHitsound.ts）。 */
   quickHitsound: boolean;
+  /** 时间轴瞬间跳转（开启后无 300ms 平滑滚动动画，立即到位）。 */
+  instantTimelineSeek: boolean;
 }
 
-export const DEFAULT_FEATURE_PREFS: EditorFeaturePrefs = { quickHitsound: false };
+export const DEFAULT_FEATURE_PREFS: EditorFeaturePrefs = {
+  quickHitsound: false,
+  instantTimelineSeek: false,
+};
 
 export function loadFeaturePrefs(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): EditorFeaturePrefs {
   try {
@@ -18,6 +23,10 @@ export function loadFeaturePrefs(storage: Pick<Storage, 'getItem'> | undefined =
     const r = raw as Record<string, unknown>;
     return {
       quickHitsound: typeof r.quickHitsound === 'boolean' ? r.quickHitsound : DEFAULT_FEATURE_PREFS.quickHitsound,
+      instantTimelineSeek:
+        typeof r.instantTimelineSeek === 'boolean'
+          ? r.instantTimelineSeek
+          : DEFAULT_FEATURE_PREFS.instantTimelineSeek,
     };
   } catch {
     return { ...DEFAULT_FEATURE_PREFS };

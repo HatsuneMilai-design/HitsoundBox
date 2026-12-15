@@ -190,18 +190,20 @@ export function getLocalCachedUserInfo(
 
 export function localSoundCacheBadge(
   info: ReturnType<typeof getLocalCachedUserInfo>, expectedCount: number, syncHint = '',
-) {
+): { color: string; title: string; icon: 'check' | 'alert' | 'loading' } {
   if (info.partial) return {
     color: 'text-amber-400/85',
     title: `已缓存 ${info.matchedFiles}/${expectedCount} 个本地音效（其余走网络）${syncHint}`,
+    icon: 'alert',
   };
   if (info.cached) return {
     color: 'text-emerald-400/85',
     title: `已缓存 ${info.matchedFiles} 个本地音效（本地直出）${syncHint}`,
+    icon: 'check',
   };
   return info.reconciling
-    ? { color: 'text-zinc-400/85', title: '正在识别本地 Hitsound 索引…' }
-    : { color: 'text-amber-400/75', title: '本地 Hitsound 目录未匹配到索引，请点击同步更新' };
+    ? { color: 'text-zinc-400/85', title: '正在识别本地 Hitsound 索引…', icon: 'loading' }
+    : { color: 'text-amber-400/75', title: '本地 Hitsound 目录未匹配到索引，请点击同步更新', icon: 'alert' };
 }
 
 function publishReconcileResult(res: ReconcileLocalUserSoundsResult): void {

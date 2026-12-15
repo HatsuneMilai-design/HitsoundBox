@@ -14,8 +14,8 @@ vi.mock('react', () => ({
   useCallback: (fn: unknown, deps: unknown[]) => { const i = h.memoCursor++; if (!h.memos[i] || deps.some((v, j) => v !== h.memos[i].deps[j])) h.memos[i] = { fn, deps }; return h.memos[i].fn; },
   useEffect: (fn: () => void | (() => void), deps: unknown[]) => { const i = h.effectCursor++, previous = h.effects[i]; if (previous && deps.every((v, j) => v === previous.deps[j])) return; h.jobs.push(() => { previous?.cleanup?.(); const cleanup = fn(); h.effects[i] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }; }); },
 }));
-vi.mock('@/lib/profileBeatmaps', async (original) => ({ ...await original<typeof import('@/lib/profileBeatmaps')>(), fetchProfileBeatmapsApi: h.fetch }));
-import { useProfileBeatmaps } from '@/lib/useProfileBeatmaps';
+vi.mock('@/lib/profileBeatmaps', async (original) => ({ ...await original<typeof import('@/lib/profileBeatmaps')>(), fetchProfileBeatmapCountsApi: h.fetch, fetchProfileBeatmapsApi: h.fetch }));
+import { useProfileBeatmapCounts, useProfileBeatmaps } from '@/lib/useProfileBeatmaps';
 
 const beatmap = (id: number): ProfileBeatmap => ({ beatmapset_id: id, beatmap_id: null, title: `Map ${id}`, artist: 'Artist', mapper: 'Mapper', difficulty: null, background: null, preview_url: null, bpm: 120, stars: null, osu_url: `https://osu.ppy.sh/beatmapsets/${id}`, status: 'ranked' });
 const page = (ids: number[], nextOffset: number | null = null): ProfileBeatmapsPage => ({ beatmaps: ids.map(beatmap), nextOffset });
@@ -91,5 +91,35 @@ describe('本人/公开个人主页的官网谱面分页', () => {
   it('分页游标不前进时显示错误，避免重复或无限请求', async () => {
     h.fetch.mockResolvedValueOnce(page([], 0)); renderHook();
     expect((await settle()).error).toBe('谱面分页数据无效，请重试'); expect(h.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+function renderCounts(id: number, enabled = true) {
+  h.cursor = h.effectCursor = h.refCursor = h.memoCursor = 0;
+  // eslint-disable-next-line react-hooks/rules-of-hooks -- Manually drive the mocked hook lifecycle.
+  const counts = useProfileBeatmapCounts(id, enabled);
+  h.jobs.splice(0).forEach(job => job());
+  return counts;
+}
+describe('profile beatmap counts hook', () => {
+  it('loads counts, clears immediately on switch and returns null on failure', async () => {
+    const counts = { ranked: 8, pending: 0, guest: null, graveyard: 1 };
+    h.fetch.mockResolvedValueOnce(counts).mockRejectedValueOnce(new Error('offline'));
+    expect(renderCounts(7)).toBeNull();
+    await Promise.resolve();
+    expect(renderCounts(7)).toEqual(counts);
+    expect(renderCounts(8)).toBeNull();
+    expect(h.fetch.mock.calls[0][1].aborted).toBe(true);
+    await Promise.resolve();
+    expect(renderCounts(8)).toBeNull();
+  });
+  it('skips disabled and invalid ids and aborts on unmount', () => {
+    expect(renderCounts(7, false)).toBeNull();
+    expect(renderCounts(-1)).toBeNull();
+    expect(h.fetch).not.toHaveBeenCalled();
+    h.fetch.mockReturnValue(new Promise(() => {}));
+    renderCounts(7);
+    h.effects.forEach(effect => effect.cleanup?.());
+    expect(h.fetch.mock.calls[0][1].aborted).toBe(true);
   });
 });

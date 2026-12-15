@@ -58,7 +58,7 @@ function scheduledWorker(backfill: typeof runSoundContentBackfill) {
   const noop = async () => {};
   const dependencies = {
     createSharedSoundBucket: (env: any) => env.SOUNDS,
-    invalidateMutableSoundMetadata: noop, recordStoredSound: noop,
+    recordMaintenance: noop, invalidateMutableSoundMetadata: noop, recordStoredSound: noop,
     ensureLibraryClassification: noop, ensureRevisionSchema: noop, ensureEditorSchema: noop,
     cleanupDesktopAuth: noop, cleanupExpiredMultipartSessions: noop, cleanupExpiredScanSessions: noop, cleanupExpiredPersistentWrites: noop,sweepEditorOrphans:noop,
     cleanupExpiredEditorTransfers: noop, cleanupExpiredEditorBlobs: noop, cleanupFailedLibraryWrites: noop, cleanupExpiredLiveRooms: noop, cleanupExpiredModQueueOsz: noop, cleanupExpiredNewcomerEventOsz: noop, cleanupDeletingEventPosts: noop, cleanupOrphanEventMedia: noop, cleanTmp: noop,

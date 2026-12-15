@@ -1,5 +1,5 @@
-use crate::net_proxy::ProxyAwareClientPool;
 use crate::local_save::ensure_no_symlink_components;
+use crate::net_proxy::ProxyAwareClientPool;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;

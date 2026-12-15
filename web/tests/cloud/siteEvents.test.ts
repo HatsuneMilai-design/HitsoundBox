@@ -5,7 +5,8 @@ import {
   classifyMutationEvents,
   SiteEventsDO,
 } from '../../cloud/src/siteEvents';
-import { createSession } from '../../cloud/src/db';
+import { createSession, hashSessionToken } from '../../cloud/src/db';
+import { apiAuthLogout } from '../../cloud/src/auth';
 import { SESSION_COOKIE } from '../../cloud/src/guards';
 import type { Env } from '../../cloud/src/env';
 import { securityDbFixture } from './securityDbFixture';
@@ -47,7 +48,7 @@ function createMockState() {
     },
   } as unknown as DurableObjectState;
 
-  const addMockSocket = (att: { userId: number | null; isAdmin: boolean }) => {
+  const addMockSocket = (att: { userId: number | null; isAdmin: boolean; sessionHash?: string }) => {
     const sock = {
       att,
       sent: [] as string[],
@@ -112,6 +113,55 @@ describe('classifyMutationEvents', () => {
 });
 
 describe('SiteEventsDO', () => {
+  it('登出撤销本会话和旧版连接，保留其他设备，迟到票据不能重连', async () => {
+    const f = securityDbFixture();
+    try {
+      f.sqlite.exec("INSERT INTO users(id, osu_id, username) VALUES(1, 101, 'User')");
+      const { ctx, storageMap, addMockSocket } = createMockState();
+      const events = new SiteEventsDO(ctx, f.env);
+      const env = { ...f.env, SITE_EVENTS: {
+        idFromName: () => 'global',
+        get: () => ({ fetch: (url: string, init: RequestInit) => events.fetch(new Request(url, init)) }),
+      } as unknown as DurableObjectNamespace };
+      const token = await createSession(f.db, 1), sessionHash = await hashSessionToken(token);
+      const account = { userId: 1, isAdmin: false };
+      const current = addMockSocket({ ...account, sessionHash });
+      const legacy = addMockSocket(account);
+      const other = addMockSocket({ ...account, sessionHash: await hashSessionToken(await createSession(f.db, 1)) });
+      const request = (path: string) => new Request('https://hitsoundbox.com/api/' + path, {
+        method: 'POST', headers: { Cookie: SESSION_COOKIE + '=' + token },
+      });
+      const issued = await apiSiteEventsTicket(request('events/ticket'), env);
+      const key = new URL(((await issued.json()) as { wsUrl: string }).wsUrl).searchParams.get('token')!;
+      const tickets = () => storageMap.get('tickets') as Record<string, unknown>;
+      expect.soft(tickets()[key]).toMatchObject({ sessionHash });
+      const OriginalResponse = Response;
+      const socket = addMockSocket(account);
+      vi.stubGlobal('WebSocketPair', class { 0 = {}; 1 = socket; });
+      vi.stubGlobal('Response', class extends OriginalResponse {
+        constructor(body?: BodyInit | null, init?: ResponseInit) {
+          super(body, init?.status === 101 ? { status: 200 } : init);
+        }
+      });
+      const second = await apiSiteEventsTicket(request('events/ticket'), env);
+      const url = ((await second.json()) as { wsUrl: string }).wsUrl;
+      expect((await events.fetch(new Request(url, { headers: { Upgrade: 'websocket' } }))).status).toBe(200);
+      expect(socket.deserializeAttachment()).toMatchObject({ sessionHash, userId: 1 });
+      expect((await apiAuthLogout(request('auth/logout'), env)).status).toBe(200);
+      expect(socket.closed).toBe(true);
+      expect.soft([current.closed, legacy.closed, other.closed]).toEqual([true, true, false]);
+      expect.soft(tickets()[key]).toBeUndefined();
+      await events.fetch(new Request('https://site-events/ticket', {
+        method: 'POST', body: JSON.stringify({ ...account, token: 'late', sessionHash }),
+      }));
+      const res = await events.fetch(new Request('https://site-events/ws?token=late', { headers: { Upgrade: 'websocket' } }));
+      expect(res.status).toBe(403);
+    } finally {
+      vi.unstubAllGlobals();
+      f.sqlite.close();
+    }
+  });
+
   it('stores tickets and filters emitted events by guest / logged-in / admin permissions', async () => {
     const { ctx, addMockSocket, storageMap } = createMockState();
     const doInstance = new SiteEventsDO(ctx, {} as Env);

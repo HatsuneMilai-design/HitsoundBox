@@ -10,6 +10,7 @@ import {
   parseTimingPointLine,
 } from '../import/osuParser';
 import { computeSliderPath } from '../objects/sliderPath';
+import { compareTimingPoints } from '../beatmap/controlPoints';
 import { normalizeBookmarks } from '../beatmap/bookmarks';
 import type {
   BeatmapMetadata,
@@ -328,7 +329,7 @@ export function serializeOsu(data: EditorBeatmapData, options: OsuWriteOptions =
 
   // [TimingPoints]：按时间稳定排序；未修改行 raw 回填。
   {
-    const rows = [...data.timingPoints].sort((a, b) => a.time - b.time);
+    const rows = [...data.timingPoints].sort(compareTimingPoints);
     const defaults = { sampleSet: data.general.sampleSet, sampleVolume: data.general.sampleVolume };
     const modeled = rows.map((r) =>
       r.raw !== undefined && rawTimingRowIntact(r, r.raw, defaults) ? r.raw : serializeTimingRow(r),

@@ -1,6 +1,6 @@
 import { HsbSlider, SampleSetPicker, HsbCheckbox } from '@/components/ui';
-// 红 / 绿线浮窗（2026-10-08 自定义音效重做 阶段 5）：改该线的音效组 / 序号 / 音量（每次修改一条可撤销命令；
-// 音量拖动由调用方在 onVolumeBegin / onVolumeEnd 之间折叠为一步撤销）。
+// 红 / 绿线浮窗（2026-10-08 自定义音效重做 阶段 5）：改该线的音效组 / 序号 / 音量 / 绿线 SV（每次修改一条可撤销命令；
+// 音量与 SV 拖动由调用方在 onVolumeBegin / onVolumeEnd 之间折叠为一步撤销）。
 // 2026-10-08 用户反馈后改为**点击**时间轴上的线标签才弹出（原悬停弹出）：浮窗顶部小箭头正对那条线，
 // 时间轴滚动 / 播放时跟着线走（AnchoredTimingPointPopover 订阅锚点，只重渲染浮窗本身）；
 // × / 浮窗内 Esc → onClose；点击外面由 EditorView 处理（按 data-testid="timing-popover" 认浮窗）。
@@ -9,11 +9,13 @@ import { HsbSlider, SampleSetPicker, HsbCheckbox } from '@/components/ui';
 // 有标记时显示条数与「全部取消」。已标记的线改哪项就同步到全部已标记的线（EditorView 处理，这里只回调）。
 
 import { useSyncExternalStore } from 'react';
+import { RotateCcw } from 'lucide-react';
 import type { TimingPointRow } from './beatmap/types';
 import { formatTime } from './core/formatTime';
-import type { TimingMarkStatus } from './timeline/timingMarks';
+import type { TimingMarkStatus, TimingPatch } from './timeline/timingMarks';
 import { placeTimingPopover, type TimingAnchorStore } from './timingPopoverPlacement';
-import { CommitNumberInput } from './CommitNumberInput';
+import { CommitNumberInput, DecimalCommitInput } from './CommitNumberInput';
+import { beatLengthFromSv, clampSv, svFromBeatLength } from './timing/timingPanelModel';
 
 export interface TimingPointPopoverProps {
   row: TimingPointRow;
@@ -23,10 +25,10 @@ export interface TimingPointPopoverProps {
   svText: string;
   /** 谱面里已有的序号（快捷项）。 */
   usedIndices: number[];
-  onChange: (patch: Partial<Pick<TimingPointRow, 'sampleSet' | 'sampleIndex' | 'volume'>>) => void;
-  onVolumeBegin: () => void;
+  onChange: (patch: TimingPatch) => void;
+  onVolumeBegin: (label?: string) => void;
   onVolumeEnd: () => void;
-  onClose: () => void;
+  onClose: (reason?: 'escape') => void;
   /** 这条线的标记状态（勾选 / 起点终点角色 / 已标记条数）。 */
   mark: TimingMarkStatus;
   onMark: (on: boolean) => void;
@@ -36,6 +38,7 @@ export interface TimingPointPopoverProps {
 export function TimingPointPopover(props: TimingPointPopoverProps) {
   const { row } = props;
   const bpm = Math.round((60000 / row.beatLength) * 100) / 100;
+  const sv = svFromBeatLength(row.beatLength);
   const indexChips = [0, ...props.usedIndices.filter((i) => i > 0)];
   const accent = row.uninherited ? '#ff6666' : '#66cc66';
 
@@ -63,7 +66,7 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
         // 不再冒泡成全局「取消 / 清除选择」。
         e.stopPropagation();
         e.preventDefault();
-        props.onClose();
+        props.onClose('escape');
       }}
     >
       {props.position.arrowVisible && (
@@ -85,7 +88,9 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
           <div className="mt-0.5 flex items-baseline gap-1.5 text-[11px]">
             <span className="font-mono tabular-nums text-zinc-200">{formatTime(row.time)}</span>
             <span className="text-zinc-600">·</span>
-            <span className="tabular-nums text-zinc-400">{row.uninherited ? `${bpm} BPM` : props.svText}</span>
+            <span className="tabular-nums text-zinc-400">
+              {row.uninherited ? `${bpm} BPM` : props.svText || `${(Math.round(sv * 100) / 100).toFixed(2)}×`}
+            </span>
           </div>
         </div>
         <button
@@ -94,7 +99,7 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
           title="关闭（Esc）"
           aria-label="关闭"
           data-testid="tp-close"
-          onClick={props.onClose}
+          onClick={() => props.onClose()}
         >
           ×
         </button>
@@ -141,6 +146,50 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
           </div>
         </div>
 
+        {!row.uninherited && (
+          <div className="grid grid-cols-[40px_1fr] items-center gap-2">
+            <span className="text-[11px] text-zinc-500" title="滑条速度 (Slider Velocity)">
+              滑条SV
+            </span>
+            <div className="flex items-center gap-1.5">
+              <HsbSlider
+                size="compact"
+                min={0.1}
+                max={10}
+                step={0.01}
+                wheelStep={0.05}
+                bipolar={false}
+                className="min-w-0 flex-1"
+                value={sv}
+                data-testid="tp-sv"
+                onPointerDown={() => props.onVolumeBegin('修改滑条速度')}
+                onPointerUp={props.onVolumeEnd}
+                onValueChange={(nextSv) => props.onChange({ beatLength: beatLengthFromSv(clampSv(nextSv)) })}
+              />
+              <DecimalCommitInput
+                min={0.1}
+                max={10}
+                step={0.05}
+                decimals={2}
+                title="滑条速度（0.10–10.00×）"
+                className="h-6 w-12 rounded-[7px] border border-[#2b2842] bg-[#1b192e] px-1 text-center text-[11px] tabular-nums text-zinc-100 outline-hidden [appearance:textfield] focus:border-[var(--hsb-accent)] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                value={sv}
+                data-testid="tp-sv-input"
+                onCommit={(nextSv) => props.onChange({ beatLength: beatLengthFromSv(clampSv(nextSv)) })}
+              />
+              <button
+                type="button"
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-[7px] border border-[#2b2842] bg-[#1b192e] px-1.5 text-[10px] text-zinc-300 transition-colors hover:border-[#3c375b] hover:bg-[#25223c] hover:text-white"
+                title="重置为 1.00×"
+                data-testid="tp-sv-reset"
+                onClick={() => props.onChange({ beatLength: beatLengthFromSv(1) })}
+              >
+                <RotateCcw size={10} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-[40px_1fr] items-center gap-2">
           <span className="text-[11px] text-zinc-500">音量</span>
           <div className="flex items-center gap-2">
@@ -152,7 +201,7 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
               className="min-w-0 flex-1"
               value={row.volume}
               data-testid="tp-volume"
-              onPointerDown={props.onVolumeBegin}
+              onPointerDown={() => props.onVolumeBegin('修改音量')}
               onPointerUp={props.onVolumeEnd}
               onChange={(e) => props.onChange({ volume: Math.min(100, Math.max(5, Math.round(Number(e.target.value)))) })}
             />

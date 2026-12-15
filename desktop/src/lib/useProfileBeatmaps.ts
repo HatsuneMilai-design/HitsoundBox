@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { appendProfileBeatmaps, fetchProfileBeatmapsApi } from '@/lib/profileBeatmaps';
-import type { ProfileBeatmap, ProfileBeatmapType } from '@/types';
+import { appendProfileBeatmaps, fetchProfileBeatmapCountsApi, fetchProfileBeatmapsApi } from '@/lib/profileBeatmaps';
+import type { ProfileBeatmap, ProfileBeatmapCounts, ProfileBeatmapType } from '@/types';
 
 interface BeatmapsState {
   osuId: number;
@@ -94,4 +94,21 @@ export function useProfileBeatmaps(osuId: number, type: ProfileBeatmapType) {
     error: visible?.error ?? null,
     loadMore: () => load(visible?.nextOffset ?? 0),
   };
+}
+
+export function useProfileBeatmapCounts(osuId: number, enabled = true): ProfileBeatmapCounts | null {
+  const [result, setResult] = useState<{ osuId: number; counts: ProfileBeatmapCounts | null } | null>(null);
+  useEffect(() => {
+    if (!enabled || !Number.isSafeInteger(osuId) || osuId <= 0) return;
+    const controller = new AbortController();
+    void fetchProfileBeatmapCountsApi(osuId, controller.signal)
+      .then((counts) => {
+        if (!controller.signal.aborted) setResult({ osuId, counts });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setResult({ osuId, counts: null });
+      });
+    return () => controller.abort();
+  }, [osuId, enabled]);
+  return enabled && result?.osuId === osuId ? result.counts : null;
 }

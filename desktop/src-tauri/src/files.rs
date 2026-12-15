@@ -256,9 +256,10 @@ fn collect_named_samples_recursive(
 }
 
 pub(crate) fn is_beatmap_audio(path: &Path) -> bool {
-    ["wav", "mp3", "ogg", "flac"]
-        .iter()
-        .any(|ext| path.extension().is_some_and(|s| s.eq_ignore_ascii_case(ext)))
+    ["wav", "mp3", "ogg", "flac"].iter().any(|ext| {
+        path.extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+    })
 }
 
 pub fn is_allowed_beatmap_media_path(path: &Path) -> bool {
@@ -295,11 +296,11 @@ fn is_allowed_sidecar_path(name: &str) -> bool {
 }
 
 fn read_file_bounded(path: &Path, max_bytes: u64, err_msg: &str) -> Result<Vec<u8>, String> {
-    let file = fs::File::open(path).map_err(|e| format!("???????{e}"))?;
+    let file = fs::File::open(path).map_err(|e| format!("打开本地文件失败：{e}"))?;
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("???????{e}"))?;
+        .map_err(|e| format!("读取本地文件失败：{e}"))?;
     if bytes.len() as u64 > max_bytes {
         return Err(err_msg.to_string());
     }
@@ -334,6 +335,7 @@ pub fn pack_local_osu_as_osz(osu_path: &Path) -> Result<(String, Vec<u8>, String
 pub(crate) struct PackedBeatmap {
     pub archive: (String, Vec<u8>, String),
     pub audio: Option<PathBuf>,
+    pub original_osu_names: HashSet<String>,
 }
 
 pub(crate) fn pack_local_osu_with_audio(osu_path: &Path) -> Result<PackedBeatmap, String> {
@@ -415,7 +417,8 @@ fn pack_local_osu_as_osz_with_limit(
                 if m.len() > MAX_OSU_BYTES {
                     continue;
                 }
-                let Ok(bytes) = read_file_bounded(&cand, MAX_OSU_BYTES, "?????? 32 MiB ??") else {
+                let Ok(bytes) = read_file_bounded(&cand, MAX_OSU_BYTES, "谱面文件超过 32 MiB 限制")
+                else {
                     continue;
                 };
                 let text = String::from_utf8_lossy(&bytes);
@@ -455,6 +458,8 @@ fn pack_local_osu_as_osz_with_limit(
         }
     }
 
+    // Capture difficulties before adding any referenced sidecars.
+    let original_osu_names = entries.keys().cloned().collect();
     let map_bytes = total_bytes;
     for raw_name in names {
         let name = raw_name.replace('\\', "/");
@@ -508,17 +513,17 @@ fn pack_local_osu_as_osz_with_limit(
             if rel.to_lowercase() == primary_audio {
                 audio = crate::timing_anlyz::canonical_local(&path).ok();
             }
-            let file = fs::File::open(&path).map_err(|e| format!("???????{e}"))?;
+            let file = fs::File::open(&path).map_err(|e| format!("打开谱面资源文件失败：{e}"))?;
             let remaining = MAX_SIDECAR_TOTAL_BYTES
                 .saturating_sub(written)
                 .min(MAX_SIDECAR_FILE_BYTES);
             writer
                 .start_file(rel, opts)
-                .map_err(|e| format!("?? .osz ???{e}"))?;
+                .map_err(|e| format!("打包 .osz 失败：{e}"))?;
             let copied = std::io::copy(&mut file.take(remaining.saturating_add(1)), &mut writer)
-                .map_err(|e| format!("?? .osz ???{e}"))?;
+                .map_err(|e| format!("复制谱面资源到 .osz 失败：{e}"))?;
             if copied > remaining {
-                return Err("?????????".into());
+                return Err("谱面资源超过单文件或打包总大小限制".into());
             }
             written += copied;
         }
@@ -530,6 +535,7 @@ fn pack_local_osu_as_osz_with_limit(
     Ok(PackedBeatmap {
         archive: (archive_name, zip_buf.inner.into_inner(), osu_name),
         audio,
+        original_osu_names,
     })
 }
 
@@ -720,7 +726,12 @@ mod tests {
         fs::write(tmp.path().join("bg_other.jpg"), b"BG3").unwrap();
         fs::write(tmp.path().join("insane.wav"), b"WAV").unwrap();
 
-        let (name, bytes, primary) = pack_local_osu_as_osz(&hard).unwrap();
+        let packed = pack_local_osu_with_audio(&hard).unwrap();
+        assert_eq!(
+            packed.original_osu_names,
+            HashSet::from(["song [Hard].osu".into(), "song [Insane].osu".into()])
+        );
+        let (name, bytes, primary) = packed.archive;
         assert_eq!(name, "song [Hard].osz");
         assert_eq!(primary, "song [Hard].osu");
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();

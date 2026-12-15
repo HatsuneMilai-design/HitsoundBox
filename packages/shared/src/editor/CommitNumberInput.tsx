@@ -49,3 +49,65 @@ function DraftNumberInput({ value, onCommit, onBlur, onKeyDown, ...rest }: Commi
     />
   );
 }
+
+export interface DecimalCommitInputProps
+  extends Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type'> {
+  value: number;
+  decimals?: number;
+  onCommit: (value: number) => void;
+}
+
+function formatNumberDraft(value: number, decimals: number): string {
+  if (!Number.isFinite(value)) return '0';
+  return String(Number(value.toFixed(decimals)));
+}
+
+/** 支持小数的提交式输入框：打字只改本地草稿，失焦或回车提交。 */
+export function DecimalCommitInput({ value, decimals = 2, ...rest }: DecimalCommitInputProps) {
+  const formatted = formatNumberDraft(value, decimals);
+  return <DecimalDraftInput key={formatted} value={value} formatted={formatted} {...rest} />;
+}
+
+function DecimalDraftInput({
+  value,
+  formatted,
+  onCommit,
+  onBlur,
+  onKeyDown,
+  ...rest
+}: Omit<DecimalCommitInputProps, 'decimals'> & { formatted: string }) {
+  const [draft, setDraft] = useState(formatted);
+  const commit = () => {
+    const text = draft.trim();
+    if (!text || text === formatted) {
+      setDraft(formatted);
+      return;
+    }
+    const parsed = Number(text);
+    if (!Number.isFinite(parsed) || parsed === value) {
+      setDraft(formatted);
+      return;
+    }
+    onCommit(parsed);
+    setDraft(formatted);
+  };
+  return (
+    <input
+      {...rest}
+      type="number"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={(e) => {
+        commit();
+        onBlur?.(e);
+      }}
+      onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+        }
+        onKeyDown?.(e);
+      }}
+    />
+  );
+}

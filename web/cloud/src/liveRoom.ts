@@ -22,16 +22,19 @@ import {
   LIVE_MAX_DIFFICULTIES,
   LIVE_MAX_GUESTS_PER_IP,
   LIVE_MAX_HIT_OBJECTS,
-  LIVE_MAX_OP_BYTES,
+  fitsLiveOpBytes,
+  liveOpUsesPipeLibraryKey,
+  liveTimingReplacementSize,
   LIVE_MAX_PARTICIPANTS,
   LIVE_MAX_SNAPSHOT_BYTES,
-  LIVE_MAX_TIMING_POINTS,
+  isValidSnapshotBeatmap,
   LIVE_ROOM_TTL_MS,
   LIVE_SHA256_RE,
   LIVE_WS_CLOSE_REPLACED,
   pickLiveColor,
   sanitizeMirrorHashes,
   LIVE_MAX_ROOM_BLOBS,
+  LIVE_MAX_EMBEDDED_SAMPLE_KEYS,
   sanitizeLiveChatText,
   sanitizeLiveDifficultySet,
   sanitizeLiveGuestId,
@@ -65,6 +68,8 @@ interface RoomMeta {
   allowViewerChat?: boolean;
   hostClientId: string | null;
   hostDisconnectedAt: number | null;
+  hostFullTiming?: boolean;
+  hostLibraryPipe?: boolean;
   closed: boolean;
   nextColorIndex: number;
 }
@@ -86,6 +91,8 @@ interface PendingTicket {
 }
 
 interface ClientAttachment {
+  fullTiming?: boolean;
+  libraryPipe?: boolean;
   generation?: number;
   clientId: string;
   identityKey?: string;
@@ -193,22 +200,16 @@ function isValidAssetRef(ref: unknown): boolean {
   );
 }
 
-const FORBIDDEN_RECORD_KEYS = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  '__definegetter__',
-  '__definesetter__',
-  '__lookupgetter__',
-  '__lookupsetter__',
-]);
-
 function isSafeRecordKey(key: string): boolean {
   return isSafeLiveRecordKey(key);
 }
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function snapshotId(snapshot: LiveMapSnapshot | undefined): string | undefined {
+  return typeof snapshot?.mapId === 'string' ? snapshot.mapId.slice(0, 80) : undefined;
 }
 
 function sanitizeSampleMapRecord(raw: unknown): Record<string, string> {
@@ -224,26 +225,6 @@ function sanitizeSampleMapRecord(raw: unknown): Record<string, string> {
     count++;
   }
   return out;
-}
-
-function isValidSnapshotBeatmap(raw: unknown): raw is EditorBeatmapData {
-  if (!isPlainRecord(raw)) return false;
-  if (!isPlainRecord(raw.metadata) || !isPlainRecord(raw.difficulty) || !isPlainRecord(raw.editor)) return false;
-  if (!isPlainRecord(raw.sampleFiles)) return false;
-  for (const k of Object.keys(raw.sampleFiles)) {
-    if (!isSafeRecordKey(k)) return false;
-  }
-  if (!Array.isArray(raw.hitObjects) || raw.hitObjects.length > LIVE_MAX_HIT_OBJECTS) return false;
-  for (const obj of raw.hitObjects) {
-    if (!isValidLiveHitObject(obj)) return false;
-  }
-  if (!Array.isArray(raw.timingPoints) || raw.timingPoints.length > LIVE_MAX_TIMING_POINTS) return false;
-  for (const tp of raw.timingPoints) {
-    if (!isPlainRecord(tp) || typeof tp.time !== 'number' || !Number.isFinite(tp.time) || typeof tp.beatLength !== 'number' || !Number.isFinite(tp.beatLength)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 /** An op (including all nested batches) commits as one revision. Check its final size in wire order. */
@@ -278,6 +259,59 @@ function fitsHitObjectLimit(objects: EditorBeatmapData['hitObjects'], op: LiveAt
   }
   project(op);
   return size <= LIVE_MAX_HIT_OBJECTS;
+}
+
+function projectedEmbeddedSampleKeyCount(map: LiveMapSnapshot, op: LiveAtomicOp): number {
+  const existing = map.assets.embeddedSamples;
+  const added = new Set<string>();
+  function visit(change: LiveAtomicOp): void {
+    if (change.kind === 'batch') {
+      for (const child of change.ops) visit(child);
+    } else if (change.kind === 'set-sample-file' && change.source && change.asset) {
+      // Removing a sample slot does not remove the published asset from the manifest.
+      const key = change.asset.filename.toLowerCase();
+      if (isSafeLiveRecordKey(key) && !Object.hasOwn(existing, key)) added.add(key);
+    }
+  }
+  visit(op);
+  return Object.keys(existing).length + added.size;
+}
+
+function hasDuplicateIds(map: LiveMapSnapshot): boolean {
+  const objects = map.beatmap.hitObjects;
+  return new Set(objects.map(obj => obj.id)).size !== objects.length;
+}
+
+function snapshotBytes(map: LiveMapSnapshot): number {
+  return new TextEncoder().encode(JSON.stringify(map)).byteLength;
+}
+
+// applyLiveOpToData replaces whole records except for these in-place writes.
+// Isolate only the affected containers until storage has accepted the revision.
+function draftForOp(map: LiveMapSnapshot, op: LiveAtomicOp): LiveMapSnapshot {
+  const beatmap = { ...map.beatmap };
+  const assets = { ...map.assets };
+  function isolate(change: LiveAtomicOp): void {
+    switch (change.kind) {
+      case 'batch':
+        for (const child of change.ops) isolate(child);
+        break;
+      case 'add-objects':
+      case 'update-objects':
+        if (beatmap.hitObjects === map.beatmap.hitObjects) beatmap.hitObjects = beatmap.hitObjects.slice();
+        break;
+      case 'set-bookmarks': beatmap.editor = { ...beatmap.editor }; break;
+      case 'set-background': beatmap.events = { ...beatmap.events }; break;
+      case 'set-sample-file':
+        if (beatmap.sampleFiles === map.beatmap.sampleFiles) {
+          beatmap.sampleFiles = { ...beatmap.sampleFiles };
+          assets.embeddedSamples = { ...assets.embeddedSamples };
+        }
+        break;
+    }
+  }
+  isolate(op);
+  return { ...map, beatmap, assets };
 }
 
 function sanitizeEphemeralPayload(
@@ -395,15 +429,18 @@ function isValidRtcSignal(raw: unknown): boolean {
   return false;
 }
 
-function sanitizeAssetManifest(raw: unknown): LiveAssetManifest {
+function sanitizeAssetManifest(raw: unknown): LiveAssetManifest | null {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const audio = isValidAssetRef(src.audio) ? (src.audio as LiveAssetManifest['audio']) : null;
   const background = isValidAssetRef(src.background) ? (src.background as LiveAssetManifest['background']) : null;
   const embeddedSamples: LiveAssetManifest['embeddedSamples'] = {};
   if (src.embeddedSamples && typeof src.embeddedSamples === 'object') {
+    let count = 0;
     for (const [k, v] of Object.entries(src.embeddedSamples as Record<string, unknown>)) {
       if (k.length > 0 && k.length <= 260 && isSafeRecordKey(k) && isValidAssetRef(v)) {
-        embeddedSamples[k.toLowerCase()] = v as LiveAssetManifest['embeddedSamples'][string];
+        const key = k.toLowerCase();
+        if (!Object.hasOwn(embeddedSamples, key) && ++count > LIVE_MAX_EMBEDDED_SAMPLE_KEYS) return null;
+        embeddedSamples[key] = v as LiveAssetManifest['embeddedSamples'][string];
       }
     }
   }
@@ -453,6 +490,8 @@ export class LiveRoomDO {
   private readonly env: Env;
   private metaCache: RoomMeta | null | undefined = undefined;
   private mapCache: LiveMapSnapshot | null | undefined = undefined;
+  private mapBytesEstimate = 0;
+  private mapHasDuplicateIds = false;
   private opLogCache: StoredOpLogEntry[] | undefined = undefined;
   private editorsCache: Set<string> | undefined = undefined;
   private colorsCache: Map<string, string> | undefined = undefined;
@@ -520,6 +559,8 @@ export class LiveRoomDO {
     } else {
       this.opLogCache = [];
     }
+    this.mapBytesEstimate = stored ? snapshotBytes(stored) : 0;
+    this.mapHasDuplicateIds = stored ? hasDuplicateIds(stored) : false;
     this.mapCache = stored;
     return stored;
   }
@@ -530,17 +571,20 @@ export class LiveRoomDO {
       // A lost acknowledgement may follow a commit. Reload the actual durable
       // checkpoint before accepting any further edit in this instance.
       this.mapCache = undefined;
+      this.mapBytesEstimate = 0;
       this.opLogCache = undefined;
       this.metaCache = undefined;
       throw error;
     }
   }
 
-  private async saveMap(map: LiveMapSnapshot, meta?: RoomMeta): Promise<void> {
+  private async saveMap(map: LiveMapSnapshot, bytes: number, meta?: RoomMeta): Promise<void> {
     // A new map starts again at revision one. Hibernation must see both keys from the same checkpoint.
     await this.persistMapState(() => this.state.storage.put({ [KEY_MAP]: map, [KEY_OP_LOG]: [], ...(meta ? { [KEY_META]: meta } : {}) }));
     if (meta) this.metaCache = meta;
     this.mapCache = map;
+    this.mapBytesEstimate = bytes;
+    if (meta) this.mapHasDuplicateIds = hasDuplicateIds(map);
     this.opLogCache = [];
   }
 
@@ -632,15 +676,19 @@ export class LiveRoomDO {
     }
   }
 
+  private sendRaw(ws: WebSocket, raw: string): void {
+    try {
+      ws.send(raw);
+    } catch {
+      // A disconnected peer must not interrupt delivery to the rest of the room.
+    }
+  }
+
   private broadcast(msg: LiveServerToClientMessage, excludeClientId?: string): void {
     const raw = JSON.stringify(msg);
     for (const { ws, att } of this.getSockets()) {
       if (excludeClientId && att.clientId === excludeClientId) continue;
-      try {
-        ws.send(raw);
-      } catch {
-        // 忽略失效连接。
-      }
+      this.sendRaw(ws, raw);
     }
   }
 
@@ -668,6 +716,7 @@ export class LiveRoomDO {
     await this.state.storage.deleteAll();
     this.metaCache = null;
     this.mapCache = null;
+    this.mapBytesEstimate = 0;
     this.opLogCache = [];
     this.editorsCache = new Set();
     this.colorsCache = new Map();
@@ -775,6 +824,7 @@ export class LiveRoomDO {
       await this.state.storage.deleteAll();
       this.metaCache = undefined;
       this.mapCache = null;
+      this.mapBytesEstimate = 0;
       this.opLogCache = [];
       this.editorsCache = new Set();
       this.colorsCache = new Map([[identityKey, pickLiveColor(0)]]);
@@ -1028,7 +1078,7 @@ export class LiveRoomDO {
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
         return doJson({ error: '需要 WebSocket 升级请求' }, 426);
       }
-      const meta = await this.loadMeta();
+      let meta = await this.loadMeta();
       if (!meta || meta.closed || (meta.expiresAt <= Date.now() && !(await this.syncLease(meta)))) {
         return doJson({ error: '直播间不存在或已结束' }, 404);
       }
@@ -1067,10 +1117,19 @@ export class LiveRoomDO {
       const replacedSockets = activeSockets.filter(
         (entry) => resolveIdentityKey(entry.att) === pendingIdentityKey || (pending.isHost && entry.att.isHost),
       );
+      const fullTiming = url.searchParams.get('fullTiming') === '1';
+      const libraryPipe = url.searchParams.get('libraryPipe') === '1';
       if (pending.isHost) {
-        meta.hostClientId = pending.clientId;
-        meta.hostDisconnectedAt = null;
-        if (!(await this.syncLease(meta,true))) return doJson({error:'直播间已结束'},404);
+        // syncLease publishes the candidate via saveMeta only after D1 accepts renewal.
+        const candidate = {
+          ...meta, hostClientId: pending.clientId, hostDisconnectedAt: null,
+          hostFullTiming: fullTiming, hostLibraryPipe: libraryPipe,
+        };
+        if (!(await this.syncLease(candidate, true))) {
+          if (this.metaCache === meta) this.metaCache = undefined;
+          return doJson({ error: '直播间已结束' }, 404);
+        }
+        meta = candidate;
       }
       for (const old of replacedSockets) {
         old.att.replaced = true;
@@ -1097,6 +1156,8 @@ export class LiveRoomDO {
       const pair = new WebSocketPair();
       const [clientWs, serverWs] = Object.values(pair);
       const attachment: ClientAttachment = {
+        fullTiming,
+        libraryPipe,
         clientId: pending.clientId,
         generation: meta.generation,
         identityKey: pendingIdentityKey,
@@ -1126,6 +1187,7 @@ export class LiveRoomDO {
 
       this.send(serverWs, {
         type: 'welcome',
+        snapshotAck: true,
         code: meta.code,
         self: toParticipant(attachment),
         room: settings,
@@ -1211,7 +1273,10 @@ export class LiveRoomDO {
         return;
       }
       if (access === 'read' && msg.type !== 'rtc-signal' && !(msg.type === 'ephemeral' && msg.payload?.kind === 'presence')) {
-        this.send(ws, { type: 'error', message: '账号当前仅可观看' });
+        this.send(ws, { type: 'error', message: '账号当前仅可观看',
+          ...(msg.type === 'map-snapshot' ? { snapshotMapId: snapshotId(msg.snapshot) } : {}),
+          ...(msg.type === 'op' ? { opId: msg.opId, authoritativeMap: await this.loadMap() ?? undefined } : {}),
+        });
         return;
       }
     }
@@ -1226,12 +1291,13 @@ export class LiveRoomDO {
 
     switch (msg.type) {
       case 'map-snapshot': {
+        const snapshotMapId = snapshotId(msg.snapshot);
         if (!att.isHost) {
-          this.send(ws, { type: 'error', message: '仅主播可切换直播谱面' });
+          this.send(ws, { type: 'error', snapshotMapId, message: '仅主播可切换直播谱面' });
           return;
         }
         if (rawBytes > LIVE_MAX_SNAPSHOT_BYTES) {
-          this.send(ws, { type: 'error', message: '谱面快照超过 1.75 MB 限制' });
+          this.send(ws, { type: 'error', snapshotMapId, message: '谱面快照超过 1.75 MB 限制' });
           return;
         }
         const snap = msg.snapshot;
@@ -1241,11 +1307,16 @@ export class LiveRoomDO {
           snap.mapId.length === 0 ||
           !isValidSnapshotBeatmap(snap.beatmap)
         ) {
-          this.send(ws, { type: 'error', message: '谱面快照格式不合法' });
+          this.send(ws, { type: 'error', snapshotMapId, message: '谱面快照格式不合法' });
           return;
         }
         const difficultySet = sanitizeLiveDifficultySet(snap.difficultySet);
         const setId = typeof snap.setId === 'string' && snap.setId.length > 0 ? snap.setId.slice(0, 80) : null;
+        const assets = sanitizeAssetManifest(snap.assets);
+        if (!assets) {
+          this.send(ws, { type: 'error', snapshotMapId, message: '内嵌音效数量超过房间上限' });
+          return;
+        }
         const normalized: LiveMapSnapshot = {
           mapId: snap.mapId.slice(0, 80),
           ...(setId ? { setId } : {}),
@@ -1254,12 +1325,18 @@ export class LiveRoomDO {
           formatVersion: Number.isFinite(snap.formatVersion) ? snap.formatVersion : 14,
           sampleMap: sanitizeSampleMapRecord(snap.sampleMap),
           ...(difficultySet ? { difficultySet } : {}),
-          assets: sanitizeAssetManifest(snap.assets),
+          assets,
         };
+        const bytes = snapshotBytes(normalized);
+        if (bytes > LIVE_MAX_SNAPSHOT_BYTES) {
+          this.send(ws, { type: 'error', snapshotMapId, message: '谱面快照超过 1.75 MB 限制' });
+          return;
+        }
         const title = `${normalized.beatmap.metadata?.artist ?? ''} - ${normalized.beatmap.metadata?.title ?? ''}`.trim();
         if (!(await this.syncLease(meta,true))) { await this.closeRoom('expired'); return; }
-        await this.saveMap(normalized, { ...meta, title: title ? title.slice(0, 140) : meta.title });
+        await this.saveMap(normalized, bytes, { ...meta, title: title ? title.slice(0, 140) : meta.title });
         this.broadcast({ type: 'map-snapshot', snapshot: normalized }, att.clientId);
+        this.send(ws, { type: 'map-snapshot-ack', mapId: normalized.mapId, rev: normalized.rev });
         return;
       }
 
@@ -1269,14 +1346,30 @@ export class LiveRoomDO {
         if (!allowed) return;
         const current = await this.loadMap();
         if (!current || current.mapId !== msg.mapId) return;
-        const map = { ...current, assets: structuredClone(current.assets) };
         const incoming = sanitizeAssetManifest(msg.assets);
-        if (att.isHost && incoming.mirrorHashes) map.assets.mirrorHashes = incoming.mirrorHashes;
+        if (!incoming) {
+          this.send(ws, { type: 'error', snapshotMapId: current.mapId, message: '内嵌音效数量超过房间上限' });
+          return;
+        }
+        const map = { ...current, assets: structuredClone(current.assets) };
+        if (att.isHost && incoming.mirrorHashes) {
+          // Mirror announcements can arrive before the corresponding sample uploads.
+          if (msg.fillMissingSamples === true) {
+            for (const key of Object.keys(map.assets.embeddedSamples)) delete incoming.mirrorHashes['sample:' + key];
+          }
+          map.assets.mirrorHashes = incoming.mirrorHashes;
+        }
         if (incoming.mirrorSetId !== undefined) map.assets.mirrorSetId = incoming.mirrorSetId;
         if (incoming.audio) map.assets.audio = incoming.audio;
         if (incoming.background) map.assets.background = incoming.background;
         for (const [k, v] of Object.entries(incoming.embeddedSamples)) {
-          if (isSafeRecordKey(k)) map.assets.embeddedSamples[k] = v;
+          if (!isSafeRecordKey(k)) continue;
+          if (msg.fillMissingSamples === true && Object.hasOwn(map.assets.embeddedSamples, k)) continue;
+          map.assets.embeddedSamples[k] = v;
+        }
+        if (Object.keys(map.assets.embeddedSamples).length > LIVE_MAX_EMBEDDED_SAMPLE_KEYS) {
+          this.send(ws, { type: 'error', snapshotMapId: current.mapId, message: '内嵌音效数量超过房间上限' });
+          return;
         }
         if (incoming.difficulties) {
           const target = (map.assets.difficulties ??= {});
@@ -1294,57 +1387,100 @@ export class LiveRoomDO {
             target[k] = v;
           }
         }
-        await this.saveMap(map);
+        const bytes = snapshotBytes(map);
+        if (bytes > LIVE_MAX_SNAPSHOT_BYTES) {
+          this.send(ws, { type: 'error', snapshotMapId: current.mapId, message: '谱面快照超过 1.75 MB 限制' });
+          return;
+        }
+        await this.saveMap(map, bytes);
         this.broadcast({ type: 'assets-updated', mapId: map.mapId, assets: map.assets });
         return;
       }
 
       case 'op': {
+        const map = await this.loadMap();
+        const reject = (message: string) => this.send(ws, {
+          type: 'error', message, opId: msg.opId, authoritativeMap: map ?? undefined,
+        });
         const editors = await this.loadEditors();
         const allowed = att.isHost || meta.allowAllEdit || this.isIdentityEditor(editors, att);
-        if (!allowed) {
-          this.send(ws, { type: 'error', message: '当前没有编辑权限', opId: msg.opId });
-          return;
-        }
-        if (rawBytes > LIVE_MAX_OP_BYTES) {
-          this.send(ws, { type: 'error', message: '单次操作体积过大', opId: msg.opId });
-          return;
-        }
-        const map = await this.loadMap();
-        if (!map || map.mapId !== msg.mapId) {
-          this.send(ws, { type: 'error', message: '谱面已切换，操作已忽略', opId: msg.opId });
-          return;
-        }
-        if (!isValidLiveOp(msg.op)) {
-          this.send(ws, { type: 'error', message: '无效的协同操作', opId: msg.opId });
-          return;
-        }
-        if (!fitsHitObjectLimit(map.beatmap.hitObjects, msg.op)) {
-          this.send(ws, { type: 'error', message: '房间谱面物件数已达上限', opId: msg.opId, authoritativeMap: map });
-          return;
-        }
+        if (!allowed) return reject('当前没有编辑权限');
+        if (!map || map.mapId !== msg.mapId) return reject('谱面已切换，操作已忽略');
+        if (!isValidLiveOp(msg.op)) return reject('无效的协同操作');
+        if (!fitsLiveOpBytes(msg.op, rawBytes)) return reject('单次操作体积过大');
+        if (!fitsHitObjectLimit(map.beatmap.hitObjects, msg.op)) return reject('房间谱面物件数已达上限');
+
         const rev = map.rev + 1;
-        const opLog = this.opLogCache ?? [];
-        if (rawBytes <= MAX_OP_LOG_ITEM_BYTES && opLog.length + 1 < MAX_OP_LOG_ENTRIES) {
-          const next = [...opLog, { mapId: map.mapId, rev, op: msg.op }];
-          await this.persistMapState(() => this.state.storage.put(KEY_OP_LOG, next));
-          applyLiveOpToData(map.beatmap, map.assets, msg.op);
-          map.rev = rev;
-          this.opLogCache = next;
-        } else {
-          const checkpoint = structuredClone(map);
-          applyLiveOpToData(checkpoint.beatmap, checkpoint.assets, msg.op);
-          checkpoint.rev = rev;
-          await this.saveMap(checkpoint);
+        const needsFullTiming = liveTimingReplacementSize(msg.op) > 5000;
+        const usesPipeLibrary = liveOpUsesPipeLibraryKey(msg.op);
+        // A legacy host cannot hydrate a viewer snapshot without losing its local project binding.
+        if (!att.isHost && (needsFullTiming || usesPipeLibrary)) {
+          const hosts = this.getSockets().filter(peer => peer.att.isHost);
+          // During reconnect grace only the last accepted host lease survives hibernation.
+          const libraryPipe = hosts.length ? hosts.every(peer => peer.att.libraryPipe) : meta.hostLibraryPipe;
+          const fullTiming = hosts.length ? hosts.every(peer => peer.att.fullTiming) : meta.hostFullTiming;
+          if (usesPipeLibrary && !libraryPipe) return reject('主播客户端版本较旧，暂不支持同步该音效库绑定');
+          if (needsFullTiming && !fullTiming) return reject('主播客户端版本较旧，暂不能同步超过 5000 条控制点');
         }
-        this.broadcast({
+        const opLog = this.opLogCache ?? [];
+        const useLog = rawBytes <= MAX_OP_LOG_ITEM_BYTES && opLog.length + 1 < MAX_OP_LOG_ENTRIES;
+        if (projectedEmbeddedSampleKeyCount(map, msg.op) > LIVE_MAX_EMBEDDED_SAMPLE_KEYS) {
+          return reject('内嵌音效数量超过房间上限');
+        }
+        // Allow for compact numeric exponents expanding in JSON, repeated filenames,
+        // lowercasing and revision growth. Legacy duplicate IDs can multiply a patch.
+        let bytes = this.mapBytesEstimate + rawBytes * 8 + 64;
+        const exact = bytes >= LIVE_MAX_SNAPSHOT_BYTES || this.mapHasDuplicateIds;
+        const projected = exact ? structuredClone(map) : draftForOp(map, msg.op);
+        applyLiveOpToData(projected.beatmap, projected.assets, msg.op);
+        projected.rev = rev;
+        if (exact) {
+          bytes = snapshotBytes(projected);
+          if (bytes > LIVE_MAX_SNAPSHOT_BYTES) return reject('谱面快照超过 1.75 MB 限制');
+        }
+        try {
+          if (useLog) {
+            const next = [...opLog, { mapId: map.mapId, rev, op: msg.op }];
+            await this.persistMapState(() => this.state.storage.put(KEY_OP_LOG, next));
+            this.mapCache = projected;
+            this.mapBytesEstimate = bytes;
+            this.opLogCache = next;
+          } else {
+            await this.saveMap(projected, bytes);
+          }
+        } catch (error) {
+          // A failed acknowledgement may follow a durable commit. Re-read before
+          // the next queued mutation, or let the client resync through welcome.
+          const confirmed = await this.loadMap().catch(() => null);
+          this.send(ws, { type: 'error', message: '协同操作写入异常，请核对已同步的谱面',
+            opId: msg.opId, authoritativeMap: confirmed ?? undefined });
+          throw error;
+        }
+        const echo: LiveServerToClientMessage = {
           type: 'op',
           rev,
           mapId: map.mapId,
           actorId: att.clientId,
           opId: typeof msg.opId === 'string' ? msg.opId.slice(0, 80) : '',
           op: msg.op,
-        });
+        };
+        if (needsFullTiming || usesPipeLibrary) {
+          // Legacy viewers validate individual ops but load the server snapshot directly.
+          const fallback: LiveServerToClientMessage = { type: 'map-snapshot', snapshot: projected };
+          let echoRaw: string | undefined;
+          let fallbackRaw: string | undefined;
+          for (const peer of this.getSockets()) {
+            // A legacy editor can send a pipe key even though it will ignore its own echo.
+            const needsSnapshot = (usesPipeLibrary && !peer.att.libraryPipe) ||
+              (needsFullTiming && !peer.att.fullTiming && peer.att.clientId !== att.clientId);
+            const raw = !peer.att.isHost && needsSnapshot
+              ? (fallbackRaw ??= JSON.stringify(fallback))
+              : (echoRaw ??= JSON.stringify(echo));
+            this.sendRaw(peer.ws, raw);
+          }
+        } else {
+          this.broadcast(echo);
+        }
         return;
       }
 
@@ -1488,12 +1624,14 @@ export class LiveRoomDO {
           if (!att.isHost && !meta.allowAllEdit && !this.isIdentityEditor(editors, att)) return;
         }
         if (sanitized.kind === 'presence') {
-          att.timeMs = sanitized.timeMs;
-          att.isPlaying = sanitized.isPlaying;
-          att.rate = sanitized.rate;
-          att.followClientId = sanitized.followClientId;
-          if (sanitized.difficultyId !== undefined) att.difficultyId = sanitized.difficultyId;
-          ws.serializeAttachment(att);
+          const current = ws.deserializeAttachment() as ClientAttachment | null;
+          if (!current || current.replaced) return;
+          current.timeMs = sanitized.timeMs;
+          current.isPlaying = sanitized.isPlaying;
+          current.rate = sanitized.rate;
+          current.followClientId = sanitized.followClientId;
+          if (sanitized.difficultyId !== undefined) current.difficultyId = sanitized.difficultyId;
+          ws.serializeAttachment(current);
         }
         this.broadcast({ type: 'ephemeral', payload: sanitized }, att.clientId);
         return;

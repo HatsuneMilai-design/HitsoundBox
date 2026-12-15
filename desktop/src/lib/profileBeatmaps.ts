@@ -1,5 +1,9 @@
 import { fetchJson } from '@/lib/api';
-import type { BeatmapRecommendation, ProfileBeatmap, ProfileBeatmapsPage, ProfileBeatmapType } from '@/types';
+import type { BeatmapRecommendation, ProfileBeatmap, ProfileBeatmapCounts, ProfileBeatmapsPage, ProfileBeatmapType } from '@/types';
+
+export function fetchProfileBeatmapCountsApi(osuId: number, signal?: AbortSignal): Promise<ProfileBeatmapCounts> {
+  return fetchJson<ProfileBeatmapCounts>(`/api/users/${osuId}/beatmap-counts`, { signal });
+}
 
 export async function fetchProfileBeatmapsApi(osuId: number, type: ProfileBeatmapType, offset: number, signal: AbortSignal): Promise<ProfileBeatmapsPage> {
   return fetchJson<ProfileBeatmapsPage>(`/api/users/${osuId}/beatmaps?type=${type}&offset=${offset}`, { signal });

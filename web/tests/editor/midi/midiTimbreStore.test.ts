@@ -143,6 +143,13 @@ describe('web midiTimbreStore integrity, cleanup, and Blob URL serialization', (
       k.startsWith('/__midi_timbre_cache__/acoustic-guitar/'),
     );
     expect(remaining).toEqual([]);
+    const prefix = '/__midi_timbre_cache__/acoustic-guitar/';
+    await fakeCache.put(prefix + 'manifest.json', new Response('old manifest'));
+    await fakeCache.put(prefix + 'e2.wav', new Response('old sample'));
+    await expect(downloadMidiTimbrePack('acoustic-guitar')).rejects.toThrow(/校验失败/);
+    expect(await (await fakeCache.match(prefix + 'manifest.json'))?.text()).toBe('old manifest');
+    expect(await (await fakeCache.match(prefix + 'e2.wav'))?.text()).toBe('old sample');
+
   });
 
   it('deletes all cached pack files by prefix scan even when manifest.json is missing', async () => {

@@ -45,6 +45,12 @@ export interface ProfileBeatmap extends OfficialBeatmapMetadata {
   map_status: string;
   difficulties: ProfileBeatmapDifficulty[];
 }
+export interface ProfileBeatmapCounts {
+  ranked: number | null;
+  pending: number | null;
+  guest: number | null;
+  graveyard: number | null;
+}
 export interface ProfileBeatmapPage { beatmaps: ProfileBeatmap[]; nextOffset: number | null }
 const PAGE_SIZE = 12;
 const MAX_OFFSET = 120_000;
@@ -55,6 +61,7 @@ const REQUEST_TIMEOUT_MS = 12_000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 interface PageCache {
   credentials: string;
+  counts: Map<number, { expires: number; counts: ProfileBeatmapCounts }>;
   pages: Map<string, { expires: number; page: ProfileBeatmapPage }>;
   inFlight: Set<{ expiresAt: number }>;
 }
@@ -142,10 +149,7 @@ function toBeatmap(value: unknown, osuId: number, type: ProfileBeatmapType): Pro
   };
 }
 
-async function fetchPage(
-  osuId: number, type: ProfileBeatmapType, offset: number,
-  config: ReturnType<typeof getOsuOAuthConfig>, fetchImpl: typeof fetch,
-): Promise<ProfileBeatmapPage> {
+async function fetchProfileJson(url: string, config: ReturnType<typeof getOsuOAuthConfig>, fetchImpl: typeof fetch): Promise<unknown> {
   const controller = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | null = null;
   // Keep a bound over token acquisition, response headers, and body consumption.
@@ -156,21 +160,12 @@ async function fetchPage(
     return await Promise.race([expired, (async () => {
       const token = await getClientToken(fetchImpl, config);
       if (controller.signal.aborted) throw fail(502, 'osu! 谱面加载超时，请稍后重试');
-      // https://osu.ppy.sh/docs/index.html#get-user-beatmaps (public scope)
-      const response = await fetchImpl(`https://osu.ppy.sh/api/v2/users/${osuId}/beatmapsets/${type}?limit=${PAGE_SIZE}&offset=${offset}`, {
+      const response = await fetchImpl(url, {
         headers: { Accept: 'application/json', Authorization: `Bearer ${token}` }, signal: controller.signal,
       });
       if (!response.ok) throw fail(502, 'osu! 谱面暂时无法加载，请稍后重试');
       const body = await readBody(response, controller.signal);
-      const data: unknown = JSON.parse(body);
-      if (!Array.isArray(data) || data.length > PAGE_SIZE) throw fail(502, 'osu! 谱面列表响应异常，请稍后重试');
-      const seen = new Set<number>();
-      const beatmaps = data.map(value => toBeatmap(value, osuId, type)).filter((b): b is ProfileBeatmap => {
-        if (!b || seen.has(b.beatmapset_id)) return false;
-        seen.add(b.beatmapset_id); return true;
-      });
-      // Advance over the raw upstream page, including filtered statuses/owners and duplicate sets.
-      return { beatmaps, nextOffset: data.length === PAGE_SIZE ? offset + data.length : null };
+      return JSON.parse(body);
     })()]);
   } catch (err) {
     if (record(err) && typeof err.status === 'number') throw err;
@@ -178,18 +173,53 @@ async function fetchPage(
   } finally { clearTimeout(timeout); }
 }
 
+function parsePage(data: unknown, osuId: number, type: ProfileBeatmapType, offset: number): ProfileBeatmapPage {
+  if (!Array.isArray(data) || data.length > PAGE_SIZE) throw fail(502, 'osu! 谱面列表响应异常，请稍后重试');
+  const seen = new Set<number>();
+  const beatmaps = data.map(value => toBeatmap(value, osuId, type)).filter((b): b is ProfileBeatmap => {
+    if (!b || seen.has(b.beatmapset_id)) return false;
+    seen.add(b.beatmapset_id); return true;
+  });
+  // Advance over the raw upstream page, including filtered statuses/owners and duplicate sets.
+  return { beatmaps, nextOffset: data.length === PAGE_SIZE ? offset + data.length : null };
+}
+
+function parseCounts(data: unknown): ProfileBeatmapCounts {
+  if (!record(data)) throw fail(502, 'osu! 谱面统计响应异常，请稍后重试');
+  const count = (type: ProfileBeatmapType) => {
+    const value = data[`${type}_beatmapset_count`];
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  };
+  return { ranked: count('ranked'), pending: count('pending'), guest: count('guest'), graveyard: count('graveyard') };
+}
+
 /** GET /api/users/:osuId/beatmaps?type=ranked|pending|graveyard|guest&offset=0 */
 export async function apiUserBeatmaps(request: Request, env: Env, seg: string, fetchImpl: typeof fetch = fetch): Promise<Response> {
+  const osuId = parseProfileId(seg);
+  if (!osuId) return json({ error: '用户不存在' }, 404);
+  const params = new URL(request.url).searchParams;
+  const type = params.get('type');
+  const offsetText = params.get('offset') ?? '0';
+  const offset = Number(offsetText);
+  if (!isProfileBeatmapType(type) || !/^(0|[1-9]\d*)$/.test(offsetText) || !Number.isSafeInteger(offset) || offset > MAX_OFFSET || offset % PAGE_SIZE !== 0 || params.getAll('type').length !== 1 || params.getAll('offset').length > 1) {
+    return json({ error: '谱面分类或分页参数无效' }, 422);
+  }
+  return profileResponse(request, env, osuId, fetchImpl, { type, offset });
+}
+
+function parseProfileId(seg: string) {
+  const id = Number(seg);
+  return /^[1-9]\d*$/.test(seg) && positiveId(id) ? id : null;
+}
+
+export async function apiUserBeatmapCounts(request: Request, env: Env, seg: string, fetchImpl: typeof fetch = fetch): Promise<Response> {
+  const osuId = parseProfileId(seg);
+  if (!osuId) return json({ error: '用户不存在' }, 404);
+  return profileResponse(request, env, osuId, fetchImpl);
+}
+
+async function profileResponse(request: Request, env: Env, osuId: number, fetchImpl: typeof fetch, pageParams?: { type: ProfileBeatmapType; offset: number }): Promise<Response> {
   try {
-    const osuId = Number(seg);
-    if (!/^[1-9]\d*$/.test(seg) || !positiveId(osuId)) return json({ error: '用户不存在' }, 404);
-    const params = new URL(request.url).searchParams;
-    const type = params.get('type');
-    const offsetText = params.get('offset') ?? '0';
-    const offset = Number(offsetText);
-    if (!isProfileBeatmapType(type) || !/^(0|[1-9]\d*)$/.test(offsetText) || !Number.isSafeInteger(offset) || offset > MAX_OFFSET || offset % PAGE_SIZE !== 0 || params.getAll('type').length !== 1 || params.getAll('offset').length > 1) {
-      return json({ error: '谱面分类或分页参数无效' }, 422);
-    }
     if (rateLimitsEnabled(env) && !(await hit(env, 'search', `ip:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`))) {
       return json({ error: '谱面读取太频繁，请稍后再试' }, 429, { 'Retry-After': '60', 'Cache-Control': 'no-store' });
     }
@@ -200,19 +230,28 @@ export async function apiUserBeatmaps(request: Request, env: Env, seg: string, f
     const credentials = JSON.stringify([config.clientId, config.clientSecret]);
     let cache = cachesByDatabase.get(env.DB);
     if (!cache || cache.credentials !== credentials) {
-      cache = { credentials, pages: new Map(), inFlight: new Set() }; cachesByDatabase.set(env.DB, cache);
+      cache = { credentials, counts: new Map(), pages: new Map(), inFlight: new Set() }; cachesByDatabase.set(env.DB, cache);
     }
-    const key = `${osuId}:${type}:${offset}`;
+    const key = pageParams ? `${osuId}:${pageParams.type}:${pageParams.offset}` : '';
     const now = Date.now();
-    const cached = cache.pages.get(key);
-    if (cached && cached.expires > now) return json(cached.page, 200, { 'Cache-Control': 'public, max-age=60' });
-    cache.pages.delete(key);
+    const cached = pageParams ? cache.pages.get(key) : cache.counts.get(osuId);
+    const headers = { 'Cache-Control': 'public, max-age=60' };
+    if (cached && cached.expires > now) return json('page' in cached ? cached.page : cached.counts, 200, headers);
     for (const slot of cache.inFlight) { if (slot.expiresAt <= now) cache.inFlight.delete(slot); }
     if (cache.inFlight.size >= MAX_IN_FLIGHT) return json({ error: '谱面服务繁忙，请稍后重试' }, 503, { 'Retry-After': '5', 'Cache-Control': 'no-store' });
     const slot = { expiresAt: now + REQUEST_TIMEOUT_MS + 1_000 };
     cache.inFlight.add(slot);
     try {
-      const page = await fetchPage(osuId, type, offset, config, fetchImpl);
+      const base = `https://osu.ppy.sh/api/v2/users/${osuId}`;
+      if (!pageParams) {
+        const counts = parseCounts(await fetchProfileJson(base + '?key=id', config, fetchImpl));
+        if (cache.counts.size >= MAX_CACHED_PAGES) cache.counts.delete(cache.counts.keys().next().value!);
+        cache.counts.set(osuId, { expires: Date.now() + CACHE_MS, counts });
+        return json(counts, 200, headers);
+      }
+      const { type, offset } = pageParams;
+      const data = await fetchProfileJson(`${base}/beatmapsets/${type}?limit=${PAGE_SIZE}&offset=${offset}`, config, fetchImpl);
+      const page = parsePage(data, osuId, type, offset);
       // A catalog write failure must not hide otherwise valid official profile works.
       // Never record guest sets under the guest mapper's owner_osu_id.
       if (type !== 'guest') {
@@ -223,7 +262,7 @@ export async function apiUserBeatmaps(request: Request, env: Env, seg: string, f
       }
       if (cache.pages.size >= MAX_CACHED_PAGES) cache.pages.delete(cache.pages.keys().next().value!);
       cache.pages.set(key, { expires: Date.now() + CACHE_MS, page });
-      return json(page, 200, { 'Cache-Control': 'public, max-age=60' });
+      return json(page, 200, headers);
     } finally {
       cache.inFlight.delete(slot);
     }

@@ -27,7 +27,7 @@ export interface TimingMarks {
 
 export const NO_TIMING_MARKS: TimingMarks = { marked: new Set(), pending: null, ranges: [] };
 
-export type TimingPatch = Partial<Pick<TimingPointRow, 'sampleSet' | 'sampleIndex' | 'volume'>>;
+export type TimingPatch = Partial<Pick<TimingPointRow, 'sampleSet' | 'sampleIndex' | 'volume' | 'beatLength'>>;
 
 /**
  * 时间升序、同一时刻红线在前（与标签排布同序）。ControlPoints.rows 内同刻顺序按插入先后，改过音效的线会挪到同刻末尾，
@@ -146,15 +146,30 @@ export function timingMarkRuns(
   return { runs, points };
 }
 
-/** 把改动的那几项套到每条目标线上（BPM / SV / 时间等其余字段不动）；已经一样的跳过。 */
+/** 把改动的那几项套到每条目标线上（BPM 等其余字段不动；beatLength 仅作用于绿线，红线自动跳过）；已经一样的跳过。 */
 export function timingPatchPairs(
   targets: readonly TimingPointRow[],
   patch: TimingPatch,
 ): { before: TimingPointRow; after: TimingPointRow }[] {
   const out: { before: TimingPointRow; after: TimingPointRow }[] = [];
   for (const before of targets) {
-    const after = { ...before, ...patch };
-    if (after.sampleSet === before.sampleSet && after.sampleIndex === before.sampleIndex && after.volume === before.volume) continue;
+    const applied: TimingPatch =
+      patch.beatLength !== undefined && before.uninherited
+        ? {
+            ...(patch.sampleSet !== undefined ? { sampleSet: patch.sampleSet } : null),
+            ...(patch.sampleIndex !== undefined ? { sampleIndex: patch.sampleIndex } : null),
+            ...(patch.volume !== undefined ? { volume: patch.volume } : null),
+          }
+        : patch;
+    const after = { ...before, ...applied };
+    if (
+      after.sampleSet === before.sampleSet &&
+      after.sampleIndex === before.sampleIndex &&
+      after.volume === before.volume &&
+      Math.abs(after.beatLength - before.beatLength) < 1e-6
+    ) {
+      continue;
+    }
     out.push({ before, after });
   }
   return out;

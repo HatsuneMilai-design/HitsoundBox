@@ -107,7 +107,9 @@ export function beatLengthFromSv(sv: number): number {
 export function buildTimingListItems<T extends TimingPointRowLike>(
   rows: readonly T[], filter: TimingFilter, currentTimeMs?: number | null,
 ): TimingListItem<T>[] {
-  const sorted = [...rows].sort((a, b) => a.time - b.time);
+  // Match ControlPoints and .osu output. Within each colour retain file order
+  // so the first red and last green at a timestamp keep their highlights.
+  const sorted = [...rows].sort((a, b) => a.time - b.time || Number(b.uninherited) - Number(a.uninherited));
   let activeRed = -1;
   let activeEffect = -1;
   if (finite(currentTimeMs) && sorted.length) {
@@ -192,8 +194,9 @@ export function reconcileTimingSelection(
 }
 
 function editedRow<T extends TimingPointRowLike>(row: T, changes: Partial<TimingPointRowLike>): T {
-  const { raw: _raw, ...rest } = row;
-  return { ...rest, ...changes } as T;
+  const edited = { ...row, ...changes };
+  delete edited.raw;
+  return edited;
 }
 
 export function buildTimingPointUpdate<T extends TimingPointRowLike>(

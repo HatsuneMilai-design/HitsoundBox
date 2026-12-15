@@ -29,12 +29,14 @@ export function FavoriteSounds({ favorites }: { favorites: FavoritesState }) {
   };
   const libraries = favorites.groups?.library ?? [];
   const files = favorites.groups?.file ?? [];
+  const libraryCount = favorites.groups?.counts?.library ?? libraries.length;
+  const fileCount = favorites.groups?.counts?.file ?? files.length;
   return <section className="profile-panel profile-favorites" data-tour="profile-favorites" aria-labelledby="profile-favorites-title">
     <h2 id="profile-favorites-title" className="profile-panel-title"><Heart size={17} />我的收藏</h2>
     <FavoriteStatus favorites={favorites} />
     {favorites.groups && <div className="profile-favorite-groups">
       <div className="profile-favorite-group">
-        <h3 className="profile-favorite-heading">音效库（{libraries.length}）</h3>
+        <h3 className="profile-favorite-heading">音效库（{libraryCount}）</h3>
         <div className="profile-favorite-items osu-scroll">
           {libraries.length === 0 ? <p className="profile-favorite-empty">暂无收藏的音效库</p> : libraries.map((favorite) => <div key={favorite.id} className="profile-favorite-library">
             <button type="button" disabled={!favorite.available} onClick={() => openLibrary(Number(favorite.target_id), favorite.is_system)} title={favorite.name ?? undefined}>
@@ -45,7 +47,7 @@ export function FavoriteSounds({ favorites }: { favorites: FavoritesState }) {
         </div>
       </div>
       <div className="profile-favorite-group">
-        <h3 className="profile-favorite-heading">音效文件（{files.length}）</h3>
+        <h3 className="profile-favorite-heading">音效文件（{fileCount}）</h3>
         <div className="profile-favorite-items profile-favorite-files osu-scroll">
           {files.length === 0 ? <p className="profile-favorite-empty">暂无收藏的音效文件</p> : files.map((favorite) => {
             const sound = favoriteSoundEntry(favorite);
@@ -62,8 +64,9 @@ export function FavoriteSounds({ favorites }: { favorites: FavoritesState }) {
 
 export function FavoriteBeatmaps({ favorites }: { favorites: FavoritesState }) {
   const beatmaps = favorites.groups?.beatmap ?? [];
+  const beatmapCount = favorites.groups?.counts?.beatmap ?? beatmaps.length;
   return <section className="profile-favorite-beatmaps" data-tour="profile-favorite-beatmaps" aria-labelledby="profile-favorite-beatmaps-title">
-    <div className="profile-section-heading"><h2 id="profile-favorite-beatmaps-title">收藏谱面</h2><span className="profile-section-count">{String(beatmaps.length).padStart(2, '0')}</span></div>
+    <div className="profile-section-heading"><h2 id="profile-favorite-beatmaps-title">收藏谱面</h2><span className="profile-section-count">{String(beatmapCount).padStart(2, '0')}</span></div>
     <FavoriteStatus favorites={favorites} />
     {favorites.groups && (beatmaps.length ? <div className="profile-recommendation-list">
       {beatmaps.map((favorite) => <BeatmapCard key={favorite.id} variant="profile" rec={favoriteBeatmapCard(favorite)} initialFavorited onFavoriteChange={(value) => favorites.changed('beatmap', favorite.target_id, value)} />)}

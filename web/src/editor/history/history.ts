@@ -13,6 +13,8 @@ export class EditorHistory {
   private transactionLabel: string | undefined;
   private dirtyFlag = false;
   private editRevision = 0;
+  // A synchronous change listener may replace the model before the command returns.
+  private replacementGeneration = 0;
   private objectEditingEnabled = true;
   private readOnlyFlag = false;
   private readonly listeners = new Set<() => void>();
@@ -101,7 +103,9 @@ export class EditorHistory {
 
   execute(command: EditorCommand): void {
     if (!this.canExecute(command)) return;
+    const gen = this.replacementGeneration;
     command.do(this.model);
+    if (this.replacementGeneration !== gen) return;
     this.redoStack = [];
     this.dirtyFlag = true;
     this.editRevision++;
@@ -119,9 +123,13 @@ export class EditorHistory {
    * 派生状态只重算一次；入栈语义同逐条 execute（事务内进缓冲、事务外各自一步）。
    */
   executeBatch(commands: readonly EditorCommand[]): void {
+    const gen = this.replacementGeneration;
     this.model.beginBatch();
     try {
-      for (const c of commands) this.execute(c);
+      for (const c of commands) {
+        this.execute(c);
+        if (this.replacementGeneration !== gen) break;
+      }
     } finally {
       this.model.endBatch();
     }
@@ -133,12 +141,14 @@ export class EditorHistory {
     const command = this.undoStack.pop();
     if (!command) return;
     // 复合步（事务折叠）撤销 = 逐条反向回放，事件合并派发。
+    const gen = this.replacementGeneration;
     this.model.beginBatch();
     try {
       command.undo(this.model);
     } finally {
       this.model.endBatch();
     }
+    if (this.replacementGeneration !== gen) return;
     this.redoStack.push(command);
     this.dirtyFlag = true;
     this.editRevision++;
@@ -150,12 +160,14 @@ export class EditorHistory {
     if (!this.canRedo) return;
     const command = this.redoStack.pop();
     if (!command) return;
+    const gen = this.replacementGeneration;
     this.model.beginBatch();
     try {
       command.do(this.model);
     } finally {
       this.model.endBatch();
     }
+    if (this.replacementGeneration !== gen) return;
     this.pushUndo(command);
     this.dirtyFlag = true;
     this.editRevision++;
@@ -173,6 +185,7 @@ export class EditorHistory {
   /** 清空双栈与 dirty（导入/恢复工程 = 新基线）。事务进行中调用会抛错。 */
   clear(): void {
     if (this.transactionDepth > 0) throw new Error('事务进行中不能 clear');
+    this.replacementGeneration++;
     this.undoStack = [];
     this.redoStack = [];
     this.transactionBuffer = [];
@@ -213,6 +226,7 @@ export class EditorHistory {
 
   /** A server correction invalidates commands bound to the old model, even during a drag. */
   discardReplacedModelCommands(): void {
+    this.replacementGeneration++;
     this.undoStack = [];
     this.redoStack = [];
     this.transactionBuffer = [];

@@ -137,7 +137,7 @@ impl UserSoundDownloadManager {
         let pre_cancelled = self
             .pre_cancelled
             .lock()
-            .map_err(|_| "???????".to_string())?
+            .map_err(|_| "下载预取消记录锁异常".to_string())?
             .remove(download_id);
         let flag = Arc::new(AtomicBool::new(pre_cancelled));
         guard.insert(download_id.to_string(), Arc::clone(&flag));
@@ -360,7 +360,7 @@ pub fn validate_local_sound_url(url: &str) -> Result<&str, String> {
     let decoded = percent_encoding::percent_decode_str(path_only).decode_utf8_lossy();
     if decoded.contains('\\') || decoded.contains("://") || decoded.chars().any(|c| c.is_control())
     {
-        return Err("???????".to_string());
+        return Err("音效地址包含反斜杠、协议标记或控制字符".to_string());
     }
     if decoded.split('/').any(|seg| seg == "." || seg == "..") {
         return Err("音效地址包含非法路径段".to_string());
@@ -402,16 +402,18 @@ fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
 
 fn verify_parent(user_root: &Path, dest: &Path) -> Result<(), String> {
     if is_reparse_point(user_root) {
-        return Err("??????????".into());
+        return Err("用户音效根目录不能是符号链接或重解析点".into());
     }
-    let root = fs::canonicalize(user_root).map_err(|e| format!("?????????{e}"))?;
-    let parent = dest.parent().ok_or("???????")?;
-    let relative = parent.strip_prefix(user_root).map_err(|_| "???????")?;
+    let root = fs::canonicalize(user_root).map_err(|e| format!("解析用户音效根目录失败：{e}"))?;
+    let parent = dest.parent().ok_or("下载目标缺少父目录")?;
+    let relative = parent
+        .strip_prefix(user_root)
+        .map_err(|_| "下载目标超出用户音效目录")?;
     let mut current = user_root.to_path_buf();
     for part in relative.components() {
         current.push(part);
         if is_reparse_point(&current) {
-            return Err("??????????".into());
+            return Err("下载路径不能经过符号链接或重解析点".into());
         }
         fs::create_dir(&current)
             .or_else(|e| {
@@ -421,14 +423,14 @@ fn verify_parent(user_root: &Path, dest: &Path) -> Result<(), String> {
                     Err(e)
                 }
             })
-            .map_err(|e| format!("???????{e}"))?;
+            .map_err(|e| format!("创建音效目录失败：{e}"))?;
         if is_reparse_point(&current) {
-            return Err("??????????".into());
+            return Err("下载路径不能经过符号链接或重解析点".into());
         }
     }
-    let canonical = fs::canonicalize(parent).map_err(|e| format!("?????????{e}"))?;
+    let canonical = fs::canonicalize(parent).map_err(|e| format!("解析下载目标目录失败：{e}"))?;
     if !canonical.starts_with(&root) || is_reparse_point(dest) {
-        return Err("???????".into());
+        return Err("下载目标超出用户音效目录或指向重解析点".into());
     }
     Ok(())
 }
@@ -438,14 +440,14 @@ fn create_verified_parent_and_tmp(
     dest: &Path,
 ) -> Result<(PathBuf, fs::File), String> {
     verify_parent(user_root, dest)?;
-    let parent = dest.parent().ok_or("???????")?;
+    let parent = dest.parent().ok_or("下载目标缺少父目录")?;
     let seq = PART_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".hsb-part.{}.{seq}", std::process::id()));
     let file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .map_err(|e| format!("?????????{e}"))?;
+        .map_err(|e| format!("创建下载临时文件失败：{e}"))?;
     Ok((tmp, file))
 }
 

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,7 +23,7 @@ use crate::beatmap_index::query::execute_query;
 use crate::beatmap_index::scanner::scan_local_beatmaps_smart;
 use crate::files::{pack_local_osu_with_audio, read_bounded_local_file};
 use crate::local_save::{
-    resolve_saved_songs_root, save_beatmap_zip_to_folder, save_beatmap_zip_to_source,
+    resolve_saved_songs_root, save_beatmap_zip_to_folder_checked, save_beatmap_zip_to_source,
     LocalSaveResult,
 };
 use crate::local_sound_cache::{
@@ -62,6 +62,11 @@ enum BeatmapRootKind {
     Saved = 1,
 }
 
+pub struct ApprovedBeatmapSource {
+    pub generation: u64,
+    pub osu_names: HashSet<String>,
+}
+
 pub struct AppState {
     pub frontend_ota: Arc<crate::frontend_ota::FrontendOtaManager>,
     pub data_root: PathBuf,
@@ -81,15 +86,17 @@ pub struct AppState {
     pub beatmap_revision: AtomicU64,
     pub pending_launch: Arc<Mutex<Vec<LaunchAction>>>,
     pub approved_launch_files: Arc<Mutex<HashSet<String>>>,
-    pub approved_folders: Mutex<HashSet<String>>,
+    pub approved_settings_roots: Mutex<HashSet<String>>,
+    pub approved_beatmap_sources: Mutex<HashMap<String, ApprovedBeatmapSource>>,
+    pub approved_beatmap_source_gen: AtomicU64,
     pub approved_analyzers: Mutex<HashSet<PathBuf>>,
     pub loaded_beatmap_audio: Mutex<HashSet<PathBuf>>,
 }
 
 impl AppState {
-    pub fn approve_folder(&self, path: &Path) {
+    pub fn approve_settings_root(&self, path: &Path) {
         if let Some(key) = normalize_approval_key(path) {
-            if let Ok(mut guard) = self.approved_folders.lock() {
+            if let Ok(mut guard) = self.approved_settings_roots.lock() {
                 if guard.len() >= 128 {
                     guard.clear();
                 }
@@ -98,11 +105,11 @@ impl AppState {
         }
     }
 
-    pub fn is_folder_approved(&self, path: &Path) -> bool {
+    pub fn is_settings_root_approved(&self, path: &Path) -> bool {
         let Some(key) = normalize_approval_key(path) else {
             return false;
         };
-        self.approved_folders
+        self.approved_settings_roots
             .lock()
             .is_ok_and(|guard| guard.contains(&key))
     }
@@ -641,15 +648,21 @@ fn merge_settings(
     current: &ClientSettings,
     patch: ClientSettingsPatch,
     data_root: &Path,
+    approved_analyzers: &Mutex<HashSet<PathBuf>>,
 ) -> Result<ClientSettings, String> {
     let mut next = patch.merge(current.clone());
     if next.timing_analyzer_exe_path != current.timing_analyzer_exe_path
         && !next.timing_analyzer_exe_path.is_empty()
     {
-        next.timing_analyzer_exe_path = validated_exe(Path::new(&next.timing_analyzer_exe_path))?
-            .to_str()
-            .ok_or("无效的分析器路径")?
-            .to_owned();
+        let exe = validated_exe(Path::new(&next.timing_analyzer_exe_path))?;
+        if !approved_analyzers
+            .lock()
+            .map_err(|_| "分析器审批锁异常")?
+            .contains(&exe)
+        {
+            return Err("请通过原生文件选择器或自动检测授权分析器".into());
+        }
+        next.timing_analyzer_exe_path = exe.to_str().ok_or("无效的分析器路径")?.to_owned();
     }
     for (new, old, label, validate) in [
         (
@@ -713,15 +726,17 @@ pub async fn pick_local_folder_cmd(
     if is_unc_or_device_path(&path_buf) {
         return Err("不支持网络 UNC 或设备路径".to_string());
     }
-    state.approve_folder(&path_buf);
+    state.approve_settings_root(&path_buf);
     Ok(Some(path_buf.to_string_lossy().replace('\\', "/")))
 }
 
-fn approve_analyzer(state: &AppState, path: &Path) -> Result<String, String> {
+fn approve_analyzer(
+    approved_analyzers: &Mutex<HashSet<PathBuf>>,
+    path: &Path,
+) -> Result<String, String> {
     let path = validated_exe(path)?;
     let name = path.to_str().ok_or("无效的分析器路径")?.to_owned();
-    state
-        .approved_analyzers
+    approved_analyzers
         .lock()
         .map_err(|_| "分析器审批锁异常")?
         .insert(path);
@@ -732,7 +747,7 @@ fn approve_analyzer(state: &AppState, path: &Path) -> Result<String, String> {
 pub fn detect_timing_analyzer_exe_cmd(state: State<'_, Arc<AppState>>) -> Option<String> {
     let songs = state.settings.read().ok()?.local_songs_folder.clone();
     let path = detect_timing_analyzer_exe(&songs)?;
-    approve_analyzer(&state, Path::new(&path)).ok()
+    approve_analyzer(&state.approved_analyzers, Path::new(&path)).ok()
 }
 
 #[tauri::command]
@@ -768,7 +783,7 @@ pub async fn pick_timing_analyzer_exe_cmd(
     let path = picked
         .into_path()
         .map_err(|e| format!("无法读取所选文件：{e}"))?;
-    approve_analyzer(&state, &path).map(Some)
+    approve_analyzer(&state.approved_analyzers, &path).map(Some)
 }
 
 fn approved_analyzer(
@@ -894,7 +909,12 @@ pub fn save_settings(
     if only_if_songs_unset == Some(true) && !current.local_songs_folder.is_empty() {
         return Ok(current.clone());
     }
-    let next = merge_settings(&current, settings, &state.data_root)?;
+    let next = merge_settings(
+        &current,
+        settings,
+        &state.data_root,
+        &state.approved_analyzers,
+    )?;
     for (new, old) in [
         (&next.local_songs_folder, &current.local_songs_folder),
         (&next.local_skins_folder, &current.local_skins_folder),
@@ -903,7 +923,7 @@ pub fn save_settings(
             &current.local_saved_songs_folder,
         ),
     ] {
-        if new != old && !new.is_empty() && !state.is_folder_approved(Path::new(new)) {
+        if new != old && !new.is_empty() && !state.is_settings_root_approved(Path::new(new)) {
             return Err("请通过原生目录选择器或自动检测设置本地目录".to_string());
         }
     }
@@ -1037,7 +1057,7 @@ pub fn detect_osu_songs_folder_cmd(state: State<'_, Arc<AppState>>) -> Option<St
         .unwrap_or_default();
     let detected = suggested_local_songs_folder(&skins);
     if let Some(ref path) = detected {
-        state.approve_folder(Path::new(path));
+        state.approve_settings_root(Path::new(path));
     }
     detected
 }
@@ -1051,7 +1071,7 @@ pub fn detect_osu_skins_folder_cmd(state: State<'_, Arc<AppState>>) -> String {
         .unwrap_or_default();
     let detected = suggested_local_skins_folder(&songs);
     if !detected.is_empty() {
-        state.approve_folder(Path::new(&detected));
+        state.approve_settings_root(Path::new(&detected));
     }
     detected
 }
@@ -1712,6 +1732,7 @@ async fn pack_loaded_beatmap(
     state: &AppState,
     path: PathBuf,
 ) -> Result<(String, Vec<u8>, String), String> {
+    let source = path.parent().and_then(normalize_approval_key);
     let packed = tokio::task::spawn_blocking(move || pack_local_osu_with_audio(&path))
         .await
         .map_err(|e| format!("打包谱面任务失败：{e}"))??;
@@ -1721,6 +1742,27 @@ async fn pack_loaded_beatmap(
             .lock()
             .map_err(|_| "音频路径锁异常")?
             .insert(audio);
+    }
+    if let Some(key) = source {
+        let mut sources = state
+            .approved_beatmap_sources
+            .lock()
+            .map_err(|_| "谱面源目录审批锁异常")?;
+        if sources.len() >= 128 && !sources.contains_key(&key) {
+            sources.clear();
+        }
+        // Replace, never union, when a different audio group is opened in this folder.
+        let generation = state
+            .approved_beatmap_source_gen
+            .fetch_add(1, Ordering::Relaxed)
+            + 1;
+        sources.insert(
+            key,
+            ApprovedBeatmapSource {
+                generation,
+                osu_names: packed.original_osu_names,
+            },
+        );
     }
     Ok(packed.archive)
 }
@@ -1744,20 +1786,19 @@ pub async fn open_local_beatmap_in_editor(
             &state.default_saved_songs_root,
             &settings.local_saved_songs_folder,
         )
-            .ok()
-            .and_then(|saved_root| fs::canonicalize(saved_root).ok())
-            .and_then(|canon_root| {
-                let parent = fs::canonicalize(path.parent()?).ok()?;
-                if parent.parent() == Some(canon_root.as_path()) {
-                    parent.file_name().map(|n| n.to_string_lossy().into_owned())
-                } else {
-                    None
-                }
-            })
+        .ok()
+        .and_then(|saved_root| fs::canonicalize(saved_root).ok())
+        .and_then(|canon_root| {
+            let parent = fs::canonicalize(path.parent()?).ok()?;
+            if parent.parent() == Some(canon_root.as_path()) {
+                parent.file_name().map(|n| n.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        })
     };
     let local_source_folder = if local_folder_name.is_none() {
         if let Some(parent) = path.parent() {
-            state.approve_folder(parent);
             Some(parent.to_string_lossy().replace('\\', "/"))
         } else {
             None
@@ -1811,19 +1852,18 @@ pub async fn import_local_file_path(
                     &state.default_saved_songs_root,
                     &settings.local_saved_songs_folder,
                 )
-                        .ok()
-                        .and_then(|saved_root| fs::canonicalize(saved_root).ok())
-                        .and_then(|canon_root| {
-                            let parent = fs::canonicalize(p.parent()?).ok()?;
-                            if parent.parent() == Some(canon_root.as_path()) {
-                                parent.file_name().map(|n| n.to_string_lossy().into_owned())
-                            } else {
-                                None
-                            }
-                        });
+                .ok()
+                .and_then(|saved_root| fs::canonicalize(saved_root).ok())
+                .and_then(|canon_root| {
+                    let parent = fs::canonicalize(p.parent()?).ok()?;
+                    if parent.parent() == Some(canon_root.as_path()) {
+                        parent.file_name().map(|n| n.to_string_lossy().into_owned())
+                    } else {
+                        None
+                    }
+                });
                 if saved_folder_name.is_none() {
                     if let Some(parent) = p.parent() {
-                        state.approve_folder(parent);
                         (None, Some(parent.to_string_lossy().replace('\\', "/")))
                     } else {
                         (None, None)
@@ -1940,6 +1980,54 @@ pub fn get_saved_songs_folder_cmd(state: State<'_, Arc<AppState>>) -> String {
         .replace('\\', "/")
 }
 
+fn source_target_allowed(
+    target_dir: &Path,
+    data_root: &Path,
+    default_saved_root: &Path,
+    settings: &ClientSettings,
+    approved: bool,
+) -> bool {
+    approved
+        && is_safe_songs_root(target_dir, data_root)
+        && is_not_settings_root(target_dir, default_saved_root, settings)
+}
+
+fn is_not_settings_root(
+    target_dir: &Path,
+    default_saved_root: &Path,
+    settings: &ClientSettings,
+) -> bool {
+    let Some(key) = normalize_approval_key(target_dir) else {
+        return false;
+    };
+    ![
+        Path::new(&settings.local_songs_folder),
+        Path::new(&settings.local_skins_folder),
+        Path::new(&settings.local_saved_songs_folder),
+        default_saved_root,
+    ]
+    .into_iter()
+    .filter_map(normalize_approval_key)
+    .any(|root| root == key)
+}
+
+// The same folder may have been reopened with a different audio group during the write.
+fn extend_approved_source_if_same_gen(
+    sources: &mut HashMap<String, ApprovedBeatmapSource>,
+    key: &str,
+    expected_gen: u64,
+    written: &[String],
+) -> bool {
+    let Some(approved) = sources.get_mut(key) else {
+        return false;
+    };
+    if approved.generation != expected_gen {
+        return false;
+    }
+    approved.osu_names.extend(written.iter().cloned());
+    true
+}
+
 #[tauri::command]
 pub async fn save_local_beatmap_folder_cmd(
     state: State<'_, Arc<AppState>>,
@@ -1977,29 +2065,37 @@ pub async fn save_local_beatmap_folder_cmd(
         if !target_dir.is_dir() {
             return Err("源路径文件夹不存在，无法写入".to_string());
         }
-        let is_authorized = {
+        let key = normalize_approval_key(&target_dir).ok_or("源路径无效")?;
+        let requested: HashSet<String> = serde_json::from_str(
+            &header_str("x-hsb-source-osu-names").ok_or("缺少源谱面文件名清单，请重新打开谱面")?,
+        )
+        .map_err(|_| "源谱面文件名清单无效")?;
+        let approval_gen = {
             let settings = state.settings.read().map_err(|_| "设置锁异常")?;
-            let in_songs = !settings.local_songs_folder.is_empty() && {
-                let root = Path::new(&settings.local_songs_folder);
-                is_safe_songs_root(root, &state.data_root)
-                    && is_path_inside(root, &target_dir)
-                    && fs::canonicalize(root).ok() != fs::canonicalize(&target_dir).ok()
-            };
-            let in_saved = checked_saved_songs_root(
+            let sources = state
+                .approved_beatmap_sources
+                .lock()
+                .map_err(|_| "谱面源目录审批锁异常")?;
+            let approved = sources.get(&key);
+            if !source_target_allowed(
+                &target_dir,
                 &state.data_root,
                 &state.default_saved_songs_root,
-                &settings.local_saved_songs_folder,
-            )
-                    .is_ok_and(|root| {
-                        root.is_dir()
-                            && is_path_inside(&root, &target_dir)
-                            && fs::canonicalize(&root).ok() != fs::canonicalize(&target_dir).ok()
-                    });
-            state.is_folder_approved(&target_dir) || in_songs || in_saved
+                &settings,
+                approved.is_some(),
+            ) {
+                return Err(
+                    "源目录未经打开授权或属于受保护的根目录，请重新打开谱面或另存到客户端".into(),
+                );
+            }
+            let approved = approved.ok_or("源目录授权已变化，请重新打开谱面")?;
+            if let Some(name) = requested.difference(&approved.osu_names).next() {
+                return Err(format!(
+                    "谱面「{name}」未导入或源目录授权已变化，请重新打开谱面"
+                ));
+            }
+            approved.generation
         };
-        if !is_authorized {
-            return Err("源路径不在允许的本地目录内，无法写入".to_string());
-        }
         let parent = target_dir
             .parent()
             .ok_or_else(|| "源路径无效".to_string())?
@@ -2009,26 +2105,44 @@ pub async fn save_local_beatmap_folder_cmd(
             .and_then(|s| s.to_str())
             .ok_or_else(|| "源路径目录名无效".to_string())?
             .to_string();
-        return tokio::task::spawn_blocking(move || {
-            save_beatmap_zip_to_source(&parent, &target_dir, &folder_name, &zip_bytes)
+        let saved = tokio::task::spawn_blocking(move || {
+            save_beatmap_zip_to_source(&parent, &target_dir, &requested, &folder_name, &zip_bytes)
         })
         .await
-        .map_err(|e| format!("本地保存任务失败：{e}"))?;
+        .map_err(|e| format!("本地保存任务失败：{e}"))??;
+        let mut sources = state
+            .approved_beatmap_sources
+            .lock()
+            .map_err(|_| "谱面源目录审批锁异常")?;
+        extend_approved_source_if_same_gen(
+            &mut sources,
+            &key,
+            approval_gen,
+            &saved.written_osu_names,
+        );
+        return Ok(saved);
     }
 
-    let configured = state
-        .settings
-        .read()
-        .map(|g| g.local_saved_songs_folder.clone())
-        .unwrap_or_default();
+    let settings = state.settings.read().map_err(|_| "设置锁异常")?.clone();
     let songs_root = checked_saved_songs_root(
         &state.data_root,
         &state.default_saved_songs_root,
-        &configured,
+        &settings.local_saved_songs_folder,
     )?;
-
+    let data_root = state.data_root.clone();
+    let default_saved_root = state.default_saved_songs_root.clone();
     tokio::task::spawn_blocking(move || {
-        save_beatmap_zip_to_folder(&songs_root, existing.as_deref(), &suggested, &zip_bytes)
+        // A binding or set-ID match may select a different folder than the suggested name.
+        save_beatmap_zip_to_folder_checked(
+            &songs_root,
+            existing.as_deref(),
+            &suggested,
+            &zip_bytes,
+            |target| {
+                is_safe_saved_songs_root(target, &data_root)
+                    && is_not_settings_root(target, &default_saved_root, &settings)
+            },
+        )
     })
     .await
     .map_err(|e| format!("本地保存任务失败：{e}"))?
@@ -2255,6 +2369,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_save_receipts_only_extend_the_original_audio_group() {
+        let key = "songs/set";
+        let group = |generation, name: &str| ApprovedBeatmapSource {
+            generation,
+            osu_names: HashSet::from([name.to_owned()]),
+        };
+        let mut sources = HashMap::from([(key.to_owned(), group(1, "a.osu"))]);
+        let written = ["new.osu".to_owned()];
+        assert!(extend_approved_source_if_same_gen(
+            &mut sources,
+            key,
+            1,
+            &written
+        ));
+        assert!(sources[key].osu_names.contains("new.osu"));
+        assert!(sources[key].osu_names.contains("a.osu"));
+
+        sources.insert(key.to_owned(), group(2, "b.osu"));
+        assert!(!extend_approved_source_if_same_gen(
+            &mut sources,
+            key,
+            1,
+            &written
+        ));
+        assert_eq!(sources[key].osu_names, HashSet::from(["b.osu".to_owned()]));
+    }
+
+    #[test]
     fn analyzer_execution_requires_pick_setting_or_current_detection() {
         let tmp = tempfile::tempdir().unwrap();
         let exe = tmp.path().join("custom.exe");
@@ -2285,13 +2427,43 @@ mod tests {
             ..Default::default()
         };
         let current = ClientSettings::default();
-        assert!(merge_settings(&current, patch("//host/share/tool.exe"), dir.path()).is_err());
-        assert!(merge_settings(&current, patch(exe.to_str().unwrap()), dir.path()).is_err());
+        let approvals = Mutex::new(HashSet::new());
+        assert!(merge_settings(
+            &current,
+            patch("//host/share/tool.exe"),
+            dir.path(),
+            &approvals
+        )
+        .is_err());
+        assert!(merge_settings(
+            &current,
+            patch(exe.to_str().unwrap()),
+            dir.path(),
+            &approvals
+        )
+        .is_err());
         fs::write(&exe, []).unwrap();
-        let next = merge_settings(&current, patch(exe.to_str().unwrap()), dir.path()).unwrap();
+        assert!(
+            merge_settings(
+                &current,
+                patch(exe.to_str().unwrap()),
+                dir.path(),
+                &approvals
+            )
+            .is_err(),
+            "unapproved analyzer accepted"
+        );
+        approve_analyzer(&approvals, &exe).unwrap();
+        let next = merge_settings(
+            &current,
+            patch(exe.to_str().unwrap()),
+            dir.path(),
+            &approvals,
+        )
+        .unwrap();
         assert_eq!(Path::new(&next.timing_analyzer_exe_path), exe);
         fs::remove_file(exe).unwrap();
-        assert!(merge_settings(&next, patch(" "), dir.path())
+        assert!(merge_settings(&next, patch(" "), dir.path(), &approvals)
             .unwrap()
             .timing_analyzer_exe_path
             .is_empty());
@@ -2358,14 +2530,21 @@ mod tests {
             ..ClientSettings::default()
         };
         let patch = |value| serde_json::from_value::<ClientSettingsPatch>(value).unwrap();
+        let approvals = Mutex::default();
         let first = merge_settings(
             &current,
             patch(serde_json::json!({"siteVolume": 47})),
             &data,
+            &approvals,
         )
         .unwrap();
-        let next =
-            merge_settings(&first, patch(serde_json::json!({"width": 1024})), &data).unwrap();
+        let next = merge_settings(
+            &first,
+            patch(serde_json::json!({"width": 1024})),
+            &data,
+            &approvals,
+        )
+        .unwrap();
         assert_eq!(next.site_volume, 47);
         assert_eq!(next.local_songs_folder, current.local_songs_folder);
         assert_eq!(next.local_skins_folder, current.local_skins_folder);
@@ -2373,7 +2552,8 @@ mod tests {
         assert!(merge_settings(
             &next,
             patch(serde_json::json!({"localSongsFolder": data})),
-            &data
+            &data,
+            &approvals
         )
         .is_err());
         assert_eq!(crate::settings::load_or_migrate_settings(&data), next);
@@ -2381,6 +2561,7 @@ mod tests {
             &next,
             patch(serde_json::json!({"localSkinsFolder": ""})),
             &data,
+            &approvals,
         )
         .unwrap();
         assert!(cleared.local_skins_folder.is_empty());
@@ -2416,13 +2597,23 @@ mod tests {
             &tmp.path().join("MySavedSongs"),
             &data_root
         ));
-        assert!(checked_saved_songs_root(&data_root, &external_songs, &data_root.display().to_string()).is_err());
+        assert!(checked_saved_songs_root(
+            &data_root,
+            &external_songs,
+            &data_root.display().to_string()
+        )
+        .is_err());
         assert_eq!(
             checked_saved_songs_root(&data_root, &external_songs, "  ").unwrap(),
             external_songs
         );
         assert_eq!(
-            checked_saved_songs_root(&data_root, &data_root.join("Songs"), &format!(" {} ", external_songs.display())).unwrap(),
+            checked_saved_songs_root(
+                &data_root,
+                &data_root.join("Songs"),
+                &format!(" {} ", external_songs.display())
+            )
+            .unwrap(),
             external_songs
         );
         // Skins root rejects data_root and accepts external dir.
@@ -2466,6 +2657,74 @@ mod tests {
     }
 
     #[test]
+    fn client_folder_binding_cannot_overwrite_nested_settings_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let saved = tmp.path().join("Saved");
+        let skins = saved.join("Skins");
+        fs::create_dir_all(&skins).unwrap();
+        let settings = ClientSettings {
+            local_skins_folder: skins.display().to_string(),
+            local_saved_songs_folder: saved.display().to_string(),
+            ..Default::default()
+        };
+        let source = tmp.path().join("map.osu");
+        fs::write(&source, "[General]\nAudioFilename: audio.mp3").unwrap();
+        let (_, zip, _) = crate::files::pack_local_osu_as_osz(&source).unwrap();
+        let result = save_beatmap_zip_to_folder_checked(
+            &saved,
+            Some(&settings.local_skins_folder),
+            "Skins",
+            &zip,
+            |target| is_not_settings_root(target, &saved, &settings),
+        );
+        assert!(result.is_err());
+        assert!(!skins.join("map.osu").exists());
+    }
+
+    #[test]
+    fn source_target_requires_explicit_import_and_never_allows_roots_or_sensitive_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let data = root.join("data");
+        let saved = root.join("Saved");
+        let songs = root.join("Songs");
+        let skins = root.join("Skins");
+        let configured = root.join("Custom Saved");
+        let project = songs.join("Set");
+        let settings = ClientSettings {
+            local_songs_folder: songs.display().to_string(),
+            local_skins_folder: skins.display().to_string(),
+            local_saved_songs_folder: configured.display().to_string(),
+            ..Default::default()
+        };
+        for path in [
+            &data,
+            &saved,
+            &songs,
+            &skins,
+            &configured,
+            &project,
+            &data.join("webview2"),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let allowed =
+            |path: &Path, approved| source_target_allowed(path, &data, &saved, &settings, approved);
+        for path in [
+            &data,
+            &saved,
+            &songs,
+            &skins,
+            &configured,
+            &data.join("webview2"),
+        ] {
+            assert!(!allowed(path, true), "{}", path.display());
+        }
+        assert!(!allowed(&project, false));
+        assert!(allowed(&project, true));
+    }
+
+    #[test]
     fn open_local_beatmap_validates_extension_and_configured_roots() {
         let tmp = tempfile::tempdir().unwrap();
         let data_root = tmp.path().join("data");
@@ -2492,10 +2751,34 @@ mod tests {
             ..ClientSettings::default()
         };
 
-        assert!(validate_open_local_beatmap_path(&osu_in_songs, &data_root, &data_root.join("Songs"), &settings).is_ok());
-        assert!(validate_open_local_beatmap_path(&osu_in_saved, &data_root, &data_root.join("Songs"), &settings).is_ok());
-        assert!(validate_open_local_beatmap_path(&osu_outside, &data_root, &data_root.join("Songs"), &settings).is_err());
-        assert!(validate_open_local_beatmap_path(&dpapi_in_songs, &data_root, &data_root.join("Songs"), &settings).is_err());
+        assert!(validate_open_local_beatmap_path(
+            &osu_in_songs,
+            &data_root,
+            &data_root.join("Songs"),
+            &settings
+        )
+        .is_ok());
+        assert!(validate_open_local_beatmap_path(
+            &osu_in_saved,
+            &data_root,
+            &data_root.join("Songs"),
+            &settings
+        )
+        .is_ok());
+        assert!(validate_open_local_beatmap_path(
+            &osu_outside,
+            &data_root,
+            &data_root.join("Songs"),
+            &settings
+        )
+        .is_err());
+        assert!(validate_open_local_beatmap_path(
+            &dpapi_in_songs,
+            &data_root,
+            &data_root.join("Songs"),
+            &settings
+        )
+        .is_err());
     }
 
     #[test]

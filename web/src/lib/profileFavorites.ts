@@ -33,5 +33,11 @@ export function favoriteBeatmapCard(favorite: FavoriteBeatmap): BeatmapRecommend
 }
 
 export function removeFavorite(groups: FavoriteGroups, type: 'library' | 'file' | 'beatmap', id: string): FavoriteGroups {
-  return { ...groups, [type]: (groups[type] ?? []).filter((row) => row.target_id !== id) };
+  const rows = groups[type] ?? [];
+  const remaining = rows.filter(row => row.target_id !== id);
+  if (rows.length === remaining.length) return groups;
+  return {
+    ...groups, [type]: remaining,
+    ...(groups.counts && { counts: { ...groups.counts, [type]: Math.max(0, groups.counts[type] - 1) } }),
+  };
 }

@@ -565,7 +565,7 @@ await check('CSP：保留内嵌音效并仅放行选定谱面镜像', async () =
   const connectSrc = (/(?:^|;\s*)connect-src ([^;]*)/.exec(csp)?.[1] ?? '').split(/\s+/);
   ok(connectSrc.includes("'self'"), "connect-src 含 'self'");
   ok(connectSrc.includes('blob:'), 'connect-src 含 blob:');
-  eq(connectSrc.join(' '), "'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct https://catboy.best https://*.catboy.best https://mirror.nekoha.moe", '镜像来源精确限制');
+  eq(connectSrc.join(' '), "'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct", '镜像来源精确限制');
 });
 
 // 谱面推荐卡片直连 ppy 官方外站：封面 assets.ppy.sh、试听 b.ppy.sh/preview。缺任一项线上卡片无背景 /
@@ -1122,6 +1122,36 @@ await check('guards：requireAuth 401 / requireRole 403 / ADMIN_OSU_IDS 别名 /
 });
 
 // ── 收藏 ────────────────────────────────────────────────────────────────────
+await check('favorites/mine 默认响应保持旧版三组结构', async () => {
+  const mine = await fetchJson('/api/favorites/mine', AUTH);
+  eq(Object.keys(mine.body).sort().join(','), 'beatmap,file,library');
+});
+
+await check('favorites/mine 多库 500+ 文件不遮蔽谱面，按需统计并合并官方别名', async () => {
+  const insert = d1.prepare('INSERT INTO favorites(user_id,target_type,target_id) VALUES(?,?,?)');
+  try {
+    await d1.batch([
+      insert.bind(testerId, 'beatmap', '987654321'),
+      insert.bind(testerId, 'library', String(testLibId)),
+      insert.bind(testerId, 'file', officialId + ':sample.wav'),
+      insert.bind(testerId, 'file', officialId + ':__stable__/sample.wav'),
+      d1.prepare(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<510)
+        INSERT INTO favorites(user_id,target_type,target_id)
+        SELECT ?, 'file', (100000+n) || ':sample.wav' FROM ids`).bind(testerId),
+    ]);
+    const mine = await fetchJson('/api/favorites/mine?include_counts=1', AUTH);
+    eq(mine.status, 200);
+    eq(mine.body.counts.file, 511);
+    eq(mine.body.counts.beatmap, 1);
+    eq(mine.body.counts.library, 1);
+    eq(mine.body.file.length, 25);
+    eq(mine.body.beatmap[0]?.target_id, '987654321');
+    eq(mine.body.library[0]?.target_id, String(testLibId));
+  } finally {
+    await d1.prepare('DELETE FROM favorites WHERE user_id = ?').bind(testerId).run();
+  }
+});
+
 await check('favorites toggle：library 往返 + 计数；favorites/mine 分组', async () => {
   const on = await fetchJson(
     '/api/favorites/toggle',
@@ -3549,6 +3579,14 @@ await check('安全 M1：内容创建（试听板 / 评论 / 举报 / 推荐 / �
   eq((await board(3)).status, 429, '第 3 次内容创建 429');
 });
 
+await check('库文件添加、替换、改名均消耗内容配额', async () => {
+  for (const [i, action] of ['add', 'replace', 'rename'].entries()) {
+    const post = () => onRate('/api/libraries/1/file/' + action, jsonPost({}, { headers: { 'CF-Connecting-IP': '203.0.113.' + (70 + i) } }));
+    for (let j = 0; j < 2; j++) ok((await post()).status !== 429, action);
+    eq((await post()).status, 429, action);
+  }
+});
+
 await check('安全 M1：未登录的播放计数按 IP 限流', async () => {
   const play = (ip) =>
     onRate('/api/stats/play', jsonPost({ libraryId: 1, path: 'x.wav' }, { headers: { 'CF-Connecting-IP': ip } }));
@@ -4046,8 +4084,11 @@ await check('运维中心：定时备份、就绪检查、抽检和权限隔离'
   eq((await fetchJson(path, jsonPost({}, ADMIN))).status, 403);
   eq((await fetchJson(path, jsonPost({}, { headers: { ...SUPER.headers, Origin: 'https://evil.test' } }))).status, 403);
   const worker = await mf.getWorker();
-  const scheduledTime = new Date(Date.now()+86400000);
-  scheduledTime.setUTCHours(4,0,0,0);
+  // Earlier cron tests may already have backed up today in UTC+8. Pick the
+  // next Beijing calendar day, then schedule noon Beijing time (04:00 UTC).
+  const scheduledTime = new Date(Date.now() + 8 * 3600000);
+  scheduledTime.setUTCDate(scheduledTime.getUTCDate() + 1);
+  scheduledTime.setUTCHours(4, 0, 0, 0);
   eq((await worker.scheduled({ cron:'*/15 * * * *', scheduledTime })).outcome, 'ok');
   const result = await fetchJson(path,SUPER);
   eq(result.status,200);
@@ -4579,6 +4620,13 @@ await check('省额度：登录成功另发非 HttpOnly 的 osl_signed_in=1（�
   ok(cleared.some((c) => c.startsWith('osl_signed_in=;') && /Max-Age=0/.test(c)), '清标记');
 });
 
+await check('同一文件的重复播放记录合并后最多计 10 次', async () => {
+  const before = await statOf(testLibId, 'kick.wav', 'plays');
+  const play = { libraryId: testLibId, path: 'kick.wav', n: 7 };
+  eq((await fetchJson('/api/stats/play', jsonPost({ plays: [play, play] }))).status, 200);
+  eq((await statOf(testLibId, 'kick.wav', 'plays')) - before, 10);
+});
+
 await check('省额度：播放计数攒批 {plays:[…]} 按 n 累加；不可见 / 不存在的条目跳过不计；单条旧格式语义不变', async () => {
   const before = await statOf(testLibId, 'kick.wav', 'plays');
   const r = await fetchJson(
@@ -4809,7 +4857,7 @@ await check('分类：旧 Lasse 库同 ID 改普通用户库；stable 才是官�
   ok(classOfficialId !== classLasseId, '新官方库不占旧 ID');
   eq(official[0].owner_username, 'osu!');
   eq(official[0].owner_osu_id, null, '官方不冒用 osu! 玩家账号');
-  eq(official[0].library_name, '官方音效库');
+  eq(official[0].library_name, 'osu!音效库');
   eq(listed.body.libraries[0].id, classOfficialId, '官方排在前面');
   const detail = await classJson(`/api/libraries/${classOfficialId}`);
   eq(detail.body.files.filter((f) => f.path.startsWith('__stable__/')).length, 45);
@@ -4823,12 +4871,12 @@ await check('分类：旧 Lasse 库同 ID 改普通用户库；stable 才是官�
   eq(overlayFavorite.libraryId, classOfficialId, '旧覆盖音效收藏迁到新官方库');
   eq(overlayFavorite.target_id, `${classOfficialId}:__extra__/legacy.wav`);
   eq(overlayFavorite.created_at, '2026-10-01 12:00:00', '保留收藏时间');
-  eq(overlayFavorite.libraryName, '官方音效库');
+  eq(overlayFavorite.libraryName, 'osu!音效库');
   eq(favorites.find((f) => f.path === 'Cursor/cursor-click.wav').libraryId, classLasseId, '普通 Lasse 文件收藏保持旧 ID');
   eq((await classJson('/api/users/896613')).body.user.is_system_user, false);
   const legacyDetail = await classJson(`/api/libraries/${classLasseId}`);
   eq(legacyDetail.body.files.length, 1, '旧库仅保留 Lasse 文件');
-  eq((await classDb.prepare("SELECT v FROM schema_meta WHERE key = 'library-classification'").first()).v, 1);
+  eq((await classDb.prepare("SELECT v FROM schema_meta WHERE key = 'library-classification'").first()).v, 3, '包含 stable 元数据和官方头像迁移');
   await classJson('/api/libraries');
   eq((await classDb.prepare('SELECT COUNT(*) AS n FROM libraries WHERE is_system = 1').first()).n, 1, '再次请求不重复建官方库');
   eq((await classDb.prepare("SELECT COUNT(*) AS n FROM library_files WHERE library_id = ? AND path LIKE '__stable__/%'").bind(classOfficialId).first()).n, 45, '再次请求不重复插文件');

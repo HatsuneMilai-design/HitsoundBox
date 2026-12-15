@@ -185,22 +185,62 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0;
   background: rgba(12, 10, 22, 0.45);
   color: #fff;
   opacity: 0;
-  transition: opacity 0.15s ease, background-color 0.15s ease, transform 0.1s ease;
+  transition: opacity var(--hsb-dur-fast, 150ms) ease;
   cursor: pointer;
   border: none;
 }
 
 .ne-cover:hover .ne-cover-play,
+.ne-cover-play:focus-visible,
 .ne-cover-play.is-playing {
   opacity: 1;
 }
 
 .ne-cover-play:active {
-  transform: scale(0.94);
-  background: rgba(12, 10, 22, 0.65);
+  transform: none;
+  background: rgba(12, 10, 22, 0.45);
+}
+
+.ne-cover-play-icon {
+  display: block;
+  transform-origin: center;
+  transition: transform 220ms var(--hsb-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  will-change: transform;
+}
+
+.ne-cover-play:hover .ne-cover-play-icon {
+  transform: scale(1.1);
+}
+
+.ne-cover-play:active .ne-cover-play-icon {
+  transform: scale(0.84);
+  transition-duration: 90ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ne-cover-play-icon {
+    transition: none;
+    transform: none;
+  }
+
+  .ne-cover-play:hover .ne-cover-play-icon,
+  .ne-cover-play:active .ne-cover-play-icon {
+    transform: none;
+  }
+}
+
+:root[data-performance-mode='true'] .ne-cover-play-icon {
+  transition: none;
+  transform: none;
+}
+
+:root[data-performance-mode='true'] .ne-cover-play:hover .ne-cover-play-icon,
+:root[data-performance-mode='true'] .ne-cover-play:active .ne-cover-play-icon {
+  transform: none;
 }
 
 .ne-card-body {

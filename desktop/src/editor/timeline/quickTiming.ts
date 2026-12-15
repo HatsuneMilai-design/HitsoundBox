@@ -49,10 +49,27 @@ export type QuickTarget =
   | { mode: 'add'; time: number; x: number }
   | { mode: 'remove'; time: number; x: number; red: TimingPointRow | null; green: TimingPointRow | null };
 
+function pickNearbyLines(
+  refX: number,
+  lines: readonly { row: TimingPointRow; x: number }[],
+): QuickTarget | null {
+  const near: Record<QuickTimingKind, { row: TimingPointRow; x: number; d: number } | null> = { red: null, green: null };
+  for (const l of lines) {
+    const d = Math.abs(l.x - refX);
+    if (d > QUICK_MATCH_PX) continue;
+    const kind: QuickTimingKind = l.row.uninherited ? 'red' : 'green';
+    const cur = near[kind];
+    if (!cur || d < cur.d) near[kind] = { row: l.row, x: l.x, d };
+  }
+  if (!near.red && !near.green) return null;
+  const anchor = near.red && (!near.green || near.red.d <= near.green.d) ? near.red : near.green!;
+  return { mode: 'remove', time: anchor.row.time, x: anchor.x, red: near.red?.row ?? null, green: near.green?.row ?? null };
+}
+
 /**
  * 光标对着什么（2026-10-09 用户定：「−」只对准红绿线本身，不看细分线——有些图的绿线错开了网格）：
  * - 离某条红 / 绿线 QUICK_MATCH_PX 以内 → 「−」，对准离光标最近的那条；红、绿各取范围内最近的一条（同一时刻红绿都在 → 两条都给）；
- * - 否则容差 tolPx 内最近的细分线（时间 ≥ 0）→ 「+」；都没有 → null。
+ * - 否则容差 tolPx 内最近的细分线（时间 ≥ 0）：若该细分线位置（QUICK_MATCH_PX 以内）已有红 / 绿线，仍返回「−」而非「+」，否则 → 「+」；都没有 → null。
  * lines = 可见的红绿线及其 x（时间轴上一帧的标签布局）。
  */
 export function pickQuickTarget(
@@ -62,20 +79,12 @@ export function pickQuickTarget(
   toX: (t: number) => number,
   tolPx: number,
 ): QuickTarget | null {
-  const near: Record<QuickTimingKind, { row: TimingPointRow; x: number; d: number } | null> = { red: null, green: null };
-  for (const l of lines) {
-    const d = Math.abs(l.x - cursorX);
-    if (d > QUICK_MATCH_PX) continue;
-    const kind: QuickTimingKind = l.row.uninherited ? 'red' : 'green';
-    const cur = near[kind];
-    if (!cur || d < cur.d) near[kind] = { row: l.row, x: l.x, d };
-  }
-  if (near.red || near.green) {
-    const anchor = near.red && (!near.green || near.red.d <= near.green.d) ? near.red : near.green!;
-    return { mode: 'remove', time: anchor.row.time, x: anchor.x, red: near.red?.row ?? null, green: near.green?.row ?? null };
-  }
+  const direct = pickNearbyLines(cursorX, lines);
+  if (direct) return direct;
   const tick = nearestTick(ticks, cursorX, toX, tolPx);
-  return tick && tick.time >= 0 ? { mode: 'add', time: tick.time, x: toX(tick.time) } : null;
+  if (!tick || tick.time < 0) return null;
+  const tickX = toX(tick.time);
+  return pickNearbyLines(tickX, lines) ?? { mode: 'add', time: tick.time, x: tickX };
 }
 
 /** 容差内离光标最近的细分线（没有 → null）。 */

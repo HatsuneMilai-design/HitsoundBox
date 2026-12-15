@@ -57,7 +57,7 @@ describe('PWA 壳与离线边界', () => {
 
   it('service worker 只缓存静态壳，不碰 API、音频和跨域资源', () => {
     const sw = readFileSync('public/sw.js', 'utf8');
-    expect(sw).toContain("const VERSION = 'osl-pwa-v69'");
+    expect(sw).toContain("const VERSION = 'osl-pwa-v70'");
     for (const prefix of ['/api/', '/community/', '/sounds/', '/samples/']) expect(sw).toContain(prefix);
     expect(sw).toContain("request.mode === 'navigate'");
     expect(sw).toContain("url.origin !== self.location.origin");
@@ -74,13 +74,14 @@ describe('PWA 壳与离线边界', () => {
     expect(sw.stored).toEqual(['/assets/EditorView-Next0000.js']);
   });
 
-  it('新版本激活后清除v25..v68旧缓存并接管页面，保留当前缓存', async () => {
+  it('新版本激活后清除v25..v69旧缓存并接管页面，保留当前缓存', async () => {
     const listeners = new Map<string, (event: { waitUntil: (work: Promise<unknown>) => void }) => void>();
+    const oldCaches = Array.from({ length: 69 - 25 + 1 }, (_, i) => `osl-pwa-v${25 + i}`);
     const deleted: string[] = [];
     let claimed = false;
     runInNewContext(readFileSync('public/sw.js', 'utf8'), {
       caches: {
-        keys: async () => ['osl-pwa-v25', 'osl-pwa-v26', 'osl-pwa-v27', 'osl-pwa-v28', 'osl-pwa-v29', 'osl-pwa-v30', 'osl-pwa-v31', 'osl-pwa-v32', 'osl-pwa-v33', 'osl-pwa-v34', 'osl-pwa-v35', 'osl-pwa-v36', 'osl-pwa-v37', 'osl-pwa-v38', 'osl-pwa-v39', 'osl-pwa-v40', 'osl-pwa-v41', 'osl-pwa-v42', 'osl-pwa-v43', 'osl-pwa-v44', 'osl-pwa-v45', 'osl-pwa-v46', 'osl-pwa-v47', 'osl-pwa-v48', 'osl-pwa-v49', 'osl-pwa-v50', 'osl-pwa-v51', 'osl-pwa-v52', 'osl-pwa-v53', 'osl-pwa-v54', 'osl-pwa-v55', 'osl-pwa-v56', 'osl-pwa-v57', 'osl-pwa-v58', 'osl-pwa-v59', 'osl-pwa-v60', 'osl-pwa-v61', 'osl-pwa-v62', 'osl-pwa-v63', 'osl-pwa-v64', 'osl-pwa-v65', 'osl-pwa-v66', 'osl-pwa-v67', 'osl-pwa-v68', 'osl-pwa-v69', 'hsb-midi-timbres-v1', 'hsb-midi-timbres-v2'],
+        keys: async () => [...oldCaches, 'osl-pwa-v70', 'hsb-midi-timbres-v1', 'hsb-midi-timbres-v2'],
         delete: async (key: string) => { deleted.push(key); return true; },
       },
       self: {
@@ -91,7 +92,7 @@ describe('PWA 壳与离线边界', () => {
     let completion: Promise<unknown> | undefined;
     listeners.get('activate')!({ waitUntil: work => { completion = work; } });
     await completion;
-    expect(deleted).toEqual(['osl-pwa-v25', 'osl-pwa-v26', 'osl-pwa-v27', 'osl-pwa-v28', 'osl-pwa-v29', 'osl-pwa-v30', 'osl-pwa-v31', 'osl-pwa-v32', 'osl-pwa-v33', 'osl-pwa-v34', 'osl-pwa-v35', 'osl-pwa-v36', 'osl-pwa-v37', 'osl-pwa-v38', 'osl-pwa-v39', 'osl-pwa-v40', 'osl-pwa-v41', 'osl-pwa-v42', 'osl-pwa-v43', 'osl-pwa-v44', 'osl-pwa-v45', 'osl-pwa-v46', 'osl-pwa-v47', 'osl-pwa-v48', 'osl-pwa-v49', 'osl-pwa-v50', 'osl-pwa-v51', 'osl-pwa-v52', 'osl-pwa-v53', 'osl-pwa-v54', 'osl-pwa-v55', 'osl-pwa-v56', 'osl-pwa-v57', 'osl-pwa-v58', 'osl-pwa-v59', 'osl-pwa-v60', 'osl-pwa-v61', 'osl-pwa-v62', 'osl-pwa-v63', 'osl-pwa-v64', 'osl-pwa-v65', 'osl-pwa-v66', 'osl-pwa-v67', 'osl-pwa-v68']);
+    expect(deleted).toEqual(oldCaches);
     expect(deleted).not.toContain('hsb-midi-timbres-v1');
     expect(claimed).toBe(true);
   });

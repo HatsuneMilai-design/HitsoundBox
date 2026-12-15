@@ -100,7 +100,9 @@
       .home-tree-node,
       .profile-diff-row,
       .sound-card,
-      [data-testid='sound-card']
+      [data-testid='sound-card'],
+      .ne-cover-play,
+      .redesigned-beatmap-play
     ) {
       transform: scale(0.97);
     }
@@ -263,6 +265,10 @@
   .hsb-motion-collapse {
     transition: none;
   }
+}
+
+.hsb-play-morph {
+  overflow: visible;
 }
 
 /* ── 5. 性能模式降级（保留色彩/边框反馈，收敛大阴影发光并关闭入场/折叠动画） ── */

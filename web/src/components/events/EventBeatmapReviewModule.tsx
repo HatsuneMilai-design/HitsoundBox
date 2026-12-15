@@ -1,4 +1,4 @@
-import { StatusBadge } from '@/components/ui';
+import { PlayPauseMorphIcon, StatusBadge } from '@/components/ui';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -16,8 +16,6 @@ import {
   LogIn,
   MessageSquare,
   Music2,
-  Pause,
-  Play,
   Plus,
   RefreshCw,
   Save,
@@ -573,7 +571,8 @@ export default function EventBeatmapReviewModule({
       ) : (() => {
         const renderSubmissionCard = (sub: EventReviewSubmission) => {
             const previewRec = toPreviewRec(sub);
-            const previewPlaying = beatmapPreviewId() === (sub.previewUrl ?? '') && Boolean(sub.previewUrl);
+            const previewKey = `event-review:${postId}:${sub.id}`;
+            const previewPlaying = beatmapPreviewId() === previewKey && Boolean(sub.previewUrl);
             const reviewNotesList =
               sub.reviewNotes && sub.reviewNotes.length > 0
                 ? sub.reviewNotes
@@ -633,10 +632,11 @@ export default function EventBeatmapReviewModule({
                       <button
                         type="button"
                         className={`ne-cover-play ${previewPlaying ? 'is-playing' : ''}`}
-                        onClick={() => toggleBeatmapPreview(previewRec)}
+                        onClick={() => toggleBeatmapPreview(previewRec, previewKey)}
                         aria-label={previewPlaying ? '暂停试听' : '试听谱面'}
+                        aria-pressed={previewPlaying}
                       >
-                        {previewPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                        <PlayPauseMorphIcon playing={previewPlaying} className="ne-cover-play-icon h-4 w-4" />
                       </button>
                     )}
                   </div>

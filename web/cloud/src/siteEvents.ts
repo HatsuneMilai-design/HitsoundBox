@@ -9,7 +9,8 @@
  */
 
 import type { Env } from './env';
-import { isAdmin, json, sessionSubjectForStatus, statusGuard } from './guards';
+import { isAdmin, json, parseCookies, SESSION_COOKIE, sessionSubjectForStatus, statusGuard } from './guards';
+import { hashSessionToken } from './db';
 
 export type SiteEventScope =
   | 'libraries'
@@ -50,6 +51,7 @@ export interface SiteEventServerMessage {
 
 interface PendingEventTicket {
   userId: number | null;
+  sessionHash?: string;
   isAdmin: boolean;
   ipHash: string | null;
   expiresAt: number;
@@ -57,6 +59,7 @@ interface PendingEventTicket {
 
 interface EventSocketAttachment {
   userId: number | null;
+  sessionHash?: string;
   isAdmin: boolean;
   ipHash?: string | null;
   connectedAt: number;
@@ -348,12 +351,14 @@ export async function apiSiteEventsTicket(request: Request, env: Env): Promise<R
 
   const token = generateTicketToken();
   const ipHash = await hashEventIp(request.headers.get('CF-Connecting-IP'));
+  const sessionHash = user ? await hashSessionToken(parseCookies(request.headers.get('Cookie'))[SESSION_COOKIE]) : undefined;
   const ticketRes = await stub.fetch('https://site-events/ticket', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       token,
       userId: user ? Number(user.id) : null,
+      sessionHash,
       isAdmin: admin,
       ipHash,
     }),
@@ -394,6 +399,7 @@ export async function revokeSiteEventsForUser(
   env: Env,
   userId: number,
   mode: 'close' | 'demote',
+  sessionHash?: string,
 ): Promise<void> {
   const stub = siteEventsStub(env);
   if (!stub || !Number.isSafeInteger(userId) || userId <= 0) return;
@@ -401,7 +407,7 @@ export async function revokeSiteEventsForUser(
     await stub.fetch('https://site-events/revoke', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, mode }),
+      body: JSON.stringify({ userId, mode, sessionHash }),
     });
   } catch (err) {
     console.warn('[siteEvents] revoke failed', err);
@@ -465,6 +471,7 @@ export class SiteEventsDO {
       const body = (await request.json().catch(() => null)) as {
         token?: unknown;
         userId?: unknown;
+        sessionHash?: unknown;
         isAdmin?: unknown;
         ipHash?: unknown;
       } | null;
@@ -492,6 +499,8 @@ export class SiteEventsDO {
       }
       tickets[token] = {
         userId,
+        sessionHash: userId && typeof body?.sessionHash === 'string' && /^[0-9a-f]{64}$/.test(body.sessionHash)
+          ? body.sessionHash : undefined,
         isAdmin: userId !== null && Boolean(body?.isAdmin),
         ipHash,
         expiresAt: Date.now() + TICKET_TTL_MS,
@@ -501,15 +510,18 @@ export class SiteEventsDO {
     }
 
     if (request.method === 'POST' && url.pathname === '/revoke') {
-      const body = (await request.json().catch(() => null)) as { userId?: unknown; mode?: unknown } | null;
+      const body = (await request.json().catch(() => null)) as { userId?: unknown; mode?: unknown; sessionHash?: string } | null;
       const targetUserId = typeof body?.userId === 'number' && Number.isSafeInteger(body.userId) ? body.userId : null;
       const mode = body?.mode === 'demote' ? 'demote' : body?.mode === 'close' ? 'close' : null;
       if (targetUserId === null || !mode) {
         return json({ error: '无效的吊销参数' }, 400);
       }
+      // Legacy sockets have no session binding. Close those conservatively on logout.
+      const matches = (entry: PendingEventTicket | EventSocketAttachment) =>
+        entry.userId === targetUserId && (!body?.sessionHash || !entry.sessionHash || entry.sessionHash === body.sessionHash);
       const tickets = await this.loadTickets();
       for (const [key, ticket] of Object.entries(tickets)) {
-        if (ticket.userId === targetUserId) delete tickets[key];
+        if (matches(ticket)) delete tickets[key];
       }
       await this.ctx.storage.put(KEY_TICKETS, tickets);
       for (const ws of this.ctx.getWebSockets()) {
@@ -519,7 +531,7 @@ export class SiteEventsDO {
         } catch {
           att = null;
         }
-        if (!att || att.userId !== targetUserId) continue;
+        if (!att || !matches(att)) continue;
         if (mode === 'close') {
           try {
             ws.close(4003, 'session_revoked');
@@ -594,7 +606,9 @@ export class SiteEventsDO {
       let ticket = Object.hasOwn(tickets, token) ? tickets[token] : undefined;
       let currentAdmin = false;
       if (ticket && ticket.userId !== null) {
-        const user = await this.env.DB.prepare('SELECT id,osu_id,role,status FROM users WHERE id=?').bind(ticket.userId).first();
+        const user = await this.env.DB.prepare(`SELECT u.id,u.osu_id,u.role,u.status FROM users u
+          JOIN sessions s ON s.user_id=u.id WHERE u.id=? AND s.token=? AND s.expires_at>datetime('now')`)
+          .bind(ticket.userId, ticket.sessionHash ?? null).first();
         // A revocation can arrive while the external D1 read is pending.
         tickets = await this.loadTickets();
         ticket = Object.hasOwn(tickets, token) ? tickets[token] : undefined;
@@ -634,6 +648,7 @@ export class SiteEventsDO {
       const [client, server] = Object.values(pair);
       const attachment: EventSocketAttachment = {
         userId: ticket.userId,
+        sessionHash: ticket.sessionHash,
         isAdmin: ticket.isAdmin && currentAdmin,
         ...(ticket.ipHash ? { ipHash: ticket.ipHash } : {}),
         connectedAt: Date.now(),

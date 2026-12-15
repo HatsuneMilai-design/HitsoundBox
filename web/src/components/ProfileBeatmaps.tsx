@@ -1,7 +1,7 @@
 import { Loader2 } from 'lucide-react';
 import { BeatmapCard } from '@/components/BeatmapCard';
 import { profileBeatmapCard, profileBeatmapPreviewKey } from '@/lib/profileBeatmaps';
-import { useProfileBeatmaps } from '@/lib/useProfileBeatmaps';
+import { useProfileBeatmapCounts, useProfileBeatmaps } from '@/lib/useProfileBeatmaps';
 import type { ProfileBeatmapType } from '@/types';
 
 interface ProfileBeatmapsProps {
@@ -17,11 +17,17 @@ const SECTION_TITLES: Record<ProfileBeatmapType, string> = {
   graveyard: '坟图',
 };
 
-function ProfileBeatmapSection({ osuId, type, onFavoriteChange }: ProfileBeatmapsProps & { type: ProfileBeatmapType }) {
+function ProfileBeatmapSection({ osuId, type, totalCount, onFavoriteChange }: ProfileBeatmapsProps & { type: ProfileBeatmapType; totalCount: number | null }) {
   const state = useProfileBeatmaps(osuId, type);
   const title = SECTION_TITLES[type];
   if (state.loaded && !state.loading && !state.error && state.beatmaps.length === 0 && state.nextOffset === null) return null;
   const hasBeatmaps = state.beatmaps.length > 0;
+  const resolvedCount = state.nextOffset === null
+    ? state.beatmaps.length
+    : totalCount !== null
+      ? Math.max(totalCount, state.beatmaps.length)
+      : state.beatmaps.length;
+  const showPlus = state.nextOffset !== null && totalCount === null;
   const status = state.error ? <>
     <p>{hasBeatmaps ? '更多谱面加载失败' : `${title}读取失败`}：{state.error}</p>
     <button type="button" data-testid={`profile-beatmaps-${type}-retry`} onClick={() => void state.loadMore()}>重试</button>
@@ -32,7 +38,7 @@ function ProfileBeatmapSection({ osuId, type, onFavoriteChange }: ProfileBeatmap
   return <section className="profile-beatmaps" data-testid={`profile-beatmaps-${type}`} aria-labelledby={`profile-beatmaps-${type}-title`} aria-busy={state.loading}>
     <div className="profile-section-heading">
       <h2 id={`profile-beatmaps-${type}-title`}>{title}</h2>
-      <span className="profile-section-count" title={state.nextOffset === null ? '谱面集数量' : '已加载的谱面集数量'}>{String(state.beatmaps.length).padStart(2, '0')}{state.nextOffset !== null ? '+' : ''}</span>
+      <span className="profile-section-count" title={showPlus ? '已加载的谱面集数量' : '谱面集数量'}>{String(resolvedCount).padStart(2, '0')}{showPlus ? '+' : ''}</span>
     </div>
     <div className="profile-recommendation-list">
       {state.beatmaps.map((beatmap) => <BeatmapCard
@@ -49,11 +55,13 @@ function ProfileBeatmapSection({ osuId, type, onFavoriteChange }: ProfileBeatmap
 
 /** 同时用于本人主页与公开主页；四种状态分别加载和隐藏。 */
 export function ProfileBeatmaps({ osuId, isSystemUser, onFavoriteChange }: ProfileBeatmapsProps) {
-  if (isSystemUser || !Number.isSafeInteger(osuId) || osuId <= 0) return null;
+  const enabled = !isSystemUser && Number.isSafeInteger(osuId) && osuId > 0;
+  const counts = useProfileBeatmapCounts(osuId, enabled);
+  if (!enabled) return null;
   return <>
-    <ProfileBeatmapSection key={`${osuId}:ranked`} osuId={osuId} type="ranked" onFavoriteChange={onFavoriteChange} />
-    <ProfileBeatmapSection key={`${osuId}:pending`} osuId={osuId} type="pending" onFavoriteChange={onFavoriteChange} />
-    <ProfileBeatmapSection key={`${osuId}:guest`} osuId={osuId} type="guest" onFavoriteChange={onFavoriteChange} />
-    <ProfileBeatmapSection key={`${osuId}:graveyard`} osuId={osuId} type="graveyard" onFavoriteChange={onFavoriteChange} />
+    <ProfileBeatmapSection key={`${osuId}:ranked`} osuId={osuId} type="ranked" totalCount={counts?.ranked ?? null} onFavoriteChange={onFavoriteChange} />
+    <ProfileBeatmapSection key={`${osuId}:pending`} osuId={osuId} type="pending" totalCount={counts?.pending ?? null} onFavoriteChange={onFavoriteChange} />
+    <ProfileBeatmapSection key={`${osuId}:guest`} osuId={osuId} type="guest" totalCount={counts?.guest ?? null} onFavoriteChange={onFavoriteChange} />
+    <ProfileBeatmapSection key={`${osuId}:graveyard`} osuId={osuId} type="graveyard" totalCount={counts?.graveyard ?? null} onFavoriteChange={onFavoriteChange} />
   </>;
 }

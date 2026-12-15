@@ -15,15 +15,25 @@ function memoryStorage(initial: Record<string, string> = {}) {
 
 describe('功能开关存储', () => {
   it('默认：右键快速加音效关闭', () => {
-    expect(DEFAULT_FEATURE_PREFS).toEqual({ quickHitsound: false });
-    expect(loadFeaturePrefs(memoryStorage())).toEqual({ quickHitsound: false });
+    expect(DEFAULT_FEATURE_PREFS).toEqual({ quickHitsound: false, instantTimelineSeek: false });
+    expect(loadFeaturePrefs(memoryStorage())).toEqual({ quickHitsound: false, instantTimelineSeek: false });
   });
 
   it('保存后读回', () => {
     const s = memoryStorage();
-    saveFeaturePrefs({ quickHitsound: true }, s);
+    saveFeaturePrefs({ quickHitsound: true, instantTimelineSeek: true }, s);
     expect(s.data.has(FEATURE_PREFS_KEY)).toBe(true);
-    expect(loadFeaturePrefs(s)).toEqual({ quickHitsound: true });
+    expect(loadFeaturePrefs(s)).toEqual({ quickHitsound: true, instantTimelineSeek: true });
+  });
+
+  it.each([
+    '{"quickHitsound":true}',
+    '{"quickHitsound":true,"instantTimelineSeek":"yes"}',
+  ])('缺少或无效的瞬间跳转偏好回退到默认值：%s', (raw) => {
+    expect(loadFeaturePrefs(memoryStorage({ [FEATURE_PREFS_KEY]: raw }))).toEqual({
+      quickHitsound: true,
+      instantTimelineSeek: false,
+    });
   });
 
   it('坏数据 / 字段类型不对 → 默认值', () => {
@@ -42,7 +52,7 @@ describe('功能开关存储', () => {
       },
     };
     expect(loadFeaturePrefs(broken)).toEqual(DEFAULT_FEATURE_PREFS);
-    expect(() => saveFeaturePrefs({ quickHitsound: true }, broken)).not.toThrow();
+    expect(() => saveFeaturePrefs({ quickHitsound: true, instantTimelineSeek: true }, broken)).not.toThrow();
     expect(loadFeaturePrefs(undefined)).toEqual(DEFAULT_FEATURE_PREFS);
   });
 });

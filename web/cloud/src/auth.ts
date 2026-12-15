@@ -28,6 +28,7 @@ import { getOsuOAuthConfig, parseIdList, type Env } from './env';
 import { json, parseCookies, sessionSubjectForStatus, statusGuard, SESSION_COOKIE } from './guards';
 import { readBoundedBody } from './bodyLimit';
 import { normalizeLibraryQuery } from '../../src/lib/libraryUrl';
+import { revokeSiteEventsForUser } from './siteEvents';
 import { buildChangelogUrl, parseChangelogEntryFromSearch } from '../../src/lib/changelog';
 
 import type { User } from '../../src/types';
@@ -545,7 +546,10 @@ export async function apiPatchMe(request: Request, env: Env): Promise<Response> 
 
 export async function apiAuthLogout(request: Request, env: Env): Promise<Response> {
   const token = parseCookies(request.headers.get('Cookie'))[SESSION_COOKIE];
-  if (token) await deleteSession(env.DB, token);
+  if (token) {
+    const session = await deleteSession(env.DB, token);
+    if (session) await revokeSiteEventsForUser(env, session.userId, 'close', session.sessionHash);
+  }
   const res = json({ ok: true });
   res.headers.append('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureSuffix(request)}`);
   res.headers.append('Set-Cookie', clearSignedInCookie(request));

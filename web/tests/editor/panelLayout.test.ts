@@ -13,6 +13,7 @@ import {
   SIDE_WIDTH,
   SNAP_PX,
   TIMELINE_HEIGHTS,
+  TIMELINE_VOLUME_LANE_HEIGHT,
   clampRect,
   dividerWeights,
   dockFlexWeights,
@@ -39,9 +40,10 @@ describe('默认布局 = 现有布局', () => {
     expect(PANEL_IDS.map((id) => panelPlace(DEFAULT_LAYOUT, id))).toEqual(['left', 'right', 'right', 'closed', 'closed', 'closed']);
   });
 
-  it('时间轴显示波形、高 124；底栏不自动收起', () => {
-    expect(DEFAULT_LAYOUT.timeline).toEqual({ waveform: true, height: 124 });
+  it('时间轴显示波形、高 124、默认展开音量条（68px）；底栏不自动收起', () => {
+    expect(DEFAULT_LAYOUT.timeline).toEqual({ waveform: true, height: 124, volumeLane: true });
     expect(timelineHeight(DEFAULT_LAYOUT)).toBe(124);
+    expect(TIMELINE_VOLUME_LANE_HEIGHT).toBe(TIMELINE_HEIGHTS.compact);
     expect(DEFAULT_LAYOUT.footerAutoHide).toBe(false);
   });
 });
@@ -239,8 +241,9 @@ describe('侧栏宽度 / 时间轴 / 底栏', () => {
     expect(timelineDrag(0)).toEqual({ waveform: false, height: TIMELINE_HEIGHTS.compact });
   });
 
-  it('底栏自动收起开关', () => {
+  it('底栏自动收起开关与时间轴音量条开关', () => {
     expect(run([{ type: 'footerAutoHide', value: true }]).footerAutoHide).toBe(true);
+    expect(run([{ type: 'timeline', volumeLane: false }]).timeline.volumeLane).toBe(false);
   });
 
   it('底栏自动收起：收起时指针到编辑器底部 FOOTER_REVEAL_PX 内才展开；展开后指针离开底栏上方 FOOTER_KEEP_PX 才收起', () => {

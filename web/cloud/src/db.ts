@@ -171,7 +171,9 @@ export async function getSessionUser(db: D1Database, token: string | null | unde
 
 export async function deleteSession(db: D1Database, token: string) {
   try {
-    await run(db, 'DELETE FROM sessions WHERE token = ?', [await hashSessionToken(token)]);
+    const sessionHash = await hashSessionToken(token);
+    const row = await one<{ user_id: number }>(db, 'DELETE FROM sessions WHERE token = ? RETURNING user_id', [sessionHash]);
+    return row ? { userId: row.user_id, sessionHash } : null;
   } catch (err) {
     fail('删除会话失败')(err);
   }
@@ -458,38 +460,48 @@ export const libSelect = () => `
  * own via publicOnly=false (mine). The official (is_system) library is always
  * visible.
  */
-export async function listLibraries(
-  db: D1Database,
-  {
-    query = '',
-    ownerId = null,
-    publicOnly = true,
-    viewerId = null,
-  }: { query?: string; ownerId?: number | null; publicOnly?: boolean; viewerId?: number | null } = {},
-) {
+interface LibraryFilters {
+  query?: string;
+  ownerId?: number | null;
+  publicOnly?: boolean;
+  viewerId?: number | null;
+}
+
+function libraryFilter({ query = '', ownerId, publicOnly = true, viewerId }: LibraryFilters) {
+  const where: string[] = [];
+  const args: SqlArg[] = [];
+  if (publicOnly) {
+    where.push(`l.visibility = 'public'`);
+    where.push(`(l.is_system = 1 OR l.verification_status IN ('verified','approved'))`);
+    // Phase I2: admin-hidden libraries are excluded publicly; the owner
+    // still sees their own (admins use the admin endpoints, not this one)
+    where.push(`(l.status IS NULL OR l.status != 'hidden' OR l.owner_id = ?)`);
+    args.push(viewerId ?? -1);
+  }
+  if (ownerId != null) {
+    where.push('l.owner_id = ?');
+    args.push(ownerId);
+  }
+  const q = query.trim().toLowerCase();
+  if (q) {
+    where.push(
+      `(lower(l.library_name) LIKE ? OR lower(u.username) LIKE ? OR lower(l.tags) LIKE ?)`,
+    );
+    args.push(`%${q}%`, `%${q}%`, `%${q}%`);
+  }
+  return { clause: where.length ? ' WHERE ' + where.join(' AND ') : '', args };
+}
+
+export async function countLibraries(db: D1Database, opts: LibraryFilters = {}): Promise<number> {
+  const { clause, args } = libraryFilter(opts);
+  const row = await one(db, 'SELECT COUNT(*) AS total FROM libraries l JOIN users u ON u.id = l.owner_id' + clause, args);
+  return row!.total;
+}
+
+export async function listLibraries(db: D1Database, opts: LibraryFilters = {}) {
   try {
-    const where: string[] = [];
-    const args: SqlArg[] = [];
-    if (publicOnly) {
-      where.push(`l.visibility = 'public'`);
-      where.push(`(l.is_system = 1 OR l.verification_status IN ('verified','approved'))`);
-      // Phase I2: admin-hidden libraries are excluded publicly; the owner
-      // still sees their own (admins use the admin endpoints, not this one)
-      where.push(`(l.status IS NULL OR l.status != 'hidden' OR l.owner_id = ?)`);
-      args.push(viewerId ?? -1);
-    }
-    if (ownerId != null) {
-      where.push('l.owner_id = ?');
-      args.push(ownerId);
-    }
-    const q = query.trim().toLowerCase();
-    if (q) {
-      where.push(
-        `(lower(l.library_name) LIKE ? OR lower(u.username) LIKE ? OR lower(l.tags) LIKE ?)`,
-      );
-      args.push(`%${q}%`, `%${q}%`, `%${q}%`);
-    }
-    const sql = `${libSelect()}${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY l.is_system DESC, l.created_at DESC, l.id DESC LIMIT 1000`;
+    const { clause, args } = libraryFilter(opts);
+    const sql = `${libSelect()}${clause} ORDER BY l.is_system DESC, l.created_at DESC, l.id DESC LIMIT 1000`;
     return await all(db, sql, args);
   } catch (err) {
     fail('列出音效库失败')(err);
@@ -682,6 +694,12 @@ const REC_SELECT_WITHOUT_METADATA = `SELECT r.*, u.username AS owner_username, u
 // Optional metadata is initialized by search, official writes and cron. Public
 // recommendation reads must remain independent of schema initialization.
 /** Newest first; optional user filter. */
+export async function countRecommendations(db: D1Database, userId?: number | null): Promise<number> {
+  const sql = 'SELECT COUNT(*) AS total FROM beatmap_recommendations';
+  const row = userId == null ? await one(db, sql) : await one(db, sql + ' WHERE user_id = ?', [userId]);
+  return row!.total;
+}
+
 export async function listRecommendations(
   db: D1Database,
   { userId = null }: { userId?: number | null } = {},

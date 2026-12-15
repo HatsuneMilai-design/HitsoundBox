@@ -138,10 +138,10 @@ function applyInner(
           existing.hitSound = cloned.hitSound;
           existing.hitSample = cloned.hitSample;
           if (cloned.raw !== undefined) existing.raw = cloned.raw;
+          else delete existing.raw;
           if (existing.kind === 'spinner' && cloned.kind === 'spinner') {
             existing.endTime = cloned.endTime;
           } else if (existing.kind === 'slider' && cloned.kind === 'slider') {
-            existing.spanCount = cloned.spanCount;
             existing.pixelLength = cloned.pixelLength;
             existing.curvePoints = cloned.curvePoints;
             existing.edgeSounds = cloned.edgeSounds;
@@ -163,10 +163,7 @@ function applyInner(
       break;
     }
     case 'replace-timing-points': {
-      // 清空后批量按序重建，保持与服务端完全一致的控制点行。
-      const rows = [...beatmap.controlPoints.rows];
-      for (const row of rows) beatmap.removeTimingPoint(row);
-      for (const row of op.timingPoints) beatmap.addTimingPoint(structuredClone(row));
+      beatmap.replaceTimingPoints(op.timingPoints);
       break;
     }
     case 'set-bookmarks':

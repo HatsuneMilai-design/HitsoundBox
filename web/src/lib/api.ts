@@ -206,7 +206,7 @@ export const fetchCommunityLibraries = (query = '', { force = false }: { force?:
 };
 
 export const fetchMyLibraries = () =>
-  fetchJson<{ libraries: CommunityLibrary[] }>('/api/libraries/mine');
+  fetchJson<{ libraries: CommunityLibrary[]; totalCount?: number }>('/api/libraries/mine');
 
 export function fetchLibraryDetail(id: number, { force = false }: { force?: boolean } = {}): Promise<LibraryDetail> {
   const pending = libraryDetailsInFlight.get(id);
@@ -287,7 +287,7 @@ export interface VersionDiff {
 // ── Phase D: beatmap recommendations ─────────────────────────────────────────
 
 export const fetchRecommendationsApi = (userId?: number) =>
-  fetchHomeMetadata<{ recommendations: BeatmapRecommendation[] }>(
+  fetchHomeMetadata<{ recommendations: BeatmapRecommendation[]; totalCount?: number }>(
     '/api/recommendations' + (userId != null ? `?user_id=${userId}` : ''),
   );
 
@@ -394,11 +394,15 @@ export const toggleFavoriteApi = (targetType: string, targetId: string, recommen
 };
 
 /** 同一身份、同一类型只合并在途请求；结果和失败都不长期缓存。 */
-export const fetchMyFavoritesApi = (type?: string) => {
-  const key = `${sessionVersion}:${favoritesRevision}:${type ?? ''}`;
+export const fetchMyFavoritesApi = (type?: string, options?: { includeCounts?: boolean }) => {
+  const params = new URLSearchParams();
+  if (type) params.set('type', type);
+  if (options?.includeCounts) params.set('include_counts', '1');
+  const query = params.toString();
+  const key = `${sessionVersion}:${favoritesRevision}:${query}`;
   const pending = favoritesInFlight.get(key);
   if (pending) return pending;
-  const request = fetchJson<FavoriteGroups>(`/api/favorites/mine${type ? `?type=${encodeURIComponent(type)}` : ''}`)
+  const request = fetchJson<FavoriteGroups>(`/api/favorites/mine${query ? `?${query}` : ''}`)
     .finally(() => { if (favoritesInFlight.get(key) === request) favoritesInFlight.delete(key); });
   favoritesInFlight.set(key, request);
   return request;

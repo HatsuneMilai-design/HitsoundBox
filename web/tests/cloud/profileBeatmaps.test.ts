@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiUserBeatmaps } from '../../cloud/src/profileBeatmaps';
+import { apiUserBeatmaps, apiUserBeatmapCounts } from '../../cloud/src/profileBeatmaps';
 import { getClientToken } from '../../cloud/src/beatmapInfo';
 import { quotaFixture } from './quotaFixture';
 
@@ -240,5 +240,41 @@ describe('registered profile works', () => {
     expect(await Promise.all([first, duplicate])).toEqual([502, 502]); expect(fetcher).toHaveBeenCalledTimes(2);
     stuck = false;
     expect(await getClientToken(fetcher, config)).toBe('recovered'); expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('profile beatmap counts', () => {
+  it('reads all four upstream counts and refreshes at five minutes', async () => {
+    vi.useFakeTimers();
+    const { env } = fixture();
+    const fetcher = network(url => {
+      expect(url.href).toBe('https://osu.ppy.sh/api/v2/users/101?key=id');
+      return Response.json({ ranked_beatmapset_count: 0, pending_beatmapset_count: 5,
+        guest_beatmapset_count: 12, graveyard_beatmapset_count: 33 });
+    });
+    const read = () => apiUserBeatmapCounts(req(), env, '101', fetcher);
+    const first = await read();
+    expect(first.headers.get('Cache-Control')).toBe('public, max-age=60');
+    expect(await first.json()).toEqual({ ranked: 0, pending: 5, guest: 12, graveyard: 33 });
+    vi.advanceTimersByTime(299999);
+    await read();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1);
+    await read();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+  it('maps missing, negative, fractional and unsafe fields to null', async () => {
+    const res = await apiUserBeatmapCounts(req(), fixture().env, '101', network(() =>
+      Response.json({ pending_beatmapset_count: -1, guest_beatmapset_count: 1.5,
+        graveyard_beatmapset_count: Number.MAX_SAFE_INTEGER + 1 })));
+    expect(await res.json()).toEqual({ ranked: null, pending: null, guest: null, graveyard: null });
+  });
+  it('rejects invalid, unknown and system IDs before fetching and maps upstream failures to 502', async () => {
+    const { env } = fixture();
+    const fetcher = network(() => new Response(null, { status: 503 }));
+    for (const id of ['0', '303', '404']) expect((await apiUserBeatmapCounts(req(), env, id, fetcher)).status).toBe(404);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect((await apiUserBeatmapCounts(req(), env, '101', fetcher)).status).toBe(502);
+    expect((await apiUserBeatmapCounts(req(), env, '101', network(() => Response.json([])))).status).toBe(502);
   });
 });

@@ -2,9 +2,47 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 306,
+  "publicEntries": 308,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-stability-live-sync-and-desktop-hardening",
+      "sources": [
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx",
+        "desktop/src/editor/live/liveSession.ts",
+        "web/src/editor/live/liveSession.ts",
+        "desktop/src/editor/useImportExport.ts",
+        "web/src/editor/useImportExport.ts",
+        "desktop/src-tauri/src/local_save.rs",
+        "desktop/src-tauri/src/files.rs",
+        "desktop/src-tauri/src/server.rs",
+        "desktop/src-tauri/src/frontend_ota.rs",
+        "web/cloud/src/liveRoom.ts",
+        "web/cloud/src/worker.ts"
+      ],
+      "basis": "Completed 18-round cross-verified dual-end stability, editing/history consistency, live collaboration sample sync, export/local-save boundary, and desktop native hardening fixes across shared, web, Worker/DO, desktop frontend, and Tauri Rust backend",
+      "evidence": "修复编辑撤销、多人协作同步、谱面导出与桌面端本地保存、下载取消及更新校验等多项稳定性问题",
+      "sourceTimestamp": "2026-12-15T02:00:00.000Z"
+    },
+    {
+      "id": "editor-green-sv-popover-and-timeline-volume-lane",
+      "sources": [
+        "desktop/src/editor/TimingPointPopover.tsx",
+        "web/src/editor/TimingPointPopover.tsx",
+        "desktop/src/editor/timeline/timingMarks.ts",
+        "web/src/editor/timeline/timingMarks.ts",
+        "packages/shared/src/editor/layout/panelLayout.ts",
+        "packages/shared/src/editor/layout/TimelineVolumeLane.tsx",
+        "packages/shared/src/editor/timeline/volumeLaneModel.ts",
+        "packages/shared/src/editor/midi/MidiPianoRoll.tsx",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx"
+      ],
+      "basis": "Added green-line slider velocity editing with marked-line sync to TimingPointPopover, added toggleable 68px 5%-stepped green-line volume TimelineVolumeLane beneath the timeline with rounded card styling and live percentage readout, and updated MIDI velocity lane to 5% stepping with live percentage readout across desktop and web",
+      "evidence": "绿线浮窗直接调节滑条 SV（支持标记绿线联动）、时间轴下方新增 68px 圆角卡片式 5% 步进绿线音量条（视图可关、实时显示百分比），MIDI 力度条同步 5% 步进与实时百分比显示",
+      "sourceTimestamp": "2026-12-14T11:15:00.000Z"
+    },
     {
       "id": "editor-tab-sample-wheel-and-midi-tail",
       "sources": [

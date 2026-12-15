@@ -103,6 +103,30 @@ describe('TimingPointPopover', () => {
     expect(allText(byId(el, 'tp-volume-text'))).toContain('70');
   });
 
+  it('绿线滑条 SV：仅绿线显示；支持滑条拖动事务、精确输入与重置 1.0×', () => {
+    const onChange = vi.fn();
+    const onVolumeBegin = vi.fn();
+    const onVolumeEnd = vi.fn();
+    const greenEl = TimingPointPopover(props({ onChange, onVolumeBegin, onVolumeEnd }));
+    const svSlider = p(byId(greenEl, 'tp-sv'));
+    expect(svSlider.value).toBeCloseTo(1.25, 4);
+    svSlider.onPointerDown();
+    svSlider.onValueChange(2);
+    svSlider.onPointerUp();
+    expect(onVolumeBegin).toHaveBeenCalledWith('修改滑条速度');
+    expect(onChange).toHaveBeenCalledWith({ beatLength: -50 });
+    expect(onVolumeEnd).toHaveBeenCalled();
+
+    p(byId(greenEl, 'tp-sv-input')).onCommit(0.5);
+    expect(onChange).toHaveBeenCalledWith({ beatLength: -200 });
+
+    p(byId(greenEl, 'tp-sv-reset')).onClick();
+    expect(onChange).toHaveBeenCalledWith({ beatLength: -100 });
+
+    const redEl = TimingPointPopover(props({ row: { ...green, uninherited: true, beatLength: 400 }, svText: '' }));
+    expect(byId(redEl, 'tp-sv')).toBeUndefined();
+  });
+
   it('关闭：× 按钮 / 浮窗内按 Esc → onClose（点击外面由调用方处理）', () => {
     const onClose = vi.fn();
     const el = TimingPointPopover(props({ onClose }));

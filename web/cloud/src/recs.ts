@@ -11,6 +11,7 @@ import {
   findRecommendation,
   insertRecommendation,
   listRecommendations,
+  countRecommendations,
   getRecommendation,
   deleteRecommendation,
   updateRecommendationComment,
@@ -32,6 +33,7 @@ export async function apiRecommendationsList(request: Request, env: Env, url: UR
   }
   return json({
     recommendations: await listRecommendations(env.DB, { userId }),
+    totalCount: await countRecommendations(env.DB, userId),
   });
 }
 

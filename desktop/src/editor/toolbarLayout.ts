@@ -50,7 +50,7 @@ export type EditMenuItemId =
   | 'edit.rotate'
   | 'edit.scale';
 /** 视图菜单（2026-10-08 可拆卡片）：面板开关 / 时间轴波形 / 底栏自动收起 / 重置布局。 */
-export type ViewMenuItemId = `view.panel.${PanelId}` | 'view.timeline-waveform' | 'view.footer-autohide' | 'view.reset-layout' | 'custom-skin';
+export type ViewMenuItemId = `view.panel.${PanelId}` | 'view.timeline-waveform' | 'view.timeline-volume' | 'view.timeline-instant-seek' | 'view.footer-autohide' | 'view.reset-layout' | 'custom-skin';
 /** 功能菜单（2026-10-08）：功能开关。 */
 export type FeatureMenuItemId =
   | 'feature.position-grid'
@@ -147,6 +147,13 @@ export const EDITOR_MENUS: EditorMenuDef[] = [
         checkable: true,
       })),
       { id: 'view.timeline-waveform', label: '时间轴波形', desc: '关掉后时间轴只留红绿线标签道 + 物件轨', checkable: true, separatorBefore: true },
+      { id: 'view.timeline-volume', label: '时间轴音量', desc: '在时间轴下方显示物件音量调节条（5% 步进）', checkable: true },
+      {
+        id: 'view.timeline-instant-seek',
+        label: '时间轴瞬间跳转',
+        desc: '开启后滚轮与快捷跳转立即到位，关闭时保留平滑滚动动画',
+        checkable: true,
+      },
       { id: 'view.footer-autohide', label: '底栏自动收起', desc: '收起时只留细进度条，鼠标靠近底部时展开', checkable: true },
       { id: 'custom-skin', label: '自定义皮肤…', separatorBefore: true },
       { id: 'view.reset-layout', label: '重置布局', desc: '面板、侧栏宽度、时间轴、底栏恢复默认', separatorBefore: true },

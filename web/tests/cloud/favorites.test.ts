@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createSession, deleteRecommendation } from '../../cloud/src/db';
 import { apiFavoritesMine, apiFavoriteToggle } from '../../cloud/src/social';
+import { soundLibraryObjectKey } from '../../cloud/src/soundContents';
 import { ensureFavoriteBeatmaps } from '../../cloud/src/favoriteBeatmaps';
 import { securityDbFixture } from './securityDbFixture';
 
@@ -37,7 +38,7 @@ it('canonicalizes numeric targets and merges legacy aliases without losing the b
   fixture.sqlite.exec(`INSERT INTO favorites(id,user_id,target_type,target_id) VALUES
     (41,1,'beatmap','00123'),(42,1,'beatmap','123'),(43,1,'library','01'),(44,1,'file','1:00123.wav');
     INSERT INTO favorite_beatmap_snapshots(favorite_id,beatmapset_id,title) VALUES(41,123,'saved');`);
-  const migration = readFileSync('cloud/migrations/0025_normalize_favorite_targets.sql','utf8');
+  const migration = readFileSync(new URL('../../cloud/migrations/0025_normalize_favorite_targets.sql', import.meta.url),'utf8');
   fixture.sqlite.exec(migration);
   fixture.sqlite.exec(migration);
   expect(fixture.sqlite.prepare('SELECT id,target_id FROM favorites ORDER BY id').all()).toEqual([
@@ -56,12 +57,50 @@ const toggle = (targetType: string, targetId: string, extra: Record<string, unkn
     method: 'POST', headers: { Cookie: `osl_session=${session}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ targetType, targetId, ...extra }),
   }), fixture.env);
-const mine = (type?: string, session = token) => {
+const mine = (type?: string, session = token, includeCounts?: string) => {
   const url = new URL(`https://example.test/api/favorites/mine${type ? `?type=${type}` : ''}`);
+  if (includeCounts) url.searchParams.set('include_counts', includeCounts);
   return apiFavoritesMine(new Request(url, { headers: { Cookie: `osl_session=${session}` } }), fixture.env, url);
 };
 
 describe('收藏音效解析与访问门禁', () => {
+  it('keeps textual library prefixes distinct in file results, counts and toggle requests', async () => {
+    fixture.sqlite.exec(`
+      INSERT INTO library_files(library_id,filename,path,category,format,size)
+        VALUES(1,'kick.wav','kick.wav','drums','wav',42);
+      INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,'file','01:kick.wav'),(1,'file','1:kick.wav');
+    `);
+    const { file, counts } = await (await mine('file', token, '1')).json();
+    expect(counts.file).toBe(2);
+    expect(file).toHaveLength(counts.file);
+    const ids = file.map((f: { target_id: string }) => f.target_id).sort();
+    expect(ids).toEqual(['01:kick.wav', '1:kick.wav']);
+    for (const row of file) expect(row).toMatchObject({ libraryId: 1, path: 'kick.wav', available: true, size: 42 });
+    expect(await (await toggle('file', ids[0])).json()).toMatchObject({ favorited: false });
+    expect(fixture.sqlite.prepare('SELECT target_id FROM favorites WHERE user_id = 1').all())
+      .toEqual([{ target_id: '1:kick.wav' }]);
+  });
+
+  it('resolves official file metadata by numeric ID while preserving the padded prefix', async () => {
+    fixture.sqlite.exec("INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,'file','02:normal.wav')");
+    const { file } = await (await mine('file')).json();
+    expect(file).toMatchObject([{ target_id: '02:__stable__/normal.wav', libraryId: 2,
+      path: '__stable__/normal.wav', available: true, size: 12 }]);
+  });
+
+  it('keeps the storage path of an exact legacy official file alongside its canonical ID', async () => {
+    fixture.sqlite.exec(`
+      INSERT INTO library_files(library_id,filename,path,category,format,size)
+        VALUES(2,'legacy.wav','kicks/legacy.wav','kicks','wav',99);
+      INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,'file','2:kicks/legacy.wav');
+    `);
+    const [file] = (await (await mine('file')).json()).file;
+    expect.soft(file).toMatchObject({ target_id: '2:__stable__/kicks/legacy.wav', path: 'kicks/legacy.wav',
+      libraryId: 2, available: true, is_system: true, size: 99 });
+    expect(soundLibraryObjectKey({ id: file.libraryId, is_system: file.is_system }, file.path))
+      .toBe('community/2/kicks/legacy.wav');
+  });
+
   it('旧官方裸路径收藏仍能解析静态索引并取消，新收藏兼容裸路径', async () => {
     fixture.sqlite.exec("INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,'file','2:normal.wav')");
     expect((await (await mine()).json()).file[0]).toMatchObject({ target_id: '2:__stable__/normal.wav', path: '__stable__/normal.wav', available: true, is_system: true });
@@ -204,11 +243,100 @@ describe('收藏谱面独立快照', () => {
   });
 
   it('0013迁移与运行时建表结构一致且都可重复执行', async () => {
-    const sql = readFileSync('cloud/migrations/0013_favorite_beatmap_snapshots.sql', 'utf8');
+    const sql = readFileSync(new URL('../../cloud/migrations/0013_favorite_beatmap_snapshots.sql', import.meta.url), 'utf8');
     fixture.sqlite.exec(sql); fixture.sqlite.exec(sql);
     const before = fixture.sqlite.prepare('PRAGMA table_info(favorite_beatmap_snapshots)').all();
     await ensureFavoriteBeatmaps(fixture.db); await ensureFavoriteBeatmaps(fixture.db);
     expect(fixture.sqlite.prepare('PRAGMA table_info(favorite_beatmap_snapshots)').all()).toEqual(before);
     expect(fixture.sqlite.prepare("SELECT name FROM sqlite_master WHERE name = 'idx_recommendations_set_id'").get()).toBeTruthy();
   });
+});
+
+it('counts all favorites beyond the display limits and folds official file aliases', async () => {
+  const insert = fixture.sqlite.prepare('INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,?,?)');
+  insert.run('file', '2:normal.wav');
+  for (let i = 0; i < 505; i++) {
+    insert.run('file', '1:' + i);
+    insert.run('beatmap', String(i + 1));
+    insert.run('library', String(i + 1));
+  }
+  insert.run('file', '2:__stable__/normal.wav');
+  const grouped = await (await mine(undefined, token, '1')).json();
+  expect(grouped.library).toHaveLength(500);
+  expect(grouped.beatmap).toHaveLength(500);
+  expect(grouped.file).toHaveLength(25);
+  expect(grouped.counts).toEqual({ library: 505, file: 506, beatmap: 505 });
+  expect(Object.keys(await (await mine('file')).json())).toEqual(['file']);
+});
+
+it('counts exact official aliases in SQL without fetching every file target', async () => {
+  const insert = fixture.sqlite.prepare("INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,'file',?)");
+  for (const target of [
+    '2:kick.wav', '2:__stable__/kick.wav',
+    '2:__extra__/kick.wav', '2:__stable__/__extra__/kick.wav',
+    '1:kick.wav', '1:__stable__/kick.wav',
+    '02:kick.wav', '02:__stable__/kick.wav',
+    '2a:kick.wav', '2a:__stable__/kick.wav',
+    ' 2:kick.wav', ' 2:__stable__/kick.wav',
+    '2:__STABLE__/x', '2:__stable__/__STABLE__/x',
+    '2:__EXTRA__/y', '2:__stable__/__EXTRA__/y',
+  ]) insert.run(target);
+  fixture.sqlite.exec("INSERT INTO favorites(user_id,target_type,target_id) VALUES(2,'file','2:other.wav')");
+  const prepare = vi.spyOn(fixture.db, 'prepare');
+  const result = await (await mine(undefined, token, '1')).json();
+  expect(result.file).toHaveLength(12);
+  expect(result.counts.file).toBe(result.file.length);
+  const ids = result.file.map((file: { target_id: string }) => file.target_id);
+  expect(ids).toContain('02:__stable__/kick.wav');
+  expect(ids).not.toContain('02:kick.wav');
+  for (const prefix of ['2a', ' 2']) {
+    expect(ids).toContain(prefix + ':kick.wav');
+    expect(ids).toContain(prefix + ':__stable__/kick.wav');
+  }
+  const queries = prepare.mock.calls.map(([sql]) => sql.replace(/\s+/g, ' '));
+  expect.soft(queries.some(sql => /SELECT target_id FROM favorites/i.test(sql))).toBe(false);
+  expect(queries.filter(sql => /COUNT\(DISTINCT CASE/i.test(sql))).toHaveLength(1);
+});
+
+it('only computes counts for include_counts=1', async () => {
+  const prepare = vi.spyOn(fixture.db, 'prepare');
+  for (const flag of [undefined, '0', 'true']) {
+    expect(await (await mine(undefined, token, flag)).json()).toEqual({ library: [], file: [], beatmap: [] });
+  }
+  expect(prepare.mock.calls.some(([sql]) => /GROUP BY target_type|COUNT\(DISTINCT CASE|SELECT target_id FROM favorites/i.test(sql))).toBe(false);
+});
+
+it('keeps older beatmaps and libraries visible and uses fixed count queries across many libraries', async () => {
+  const insert = fixture.sqlite.prepare('INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,?,?)');
+  insert.run('beatmap', '123');
+  insert.run('library', '1');
+  insert.run('file', '1:normal.wav');
+  insert.run('file', '1:__stable__/normal.wav');
+  insert.run('file', '2:normal.wav');
+  insert.run('file', '2:__stable__/normal.wav');
+  for (let i = 0; i < 510; i++) insert.run('file', (100 + i) + ':sample.wav');
+  const prepare = vi.spyOn(fixture.db, 'prepare');
+  const groups = await (await mine()).json();
+  expect.soft(groups.beatmap[0]?.target_id).toBe('123');
+  expect.soft(groups.library[0]?.target_id).toBe('1');
+  expect(groups.file).toHaveLength(25);
+  prepare.mockClear();
+  const counted = await (await mine(undefined, token, '1')).json();
+  expect(counted.counts).toEqual({ library: 1, beatmap: 1, file: 513 });
+  expect(prepare.mock.calls.filter(([sql]) => /SELECT id FROM libraries WHERE is_system = 1/i.test(sql))).toHaveLength(0);
+  expect(prepare.mock.calls.length).toBeLessThan(80);
+});
+
+it('resolves the displayed multi-library file page without per-row library or file reads', async () => {
+  for (let id = 100; id < 125; id++) {
+    fixture.sqlite.prepare("INSERT INTO libraries(id,owner_id,library_name,visibility,verification_status,is_system) VALUES(?,2,?,'public','verified',0)").run(id, 'Lib' + id);
+    fixture.sqlite.prepare("INSERT INTO library_files(library_id,filename,path,category,format,size) VALUES(?,'hit.wav','hit.wav','','wav',42)").run(id);
+    fixture.sqlite.prepare("INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,'file',?)").run(id + ':hit.wav');
+  }
+  const prepare = vi.spyOn(fixture.db, 'prepare');
+  const result = await (await mine(undefined, token, '1')).json();
+  expect(result.file).toHaveLength(25);
+  expect(result.file[0]).toMatchObject({ libraryName: 'Lib124', filename: 'hit.wav', size: 42, available: true });
+  expect(result.counts.file).toBe(25);
+  expect(prepare.mock.calls.filter(([sql]) => /FROM (libraries WHERE id = |library_files WHERE library_id = )\?/i.test(sql))).toHaveLength(0);
 });

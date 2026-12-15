@@ -37,9 +37,12 @@
 .editor-view .editor-save-status.is-pending, .editor-view .editor-save-status.is-busy { color: var(--ed-accent); }
 .editor-view .editor-save-status.is-busy > svg { animation: spin 1.5s linear infinite; }
 .editor-workspace-label { margin-left: auto; padding-right: 6px; color: var(--ed-subtle); font-size: 12px; }
-.editor-view .editor-timeline-row { margin: 0 12px 8px; overflow: visible; border: 1px solid var(--ed-line); border-radius: var(--ed-radius-panel); background: var(--ed-input); }
-.editor-view [data-testid='timeline-host'] { overflow: hidden; border-radius: 9px 0 0 9px; }
-.editor-view [data-testid='timeline-controls'] { overflow: hidden; border-color: var(--ed-line); border-radius: 0 9px 9px 0; background: var(--ed-surface); }
+.editor-view .editor-timeline-row,
+.editor-view .editor-timeline-volume-row { margin: 0 12px 8px; overflow: visible; border: 1px solid var(--ed-line); border-radius: var(--ed-radius-panel); background: var(--ed-input); }
+.editor-view [data-testid='timeline-host'],
+.editor-view [data-testid='timeline-volume-canvas'] { overflow: hidden; border-radius: 9px 0 0 9px; }
+.editor-view [data-testid='timeline-controls'],
+.editor-view [data-testid='timeline-volume-controls'] { overflow: hidden; border-color: var(--ed-line); border-radius: 0 9px 9px 0; background: var(--ed-surface); }
 .editor-view [data-testid='timeline-controls'] button { color: var(--ed-muted); font-family: var(--ed-mono); font-size: 11px; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 100ms ease; }
 .editor-view [data-testid='timeline-controls'] button:hover:not(:disabled) { background: var(--ed-raised); color: var(--ed-text); }
 .editor-view [data-testid='timeline-controls'] button:active:not(:disabled) { transform: scale(0.94); }
@@ -75,7 +78,7 @@
   .editor-view .editor-mode-tabs > button { min-height: 38px; }
   .editor-view .editor-mode-row { margin-inline: 6px; padding: 6px; gap: 6px; }
   .editor-view .editor-current-difficulty { max-width: 45%; margin-right: auto; }
-  .editor-view .editor-timeline-row, .editor-view [data-testid='dock-workspace'] { margin-inline: 6px; }
+  .editor-view .editor-timeline-row, .editor-view .editor-timeline-volume-row, .editor-view [data-testid='dock-workspace'] { margin-inline: 6px; }
   .editor-view [data-testid='dock-workspace'] { margin-bottom: 6px; }
   .editor-view .editor-main-header { flex-wrap: wrap; padding: 6px; }
   .editor-view .editor-main-header .editor-nav-button { min-height: 36px; }

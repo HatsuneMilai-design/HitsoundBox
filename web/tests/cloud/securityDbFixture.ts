@@ -5,7 +5,7 @@ import type { Env } from '../../cloud/src/env';
 /** 内存 SQLite 执行真实业务 SQL，包括摘要查会话和 D1 batch 的原子语义。 */
 export function securityDbFixture() {
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync('cloud/migrations/0001_init.sql', 'utf8'));
+  sqlite.exec(readFileSync(new URL('../../cloud/migrations/0001_init.sql', import.meta.url), 'utf8'));
   sqlite.exec('DELETE FROM libraries; DELETE FROM users;');
   let batchTail = Promise.resolve();
   const db = {

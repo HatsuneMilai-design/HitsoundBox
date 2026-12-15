@@ -8,6 +8,7 @@ import { afterEach, expect, it } from 'vitest';
 // @ts-expect-error Plain Node ESM release script
 import { buildFrontendOtaManifest, packDistToZip, parseArgs } from '../scripts/publish-frontend-ota.mjs';
 
+const versions = { bundleVersion: 'a+1', minShellVersion: '1.1.0', builtForShellVersion: '1.2.0' };
 const dirs: string[] = [];
 function directory() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'ota-test-'));
@@ -20,12 +21,15 @@ it('packs the same bytes regardless of mtimes and preserves relative POSIX asset
   const dir = directory();
   mkdirSync(path.join(dir, 'assets'));
   writeFileSync(path.join(dir, 'assets', 'a.js'), 'chunk');
-  expect(() => packDistToZip(dir)).toThrow();
+  expect(() => packDistToZip(dir, versions)).toThrow();
   writeFileSync(path.join(dir, 'index.html'), 'page');
-  const zip = packDistToZip(dir);
+  const zip = packDistToZip(dir, versions);
   utimesSync(path.join(dir, 'index.html'), new Date(0), new Date(0));
-  expect(packDistToZip(dir)).toEqual(zip);
-  expect(Object.keys(unzipSync(zip)).sort()).toEqual(['assets/a.js', 'index.html']);
+  expect(packDistToZip(dir, versions)).toEqual(zip);
+  expect(Object.keys(unzipSync(zip)).sort()).toEqual(['.hsb-ota-manifest.json', 'assets/a.js', 'index.html']);
+  expect(JSON.parse(Buffer.from(unzipSync(zip)['.hsb-ota-manifest.json']).toString())).toEqual({ kind: 'frontend-ota', ...versions });
+  writeFileSync(path.join(dir, '.hsb-ota-manifest.json'), 'spoof');
+  expect(() => packDistToZip(dir, versions)).toThrow(/manifest/);
   const manifest = buildFrontendOtaManifest({ bundleVersion: 'a+1', minShellVersion: '1.1.0',
     notes: 'public', adminNotes: 'internal', zip, signature: 'sig' });
   expect(manifest.size).toBe(zip.length);
@@ -69,10 +73,10 @@ it('requires local entrypoint assets in the packed file list, ignoring query, fr
     '<script src="https://cdn.example/assets/remote.js"></script>',
   ].join('\n'));
   for (const name of ['main.js', 'theme.css', 'vendor.js']) {
-    expect(() => packDistToZip(dir)).toThrow(name);
+    expect(() => packDistToZip(dir, versions)).toThrow(name);
     writeFileSync(path.join(dir, 'assets', name), name);
   }
-  expect(Object.keys(unzipSync(packDistToZip(dir)))).toContain('assets/vendor.js');
+  expect(Object.keys(unzipSync(packDistToZip(dir, versions)))).toContain('assets/vendor.js');
 });
 
 it('dry-runs offline and refuses to overwrite versioned bytes on a signed publication retry', () => {
@@ -113,6 +117,11 @@ it('dry-runs offline and refuses to overwrite versioned bytes on a signed public
   publish('demo');
   expect(latest()).toMatchObject({ bundleVersion: 'demo', minShellVersion: '2.3.4', builtForShellVersion: '2.3.4' });
   const demo = latest();
+  const signed = unzipSync(readFileSync(path.join(cloud, 'osl-sounds', demo.r2Key)));
+  expect(JSON.parse(Buffer.from(signed['.hsb-ota-manifest.json']).toString())).toEqual({
+    kind: 'frontend-ota', bundleVersion: 'demo', minShellVersion: '2.3.4', builtForShellVersion: '2.3.4',
+  });
+  expect(Buffer.from(demo.signature, 'base64').toString().split('\n')[2]).toContain('\tversion:demo');
   publish('demo');
   expect(readFileSync(path.join(cloud, 'puts'), 'utf8').split('\n').filter(line => line.endsWith('.zip'))).toHaveLength(1);
   publish('other');

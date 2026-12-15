@@ -161,6 +161,20 @@ it('scopes reply parents, flattens threads and checks delete permission', async 
   expect(notes).toEqual([{ type: 'event_post_comment', user_id: 1 }, { type: 'event_post_reply', user_id: 2 }, { type: 'event_post_reply', user_id: 3 }]);
 });
 
+it('评审附件 GET 与 HEAD 在访问 R2 之前共用下载配额', async () => {
+  const f = await setup();
+  const p = await f.create({ featureType: 'beatmap_review' });
+  const path = '/posts/' + p.id + '/review/submissions';
+  const sub = (await (await f.call('POST', path, 'mapper', archive())).json()).submission;
+  Object.assign(f.env, { RATE_LIMITS: 'on', RATE_LIMIT_DOWNLOAD: '1' });
+  const url = path + '/' + sub.id + '/osz';
+  expect((await f.call('GET', url, 'mapper')).status).toBe(200);
+  const head = vi.spyOn(f.env.SOUNDS, 'head'), get = vi.spyOn(f.env.SOUNDS, 'get');
+  for (const method of ['HEAD', 'GET']) expect((await f.call(method, url, 'mapper')).status).toBe(429);
+  expect(head).not.toHaveBeenCalled();
+  expect(get).not.toHaveBeenCalled();
+});
+
 it('isolates reviewers and quotas per post and cleans attachments and child records', async () => {
   const f = await setup();
   const paths = await Promise.all([1,2].map(async () => '/posts/' + (await f.create({ featureType: 'beatmap_review' })).id));

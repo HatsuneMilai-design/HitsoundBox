@@ -90,6 +90,7 @@ interface AppState {
   communityLibrariesError: string | null;
   fetchLibraries: (query?: string, options?: { throwOnError?: boolean; force?: boolean; silent?: boolean }) => Promise<void>;
   myLibraries: CommunityLibrary[];
+  myLibrariesTotal: number | null;
   fetchMine: () => Promise<void>;
 
   libraryScope: LibraryScope;
@@ -118,6 +119,7 @@ interface AppState {
 
   // ── beatmap recommendations ────────────────────────────────────────────────
   recommendations: BeatmapRecommendation[];
+  recommendationsTotal: number | null;
   recommendationsStatus: HomeDataStatus;
   recommendationsError: string | null;
   fetchRecommendations: (userId?: number, options?: { silent?: boolean }) => Promise<void>;
@@ -320,10 +322,10 @@ export const useStore = create<AppState>()(
           await logoutApi();
         } catch {
           // 服务端注销请求失败（网络断开等）：前端状态仍清除，但通知调用方以便给出提示。
-          if (session === apiSessionVersion()) set({ user: null, myLibraries: [] });
+          if (session === apiSessionVersion()) set({ user: null, myLibrariesTotal: null, myLibraries: [] });
           throw new Error('退出登录时服务器连接失败，本地已登出');
         }
-        if (session === apiSessionVersion()) set({ user: null, myLibraries: [] });
+        if (session === apiSessionVersion()) set({ user: null, myLibrariesTotal: null, myLibraries: [] });
       },
 
       communityLibraries: [],
@@ -374,16 +376,16 @@ export const useStore = create<AppState>()(
           if (options?.throwOnError && session === apiSessionVersion()) throw error;
         }
       },
-      myLibraries: [],
+      myLibrariesTotal: null, myLibraries: [],
       fetchMine: async () => {
         const session = apiSessionVersion();
         if (!get().user) {
-          set({ myLibraries: [] });
+          set({ myLibrariesTotal: null, myLibraries: [] });
           return;
         }
         try {
-          const { libraries } = await fetchMyLibraries();
-          if (session === apiSessionVersion()) set({ myLibraries: libraries });
+          const { libraries, totalCount } = await fetchMyLibraries();
+          if (session === apiSessionVersion()) set({ myLibraries: libraries, myLibrariesTotal: typeof totalCount === 'number' ? totalCount : libraries.length });
         } catch {
           /* keep stale list */
         }
@@ -452,7 +454,7 @@ export const useStore = create<AppState>()(
             if (session !== apiSessionVersion()) return;
             if (revision !== favoriteRequestRevision()) continue;
             const keys = new Set<string>();
-            for (const rows of Object.values(groups)) {
+            for (const rows of [groups.library, groups.file, groups.beatmap]) {
               for (const r of rows ?? []) keys.add(`${r.target_type}:${r.target_id}`);
             }
             set({ myFavoriteKeys: keys });
@@ -473,7 +475,7 @@ export const useStore = create<AppState>()(
       },
 
       // ── beatmap recommendations ────────────────────────────────────────────
-      recommendations: [],
+      recommendationsTotal: null, recommendations: [],
       recommendationsStatus: 'idle',
       recommendationsError: null,
       fetchRecommendations: async (userId, options) => {
@@ -485,7 +487,7 @@ export const useStore = create<AppState>()(
         const sameScope = recommendationScope === scope;
         if (!sameScope) {
           recommendationScope = scope;
-          set({ recommendations: [], recommendationsStatus: 'idle', recommendationsError: null });
+          set({ recommendationsTotal: null, recommendations: [], recommendationsStatus: 'idle', recommendationsError: null });
         }
         const silent = Boolean(options?.silent && sameScope && get().recommendationsStatus === 'ready');
         if (!silent) {
@@ -494,9 +496,12 @@ export const useStore = create<AppState>()(
         const current = () => request === recommendationRequest && session === apiSessionVersion() &&
           recommendationScope === scope && recommendationPageScope(get()) === scope;
         try {
-          const { recommendations } = await fetchRecommendationsApi(userId);
+          const { recommendations, totalCount } = await fetchRecommendationsApi(userId);
           if (current()) {
-            set({ recommendations, recommendationsStatus: 'ready', recommendationsError: null });
+            set({
+              recommendations, recommendationsStatus: 'ready', recommendationsError: null,
+              recommendationsTotal: typeof totalCount === 'number' ? totalCount : recommendations.length,
+            });
           } else if (request === recommendationRequest && get().recommendationsStatus === 'loading') {
             set({ recommendationsStatus: 'idle' });
           }
@@ -516,7 +521,10 @@ export const useStore = create<AppState>()(
         const scope = recommendationPageScope(get());
         const { recommendation } = await addRecommendationApi(input);
         if (scope !== undefined && session === apiSessionVersion() && recommendationPageScope(get()) === scope) {
-          set({ recommendations: [recommendation, ...get().recommendations] });
+          set(state => ({
+            recommendations: [recommendation, ...state.recommendations],
+            recommendationsTotal: state.recommendationsTotal === null ? null : state.recommendationsTotal + 1,
+          }));
         }
         return recommendation;
       },
@@ -525,7 +533,10 @@ export const useStore = create<AppState>()(
         const scope = recommendationPageScope(get());
         await deleteRecommendationApi(id);
         if (scope !== undefined && session === apiSessionVersion() && recommendationPageScope(get()) === scope) {
-          set({ recommendations: get().recommendations.filter((r) => r.id !== id) });
+          set(state => ({
+            recommendations: state.recommendations.filter(r => r.id !== id),
+            recommendationsTotal: state.recommendationsTotal === null ? null : Math.max(0, state.recommendationsTotal - 1),
+          }));
         }
       },
       updateRecommendationComment: async (id, comment) => {
@@ -575,14 +586,14 @@ useStore.subscribe((state, previous) => {
     recommendationScope = undefined;
   }
   if (!identityChanged) {
-    if (scopeChanged) useStore.setState({ recommendations: [], recommendationsStatus: 'idle', recommendationsError: null });
+    if (scopeChanged) useStore.setState({ recommendationsTotal: null, recommendations: [], recommendationsStatus: 'idle', recommendationsError: null });
     return;
   }
   communityLibraryRequest++;
   resetApiSession();
   useStore.setState({
-    communityFiles: {}, communityLibraries: [], communityLibrariesStatus: 'idle', communityLibrariesError: null, myLibraries: [], myFavoriteKeys: null,
+    communityFiles: {}, communityLibraries: [], communityLibrariesStatus: 'idle', communityLibrariesError: null, myLibrariesTotal: null, myLibraries: [], myFavoriteKeys: null,
     selectedCategory: null, selectedSound: null, libraryScope: 'official', libraryDetail: null,
-    playingPath: null, playRequest: null, recommendations: [], recommendationsStatus: 'idle', recommendationsError: null,
+    playingPath: null, playRequest: null, recommendationsTotal: null, recommendations: [], recommendationsStatus: 'idle', recommendationsError: null,
   });
 });

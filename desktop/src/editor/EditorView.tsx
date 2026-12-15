@@ -57,6 +57,7 @@ import {
   difficultyDisplayName,
   difficultyMenuGroups,
   refreshCurrentEntry,
+  sourceSaveNames,
   type DifficultySet,
   type StoredDifficulty,
 } from './beatmap/difficultySet';
@@ -141,7 +142,7 @@ import { TUTORIAL_DEMO_EVENT, type TutorialDemoDetail, type TutorialDemoId } fro
 import { EditorHistory } from './history/history';
 import { EditorAuditioner } from './hitsound/audition';
 import { quickHitsoundPreviewSpecs } from './hitsound/quickHitsoundPreview';
-import { HitSoundEventTable } from './hitsound/eventTable';
+import { CONTROL_POINT_LENIENCY, HitSoundEventTable } from './hitsound/eventTable';
 import { clampPartFocus, cyclePartFocus, resolveBodyEditTarget, resolveNodeEditTarget, type PartFocus } from './hitsound/nodeFocus';
 import { buildPasteHitSoundCommands, copyHitSoundFrom, type HitSoundClipboard } from './hitsound/hitsoundClipboard';
 import {
@@ -408,7 +409,10 @@ import { queueBeatmapIdentity, type EditorBeatmapIdentity } from '../lib/editorQ
 import { readEditorQueuePrefs } from '../lib/editorQueuePrefs';
 import type { BeatmapEditorQueueSource } from '../lib/beatmapLinkIntent';
 import { downloadBeatmapArchive, parseBeatmapDownloadLink } from '../lib/beatmapDownload';
-import { TimelineRow } from './layout/TimelineRow';
+import { TIMELINE_COMPACT_BELOW, TimelineRow } from './layout/TimelineRow';
+import { objectVolumeCommands } from './hitsound/objectVolumeOps';
+import { TimelineVolumeLane, type VolumeLaneObject } from './layout/TimelineVolumeLane';
+import { createVolumeLaneCache } from './timeline/volumeLaneModel';
 import { FooterDock } from './layout/FooterDock';
 import { resolveOverviewLength } from './timeline/overviewMapping';
 import './EditorView.css';
@@ -420,7 +424,7 @@ import { queueBeatmapEditorIntent } from '../lib/beatmapLinkIntent';
 import { requestOpenTransfer } from './cloud/transferInbox';
 import { applyRemoteOpToBeatmap, buildLiveOpFromEvents } from './live/beatmapSync';
 import { liveDifficultyDisabledReason } from './live/liveDifficulty';
-import { LiveViewerAssetStore } from './live/liveViewerAssets';
+import { collectHostEmbeddedSamples, LiveViewerAssetStore } from './live/liveViewerAssets';
 import {
   LiveSession,
   type LiveDifficultyLoadResult,
@@ -558,6 +562,8 @@ export default function EditorView() {
   const wheelSeekRef = useRef<(e: WheelEvent) => void>(() => {});
   const overviewHostRef = useRef<HTMLDivElement>(null);
   const cancelPlayfieldGestureRef = useRef<() => void>(() => {});
+  const endVolumeDragsRef = useRef<() => void>(() => {});
+  const [volumeCancelSeq, cancelVolumeLane] = useReducer((seq: number) => seq + 1, 0);
   const cancelTimelineGestureRef = useRef<() => void>(() => {});
   const fileInputRef = useRef<HTMLInputElement>(null);
   const osuImportRef = useRef<HTMLInputElement>(null);
@@ -1156,6 +1162,9 @@ export default function EditorView() {
   const timingVolumeTxnRef = useRef(false);
   /** 音量拖动结束监听（pointerup / pointercancel / blur）；结束事务时一并移除。 */
   const timingVolumeAbortRef = useRef<AbortController | null>(null);
+  /** 时间轴下方物件音量拖动事务进行中。 */
+  const objectVolumeTxnRef = useRef(false);
+  const objectVolumeAbortRef = useRef<AbortController | null>(null);
   const timingClickRef = useRef<(hit: { row: TimingPointRow; anchor: TimingAnchor } | null) => void>(() => {});
   /** 导入报告弹窗（不静默；null=关闭）。 */
   const [importReport, setImportReport] = useState<OszImportReport | null>(null);
@@ -1313,6 +1322,10 @@ export default function EditorView() {
   useEffect(() => {
     quickHitsoundEnabledRef.current = featurePrefs.quickHitsound;
   }, [featurePrefs.quickHitsound]);
+  const instantTimelineSeekRef = useRef(featurePrefs.instantTimelineSeek);
+  useEffect(() => {
+    instantTimelineSeekRef.current = featurePrefs.instantTimelineSeek;
+  }, [featurePrefs.instantTimelineSeek]);
   /** 右键手势处理（画布 effect 只建一次，经 ref 取最新处理器）。 */
   const quickHitsoundRef = useRef<(g: QuickHitsoundGesture, source: 'playfield' | 'timeline') => void>(() => {});
 
@@ -1549,19 +1562,31 @@ export default function EditorView() {
   const [liveDiffLoadingId, setLiveDiffLoadingId] = useState<string | null>(null);
   const liveSessionRef = useRef<LiveSession | null>(null);
   const [liveViewerAssets] = useState(() => new LiveViewerAssetStore());
+  const localProjectInstanceRef = useRef(0);
+  const optimisticEmbeddedEditsRef = useRef(new Map<string, {
+    projectId: string; filename: string; blob: Blob; sha256: string; version: number; rollback: () => void;
+  }>());
   const mirrorOriginRef = useRef<MirrorOriginInfo | null>(null);
-  const markLocalProjectLoaded = useCallback(() => {
+  const resetLiveViewerState = useCallback((clearAssets: boolean) => {
+    optimisticEmbeddedEditsRef.current.clear();
     liveViewerMapRef.current = false;
     setIsLiveViewerMap(false);
     liveDiffSwitchSeqRef.current++;
     setLiveDiffLoadingId(null);
-    liveViewerAssets.clear();
     liveSessionRef.current?.clearRemoteMapCache();
+    if (clearAssets) {
+      localProjectInstanceRef.current++;
+      liveViewerAssets.clear();
+      liveSessionRef.current?.clearIncompleteHostSamples();
+    }
   }, [liveViewerAssets, setIsLiveViewerMap, setLiveDiffLoadingId]);
+  const markLocalProjectLoaded = useCallback(() => resetLiveViewerState(true), [resetLiveViewerState]);
   const liveReadOnlyMessage = () =>
-    liveSessionRef.current?.isViewingOtherDifficulty
-      ? '正在查看其他难度（只读），切回主播当前难度后可编辑'
-      : '当前为只读观看模式，请联系主播授予编辑权限';
+    liveSessionRef.current?.getSnapshot().phase === 'reconnecting'
+      ? '直播连接已中断，重连期间暂时只读'
+      : liveSessionRef.current?.isViewingOtherDifficulty
+        ? '正在查看其他难度（只读），切回主播当前难度后可编辑'
+        : '当前为只读观看模式，请联系主播授予编辑权限';
 
   const setEditMode = (mode: EditorEditMode) => {
     if (mode === 'objects' && liveReadOnlyRef.current) {
@@ -1740,6 +1765,7 @@ export default function EditorView() {
     markAudioReplaced,
   } = useProjectOps({
     onSaveStatus: patch => setSaveStatus(previous => ({ ...previous, ...patch })),
+    onResetPreview: () => endVolumeDragsRef.current(),
     beatmap,
     derived,
     player,
@@ -1782,9 +1808,31 @@ export default function EditorView() {
     flushMidiTrack: () => flushMidiTrackRef.current(),
     isLiveViewerMap: () => liveViewerMapRef.current,
     persistFallbackAssets: async (pid) => {
+      const onSaveSample = (filename: string, blob: Blob, prevVersion: number, nextVersion: number) => {
+        const entry = optimisticEmbeddedEditsRef.current.get(samplePathKey(filename));
+        if (entry && entry.projectId === pid && entry.filename === filename &&
+            entry.blob === blob && entry.version === prevVersion) {
+          entry.version = nextVersion;
+        }
+      };
       if (liveViewerMapRef.current) {
-        await liveViewerAssets.persistToAssetStore(assetStore, pid);
+        const revision = history.revision;
+        await liveViewerAssets.persistToAssetStore(assetStore, pid, onSaveSample);
+        return { revision };
       }
+      const session = liveSessionRef.current;
+      const commits: (() => void)[] = [];
+      const commit = () => commits.forEach(fn => fn());
+      let revision = history.revision;
+      for (let pass = 0; pass < 4; pass++) {
+        await session?.waitForPendingHostSamples({ requireComplete: true });
+        revision = history.revision;
+        commits.push(await liveViewerAssets.persistEmbeddedSamplesToAssetStore(assetStore, pid, onSaveSample));
+        if (history.revision === revision && !session?.hasIncompleteHostSamples()) return { commit, revision };
+      }
+      // Continuous edits must stay dirty even if the final download succeeds.
+      await session?.waitForPendingHostSamples({ requireComplete: true });
+      return { commit, revision };
     },
     onLocalProjectLoaded: markLocalProjectLoaded,
     ...(isTauriRuntime() ? {
@@ -1799,7 +1847,7 @@ export default function EditorView() {
         const sampleMap = buildSampleMap(collectReferencedEntryKeys(exportBeatmap), record.sampleMap);
         const set = record.difficultySet ? structuredClone(record.difficultySet) : null;
         const extraFiles = [...(record.extraFiles ?? [])];
-        const fallbackAssets = liveViewerMapRef.current ? liveViewerAssets.snapshot() : null;
+        const fallbackAssets = liveViewerAssets.snapshot();
         const bgName = exportBeatmap.events.background;
         const [storedAudio, storedBg] = await Promise.all([
           assetStore.loadAudio(pid).catch(() => null),
@@ -1883,7 +1931,9 @@ export default function EditorView() {
           }
         }
 
+        const sourceOsuNames = target === 'source' ? sourceSaveNames(set, siblingStoredList) : undefined;
         const built = await buildBeatmapFiles({
+          sourceOsuNames,
           beatmap: exportBeatmap,
           sampleMap,
           audio: audio ? { filename: audio.filename, bytes: await toBytes(audio.blob) } : null,
@@ -1910,11 +1960,17 @@ export default function EditorView() {
           beatmapFolderName(exportBeatmap.metadata),
           boundFolderPath,
           target === 'source' ? sourceFolderPath : null,
+          sourceOsuNames?.filter((name): name is string => !!name),
         );
         return {
           folderName: saved.folderName,
           folderPath: saved.folderPath,
           writtenFiles: saved.writtenFiles,
+          sourceReceipt: target === 'source' && set && saved.writtenOsuNames ? {
+            ids: [set.currentId, ...siblingStoredList.map(d => d.id)],
+            osuNames: built.osuNames,
+            writtenOsuNames: saved.writtenOsuNames,
+          } : undefined,
           skippedCount: built.report.skipped.length,
         };
       },
@@ -2008,7 +2064,8 @@ export default function EditorView() {
     onLocalProjectLoaded: markLocalProjectLoaded,
     onMirrorOriginLoaded: (origin) => { mirrorOriginRef.current = origin; },
     isLiveViewerMap: () => liveViewerMapRef.current,
-    getLiveViewerAssets: () => (liveViewerMapRef.current ? liveViewerAssets.snapshot() : null),
+    waitForLiveAssets: () => liveSession.waitForPendingHostSamples({ requireComplete: true }),
+    getLiveViewerAssets: () => liveViewerAssets.snapshot(),
     getMidiTrack: () => midiTrackRef.current,
     getMidiSampler: () => midiSampler,
     getFormatVersion: () => derived.formatVersion,
@@ -2050,22 +2107,48 @@ export default function EditorView() {
     }
   }
 
-  const collectCurrentLiveSnapshotAndAssets = useCallback(async (): Promise<{ snapshot: LiveMapSnapshot; assets: LiveLocalAssetsInput }> => {
+  const liveSnapshotSeqRef = useRef(0);
+  const liveEditRevRef = useRef(0);
+  const collectCurrentLiveSnapshotAndAssets = useCallback(async (): Promise<{
+    snapshot: LiveMapSnapshot; assets: LiveLocalAssetsInput;
+    isSameProject: () => boolean; isCurrent: () => boolean;
+  } | null> => {
+    const seq = ++liveSnapshotSeqRef.current;
+    const editRev = liveEditRevRef.current;
+    const projectInstance = localProjectInstanceRef.current;
     const pid = projectIdRef.current;
+    // replaceData mutates the existing model, so keeping the reference alone is unsafe.
+    const data = structuredClone(beatmap.data);
+    const set = structuredClone(difficultySetRef.current);
+    const currentSet = set ? refreshCurrentEntry(set, data) : null;
+    const sampleMap = { ...sampleMapRef.current };
+    const formatVersion = derived.formatVersion;
+    const rawMirrorOrigin = structuredClone(mirrorOriginRef.current);
+    const isSameProject = () => editorAliveRef.current && localProjectInstanceRef.current === projectInstance &&
+      (pid === null || projectIdRef.current === pid) && difficultySetRef.current?.currentId === set?.currentId;
+    const isLatestCollection = () => isSameProject() && liveSnapshotSeqRef.current === seq;
+    const isCurrent = () => isLatestCollection() && projectIdRef.current === pid && liveEditRevRef.current === editRev;
     const audioRecord = pid ? await assetStore.loadAudio(pid).catch(() => null) : null;
-    const bgName = beatmap.data.events.background;
+    if (!isLatestCollection()) return null;
+    const bgName = data.events.background;
     const bgRecord = pid ? await resolveStoredBackground(assetStore, pid, bgName) : null;
-    const embeddedSamples: Array<{ filename: string; blob: Blob }> = [];
-    if (pid) {
-      const names = await assetStore.listEmbeddedSamples(pid).catch(() => []);
-      for (const filename of names) {
-        const blob = await assetStore.loadEmbeddedSample(pid, filename).catch(() => null);
-        if (blob) embeddedSamples.push({ filename, blob });
-      }
+    if (!isLatestCollection()) return null;
+    try {
+      await liveSessionRef.current?.waitForPendingHostSamples({ requireComplete: true });
+    } catch (err) {
+      if (!isLatestCollection()) return null;
+      const msg = err instanceof Error ? err.message : '协作音效尚未同步完成';
+      const session = liveSessionRef.current;
+      if (session?.isHost && session.isActive) session.disconnectHostPreservingLocal(msg);
+      else toast.error(msg);
+      return null;
     }
-    const currentSet = difficultySetRef.current
-      ? refreshCurrentEntry(difficultySetRef.current, beatmap.data)
-      : null;
+    if (!isLatestCollection()) return null;
+    const embeddedSamples = await collectHostEmbeddedSamples(
+      assetStore, pid, liveViewerAssets, isLatestCollection,
+      Object.values(data.sampleFiles ?? {}).flatMap(src => src.kind === 'embedded' ? [src.filename] : []),
+    );
+    if (!isLatestCollection()) return null;
     const difficulties: Array<{ id: string; filename: string; blob: Blob }> = [];
     const backgroundFiles: Array<{ filename: string; blob: Blob }> = [];
     if (pid && currentSet) {
@@ -2073,6 +2156,7 @@ export default function EditorView() {
       for (const entry of currentSet.entries) {
         if (entry.id === currentSet.currentId || entry.mode !== 0) continue;
         const stored = await assetStore.loadDifficulty(pid, entry.id).catch(() => null);
+        if (!isLatestCollection()) return null;
         if (!stored || stored.kind !== 'beatmap') continue;
         difficulties.push({
           id: entry.id,
@@ -2086,7 +2170,9 @@ export default function EditorView() {
         const currentBgLower = bgRecord?.filename.toLowerCase() ?? null;
         const addedBgKeys = new Set<string>();
         const mainBg = await assetStore.loadBackground(pid).catch(() => null);
+        if (!isLatestCollection()) return null;
         const extraBgs = await assetStore.listBackgroundFiles(pid).catch(() => []);
+        if (!isLatestCollection()) return null;
         const allBgRecords = mainBg ? [mainBg, ...extraBgs] : extraBgs;
         for (const rec of allBgRecords) {
           const lower = rec.filename.toLowerCase();
@@ -2103,21 +2189,22 @@ export default function EditorView() {
     const snapshot: LiveMapSnapshot = {
       mapId: `map_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
       rev: 0,
-      formatVersion: derived.formatVersion,
-      beatmap: structuredClone(beatmap.data),
-      sampleMap: { ...sampleMapRef.current },
+      formatVersion,
+      beatmap: data,
+      sampleMap,
       setId: pid,
-      difficultySet: currentSet ? structuredClone(currentSet) : null,
+      difficultySet: currentSet,
       assets: { audio: null, background: null, embeddedSamples: {} },
     };
-    const rawMirrorOrigin = mirrorOriginRef.current;
     const mirrorOrigin = rawMirrorOrigin && pid && rawMirrorOrigin.projectId === pid
       ? rawMirrorOrigin
       : null;
-    const metadataSetId = beatmap.data.metadata.beatmapSetId;
+    const metadataSetId = data.metadata.beatmapSetId;
     const mirrorSetId = mirrorOrigin?.setId
       ?? (Number.isSafeInteger(metadataSetId) && metadataSetId > 0 ? metadataSetId : null);
     return {
+      isSameProject,
+      isCurrent,
       snapshot,
       assets: {
         audio: audioRecord ? { filename: audioRecord.filename, blob: audioRecord.blob } : null,
@@ -2134,7 +2221,7 @@ export default function EditorView() {
           : {}),
       },
     };
-  }, [assetStore, beatmap, derived]);
+  }, [assetStore, beatmap, derived, liveViewerAssets]);
 
   const applyLiveDifficultyResult = (
     result: Extract<LiveDifficultyLoadResult, { ok: true }>,
@@ -2227,10 +2314,31 @@ export default function EditorView() {
   };
 
   useLayoutEffect(() => {
+    const syncChangedBackground = (previousBg: string | undefined) => {
+      const nextBg = beatmap.data.events.background;
+      if (nextBg !== previousBg) {
+        liveViewerAssets.setBackground(null, null);
+        if (!nextBg) {
+          setBackgroundBlob(null);
+        } else {
+          const expectedMap = liveSession.mapId;
+          void liveSession
+            .fetchRemoteBackgroundBlob(liveSession.resolveRemoteBackgroundRefForFilename(nextBg, false))
+            .then((blob) => {
+              if (editorAliveRef.current && liveSession.mapId === expectedMap && beatmap.data.events.background === nextBg) {
+                liveViewerAssets.setBackground(nextBg, blob);
+                setBackgroundBlob(blob);
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    };
     liveCallbacksRef.current = {
     onReconciledBeatmap: (data) => {
       // This is still the same local project (especially for the host). Keep its files,
       // native save binding, media, difficulty selection and playhead in place.
+      const previousBg = beatmap.data.events.background;
       applyingRemoteLiveRef.current = true;
       try {
         beatmap.replaceData({
@@ -2238,9 +2346,12 @@ export default function EditorView() {
           // Editor viewport settings, non-background events and raw file data never travel as ops.
           editor: { ...beatmap.data.editor, bookmarks: data.editor.bookmarks },
           events: { ...beatmap.data.events, background: data.events.background },
+          sampleGroupNames: beatmap.data.sampleGroupNames ? { ...beatmap.data.sampleGroupNames } : undefined,
+          pinnedSampleIndices: beatmap.data.pinnedSampleIndices ? [...beatmap.data.pinnedSampleIndices] : undefined,
           raw: beatmap.data.raw,
         });
         prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
+        syncChangedBackground(previousBg);
         selection.clear();
         history.discardReplacedModelCommands();
       } finally {
@@ -2248,6 +2359,8 @@ export default function EditorView() {
       }
     },
     onRemoteMapSnapshot: (snapshot, opts) => {
+      liveSessionRef.current?.clearIncompleteHostSamples();
+      localProjectInstanceRef.current++;
       if (!opts?.preserveAudio) remoteAudioSeqRef.current++;
       liveDiffSwitchSeqRef.current++;
       liveViewerMapRef.current = true;
@@ -2256,6 +2369,9 @@ export default function EditorView() {
       const prevTime = clock.currentTime;
       applyingRemoteLiveRef.current = true;
       try {
+        endVolumeDragsRef.current();
+        cancelPlayfieldGestureRef.current?.();
+        cancelTimelineGestureRef.current?.();
         derived.setFormatVersion(snapshot.formatVersion);
         beatmap.replaceData(structuredClone(snapshot.beatmap));
         prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
@@ -2307,23 +2423,12 @@ export default function EditorView() {
       applyingRemoteLiveRef.current = true;
       try {
         applyRemoteOpToBeatmap(beatmap, op);
-        prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
-        const nextBg = beatmap.data.events.background;
-        if (nextBg !== previousBg) {
-          if (!nextBg) {
-            setBackgroundBlob(null);
-          } else {
-            const expectedMap = liveSession.mapId;
-            void liveSession
-              .fetchRemoteBackgroundBlob(liveSession.resolveRemoteBackgroundRefForFilename(nextBg))
-              .then((blob) => {
-                if (editorAliveRef.current && liveSession.mapId === expectedMap && beatmap.data.events.background === nextBg) {
-                  setBackgroundBlob(blob);
-                }
-              })
-              .catch(() => {});
-          }
+        if (!liveViewerMapRef.current) {
+          history.markUnsaved();
+          setDirty(true);
         }
+        prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
+        syncChangedBackground(previousBg);
       } finally {
         applyingRemoteLiveRef.current = false;
       }
@@ -2348,9 +2453,48 @@ export default function EditorView() {
       liveViewerAssets.setBackground(beatmap.data.events.background, blob);
       setBackgroundBlob(blob);
     },
-    onRemoteEmbeddedSample: (filename, blob) => {
-      liveViewerAssets.setEmbeddedSample(filename, blob);
-      addEmbeddedSample(filename, blob);
+    onRejectedEmbeddedSample: (filename, rejectedSha256) => {
+      const entry = optimisticEmbeddedEditsRef.current.get(samplePathKey(filename));
+      if (!entry || entry.projectId !== projectIdRef.current ||
+          (rejectedSha256 && entry.sha256 !== rejectedSha256) ||
+          assetStore.embeddedVersion(entry.projectId, entry.filename) !== entry.version) return;
+      entry.rollback();
+    },
+    onRemoteEmbeddedSample: async (filename, blob, current = () => true) => {
+      if (!current()) return;
+      const session = liveSessionRef.current;
+      const isHostSession = Boolean(!liveViewerMapRef.current && session?.isHost && session?.isActive);
+      if (!liveViewerMapRef.current && !isHostSession) return;
+      const pid = projectIdRef.current;
+      const expectedProjectInstance = localProjectInstanceRef.current;
+      const sameProject = () => current() && projectIdRef.current === pid &&
+        localProjectInstanceRef.current === expectedProjectInstance;
+      const key = samplePathKey(filename);
+      const matches = (name: string) => samplePathKey(name) === key;
+      let canonical = embeddedNamesRef.current.find(matches);
+      let canPersist = true;
+      if (!canonical && isHostSession && pid) {
+        // IndexedDB keys preserve case even when the live binding uses a different spelling.
+        const names = await assetStore.listEmbeddedSamples(pid).catch(() => null);
+        if (!sameProject() || !session?.isActive || !session.isHost || liveViewerMapRef.current) return;
+        canonical = names?.find(matches) ?? embeddedNamesRef.current.find(matches);
+        canPersist = names !== null || canonical !== undefined;
+      }
+      const name = canonical ?? filename;
+      optimisticEmbeddedEditsRef.current.delete(key);
+      liveViewerAssets.setEmbeddedSample(name, blob);
+      addEmbeddedSample(name, blob);
+      if (isHostSession && sameProject()) {
+        // A save may already have captured the sample binding without its bytes.
+        history.markUnsaved();
+        setDirty(true);
+        if (pid && canPersist) {
+          // Keep failed writes available for export and retry on explicit save.
+          return assetStore.saveEmbeddedSample(pid, name, blob).then(() => {
+            if (sameProject()) liveViewerAssets.deleteEmbeddedSample(name, blob);
+          }).catch(() => {});
+        }
+      }
     },
     onFollowPlaybackSync: (timeMs, isPlaying, nextRate) => {
       syncingFollowRef.current = true;
@@ -2409,8 +2553,9 @@ export default function EditorView() {
       setLiveReadOnly(readOnly);
       history.setReadOnly(readOnly);
       if (readOnly) {
-        cancelPlayfieldGestureRef.current();
-        cancelTimelineGestureRef.current();
+        endVolumeDragsRef.current();
+        cancelPlayfieldGestureRef.current?.();
+        cancelTimelineGestureRef.current?.();
         placement.cancel();
         if (placement.editMode === 'objects') setEditMode('sound');
       }
@@ -2426,30 +2571,46 @@ export default function EditorView() {
   });
 
   // 本地谱面变更 → 权威协同原子操作（replaceData 整图替换时改为触发主播切图快照同步）。
+  const mapSwitchTimer = useRef<number | null>(null);
+  const syncLiveHostIfNeeded = useCallback(function schedule() {
+    const session = liveSessionRef.current;
+    if (!session?.isHost || !session.isActive) return;
+    const code = session.getSnapshot().code;
+    const active = () => editorAliveRef.current && session.isHost && session.isActive && session.getSnapshot().code === code;
+    if (mapSwitchTimer.current !== null) window.clearTimeout(mapSwitchTimer.current);
+    mapSwitchTimer.current = window.setTimeout(async () => {
+      mapSwitchTimer.current = null;
+      if (!active()) return;
+      const result = await collectCurrentLiveSnapshotAndAssets();
+      if (!result?.isSameProject() || !active()) return;
+      if (!result.isCurrent()) {
+        schedule();
+        return;
+      }
+      session.syncHostMapSwitch(result.snapshot, result.assets, result.isCurrent, {
+        isSameProject: result.isSameProject, refresh: schedule,
+      });
+    }, 80);
+  }, [collectCurrentLiveSnapshotAndAssets]);
+
   useEffect(() => {
     let suppressingReplace = false;
-    let mapSwitchTimer: number | null = null;
     const unsub = beatmap.subscribeChanges((events) => {
       if (events.some((e) => e.type === 'objects-removed' && e.objects.length === 0)) {
+        // Invalidate immediately, including the debounce window before the next collection.
+        liveSnapshotSeqRef.current++;
         suppressingReplace = true;
         queueMicrotask(() => {
           suppressingReplace = false;
           prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
         });
         if (!applyingRemoteLiveRef.current && liveSession.isHost) {
-          if (mapSwitchTimer !== null) window.clearTimeout(mapSwitchTimer);
-          mapSwitchTimer = window.setTimeout(() => {
-            mapSwitchTimer = null;
-            if (!editorAliveRef.current || !liveSession.isHost) return;
-            void collectCurrentLiveSnapshotAndAssets().then(({ snapshot, assets }) => {
-              if (editorAliveRef.current && liveSession.isHost) {
-                liveSession.syncHostMapSwitch(snapshot, assets);
-              }
-            });
-          }, 80);
+          liveSession.beginHostMapSwitch();
+          syncLiveHostIfNeeded();
         }
         return;
       }
+      liveEditRevRef.current++;
       if (suppressingReplace || applyingRemoteLiveRef.current) {
         prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
         return;
@@ -2469,9 +2630,9 @@ export default function EditorView() {
     });
     return () => {
       unsub();
-      if (mapSwitchTimer !== null) window.clearTimeout(mapSwitchTimer);
+      if (mapSwitchTimer.current !== null) window.clearTimeout(mapSwitchTimer.current);
     };
-  }, [beatmap, liveSession, collectCurrentLiveSnapshotAndAssets]);
+  }, [beatmap, liveSession, syncLiveHostIfNeeded]);
 
   // 路由 / 粘贴短链进房：等待启动缓存初始化完毕后自动连接指定直播短码。
   useEffect(() => {
@@ -2497,18 +2658,29 @@ export default function EditorView() {
   }, [liveSession]);
 
   const startLiveBroadcast = useCallback(async () => {
+    const session = liveSessionRef.current;
+    if (!session) return;
     if (!cloudUserId) {
       toast.info('请先登录 osu! 账号后再开启直播');
       return;
     }
-    markLocalProjectLoaded();
-    const { snapshot, assets } = await collectCurrentLiveSnapshotAndAssets();
-    const title = beatmap.data.metadata.title
-      ? `${beatmap.data.metadata.artist} - ${beatmap.data.metadata.title} [${beatmap.data.metadata.version}]`
+    // A local host may still have unpersisted samples from the previous broadcast.
+    resetLiveViewerState(liveViewerMapRef.current);
+    let result = await collectCurrentLiveSnapshotAndAssets();
+    for (let retry = 0; retry < 2 && result?.isSameProject() && !result.isCurrent(); retry++) {
+      result = await collectCurrentLiveSnapshotAndAssets();
+    }
+    if (!result?.isSameProject()) return;
+    // If edits continue, create the room once. The welcome guard refreshes before sending.
+    const { snapshot, assets, isCurrent, isSameProject } = result;
+    const title = snapshot.beatmap.metadata.title
+      ? `${snapshot.beatmap.metadata.artist} - ${snapshot.beatmap.metadata.title} [${snapshot.beatmap.metadata.version}]`
       : undefined;
-    const shareUrl = await liveSession.startHosting(snapshot, assets, title);
-    if (!shareUrl) return;
-    const code = liveSession.getSnapshot().code;
+    const shareUrl = await session.startHosting(snapshot, assets, title, isCurrent, {
+      isSameProject, refresh: syncLiveHostIfNeeded,
+    });
+    if (!shareUrl || !isSameProject()) return;
+    const code = session.getSnapshot().code;
     if (code) setLiveRoomCode(code);
     try {
       await navigator.clipboard.writeText(shareUrl);
@@ -2516,22 +2688,24 @@ export default function EditorView() {
     } catch {
       toast.success(`已开启直播：${shareUrl}`);
     }
-  }, [cloudUserId, collectCurrentLiveSnapshotAndAssets, beatmap, liveSession, setLiveRoomCode, markLocalProjectLoaded]);
+  }, [cloudUserId, collectCurrentLiveSnapshotAndAssets, setLiveRoomCode, resetLiveViewerState, syncLiveHostIfNeeded]);
 
   const toggleLiveBroadcast = useCallback(() => {
-    if (liveSession.isHost) {
-      void liveSession.stop().then(() => {
+    const session = liveSessionRef.current;
+    if (!session) return;
+    if (session.isHost) {
+      void session.stop().then(() => {
         setLiveRoomCode(null);
         toast.info('直播已结束');
       });
       return;
     }
-    if (liveSession.isActive) {
+    if (session.isActive) {
       toast.info('你当前正在观看其他直播，请先退出当前直播间');
       return;
     }
     void startLiveBroadcast();
-  }, [liveSession, setLiveRoomCode, startLiveBroadcast]);
+  }, [setLiveRoomCode, startLiveBroadcast]);
 
   const ensureProjectId = useCallback(() => {
     if (!projectIdRef.current) {
@@ -2542,15 +2716,6 @@ export default function EditorView() {
     }
     return projectIdRef.current;
   }, []);
-
-  const syncLiveHostIfNeeded = useCallback(() => {
-    if (!liveSession.isHost) return;
-    void collectCurrentLiveSnapshotAndAssets().then(({ snapshot, assets }) => {
-      if (editorAliveRef.current && liveSession.isHost) {
-        liveSession.syncHostMapSwitch(snapshot, assets);
-      }
-    });
-  }, [liveSession, collectCurrentLiveSnapshotAndAssets]);
 
   useEffect(() => {
     if (!beatmapFilesOpen) return;
@@ -2696,8 +2861,13 @@ export default function EditorView() {
             skipped.push(`${file.name}（与主音轨同名，如需更换请使用「替换主音轨」）`);
             continue;
           }
-          await assetStore.saveEmbeddedSample(pid, checked.filename, file);
+          await liveViewerAssets.writeLocalSample(assetStore, pid, checked.filename, file);
           if (!editorAliveRef.current || projectIdRef.current !== pid) return { added, skipped };
+          // A file upload may use different casing and leave the old IndexedDB key's version unchanged.
+          optimisticEmbeddedEditsRef.current.delete(samplePathKey(checked.filename));
+          liveSession.invalidateEmbeddedSample(checked.filename);
+          if (liveSession.isActive) liveViewerAssets.setEmbeddedSample(checked.filename, file);
+          else liveViewerAssets.deleteEmbeddedSample(checked.filename);
           addEmbeddedSample(checked.filename, file);
           if (mirrorOriginRef.current && mirrorOriginRef.current.projectId === pid) {
             mirrorOriginRef.current.sampleNames.delete(checked.filename.toLowerCase());
@@ -2920,11 +3090,18 @@ export default function EditorView() {
       }
     } else if (item.kind === 'sample') {
       if (pid) {
-        await assetStore.deleteEmbeddedSample(pid, item.filename);
+        try {
+          await liveViewerAssets.writeLocalSample(assetStore, pid, item.filename, null);
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : '删除音效失败' };
+        }
         if (!editorAliveRef.current || projectIdRef.current !== pid) {
           return { ok: false, error: '当前工程已切换' };
         }
+      } else {
+        liveViewerAssets.deleteEmbeddedSample(item.filename);
       }
+      liveSession.invalidateEmbeddedSample(item.filename);
       const keyLower = samplePathKey(item.filename);
       const url = embeddedUrlsRef.current.get(keyLower);
       if (url) {
@@ -3608,8 +3785,13 @@ export default function EditorView() {
       liveSession.breakFollow();
       // 滚轮跳转时画面以 300ms OutQuint 过渡；播放继续，目标随可闻时钟推进。
       // 距离 > 5s 保留直接定位，暂停时仍精确落到目标。
-      clock.seekSmoothly(next);
-      if (!clock.seekAnimating) viewport.setCenterTime(next);
+      if (instantTimelineSeekRef.current) {
+        clock.seek(next);
+        viewport.setCenterTime(next);
+      } else {
+        clock.seekSmoothly(next);
+        if (!clock.seekAnimating) viewport.setCenterTime(next);
+      }
     };
     wheelSeekRef.current = applyWheelSeek;
     const onWheel = (e: WheelEvent) => {
@@ -3622,7 +3804,8 @@ export default function EditorView() {
       const inCentral =
         !!wrap && e.target instanceof Node && wrap.contains(e.target) && isClientPointInPlayfieldInnerRect(wrap, e.clientX, e.clientY);
       const timelineRow = timelineHostRef.current?.parentElement ?? null;
-      const inTimeline = !!timelineRow && e.target instanceof Node && timelineRow.contains(e.target);
+      const inTimeline = (!!timelineRow && e.target instanceof Node && timelineRow.contains(e.target)) ||
+        (e.target instanceof Element && !!e.target.closest('[data-testid="timeline-volume-lane"]'));
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? WHEEL_STEP_THRESHOLD_PX : 1;
       if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && dsButtonRef.current && e.target instanceof Node && dsButtonRef.current.contains(e.target)) {
         e.preventDefault();
@@ -3950,6 +4133,33 @@ export default function EditorView() {
         toast.error(`${label}失败：${err instanceof Error ? err.message : String(err)}`);
       }
     };
+    const previewEmbeddedEdit = (blob: Blob | null, forward: boolean, rollback = false) => {
+      if (!editorAliveRef.current || projectIdRef.current !== pid) return;
+      if (wasMirrored && mirror === mirrorOriginRef.current) {
+        if (forward) mirror.sampleNames.delete(filename.toLowerCase());
+        else mirror.sampleNames.add(filename.toLowerCase());
+      }
+      // Undo/redo can outlive the session that staged the bytes.
+      const changedSession = liveSession.isActive &&
+        (!live || liveSession.mapId !== mapId || liveSession.getSnapshot().code !== code);
+      if (!liveSession.isActive || changedSession) liveSession.invalidateEmbeddedSample(filename);
+      const republish = changedSession && liveSession.isHost;
+      if (rollback || republish || (blob && liveSession.isActive)) liveViewerAssets.setEmbeddedSample(filename, blob);
+      else liveViewerAssets.deleteEmbeddedSample(filename);
+      if (blob) addEmbeddedSample(filename, blob);
+      else {
+        const url = embeddedUrlsRef.current.get(key);
+        if (url) { sampleCache.forget(url); URL.revokeObjectURL(url); }
+        embeddedUrlsRef.current.delete(key);
+        embeddedNamesRef.current = embeddedNamesRef.current.filter(name => samplePathKey(name) !== key);
+        setEmbeddedNames([...embeddedNamesRef.current]);
+      }
+      bumpBeatmapFiles();
+      if (republish) {
+        liveSnapshotSeqRef.current++;
+        syncLiveHostIfNeeded();
+      }
+    };
     embeddedEditBusy.current = true;
     embeddedEditSerial.current++;
     void commitEmbeddedEdit({
@@ -3974,7 +4184,22 @@ export default function EditorView() {
       prepareLive: live ? async (blob, owns) => {
         const staged = await liveSession.prepareEmbeddedSample(filename, blob, owns);
         if (!staged || !owns()) return;
-        return forward => {
+        return (forward, committed) => {
+          if (liveSession.isActive && liveSession.mapId === mapId && liveSession.getSnapshot().code === code) {
+            if (forward) {
+              const { previous } = committed;
+              optimisticEmbeddedEditsRef.current.set(key, {
+                ...committed, blob, sha256: staged.ref.sha256,
+                rollback: () => {
+                  optimisticEmbeddedEditsRef.current.delete(key);
+                  previewEmbeddedEdit(previous, false, true);
+                  const write = previous ? assetStore.saveEmbeddedSample(pid, filename, previous)
+                    : assetStore.deleteEmbeddedSample(pid, filename);
+                  void write.catch(report);
+                },
+              });
+            } else optimisticEmbeddedEditsRef.current.delete(key);
+          }
           staged.publish(forward);
           const source = beatmap.data.sampleFiles[dstKey];
           // A same-name byte replacement is invisible to the sample table diff.
@@ -3985,22 +4210,7 @@ export default function EditorView() {
           }
         };
       } : undefined,
-      preview: (blob, forward) => {
-        if (!editorAliveRef.current || projectIdRef.current !== pid) return;
-        if (wasMirrored && mirror === mirrorOriginRef.current) {
-          if (forward) mirror.sampleNames.delete(filename.toLowerCase());
-          else mirror.sampleNames.add(filename.toLowerCase());
-        }
-        if (blob) addEmbeddedSample(filename, blob);
-        else {
-          const url = embeddedUrlsRef.current.get(key);
-          if (url) { sampleCache.forget(url); URL.revokeObjectURL(url); }
-          embeddedUrlsRef.current.delete(key);
-          embeddedNamesRef.current = embeddedNamesRef.current.filter(name => samplePathKey(name) !== key);
-          setEmbeddedNames([...embeddedNamesRef.current]);
-        }
-        bumpBeatmapFiles();
-      },
+      preview: previewEmbeddedEdit,
     }).catch(report).finally(() => { embeddedEditBusy.current = false; });
   };
 
@@ -4246,8 +4456,12 @@ export default function EditorView() {
     history.end();
   };
 
-  const closeTimingPopover = () => {
+  const closeTimingPopover = (reason?: 'escape') => {
     if (!activeTimingKeyRef.current) return;
+    const active = document.activeElement;
+    if (reason !== 'escape' && active instanceof HTMLElement && active.closest('[data-testid="timing-popover"]')) {
+      active.blur();
+    }
     endTimingVolumeDrag();
     activeTimingKeyRef.current = null;
     timingAnchorStore.set(null);
@@ -4313,8 +4527,8 @@ export default function EditorView() {
    * 改当前线（可撤销；音量拖动中并入拖动事务）。按键现查行：连续拖动时不依赖重渲染。
    * 2026-10-09：当前线已标记 → 改了的那一项同步到全部已标记的线（一步撤销；BPM / SV 等不动）。
    */
-  const doChangeTimingPoint = (patch: TimingPatch) => {
-    const key = activeTimingKeyRef.current;
+  const doChangeTimingPoint = (patch: TimingPatch, targetKey = activeTimingKeyRef.current) => {
+    const key = targetKey;
     const rows = beatmap.controlPoints.rows;
     const cur = key ? rows.find((r) => timingMarkerKey(r) === key) : undefined;
     if (!key || !cur) return;
@@ -4323,7 +4537,13 @@ export default function EditorView() {
     const cmds = timingPatchPairs(targets, patch).map(({ before, after }) => new UpdateTimingPointCommand(before, after));
     if (cmds.length === 0) return;
     if (timingVolumeTxnRef.current) history.executeBatch(cmds);
-    else applyOpsAsTransaction(history, targets.length > 1 ? '修改已标记线的音效' : cur.uninherited ? '修改红线音效' : '修改绿线音效', cmds);
+    else {
+      const svOnly = patch.beatLength !== undefined && patch.sampleSet === undefined && patch.sampleIndex === undefined && patch.volume === undefined;
+      const label = svOnly
+        ? (targets.length > 1 ? '修改已标记绿线滑条速度' : '修改绿线滑条速度')
+        : (targets.length > 1 ? '修改已标记线的音效' : cur.uninherited ? '修改红线音效' : '修改绿线音效');
+      applyOpsAsTransaction(history, label, cmds);
+    }
   };
   /** 浮窗里勾 / 取消「标记」（第一次勾 = 起点，再勾一条 = 终点，区间内全部标记）。 */
   const doMarkTiming = (on: boolean) => {
@@ -4343,6 +4563,59 @@ export default function EditorView() {
     window.addEventListener('pointerup', finish, { signal: controller.signal });
     window.addEventListener('pointercancel', finish, { signal: controller.signal });
     window.addEventListener('blur', finish, { signal: controller.signal });
+  };
+
+  const endObjectVolumeDrag = () => {
+    objectVolumeAbortRef.current?.abort();
+    objectVolumeAbortRef.current = null;
+    if (!objectVolumeTxnRef.current) return;
+    objectVolumeTxnRef.current = false;
+    history.end();
+  };
+  const beginObjectVolumeDrag = (pointerId?: number): boolean => {
+    if (liveReadOnlyRef.current) {
+      toast.info(liveReadOnlyMessage());
+      return false;
+    }
+    if (objectVolumeTxnRef.current) return true;
+    objectVolumeTxnRef.current = true;
+    history.begin('修改绿线音量');
+    const controller = new AbortController();
+    objectVolumeAbortRef.current = controller;
+    const finish = (e: PointerEvent) => {
+      if (pointerId === undefined || e.pointerId === pointerId) endObjectVolumeDrag();
+    };
+    window.addEventListener('pointerup', finish, { signal: controller.signal });
+    window.addEventListener('pointercancel', finish, { signal: controller.signal });
+    window.addEventListener('blur', () => {
+      endObjectVolumeDrag();
+      cancelVolumeLane();
+    }, { signal: controller.signal });
+    return true;
+  };
+  useLayoutEffect(() => {
+    endVolumeDragsRef.current = () => {
+      endObjectVolumeDrag();
+      endTimingVolumeDrag();
+      cancelVolumeLane();
+    };
+  });
+  const volumeLane = useMemo(() => createVolumeLaneCache(() => ({
+    objects: derived.objects, selected: selection.ids, rows: beatmap.controlPoints.rows,
+  })), [beatmap, derived, selection]);
+  useEffect(() => {
+    const model = beatmap.subscribeChanges(volumeLane.invalidate);
+    const selected = selection.subscribe(volumeLane.invalidateSelection);
+    const geometry = derived.subscribe(volumeLane.invalidate);
+    return () => { model(); selected(); geometry(); };
+  }, [beatmap, derived, selection, volumeLane]);
+
+  const applyObjectVolumes = (targets: readonly VolumeLaneObject[], volumePct: number) => {
+    if (liveReadOnlyRef.current) return;
+    const cmds = objectVolumeCommands(beatmap, targets, volumePct);
+    if (cmds.length === 0) return;
+    if (objectVolumeTxnRef.current) history.executeBatch(cmds);
+    else applyOpsAsTransaction(history, '修改绿线音量', cmds);
   };
 
   const doAddTimingFromPanel = (
@@ -4690,6 +4963,16 @@ export default function EditorView() {
     toast.success(next.quickHitsound ? '已开启鼠标右键快速加音效' : '已关闭鼠标右键快速加音效');
   };
 
+  const toggleInstantTimelineSeek = () => {
+    const next = { ...featurePrefs, instantTimelineSeek: !instantTimelineSeekRef.current };
+    instantTimelineSeekRef.current = next.instantTimelineSeek;
+    setFeaturePrefs(next);
+    saveFeaturePrefs(next);
+    toast.success(next.instantTimelineSeek
+      ? '已开启时间轴瞬间跳转（无滚动动画）'
+      : '已关闭时间轴瞬间跳转（恢复滚动动画）');
+  };
+
   // ---- 全屏（2026-10-08 用户要求：尝试屏蔽浏览器自带的全部快捷键）----
   // 全屏期间捕获阶段拦浏览器默认动作（编辑器快捷键照常）；退出全屏（按住 Esc / 浏览器）时解除键盘锁定；
   // 离开编辑器时退出全屏。
@@ -4896,8 +5179,13 @@ export default function EditorView() {
   const seekToTime = (target: number) => {
     liveSession.breakFollow();
     const next = clampSeekTime(target, getContentEnd());
-    clock.seekSmoothly(next);
-    if (!clock.seekAnimating) viewport.setCenterTime(next);
+    if (instantTimelineSeekRef.current) {
+      clock.seek(next);
+      viewport.setCenterTime(next);
+    } else {
+      clock.seekSmoothly(next);
+      if (!clock.seekAnimating) viewport.setCenterTime(next);
+    }
   };
 
   /** Z / V：跳到第一个 / 最后一个物件。 */
@@ -4961,8 +5249,14 @@ export default function EditorView() {
               .filter((o): o is HitObject => o !== undefined);
             if (objects.length > 0) history.execute(new RemoveObjectsCommand(objects));
           },
-          onUndo: () => { if (!placement.cancel()) history.undo(); },
-          onRedo: () => { if (!placement.isPlacing) history.redo(); },
+          onUndo: () => {
+            endVolumeDragsRef.current();
+            if (!placement.cancel()) history.undo();
+          },
+          onRedo: () => {
+            endVolumeDragsRef.current();
+            if (!placement.isPlacing) history.redo();
+          },
           onSave: () => void saveNowRef.current(),
           onTool: (next) => setTool(next),
           onToggleNewCombo: doToggleNewCombo,
@@ -5014,7 +5308,7 @@ export default function EditorView() {
             if (placement.cancel()) return;
             // Esc 逐层取消：先收起红 / 绿线浮窗，再清空选区，最后从放置工具切回选择工具。
             if (activeTimingKeyRef.current) {
-              closeTimingPopover();
+              closeTimingPopover('escape');
               return;
             }
             if (selection.size > 0) {
@@ -5221,6 +5515,12 @@ export default function EditorView() {
       timingVolumeAbortRef.current = null;
       if (timingVolumeTxnRef.current) {
         timingVolumeTxnRef.current = false;
+        history.end();
+      }
+      objectVolumeAbortRef.current?.abort();
+      objectVolumeAbortRef.current = null;
+      if (objectVolumeTxnRef.current) {
+        objectVolumeTxnRef.current = false;
         history.end();
       }
     },
@@ -5958,6 +6258,8 @@ export default function EditorView() {
     'view.panel.queue': () => { if (panelPlace(layout, 'queue') === 'closed') revealPanel('queue'); dispatchLayout({ type: 'toggle', id: 'queue' }); },
     'view.panel.review': () => { if (panelPlace(layout, 'review') === 'closed') revealPanel('review'); dispatchLayout({ type: 'toggle', id: 'review' }); },
     'view.timeline-waveform': () => dispatchLayout({ type: 'timeline', waveform: !layout.timeline.waveform }),
+    'view.timeline-volume': () => dispatchLayout({ type: 'timeline', volumeLane: !layout.timeline.volumeLane }),
+    'view.timeline-instant-seek': toggleInstantTimelineSeek,
     'view.footer-autohide': () => dispatchLayout({ type: 'footerAutoHide', value: !layout.footerAutoHide }),
     'view.reset-layout': () => dispatchLayout({ type: 'reset' }),
     'custom-skin': () => setSkinOpen(true),
@@ -6344,6 +6646,8 @@ export default function EditorView() {
             const panel = viewMenuPanel(id);
             if (panel) return panelPlace(layout, panel) !== 'closed';
             if (id === 'view.timeline-waveform') return layout.timeline.waveform;
+            if (id === 'view.timeline-volume') return layout.timeline.volumeLane;
+            if (id === 'view.timeline-instant-seek') return featurePrefs.instantTimelineSeek;
             if (id === 'view.footer-autohide') return layout.footerAutoHide;
             if (id === 'feature.quick-hitsound') return featurePrefs.quickHitsound;
             if (id === 'feature.position-grid') return positionGrid.enabled;
@@ -6529,6 +6833,45 @@ export default function EditorView() {
           </>
         )}
       </TimelineRow>
+
+      <TimelineVolumeLane
+        cancelSeq={volumeCancelSeq}
+        visible={layout.timeline.volumeLane}
+        compact={tlHeight < TIMELINE_COMPACT_BELOW}
+        onClose={() => dispatchLayout({ type: 'timeline', volumeLane: false })}
+        getVisibleRange={() => ({ start: viewport.visibleStart, end: viewport.visibleEnd })}
+        getCenterTime={() => viewport.centerTime}
+        getTimelineRect={() => {
+          const r = timelineHostRef.current?.getBoundingClientRect();
+          return r && r.width > 1 ? { left: r.left, width: r.width } : null;
+        }}
+        getCurrentTime={() => clock.currentTime}
+        subscribeViewport={(fn) => viewport.subscribe(fn)}
+        subscribeClock={(fn) => clock.subscribe(fn)}
+        subscribeData={(fn) => {
+          const u1 = beatmap.subscribe(() => fn());
+          const u2 = selection.subscribe(() => fn());
+          const u3 = derived.subscribe(fn);
+          return () => {
+            u1();
+            u2();
+            u3();
+          };
+        }}
+        getObjects={volumeLane.getObjects}
+        getInheritedVolume={(time) =>
+          beatmap.controlPoints.samplePointAt(time + CONTROL_POINT_LENIENCY, {
+            sampleSet: beatmap.data.general.sampleSet,
+            sampleVolume: beatmap.data.general.sampleVolume,
+          }).volume
+        }
+        onDragBegin={beginObjectVolumeDrag}
+        onSetVolumes={applyObjectVolumes}
+        onDragEnd={endObjectVolumeDrag}
+        onDragCancel={endObjectVolumeDrag}
+        onWheelSeek={(e) => wheelSeekRef.current(e)}
+        viewRev={zoom * 1000 + divisor}
+      />
 
       <DockWorkspace
         layout={shownLayout}
@@ -6772,6 +7115,7 @@ export default function EditorView() {
                 data-testid={a.id === 'undo' ? 'undo-btn' : 'redo-btn'}
                 disabled={disabled}
                 onClick={() => {
+                  endVolumeDragsRef.current();
                   if (placement.cancel()) return;
                   if (a.id === 'undo') history.undo(); else history.redo();
                 }}
@@ -7002,7 +7346,7 @@ export default function EditorView() {
           row={timingPopoverRow}
           svText={`${(Math.round(beatmap.controlPoints.svAt(timingPopoverRow.time) * 100) / 100).toFixed(2)}×`}
           usedIndices={usedSampleIndices(beatmap.data.sampleFiles)}
-          onChange={doChangeTimingPoint}
+          onChange={(patch) => doChangeTimingPoint(patch, timingPopover?.key ?? activeTimingKeyRef.current)}
           onVolumeBegin={beginTimingVolumeDrag}
           onVolumeEnd={endTimingVolumeDrag}
           onClose={closeTimingPopover}

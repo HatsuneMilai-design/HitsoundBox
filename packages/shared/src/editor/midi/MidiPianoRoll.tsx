@@ -76,6 +76,7 @@ import {
   xToTime,
   yToPitch,
 } from './pianoRollGeometry';
+import { velocityFromLaneYStepped } from '../timeline/volumeLaneModel';
 import './MidiPianoRoll.css';
 
 export interface MidiSamplerStatusView {
@@ -215,13 +216,6 @@ function clampScrollTop(scrollTop: number, viewH: number): number {
   return Math.max(0, Math.min(maxScroll, scrollTop));
 }
 
-function velocityFromLaneY(y: number, h: number): number {
-  const pad = 8;
-  const usable = Math.max(12, h - pad * 2);
-  const ratio = 1 - (y - pad) / usable;
-  return Math.max(0.05, Math.min(1, ratio));
-}
-
 export const MidiPianoRoll: React.FC<MidiPianoRollProps> = (props) => {
   const presence = usePresence(props.open, 280);
   if (!presence.value) return null;
@@ -314,6 +308,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     selectedCount?: number;
   } | null>(null);
   const [cursorStyle, setCursorStyle] = React.useState<string>('default');
+  const [laneReadout, setLaneReadout] = React.useState<{ x: number; y: number; pct: number; count: number } | null>(null);
 
   const scrollTopRef = React.useRef<number>((MAX_MIDI_PITCH - DEFAULT_SCROLL_PITCH) * DEFAULT_ROW_HEIGHT);
   const lastVelocityRef = React.useRef<number>(0.8);
@@ -1474,9 +1469,13 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     const tolMs = Math.max(10, Math.abs(msPerPx) * 8);
     const targetTime = xToTime(x, start, end, width);
     const matched = notesAtX(activeNotes, targetTime, tolMs);
-    if (matched.length === 0) return;
+    if (matched.length === 0) {
+      setLaneReadout(null);
+      return;
+    }
 
-    const vel = velocityFromLaneY(y, rect.height);
+    const vel = velocityFromLaneYStepped(y, rect.height);
+    const pct = Math.round(vel * 100);
     lastVelocityRef.current = vel;
     const hitsSelection = selectedIds.size > 0 && matched.some((n) => selectedIds.has(n.id));
     let targets: string[];
@@ -1494,6 +1493,12 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       }
       targets = [closest.id];
     }
+    setLaneReadout({
+      x: Math.max(28, Math.min(rect.width - 42, x)),
+      y: Math.max(12, Math.min(rect.height - 16, y)),
+      pct,
+      count: targets.length,
+    });
     onTrackChange((prev) => applyNoteOperation(prev, targets, { kind: 'setVelocity', velocity: vel }));
   };
 
@@ -1514,12 +1519,14 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
   const handleLanePointerUp = () => {
     laneDraggingRef.current = false;
     lanePreDragTrackRef.current = null;
+    setLaneReadout(null);
   };
 
   const handleLanePointerCancel = () => {
     const pre = lanePreDragTrackRef.current;
     laneDraggingRef.current = false;
     lanePreDragTrackRef.current = null;
+    setLaneReadout(null);
     if (pre) {
       onTrackChange(() => pre);
     }
@@ -2166,14 +2173,25 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
                     <X size={12} />
                   </button>
                 </div>
-                <canvas
-                  ref={laneCanvasRef}
-                  className="editor-midi-lane-canvas"
-                  onPointerDown={handleLanePointerDown}
-                  onPointerMove={handleLanePointerMove}
-                  onPointerUp={handleLanePointerUp}
-                  onPointerCancel={handleLanePointerCancel}
-                />
+                <div className="editor-midi-lane-canvas-wrap">
+                  <canvas
+                    ref={laneCanvasRef}
+                    className="editor-midi-lane-canvas"
+                    onPointerDown={handleLanePointerDown}
+                    onPointerMove={handleLanePointerMove}
+                    onPointerUp={handleLanePointerUp}
+                    onPointerCancel={handleLanePointerCancel}
+                  />
+                  {laneReadout && (
+                    <div
+                      className="editor-midi-lane-readout"
+                      style={{ left: laneReadout.x, top: Math.max(22, laneReadout.y) }}
+                      data-testid="midi-lane-readout"
+                    >
+                      {laneReadout.count > 1 ? `${laneReadout.pct}% · 已选 ${laneReadout.count}` : `${laneReadout.pct}%`}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           )}

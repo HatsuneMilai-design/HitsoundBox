@@ -15,6 +15,7 @@ import type { User } from '../types';
 import { useStore } from '../store';
 import type { TrackPlayer } from './audio/trackPlayer';
 import {
+  bindWrittenSourceNames,
   difficultyDisplayName,
   refreshCurrentEntry,
   type DifficultyEntry,
@@ -54,6 +55,8 @@ import { visibleMsToZoom, type TimelineViewport } from './timeline/viewport';
 import { EMPTY_SAVE_STATUS, type SaveStatus } from './persistence/saveStatus';
 import { copyMidiTrack, deleteMidiTrack, midiTrackKey, migrateMidiTrackKey } from './midi/midiStore';
 
+type FallbackAssetSave = void | (() => void) | { commit?: () => void; revision?: number };
+
 export interface ProjectOpsDeps {
   onSaveStatus?: (patch: Partial<SaveStatus>) => void;
   onResetPreview?: () => void;
@@ -70,7 +73,7 @@ export interface ProjectOpsDeps {
   /** 当前展示的是否为直播观众远端谱面（不把远端多难度列表写入无本地资产的 IndexedDB 记录）。 */
   isLiveViewerMap?: () => boolean;
   /** 显式保存时把内存兜底资产（如直播观众已同步的音频/背景/内嵌音效）写入 assetStore。 */
-  persistFallbackAssets?: (projectId: string) => Promise<void>;
+  persistFallbackAssets?: (projectId: string) => Promise<FallbackAssetSave>;
   /** 本地/云端/收件谱面装入后通知 EditorView 退出直播远端谱面标记。 */
   onLocalProjectLoaded?: () => void;
   cloudApi: CloudApi;
@@ -116,7 +119,7 @@ export interface ProjectOpsDeps {
     boundFolderPath: string | null;
     target: LocalSaveTarget;
     sourceFolderPath: string | null;
-  }) => Promise<{ folderName: string; folderPath: string; writtenFiles: number; skippedCount: number }>;
+  }) => Promise<LocalFolderSave>;
 
   chooseLocalSaveTarget?: (ctx: {
     sourceFolderPath: string;
@@ -127,7 +130,18 @@ export interface ProjectOpsDeps {
   onOpenLocalFolder?: (folderPath: string) => void;
 }
 
+// An IndexedDB path alone cannot restore the native process's source-folder approval.
+const sessionApprovedSourceFolders = new Set<string>();
+
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+interface LocalFolderSave {
+  folderName: string;
+  folderPath: string;
+  writtenFiles: number;
+  skippedCount: number;
+  sourceReceipt?: { ids: string[]; osuNames: string[]; writtenOsuNames: string[] };
+}
 
 export type LocalSaveTarget = 'client' | 'source';
 
@@ -176,6 +190,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
    */
   const lastRecordTime = useRef(0);
   const modelGeneration = useRef(0);
+  const pendingScratchIdRef = useRef<{ id: string; generation: number } | null>(null);
   const aliveRef = useRef(true);
   const openingRef = useRef<AbortController | null>(null);
   const trackNameRef = useRef(trackName);
@@ -204,13 +219,17 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   const buildRecord = (now: number): StoredProject | null => {
     const hadProjectId = projectIdRef.current !== null;
     if (!projectIdRef.current && beatmap.objects.length === 0 && beatmap.data.timingPoints.length === 0) return null;
-    if (!projectIdRef.current) projectIdRef.current = `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    if (!projectIdRef.current) {
+      const pending = pendingScratchIdRef.current;
+      projectIdRef.current = pending?.generation === modelGeneration.current
+        ? pending.id : `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    }
     if (createdAtRef.current === null) createdAtRef.current = now;
     sampleMapRef.current = buildSampleMap(collectReferencedEntryKeys(beatmap.data), sampleMapRef.current);
     const set = difficultySetRef.current;
     const difficultySet = set ? refreshCurrentEntry(set, beatmap.data) : null;
     if (difficultySet !== set) setDifficultySet(difficultySet);
-    const persistDifficultySet = hadProjectId && !deps.isLiveViewerMap?.() ? structuredClone(difficultySet) : null;
+    const persistDifficultySet = (hadProjectId || pendingScratchIdRef.current?.id === projectIdRef.current) && !deps.isLiveViewerMap?.() ? structuredClone(difficultySet) : null;
     lastRecordTime.current = Math.max(now, lastRecordTime.current + 1);
     const currentAudioName = trackNameRef.current;
     return {
@@ -234,7 +253,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   };
 
   /** 自动缓存：只写本机记录（不清 dirty）。删到完全空白且从没保存过 → 本机这份整份删掉，下次有内容时另起一份。 */
-  const cacheNow = async (): Promise<StoredProject | null> => {
+  const cacheWithRevision = async () => {
     const revision = history.revision, generation = modelGeneration.current;
     const hadProjectId = projectIdRef.current !== null;
     const record = buildRecord(Date.now());
@@ -242,7 +261,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     const current = () => aliveRef.current && projectIdRef.current === record.id && generation === modelGeneration.current && revision === history.revision;
     try {
       if (!hadProjectId) {
-        await deps.flushMidiTrack?.().catch(() => false);
+        if (pendingScratchIdRef.current?.id !== record.id) await deps.flushMidiTrack?.().catch(() => false);
         const diffId = difficultySetRef.current?.currentId ?? 'main';
         const fromKey = midiTrackKey('scratch', diffId);
         const toKey = midiTrackKey(record.id, diffId);
@@ -254,6 +273,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       if (!aliveRef.current) return null;
       if (writeResult === 'dropped') {
         if (projectIdRef.current === record.id) {
+          pendingScratchIdRef.current = null;
           projectIdRef.current = null;
           createdAtRef.current = null;
           setCurrentProjectId(null);
@@ -267,24 +287,63 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       if (aliveRef.current) toast.error(`本机缓存失败：${errMsg(err)}`);
       return null;
     }
-    return record;
+    return { record, revision };
   };
 
+  const cacheNow = async () => (await cacheWithRevision())?.record ?? null;
+
   /** 保存点：缓存 + 快照（导入后的基线 / 显式保存）。 */
-  const snapshotNow = async (): Promise<StoredProject | null> => {
-    const revision = history.revision, generation = modelGeneration.current;
-    const record = await cacheNow();
-    if (record) {
-      try { const snapAssets = await assetStore.snapshotAllFor(record.id); await enqueueLocalWrite(() => projectStore.saveSnapshotWithAssets(record, snapAssets)); }
-      catch (err) {
-        if (projectIdRef.current === record.id && generation === modelGeneration.current && revision === history.revision) statusCallback.current?.({ local: { projectId: record.id, revision, at: record.updatedAt, error: `保存点写入失败：${errMsg(err)}` } });
-        toast.error(`保存点写入失败：${errMsg(err)}`); return null;
+  const snapshotWithRevision = async () => {
+    const generation = modelGeneration.current;
+    const saved = await cacheWithRevision();
+    if (!saved) return null;
+    const { record, revision } = saved;
+    try {
+      const snapAssets = await assetStore.snapshotAllFor(record.id);
+      await enqueueLocalWrite(() => projectStore.saveSnapshotWithAssets(record, snapAssets));
+    } catch (err) {
+      if (projectIdRef.current === record.id && generation === modelGeneration.current && revision === history.revision) {
+        statusCallback.current?.({ local: { projectId: record.id, revision, at: record.updatedAt, error: `保存点写入失败：${errMsg(err)}` } });
       }
+      toast.error(`保存点写入失败：${errMsg(err)}`);
+      return null;
     }
-    return record;
+    return saved;
+  };
+
+  const snapshotNow = async () => (await snapshotWithRevision())?.record ?? null;
+
+  const snapshotForSave = async (generation: number) => {
+    await deps.flushMidiTrack?.().catch(() => false);
+    if (generation !== modelGeneration.current) return null;
+    if (!deps.persistFallbackAssets) return snapshotWithRevision();
+
+    const targetId = projectIdRef.current ?? `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    // Whichever cacheNow builds the first record also owns scratch MIDI migration.
+    if (!projectIdRef.current) pendingScratchIdRef.current = { id: targetId, generation };
+    try {
+      let persisted: FallbackAssetSave;
+      try {
+        persisted = await deps.persistFallbackAssets(targetId);
+      } catch (err) {
+        toast.error(`写入本机资源失败：${errMsg(err)}`);
+        return null;
+      }
+      if (generation !== modelGeneration.current ||
+          (projectIdRef.current ?? pendingScratchIdRef.current?.id) !== targetId) return null;
+      const saved = await snapshotWithRevision();
+      if (saved?.record.id !== targetId || generation !== modelGeneration.current) return null;
+      const { commit, revision } = typeof persisted === 'function' ? { commit: persisted } : persisted ?? {};
+      commit?.();
+      // The snapshot may include edits newer than the last verified asset batch.
+      return revision !== undefined && saved.revision > revision ? { ...saved, revision } : saved;
+    } finally {
+      pendingScratchIdRef.current = null;
+    }
   };
 
   const uploadingRef = useRef(false);
+  const switchingRef = useRef(false);
   const cloudFiles = useRef<CloudSaveList | null>(null);
   const cloudListContext = useRef({ userId: getUser()?.id ?? null, generation: 0 });
   const listedUserId = getUser()?.id ?? null;
@@ -331,63 +390,43 @@ export function useProjectOps(deps: ProjectOpsDeps) {
    * 桌面客户端同步写入本地 Songs/<谱面文件夹>/，不自动上传云端。
    */
   const saveNow = async (): Promise<boolean> => {
+    if (switchingRef.current) { toast.info('当前正在切换或新建难度，请稍等'); return false; }
     if (isImporting?.()) return false;
     if (uploadingRef.current) { toast.info('上一次保存还未完成，请稍等'); return false; }
     if (beatmap.objects.length === 0 && beatmap.data.timingPoints.length === 0) {
       toast.warning('还没有谱面可保存（先导入 .osz / .osu）'); return false;
     }
-    let saveTarget: LocalSaveTarget = 'client';
-    const sourcePath = localSourceFolderRef.current;
-    if (deps.saveLocalFolder && sourcePath) {
-      if (rememberedSaveTargetRef.current) {
-        saveTarget = rememberedSaveTargetRef.current;
-      } else if (deps.chooseLocalSaveTarget) {
-        const meta = beatmap.data.metadata;
-        const mapName = `${meta.artist || 'Unknown'} - ${meta.title || 'Untitled'}`;
-        const choice = await deps.chooseLocalSaveTarget({
-          sourceFolderPath: sourcePath,
-          mapName,
-        });
-        if (!choice) return false;
-        saveTarget = choice.target;
-        if (choice.dontRemindThisMap) {
-          rememberedSaveTargetRef.current = choice.target;
-        }
-      }
-    }
-    uploadingRef.current = true; // 本机保存前也要互斥，不能先推进第二份保存点。
-    const revision = history.revision;
-    const generation = modelGeneration.current;
+    uploadingRef.current = true; // Include the source target prompt, even when cancelled.
     try {
-      await deps.flushMidiTrack?.().catch(() => false);
-      let preallocatedId: string | null = null;
-      if (deps.persistFallbackAssets) {
-        const now = Date.now();
-        const targetId = projectIdRef.current ?? `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-        if (!projectIdRef.current) preallocatedId = targetId;
-        try {
-          await deps.persistFallbackAssets(targetId);
-        } catch (err) {
-          toast.error(`写入本机资源失败：${errMsg(err)}`);
-          return false;
-        }
-        if (preallocatedId && !projectIdRef.current && generation === modelGeneration.current) {
-          const diffId = difficultySetRef.current?.currentId ?? 'main';
-          const fromKey = midiTrackKey('scratch', diffId);
-          const toKey = midiTrackKey(preallocatedId, diffId);
-          if (fromKey && toKey) {
-            await migrateMidiTrackKey(fromKey, toKey).catch(() => false);
-          }
-          projectIdRef.current = preallocatedId;
+      let saveTarget: LocalSaveTarget = 'client';
+      const sourcePath = localSourceFolderRef.current;
+      let pendingRememberTarget: LocalSaveTarget | null = null;
+      if (!sourcePath || !sessionApprovedSourceFolders.has(sourcePath.trim().toLowerCase())) {
+        if (rememberedSaveTargetRef.current === 'source') rememberedSaveTargetRef.current = null;
+      } else if (deps.saveLocalFolder) {
+        if (rememberedSaveTargetRef.current) {
+          saveTarget = rememberedSaveTargetRef.current;
+        } else if (deps.chooseLocalSaveTarget) {
+          const meta = beatmap.data.metadata;
+          const mapName = `${meta.artist || 'Unknown'} - ${meta.title || 'Untitled'}`;
+          const choice = await deps.chooseLocalSaveTarget({
+            sourceFolderPath: sourcePath,
+            mapName,
+          });
+          if (!choice) return false;
+          saveTarget = choice.target;
+          pendingRememberTarget = choice.dontRemindThisMap ? choice.target : null;
         }
       }
-      const record = await snapshotNow();
-      if (!record) return false;
+      const generation = modelGeneration.current;
+      const saved = await snapshotForSave(generation);
+      if (!saved) return false;
+      const { record, revision } = saved;
       const sameModel = () => projectIdRef.current === record.id && generation === modelGeneration.current && !isImporting?.();
       const current = () => sameModel() && history.revision === revision;
 
       if (deps.saveLocalFolder) {
-        let savedFolder: { folderName: string; folderPath: string; writtenFiles: number; skippedCount: number };
+        let savedFolder: LocalFolderSave;
         try {
           savedFolder = await deps.saveLocalFolder({
             record,
@@ -396,8 +435,38 @@ export function useProjectOps(deps: ProjectOpsDeps) {
             sourceFolderPath: sourcePath,
           });
         } catch (err) {
+          if (saveTarget === 'source' && rememberedSaveTargetRef.current === 'source' && sameModel()) {
+            rememberedSaveTargetRef.current = null;
+          }
           toast.error(`保存到本地文件夹失败：${errMsg(err)}`);
           return false;
+        }
+        if (pendingRememberTarget && sameModel()) rememberedSaveTargetRef.current = pendingRememberTarget;
+        const receipt = savedFolder.sourceReceipt;
+        if (saveTarget === 'source' && receipt && record.difficultySet && record.localSourceFolder === sourcePath) {
+          const bind = (set: DifficultySet) =>
+            bindWrittenSourceNames(set, receipt.ids, receipt.osuNames, receipt.writtenOsuNames);
+          if (bind(record.difficultySet) !== record.difficultySet) {
+            const active = difficultySetRef.current;
+            if (active && sameModel() && localSourceFolderRef.current === sourcePath) setDifficultySet(bind(active));
+            try {
+              await enqueueLocalWrite(async () => {
+                // Merge only names into a newer autosave, preserving edits made during native I/O.
+                const latest = await projectStore.load(record.id);
+                if (latest?.difficultySet && latest.localSourceFolder === sourcePath &&
+                    latest.createdAt === record.createdAt && latest.updatedAt >= record.updatedAt) {
+                  await projectStore.save({ ...latest, difficultySet: bind(latest.difficultySet) }, { updateLastOpened: sameModel() });
+                }
+                const snap = await projectStore.loadSnapshot(record.id);
+                if (snap?.difficultySet && snap.updatedAt === record.updatedAt && snap.localSourceFolder === sourcePath) {
+                  await projectStore.saveSnapshot({ ...snap, difficultySet: bind(snap.difficultySet) });
+                }
+              });
+            } catch (err) {
+              toast.error('源路径已写入，但本机难度清单更新失败：' + errMsg(err));
+              return false;
+            }
+          }
         }
         if (saveTarget === 'client' && sameModel() && localFolderPathRef.current !== savedFolder.folderPath) {
           localFolderPathRef.current = savedFolder.folderPath;
@@ -406,7 +475,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
           await enqueueLocalWrite(async () => {
             const latest = await projectStore.load(record.id).catch(() => null);
             if (latest && latest.updatedAt === record.updatedAt) {
-              await projectStore.save({ ...latest, localFolderPath: savedFolder.folderPath });
+              await projectStore.save({ ...latest, localFolderPath: savedFolder.folderPath }, { updateLastOpened: sameModel() });
             }
             const snap = await projectStore.loadSnapshot(record.id).catch(() => null);
             if (snap && snap.updatedAt === record.updatedAt) {
@@ -456,6 +525,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
    * 手动保存到云端（文件 → 保存到云端 / 网页端状态按钮）：保存点 + markSaved + 打包上传云端。
    */
   const saveCloudNow = async (): Promise<boolean> => {
+    if (switchingRef.current) { toast.info('当前正在切换或新建难度，请稍等'); return false; }
     if (isImporting?.()) return false;
     if (uploadingRef.current) { toast.info('上一次保存还未完成，请稍等'); return false; }
     if (beatmap.objects.length === 0 && beatmap.data.timingPoints.length === 0) {
@@ -467,34 +537,12 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       return false;
     }
     uploadingRef.current = true;
-    const revision = history.revision;
     const generation = modelGeneration.current;
     const toastId = 'hsb-cloud-save';
     try {
-      await deps.flushMidiTrack?.().catch(() => false);
-      let preallocatedId: string | null = null;
-      if (deps.persistFallbackAssets) {
-        const now = Date.now();
-        const targetId = projectIdRef.current ?? `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-        if (!projectIdRef.current) preallocatedId = targetId;
-        try {
-          await deps.persistFallbackAssets(targetId);
-        } catch (err) {
-          toast.error(`写入本机资源失败：${errMsg(err)}`);
-          return false;
-        }
-        if (preallocatedId && !projectIdRef.current && generation === modelGeneration.current) {
-          const diffId = difficultySetRef.current?.currentId ?? 'main';
-          const fromKey = midiTrackKey('scratch', diffId);
-          const toKey = midiTrackKey(preallocatedId, diffId);
-          if (fromKey && toKey) {
-            await migrateMidiTrackKey(fromKey, toKey).catch(() => false);
-          }
-          projectIdRef.current = preallocatedId;
-        }
-      }
-      const record = await snapshotNow();
-      if (!record) return false;
+      const saved = await snapshotForSave(generation);
+      if (!saved) return false;
+      const { record, revision } = saved;
       const sameModel = () => projectIdRef.current === record.id && generation === modelGeneration.current && !isImporting?.();
       const current = () => sameModel() && history.revision === revision;
       if (current()) {
@@ -566,11 +614,14 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   /** 应用解析结果（导入 .osu / 恢复 / 切换难度共用的替换路径）；seekTo = 应用后的播放位置（缺省 0）。 */
   const applyBeatmapData = (data: OsuParseResult['data'], formatVersion: number, opts: { seekTo?: number; preserveLocalFolder?: boolean; localFolderPath?: string | null; localSourceFolder?: string | null } = {}) => {
     modelGeneration.current++;
+    pendingScratchIdRef.current = null;
     if (opts.localFolderPath !== undefined || !opts.preserveLocalFolder) legacyFolderNameRef.current = null;
     if (opts.localFolderPath !== undefined) localFolderPathRef.current = opts.localFolderPath;
     else if (!opts.preserveLocalFolder) localFolderPathRef.current = null;
     if (opts.localSourceFolder !== undefined) {
       localSourceFolderRef.current = opts.localSourceFolder;
+      const key = opts.localSourceFolder?.trim().toLowerCase();
+      if (key) sessionApprovedSourceFolders.add(key);
       rememberedSaveTargetRef.current = null;
     } else if (!opts.preserveLocalFolder) {
       localSourceFolderRef.current = null;
@@ -744,8 +795,8 @@ export function useProjectOps(deps: ProjectOpsDeps) {
    * （clipboardRef 不动）；撤销历史 / 选择清空（lazer 切换 = 新的编辑器实例）。背景按目标难度的文件名换。
    * 切换前有没保存的改动 → 切换后仍算未保存（markUnsaved；显式保存时整个谱面集一起上传）。
    */
-  const switchingRef = useRef(false);
   const doSwitchDifficulty = async (targetId: string) => {
+    if (uploadingRef.current) { toast.info('上一次保存还未完成，请稍等'); return; }
     const set = difficultySetRef.current;
     const pid = projectIdRef.current;
     if (!set || !pid || switchingRef.current || isImporting?.()) return;
@@ -847,14 +898,27 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     setBackgroundBlob(bg?.blob ?? null);
   };
 
-  /** 新建难度（空白 / 复制当前难度）：自动升级为多难度谱面集，同步共享元数据并切换到新建难度。 */
-  const doCreateDifficulty = async (
-    draft: SongSetupDraft,
-    createMode: CreateDifficultyMode,
-  ): Promise<{ ok: true; newId: string } | { ok: false; error: string; field?: SongSetupErrorField }> => {
+  // Hold the same lock across async metadata, difficulty and MIDI writes as during a switch.
+  const runDifficultyMutation = async <T extends { ok: true }>(
+    mutate: () => Promise<T | { ok: false; error: string; field?: SongSetupErrorField }>,
+  ): Promise<T | { ok: false; error: string; field?: SongSetupErrorField }> => {
+    if (uploadingRef.current) return { ok: false, error: '上一次保存还未完成，请稍候重试' };
     if (switchingRef.current || isImporting?.()) {
       return { ok: false, error: '当前正在切换或导入谱面，请稍候重试' };
     }
+    switchingRef.current = true;
+    try {
+      return await mutate();
+    } finally {
+      switchingRef.current = false;
+    }
+  };
+
+  /** 新建难度（空白 / 复制当前难度）：自动升级为多难度谱面集，同步共享元数据并切换到新建难度。 */
+  const doCreateDifficulty = (
+    draft: SongSetupDraft,
+    createMode: CreateDifficultyMode,
+  ) => runDifficultyMutation<{ ok: true; newId: string }>(async () => {
     const baseSet = difficultySetRef.current;
     const existingVersions = baseSet
       ? baseSet.entries.map((e) => e.version)
@@ -862,7 +926,6 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     const check = validateSongSetupDraft(draft, existingVersions, 'create');
     if (!check.ok) return check;
 
-    switchingRef.current = true;
     try {
       await deps.flushMidiTrack?.().catch(() => false);
       const time = player.clock.currentTime;
@@ -976,18 +1039,13 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     } catch (error) {
       const msg = error instanceof Error ? error.message : '新建难度失败';
       return { ok: false, error: msg };
-    } finally {
-      switchingRef.current = false;
     }
-  };
+  });
 
   /** 应用谱面设置到当前难度（四标签页），并按 osu! 官方语义同步同谱面集共享元数据。 */
-  const doApplySongSetup = async (
+  const doApplySongSetup = (
     draft: SongSetupDraft,
-  ): Promise<{ ok: true; sharedMetadataChanged: boolean; backgroundChanged: boolean } | { ok: false; error: string; field?: SongSetupErrorField }> => {
-    if (switchingRef.current || isImporting?.()) {
-      return { ok: false, error: '当前正在切换或导入谱面，请稍候重试' };
-    }
+  ) => runDifficultyMutation<{ ok: true; sharedMetadataChanged: boolean; backgroundChanged: boolean }>(async () => {
     const baseSet = difficultySetRef.current;
     const existingVersions = baseSet
       ? baseSet.entries.map((e) => e.version)
@@ -1076,12 +1134,10 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       await resolveAndApplyBackground(projectIdRef.current, nextBg).catch(() => {});
     }
     return { ok: true, sharedMetadataChanged: sharedMetaChanged, backgroundChanged };
-  };
+  });
 
   /** 删除非当前编辑中的 .osu 难度文件。 */
-  const doDeleteDifficulty = async (
-    targetId: string,
-  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+  const doDeleteDifficulty = (targetId: string) => runDifficultyMutation<{ ok: true }>(async () => {
     const set = difficultySetRef.current;
     const pid = projectIdRef.current;
     if (!set || !pid) return { ok: false, error: '当前没有可删除的其它难度' };
@@ -1098,7 +1154,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     setDirty(true);
     void cacheNow();
     return { ok: true };
-  };
+  });
 
   return {
     saveNowRef,
