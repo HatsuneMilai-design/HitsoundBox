@@ -33,6 +33,7 @@ import {
 } from '@/components/mascot/mascotInteraction';
 import {
   DEFAULT_MASCOT_SETTINGS,
+  loadMascotCollapsed,
   loadMascotSettings,
   resolveEffectiveScale,
   resolveSpriteSize,
@@ -301,8 +302,10 @@ describe('看板娘「十云」前端逻辑与八帧无残影立绘', () => {
     expect(kickBanter.text).toBeTruthy();
 
     expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, false)).toBe(1);
-    expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, true)).toBe(1);
+    expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, true)).toBe(0.72);
     expect(resolveEffectiveScale({ ...DEFAULT_MASCOT_SETTINGS, scale: 2.5 }, true)).toBe(1.5);
+    expect(loadMascotCollapsed(390)).toBe(true);
+    expect(loadMascotCollapsed(1280)).toBe(false);
     expect(resolveSpriteSize(0.5)).toEqual({ width: 119, height: 121 });
     expect(resolveSpriteSize(1)).toEqual({ width: 198, height: 202 });
   });

@@ -3,12 +3,14 @@ import { createEmptyBeatmapData } from '@/editor/beatmap/types';
 import { EDITOR_MODAL_ATTR } from '@/editor/editorModal';
 import { createMemoryBackend, ProjectAssetStore } from '@/editor/persistence/localStore';
 import {
+  buildBatchDeleteConfirmMessage,
   collectBeatmapFileItems,
   filterBeatmapFileItems,
   formatFileBytes,
   isPreviewableAudioFilename,
   isPreviewableImageFilename,
   MAX_AUDIO_TRACK_BYTES,
+  resolveBeatmapFileSelectionToggle,
   resolveStoredBackground,
   sanitizeUploadedBeatmapFilename,
   validateReplacementAudioFile,
@@ -147,5 +149,61 @@ describe('beatmapFiles 校验与资源管理器逻辑', () => {
     expect((await resolveStoredBackground(store, pid, 'diff2.png'))?.filename).toBe('diff2.png');
     expect((await resolveStoredBackground(store, pid, 'extra.webp'))?.filename).toBe('extra.webp');
     expect(await resolveStoredBackground(store, pid, 'missing.jpg')).toBeNull();
+  });
+
+  it('支持图谱文件单选、Shift 连选与批量删除确认文案生成', () => {
+    const ids = ['f1', 'f2', 'f3', 'f4'];
+    const r1 = resolveBeatmapFileSelectionToggle(ids, new Set(), null, 'f2', false);
+    expect(r1).toEqual({ selected: new Set(['f2']), anchorId: 'f2' });
+
+    const r2 = resolveBeatmapFileSelectionToggle(ids, r1.selected, r1.anchorId, 'f4', true);
+    expect(r2).toEqual({ selected: new Set(['f2', 'f3', 'f4']), anchorId: 'f2' });
+
+    const r3 = resolveBeatmapFileSelectionToggle(ids, r2.selected, r2.anchorId, 'f3', false);
+    expect(r3).toEqual({ selected: new Set(['f2', 'f4']), anchorId: 'f3' });
+
+    expect(resolveBeatmapFileSelectionToggle(ids, r3.selected, r3.anchorId, 'protected', false)).toEqual({
+      selected: new Set(['f2', 'f4']),
+      anchorId: 'f3',
+    });
+
+    const msg = buildBatchDeleteConfirmMessage([
+      {
+        id: 'osu:d2',
+        filename: 'Hard.osu',
+        kind: 'osu',
+        category: 'beatmap',
+        size: 100,
+        isProtected: false,
+        canPreviewImage: false,
+        canPreviewAudio: false,
+      },
+      {
+        id: 'sample:a.wav',
+        filename: 'a.wav',
+        kind: 'sample',
+        category: 'sample',
+        size: 100,
+        isProtected: false,
+        isReferenced: true,
+        canPreviewImage: false,
+        canPreviewAudio: true,
+      },
+      {
+        id: 'background:bg.jpg',
+        filename: 'bg.jpg',
+        kind: 'background',
+        category: 'image',
+        size: 100,
+        isProtected: false,
+        isCurrentBackground: true,
+        canPreviewImage: true,
+        canPreviewAudio: false,
+      },
+    ]);
+    expect(msg).toContain('批量移除这 3 个文件');
+    expect(msg).toContain('1 个谱面难度');
+    expect(msg).toContain('1 个已引用音效');
+    expect(msg).toContain('当前背景');
   });
 });

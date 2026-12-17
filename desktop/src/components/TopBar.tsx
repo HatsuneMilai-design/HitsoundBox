@@ -58,7 +58,7 @@ export default function TopBar() {
         </button>
       </nav>
 
-      <div className={adaptDevice ? "min-w-0 flex-1" : "flex-1"} />
+      <div className={`site-topbar-spacer ${adaptDevice ? "min-w-0 flex-1" : "flex-1"}`} />
 
       {/* volume（移动端只留静音按钮之外的精简空间，整组隐藏） */}
       <div className="site-topbar-volume hidden md:flex items-center gap-2 w-40" data-tour="volume">
@@ -93,7 +93,7 @@ export default function TopBar() {
             <button
               data-tour="user-avatar"
               aria-label={`打开 ${user.username} 的账号菜单`}
-              className="site-topbar-account flex items-center gap-2 rounded-full pl-0.5 pr-2 py-0.5 hover:bg-[#28243c] transition-colors"
+              className="site-topbar-account flex shrink-0 items-center gap-2 rounded-full pl-0.5 pr-2 py-0.5 hover:bg-[#28243c] transition-colors"
             >
               <Avatar className="h-8 w-8 border border-[#28243c]">
                 <AvatarImage src={user.avatar || undefined} alt={user.username} />

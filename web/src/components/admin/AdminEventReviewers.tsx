@@ -208,7 +208,7 @@ export function AdminEventReviewers() {
                 key={ev.postId}
                 type="button"
                 onClick={() => setSelectedPostId(ev.postId)}
-                className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-all active:scale-[0.98] ${
+                className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-[0.98] ${
                   active
                     ? 'border-[#FF66AB]/60 bg-[#FF66AB]/15 text-[#ffd6e9]'
                     : 'border-[#28243c] bg-[#0e0d18] text-zinc-300 hover:border-[#3c365a] hover:text-white'
@@ -250,7 +250,7 @@ export function AdminEventReviewers() {
                     aria-pressed={active}
                     disabled={busy}
                     onClick={() => setNewRole(roleOption)}
-                    className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-all enabled:active:scale-95 disabled:cursor-not-allowed ${
+                    className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-[background-color,border-color,color,box-shadow,opacity,transform] enabled:active:scale-95 disabled:cursor-not-allowed ${
                       active ? 'bg-[#FF66AB]/25 text-[#ffd6e9]' : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
@@ -307,7 +307,7 @@ export function AdminEventReviewers() {
                               onClick={() => {
                                 if (!active) void handleRoleChange(r.osuId, roleOption);
                               }}
-                              className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition-all enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-55 ${
+                              className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition-[background-color,border-color,color,box-shadow,opacity,transform] enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-55 ${
                                 active ? 'bg-[#FF66AB]/25 text-[#ffd6e9]' : 'text-zinc-400 hover:text-zinc-200'
                               }`}
                             >

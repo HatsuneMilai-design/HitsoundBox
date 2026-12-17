@@ -97,7 +97,7 @@ function formatRelTime(ts: number): string {
 }
 
 function formatBytes(bytes: number | null): string {
-  if (!bytes || bytes <= 0) return '—';
+  if (!bytes || bytes <= 0) return '-';
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
@@ -1241,7 +1241,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
                               <div className="hsb-mq-card-sub">
                                 {[sub.artist, sub.difficulty ? `[${sub.difficulty}]` : null]
                                   .filter(Boolean)
-                                  .join(' · ') || '—'}
+                                  .join(' · ') || '-'}
                               </div>
                               <div className="hsb-mq-card-meta">
                                 <span className="hsb-mq-card-meta-left">
@@ -1345,7 +1345,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
                         <div className="hsb-mq-stat-tile">
                           <span className="hsb-mq-stat-label">BPM / 星数</span>
                           <span className="hsb-mq-stat-value">
-                            {selectedSub.bpm ? `${selectedSub.bpm} BPM` : '—'}
+                            {selectedSub.bpm ? `${selectedSub.bpm} BPM` : '-'}
                             {selectedSub.stars != null ? ` · ${selectedSub.stars.toFixed(2)}★` : ''}
                           </span>
                         </div>

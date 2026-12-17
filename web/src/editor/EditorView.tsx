@@ -221,7 +221,7 @@ function describeIndexApply(r: ApplySampleIndexResult): string {
   if (r.cleared > 0) parts.push(`清除物件自带序号 ${r.cleared} 个`);
   return parts.length > 0 ? `：${parts.join('、')}` : '';
 }
-import { buildSampleGroups } from './hitsound/sampleGroups';
+import { buildSampleGroups, collectOrphanedSampleFileKeysAfterRemovingTimings } from './hitsound/sampleGroups';
 import { sampleFileKey, type BeatmapSampleName } from './hitsound/beatmapSamples';
 import { createValueStore } from './core/valueStore';
 import { BottomTimeLabel } from './BottomTimeLabel';
@@ -4236,12 +4236,21 @@ export default function EditorView() {
     timingAnchorStore.set(null);
     setTimingPopover({ key });
   };
+  const buildRemoveTimingCommands = (targetRows: readonly TimingPointRow[]): EditorCommand[] => {
+    const cmds: EditorCommand[] = targetRows.map((r) => new RemoveTimingPointCommand(r));
+    const orphanKeys = collectOrphanedSampleFileKeysAfterRemovingTimings(beatmap.data, targetRows);
+    for (const key of orphanKeys) {
+      const prev = beatmap.data.sampleFiles[key];
+      if (prev) cmds.push(new SetSampleFileCommand(key, prev, null));
+    }
+    return cmds;
+  };
   /** 靠近红 / 绿线时的「−」：删掉对准的那条（2026-10-09 用户定只认线本身、不看细分线；一步撤销；打开着它的浮窗随行消失自动关）。 */
   const doQuickRemoveTiming = (kind: QuickTimingKind, hit: QuickAddHit) => {
     if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
     const key = hit.targets[kind];
     const row = key ? beatmap.controlPoints.rows.find((r) => timingMarkerKey(r) === key) : undefined;
-    if (row) applyOpsAsTransaction(history, kind === 'red' ? '删除红线' : '删除绿线', [new RemoveTimingPointCommand(row)]);
+    if (row) applyOpsAsTransaction(history, kind === 'red' ? '删除红线' : '删除绿线', buildRemoveTimingCommands([row]));
   };
 
   // 点击浮窗与时间轴以外 → 收起（时间轴内的按下由 onTimingClick 处理：切换 / 收起）。
@@ -4413,7 +4422,7 @@ export default function EditorView() {
 
   const doRemoveTimingsFromPanel = (rows: readonly TimingPointRowLike[]) => {
     if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    const cmds = rows.map((r) => new RemoveTimingPointCommand(r as TimingPointRow));
+    const cmds = buildRemoveTimingCommands(rows as readonly TimingPointRow[]);
     if (cmds.length > 0) applyOpsAsTransaction(history, rows.length > 1 ? '批量删除时间点' : '删除时间点', cmds);
   };
 
@@ -4953,6 +4962,7 @@ export default function EditorView() {
             if (!placement.isPlacing) history.redo();
           },
           onSave: () => void saveNowRef.current(),
+          onSaveCloud: () => void saveCloudNowRef.current(),
           onTool: (next) => setTool(next),
           onToggleNewCombo: doToggleNewCombo,
           onCycleGridSpacing: cyclePositionGridSpacing,
@@ -6002,6 +6012,7 @@ export default function EditorView() {
           }
           hotkeyOf={(id) => {
             if (id === 'file.save') return formatBindings(shortcutManager.getBindings('save'));
+            if (id === 'file.save-cloud') return formatBindings(shortcutManager.getBindings('save-cloud'));
             if (id === 'help.shortcuts') return formatBindings(shortcutManager.getBindings('open-shortcuts'));
             if (id === 'feature.grid-spacing') return formatBindings(shortcutManager.getBindings('cycle-grid-spacing'));
             if (id === 'feature.position-grid') return formatBindings(shortcutManager.getBindings('toggle-position-grid'));

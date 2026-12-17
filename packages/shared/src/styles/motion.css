@@ -70,20 +70,20 @@
     .hsb-bml-list *
   ) {
     transition:
-      background-color var(--hsb-dur-fast) ease,
-      border-color var(--hsb-dur-fast) ease,
-      color var(--hsb-dur-fast) ease,
-      box-shadow var(--hsb-dur-fast) ease,
-      opacity var(--hsb-dur-fast) ease,
-      filter var(--hsb-dur-fast) ease,
-      transform var(--hsb-dur-press) ease;
+      background-color var(--hsb-dur-fast) var(--hsb-ease),
+      border-color var(--hsb-dur-fast) var(--hsb-ease),
+      color var(--hsb-dur-fast) var(--hsb-ease),
+      box-shadow var(--hsb-dur-fast) var(--hsb-ease),
+      opacity var(--hsb-dur-fast) var(--hsb-ease),
+      filter var(--hsb-dur-fast) var(--hsb-ease),
+      transform var(--hsb-dur-press) var(--hsb-ease);
   }
 
   :where(input, textarea, select):not([data-motion='none'], [data-motion='none'] *, .editor-view *) {
     transition:
-      border-color var(--hsb-dur-fast) ease,
-      background-color var(--hsb-dur-fast) ease,
-      box-shadow var(--hsb-dur-fast) ease;
+      border-color var(--hsb-dur-fast) var(--hsb-ease),
+      background-color var(--hsb-dur-fast) var(--hsb-ease),
+      box-shadow var(--hsb-dur-fast) var(--hsb-ease);
   }
 }
 
@@ -125,9 +125,9 @@
   .workshop-project-card
 ):not([data-motion='none'], [data-motion='none'] *, .editor-view *, .hsb-bml-list *) {
   transition:
-    border-color var(--hsb-dur-base) ease,
+    border-color var(--hsb-dur-base) var(--hsb-ease),
     background-color var(--hsb-dur-surface) var(--hsb-ease),
-    box-shadow var(--hsb-dur-surface) ease;
+    box-shadow var(--hsb-dur-surface) var(--hsb-ease);
 }
 
 :where(
@@ -166,9 +166,9 @@
 :root .redesigned-beatmap--home .redesigned-beatmap-body,
 :root .redesigned-beatmap--profile .redesigned-beatmap-body {
   transition:
-    border-color var(--hsb-dur-base) ease,
+    border-color var(--hsb-dur-base) var(--hsb-ease),
     background-color var(--hsb-dur-surface) var(--hsb-ease),
-    box-shadow var(--hsb-dur-surface) ease;
+    box-shadow var(--hsb-dur-surface) var(--hsb-ease);
 }
 :root .redesigned-beatmap--home:hover .redesigned-beatmap-body,
 :root .redesigned-beatmap--home:focus-within .redesigned-beatmap-body,
@@ -182,12 +182,12 @@
 /* ── 3. 可复用交互原语（供新组件直接组合） ──────────────────────────────── */
 .hsb-motion-btn {
   transition:
-    background-color var(--hsb-dur-fast) ease,
-    border-color var(--hsb-dur-fast) ease,
-    color var(--hsb-dur-fast) ease,
-    box-shadow var(--hsb-dur-fast) ease,
-    filter var(--hsb-dur-fast) ease,
-    transform var(--hsb-dur-press) ease;
+    background-color var(--hsb-dur-fast) var(--hsb-ease),
+    border-color var(--hsb-dur-fast) var(--hsb-ease),
+    color var(--hsb-dur-fast) var(--hsb-ease),
+    box-shadow var(--hsb-dur-fast) var(--hsb-ease),
+    filter var(--hsb-dur-fast) var(--hsb-ease),
+    transform var(--hsb-dur-press) var(--hsb-ease);
 }
 .hsb-motion-btn:hover:not(:disabled) {
   border-color: rgb(255 102 171 / 42%);
@@ -245,7 +245,7 @@
   opacity: 0;
   transition:
     grid-template-rows var(--hsb-dur-surface) var(--hsb-ease),
-    opacity var(--hsb-dur-base) ease;
+    opacity var(--hsb-dur-base) var(--hsb-ease);
 }
 .hsb-motion-collapse[data-motion='none'],
 [data-motion='none'] .hsb-motion-collapse {

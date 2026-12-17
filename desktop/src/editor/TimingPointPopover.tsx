@@ -95,7 +95,7 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
         </div>
         <button
           type="button"
-          className="-mr-1 ml-auto inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[13px] leading-none text-zinc-500 transition-all hover:bg-[#28243c] hover:text-zinc-100 active:scale-90"
+          className="-mr-1 ml-auto inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[13px] leading-none text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-zinc-100 active:scale-90"
           title="关闭（Esc）"
           aria-label="关闭"
           data-testid="tp-close"
@@ -244,7 +244,7 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
             </span>
             <button
               type="button"
-              className="h-5 cursor-pointer rounded px-1.5 text-[10px] text-zinc-400 transition-all hover:bg-[#28243c] hover:text-zinc-100 active:scale-95"
+              className="h-5 cursor-pointer rounded px-1.5 text-[10px] text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-zinc-100 active:scale-95"
               data-testid="tp-mark-clear"
               onClick={props.onClearMarks}
             >

@@ -2,9 +2,25 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 308,
+  "publicEntries": 309,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-lag-timeline-offset-sync-fix",
+      "sources": [
+        "packages/shared/src/editor/audio/heardClock.ts",
+        "packages/shared/src/editor/audio/audioClock.ts",
+        "desktop/src/editor/audio/trackPlayer.ts",
+        "web/src/editor/audio/trackPlayer.ts",
+        "desktop/src/editor/audio/timeStretch.ts",
+        "web/src/editor/audio/timeStretch.ts",
+        "desktop/src/editor/timeline/TimelineCanvas.ts",
+        "web/src/editor/timeline/TimelineCanvas.ts"
+      ],
+      "basis": "Fixed OutputLatencyTracker outlier/spike contamination causing persistent session-level offset, aligned AudioClock/TrackPlayer/TimeStretcher source start anchoring and silent reanchor on async resume and stretch warm-up, and kept TimelineCanvas time-drag release aligned with the last rendered preview across desktop and web",
+      "evidence": "修复编辑器卡顿后音频延迟估计漂移、起播与变速重锚错位以及播放中拖动物件松手卡顿偏移问题",
+      "sourceTimestamp": "2026-12-15T16:38:00.000Z"
+    },
     {
       "id": "editor-stability-live-sync-and-desktop-hardening",
       "sources": [

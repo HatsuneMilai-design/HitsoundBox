@@ -3,6 +3,23 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "editor-lag-timeline-offset-sync-fix",
+    "title": "修复编辑器卡顿后物件时间轴可能出现偏移的问题",
+    "items": [
+      "修复浏览器或设备音频短暂卡顿后，播放画面与物件时间轴可能持续偏移的问题，卡顿恢复后自动保持音画同步，无需刷新页面。",
+      "优化起播、跳转与变速切换时的音频同步时机，避免主线程短暂阻塞或变速预热导致音画错位。",
+      "修复播放中在时间轴拖动物件遇卡顿松手时，物件落点可能多偏移一段距离的问题，确保提交结果与松手前预览一致。"
+    ],
+    "date": "2026-12-16",
+    "time": "00:38:00",
+    "timeSource": "record",
+    "kind": "fix",
+    "areas": [
+      "编辑器",
+      "桌面端"
+    ]
+  },
+  {
     "id": "editor-stability-live-sync-and-desktop-hardening",
     "title": "修复编辑撤销、多人协作同步、谱面导出与桌面端本地保存等多项稳定性问题",
     "items": [

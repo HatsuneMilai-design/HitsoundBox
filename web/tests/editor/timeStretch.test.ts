@@ -5,7 +5,7 @@
 // ④ 哨兵 onended 自然播完检测（loop 回跳）；⑤ prep 完成后 fallback→stretch 无缝升级；
 // ⑥ prepare 竞态丢弃、dispose 释放（dropBuffers/disconnect）。
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { audioDebug } from '@/editor/audio/debugAudio';
 import { TimeStretcher, type StretchNodeLike } from '@/editor/audio/timeStretch';
 import {
@@ -222,6 +222,24 @@ const flush = async (times = 5) => {
 beforeEach(() => audioDebug.reset());
 
 describe('TimeStretcher.prepare：节点生命周期', () => {
+  it.each([[2500, 2.5], [500, 1], [NaN, 1], [Infinity, 1], [undefined, 1]] as const)(
+    'whenMs=%s 时节点、淡入和哨兵共用同一起点 %ss', async (whenMs, t) => {
+      const ctx = new FakeAudioContext();
+      const f = makeFactory();
+      const ts = new TimeStretcher({ context: ctx, output: new FakeGain(), factory: f.factory });
+      await ts.prepare(makeFakeBuffer(5));
+      ctx.currentTime = 1;
+      ts.createHandle(0.5, 5000)!.start(1000, whenMs);
+      expect(f.nodes[0].startCalls[0]).toMatchObject({ when: t, offset: 1, rate: 0.5 });
+      expect(ctx.gains[0].gain.setTargetCalls).toContainEqual({
+        value: 1, startTime: t, timeConstant: TRACK_FADE_TIME_CONSTANT_S,
+      });
+      expect(ctx.sources[0].startArgs?.when).toBe(t);
+      expect(ctx.sources[0].stopArgs).toEqual([t + 8]);
+      ts.dispose();
+    },
+  );
+
   it('ready：factory 收到声道数（≤2），addBuffers 喂整轨每声道等长数据，链 = node → 包络 gain → 主 gain', async () => {
     const ctx = new FakeAudioContext();
     const mainGain = new FakeGain();
@@ -408,6 +426,24 @@ describe('TrackPlayer stretch 路由', () => {
     expect(ctx.sources[0].playbackRate.value).toBe(0.75);
   });
 
+  it.each(['pause', 'rate=1'])('预备完成前已 %s，不升级或发出额外时钟事件', async action => {
+    const { ctx, player, f } = setup(5, { defer: true });
+    await player.load(new ArrayBuffer(8));
+    player.setRate(0.5);
+    player.play();
+    if (action === 'pause') player.pause();
+    else player.setRate(1);
+    const count = ctx.sources.length;
+    const listener = vi.fn();
+    player.clock.subscribe(listener);
+    f.releaseAll();
+    await flush();
+    expect(player.timeStretchState).toBe('ready');
+    expect(f.nodes[0].startCalls).toHaveLength(0);
+    expect(ctx.sources).toHaveLength(count);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it('预备完成时正以 fallback 播放 → 原位重建升级为 stretch（位置连续）', async () => {
     const { ctx, player, f } = setup(60, { defer: true });
     await player.load(new ArrayBuffer(8));
@@ -415,10 +451,15 @@ describe('TrackPlayer stretch 路由', () => {
     player.play();
     ctx.currentTime = 2; // 位置 1000ms（rate 0.5）
     expect(audioDebug.snapshot().timeStretchMode).toBe('fallback');
+    const listener = vi.fn();
+    player.clock.subscribe(listener);
+    const serial = player.clock.seekSerial;
 
     f.releaseAll();
     await flush();
 
+    expect(player.clock.seekSerial).toBe(serial);
+    expect(listener).not.toHaveBeenCalled();
     expect(player.timeStretchState).toBe('ready');
     expect(audioDebug.snapshot().timeStretchMode).toBe('stretch');
     // 重建 = 旧源淡出停 + node.start 于当前位置 1000ms

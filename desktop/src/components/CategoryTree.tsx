@@ -166,7 +166,7 @@ function TreeRow({ node, depth, scope = 'official' }: { node: TreeNode; depth: n
         {isSiteFolder && (
           <button
             type="button"
-            className={`shrink-0 flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-all cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#FF66AB] active:scale-90 ${
+            className={`shrink-0 flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#FF66AB] active:scale-90 ${
               isDownloadingFolder
                 ? 'opacity-100 text-[#FF66AB]'
                 : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
@@ -305,7 +305,7 @@ function UserCategorySection({ user }: { user: UserLibraryGroup }) {
         )}
         <button
           type="button"
-          className={`shrink-0 flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-all cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#FF66AB] active:scale-90 ${
+          className={`shrink-0 flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#FF66AB] active:scale-90 ${
             isDownloadingThisUser
               ? 'opacity-100 text-[#FF66AB]'
               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
@@ -392,7 +392,7 @@ function StableOfficialSection() {
         </span>
         <button
           type="button"
-          className={`shrink-0 flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-all cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#FF66AB] active:scale-90 ${
+          className={`shrink-0 flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#FF66AB] active:scale-90 ${
             isDownloadingOfficial
               ? 'opacity-100 text-[#FF66AB]'
               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
@@ -453,7 +453,7 @@ function BuiltinDrumsSection() {
         </span>
         <button
           type="button"
-          className={`shrink-0 flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-all cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#FF66AB] active:scale-90 ${
+          className={`shrink-0 flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#FF66AB] active:scale-90 ${
             isDownloadingSite
               ? 'opacity-100 text-[#FF66AB]'
               : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
@@ -590,7 +590,7 @@ function FileHitRow({ hit, onNavigate }: { hit: SearchFileHit; onNavigate?: () =
       title={`${hit.libraryName} / ${hit.path}`}
     >
       <button
-        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#FF66AB]/15 text-[#FF66AB] transition-all cursor-pointer hover:bg-[#FF66AB] hover:text-[var(--hsb-on-accent,#2a0f1f)] active:scale-90"
+        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#FF66AB]/15 text-[#FF66AB] transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB] hover:text-[var(--hsb-on-accent,#2a0f1f)] active:scale-90"
         title="试听"
         onClick={(e) => {
           e.stopPropagation();
@@ -769,7 +769,7 @@ function OfficialBeatmapSearchHit({ hit }: { hit: OfficialBeatmapHit }) {
 function ResultSection({ title, count, more = false, emptyText = '无结果', children }: { title: string; count: number; more?: boolean; emptyText?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="pt-1">
-      <div className="px-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+      <div className="px-1.5 pb-0.5 text-xs font-medium text-zinc-400">
         {title}（{count}{more ? '+' : ''}）
       </div>
       {count > 0 ? children : <div className="px-1.5 py-1 text-[11px] text-zinc-500">{emptyText}</div>}
@@ -1197,7 +1197,7 @@ export default function CategoryTree({ width, embedded = false, loadLibraries = 
                     onClick={() => {
                       onFilter(EMPTY_FILTERS);
                     }}
-                    className="rounded px-1.5 py-0.5 text-[10px] text-zinc-500 transition-all cursor-pointer hover:bg-[#FF66AB]/10 hover:text-[#FF66AB] active:scale-95"
+                    className="rounded px-1.5 py-0.5 text-[10px] text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/10 hover:text-[#FF66AB] active:scale-95"
                   >
                     清空筛选
                   </button>
@@ -1258,7 +1258,7 @@ export default function CategoryTree({ width, embedded = false, loadLibraries = 
                   {(moreFiles || loadingMore) && (
                     <button
                       type="button"
-                      className="mt-1 w-full rounded-md border border-[#28243c] py-2 text-[10px] text-zinc-400 transition-all cursor-pointer hover:border-[#FF66AB]/40 hover:bg-[#FF66AB]/8 hover:text-[#FF66AB] active:scale-[0.99] disabled:opacity-50"
+                      className="mt-1 w-full rounded-md border border-[#28243c] py-2 text-[10px] text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:border-[#FF66AB]/40 hover:bg-[#FF66AB]/8 hover:text-[#FF66AB] active:scale-[0.99] disabled:opacity-50"
                       disabled={loadingMore}
                       onClick={() => void loadMore()}
                     >

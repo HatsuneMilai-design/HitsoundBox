@@ -67,6 +67,7 @@ const EXPECTED_ACTION_IDS = [
   'undo',
   'redo',
   'save',
+  'save-cloud',
   'select-all',
   'copy',
   'cut',
@@ -789,6 +790,49 @@ describe('filterShortcutActions（§十五 面板搜索）', () => {
 });
 
 describe('attachEditorShortcuts（DOM 薄封装）', () => {
+  it('云端保存只响应 Ctrl+Alt+S 或 Cmd+Option+S，保留已有自定义绑定', () => {
+    const m = new ShortcutManager();
+    const mods = { ctrl: true, alt: true };
+    expect(m.matchEvent(key('s', mods))).toBe('save-cloud');
+    expect(m.matchEvent(key('s', { meta: true, alt: true }))).toBe('save-cloud');
+    expect(m.matchEvent(key('ß', { meta: true, alt: true, code: 'KeyS' }))).toBe('save-cloud');
+    expect(formatBindings(m.getBindings('save-cloud'))).toBe('Ctrl+Alt+S');
+    expect(m.matchEvent(key('s', { ctrl: true }))).toBe('save');
+    expect(m.matchEvent(key('s', { ctrl: true, shift: true }))).toBe('scale-popover');
+    for (const other of [{}, { alt: true }, { ...mods, shift: true }]) {
+      expect(m.matchEvent(key('s', other))).not.toBe('save-cloud');
+    }
+
+    const storage = fakeStorage();
+    new ShortcutManager({ copy: [{ key: 's', ...mods }] }).save(storage);
+    expect(ShortcutManager.load(storage).matchEvent(key('s', mods))).toBe('copy');
+  });
+
+  it('云端保存阻止默认行为，长按只上传一次，输入和挂起时放行', () => {
+    const w = fakeWindow();
+    const mods = { ctrl: true, alt: true };
+    let calls = 0;
+    let suspended = false;
+    attachEditorShortcuts(w.target, new ShortcutManager(), {
+      onSaveCloud: () => { calls++; },
+    }, { isSuspended: () => suspended });
+    const press = event('s', mods);
+    w.fire(press.e);
+    expect(press.prevented()).toBe(true);
+    expect(calls).toBe(1);
+    const held = event('s', { ...mods, repeat: true });
+    w.fire(held.e);
+    expect(held.prevented()).toBe(true);
+    const typing = event('s', mods, { tagName: 'INPUT', type: 'text' });
+    w.fire(typing.e);
+    expect(typing.prevented()).toBe(false);
+    suspended = true;
+    const paused = event('s', mods);
+    w.fire(paused.e);
+    expect(paused.prevented()).toBe(false);
+    expect(calls).toBe(1);
+  });
+
   function fakeWindow() {
     let listener: ((e: unknown) => void) | null = null;
     return {

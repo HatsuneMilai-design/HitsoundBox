@@ -98,9 +98,9 @@
 }
 
 .hsb-sidebar-brand-name {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 800;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.015em;
   color: #f5f3f7;
   background: linear-gradient(90deg, #ffffff 0%, #ffc2de 100%);
   -webkit-background-clip: text;

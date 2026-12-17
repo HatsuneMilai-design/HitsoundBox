@@ -130,6 +130,7 @@ export class TrackPlayer {
   private gain: GainNodeLike | null = null;
   private buffer: AudioBufferLike | null = null;
   private loadToken = 0;
+  private resumeToken = 0;
   private state: TrackPlayerState = 'empty';
   private loopEnabled = false;
   private loopStartMs = 0;
@@ -154,6 +155,8 @@ export class TrackPlayer {
     // EditorView 通过 HeardClock.setRate 直接调 clock.setRate，不会经由 TrackPlayer.setRate；
     // 监听时钟事件确保任何入口切到非 1× 都能按需预备 TimeStretcher。
     this.unsubClock = this.clock.subscribe(() => {
+      // HeardClock 也能直接暂停时钟，使上一轮播放的异步恢复失效。
+      if (!this.clock.isPlaying) this.resumeToken++;
       if (this.buffer && this.clock.playbackRate !== 1 && !this.stretcher) {
         this.prepareStretch(this.buffer);
       }
@@ -263,7 +266,14 @@ export class TrackPlayer {
 
   play(): void {
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    if (ctx.state === 'suspended') {
+      const token = ++this.resumeToken;
+      void ctx.resume().then(() => {
+        if (token === this.resumeToken && this.context === ctx && this.clock.isPlaying && ctx.state === 'running') {
+          this.clock.reanchorSource();
+        }
+      }).catch(() => {});
+    }
     if (this.buffer && this.clock.playbackRate !== 1 && !this.stretcher) this.prepareStretch(this.buffer);
     this.clock.play();
   }
@@ -393,7 +403,7 @@ export class TrackPlayer {
     void this.stretcher.prepare(buffer).then((ok) => {
       if (!ok || token !== this.loadToken) return;
       if (this.clock.isPlaying && this.clock.playbackRate !== 1) {
-        this.clock.seek(this.clock.currentTime);
+        this.clock.reanchorSource();
       }
     });
   }
@@ -440,8 +450,9 @@ export class TrackPlayer {
     src.connect(env);
     env.connect(gain);
     return {
-      start: (offsetMs) => {
-        src.start(0, Math.max(0, offsetMs) / 1000);
+      start: (offsetMs, whenMs) => {
+        const whenS = typeof whenMs === 'number' && Number.isFinite(whenMs) ? Math.max(0, whenMs / 1000) : 0;
+        src.start(whenS, Math.max(0, offsetMs) / 1000);
         audioDebug.trackSourceStarted();
       },
       stop: () => {

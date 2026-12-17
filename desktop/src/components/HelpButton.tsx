@@ -47,8 +47,8 @@ export default function HelpButton() {
           aria-label="本页使用方法"
           className={
             adaptDevice
-              ? 'fixed bottom-5 right-5 z-40 flex h-10 w-10 items-center justify-center rounded-full bg-[#FF66AB] text-[var(--hsb-on-accent,#2a0f1f)] shadow-[0_4px_16px_rgba(255,102,171,0.45)] transition-all hover:scale-105 hover:bg-[#ff7fb6] active:scale-95'
-              : 'fixed bottom-5 right-5 z-80 flex h-10 w-10 items-center justify-center rounded-full bg-[#FF66AB] text-[var(--hsb-on-accent,#2a0f1f)] shadow-[0_4px_16px_rgba(255,102,171,0.45)] transition-all hover:scale-105 hover:bg-[#ff7fb6] active:scale-95'
+              ? 'fixed bottom-5 right-5 z-40 flex h-10 w-10 items-center justify-center rounded-full bg-[#FF66AB] text-[var(--hsb-on-accent,#2a0f1f)] shadow-[0_4px_16px_rgba(255,102,171,0.45)] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:scale-105 hover:bg-[#ff7fb6] active:scale-95'
+              : 'fixed bottom-5 right-5 z-80 flex h-10 w-10 items-center justify-center rounded-full bg-[#FF66AB] text-[var(--hsb-on-accent,#2a0f1f)] shadow-[0_4px_16px_rgba(255,102,171,0.45)] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:scale-105 hover:bg-[#ff7fb6] active:scale-95'
           }
         >
           <CircleHelp size={18} />

@@ -224,7 +224,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     >
       <button
         onClick={togglePlay}
-        className={`home-sound-play flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all active:scale-95 ${
+        className={`home-sound-play flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-95 ${
           isPlaying ? 'bg-[#FF66AB] text-[var(--hsb-on-accent,#2a0f1f)] shadow-[0_0_14px_#FF66AB40]' : 'bg-[#FF66AB]/12 text-[#FF66AB] hover:bg-[#FF66AB] hover:text-[var(--hsb-on-accent,#2a0f1f)]'
         }`}
         aria-label={`${isPlaying ? '暂停' : '试听'} ${sound.name}`}
@@ -252,7 +252,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
         {canTag && libraryId !== null && (
           <button
             type="button"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-all hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90"
             title="编辑文件标签"
             aria-label={`编辑 ${sound.name} 的标签`}
             onClick={(event) => { event.stopPropagation(); setTagOpen(true); }}
@@ -260,7 +260,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
             <Tag size={15} />
           </button>
         )}
-        <button type="button" className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-all hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90" title="在音效工坊编辑副本" aria-label={`在工坊编辑 ${sound.name}`} onClick={event => { event.stopPropagation(); setSelectedSound(sound); requestWorkshopEdit(sound); useStore.getState().setView('workshop'); }}><SlidersHorizontal size={15} /></button>
+        <button type="button" className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90" title="在音效工坊编辑副本" aria-label={`在工坊编辑 ${sound.name}`} onClick={event => { event.stopPropagation(); setSelectedSound(sound); requestWorkshopEdit(sound); useStore.getState().setView('workshop'); }}><SlidersHorizontal size={15} /></button>
         {(libraryId !== null || favorite) && (
           <span onClick={(event) => event.stopPropagation()} className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-[#FF66AB]/12 hover:text-[#FF66AB]" title="收藏此音效">
             <FavoriteButton targetType="file" targetId={favorite?.targetId ?? `${libraryId}:${favoritePath}`} showCount={false} initialFavorited={!!favorite} onToggleConfirmed={favorite?.onChange} />
@@ -270,7 +270,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
           href={sound.baseUrl?.startsWith('/community/') && libraryId !== null ? communityFileDownloadUrl(libraryId, sound.path) : entryDownloadUrl(sound)}
           download={sound.name}
           onClick={(event) => event.stopPropagation()}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-all hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90"
           title="下载"
           aria-label={`下载 ${sound.name}`}
         ><Download size={15} /></a>

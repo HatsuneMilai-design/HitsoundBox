@@ -45,6 +45,7 @@ import {
 } from '@/components/mascot/mascotInteraction';
 import {
   DEFAULT_MASCOT_SETTINGS,
+  loadMascotCollapsed,
   loadMascotSettings,
   resolveEffectiveScale,
   resolveSpriteSize,
@@ -213,7 +214,9 @@ describe('桌面客户端看板娘「十云」核心与专属本地能力', () =
     expect(pickSoundBanter({ name: 'soft-kick.wav', action: 'audition' }, () => 0).text).toBeTruthy();
 
     expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, false)).toBe(1);
-    expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, true)).toBe(1);
+    expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, true)).toBe(0.72);
+    expect(loadMascotCollapsed(390)).toBe(true);
+    expect(loadMascotCollapsed(1280)).toBe(false);
     expect(resolveSpriteSize(1)).toEqual({ width: 198, height: 202 });
     expect(resolveSpriteSize(0.5)).toEqual({ width: 119, height: 121 });
   });

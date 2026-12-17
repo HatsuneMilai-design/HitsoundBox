@@ -1,7 +1,8 @@
 // audio/audioClock.ts 的锚点数学测试（全注入：假时钟 + 假音频图源）。
 // 主时钟公式：positionMs = anchorOffset + (now() − anchorNow) × rate。
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { HeardClock } from '@/editor/audio/heardClock';
 import { AudioClock, type AudioSourceHandle } from '@/editor/audio/audioClock';
 
 class FakeSource implements AudioSourceHandle {
@@ -54,6 +55,83 @@ function setup(trackLength = 60000) {
 }
 
 describe('AudioClock 锚点数学', () => {
+  it.each([[500, 0], [0, 500], [200, 300]])('创建耗时 %ims，start 耗时 %ims，均不算入播放进度', (createMs, startMs) => {
+    let now = 1000;
+    const start = vi.fn(() => { now += startMs; });
+    const clock = new AudioClock({
+      now: () => now, getTrackLength: () => 60000,
+      createSource: () => {
+        now += createMs;
+        return { start, stop: vi.fn(), setOnEnded: vi.fn() };
+      },
+    });
+    clock.setRate(1.5);
+    clock.seek(250);
+    clock.play();
+    expect(clock.currentTime).toBe(250);
+    expect(start).toHaveBeenCalledWith(250, 1000 + createMs);
+    now += 100;
+    expect(clock.currentTime).toBe(400);
+  });
+
+  it('原位重锚保留偏移、速率和可闻进度，摘除旧源回调，不发事件也不变更 seekSerial', () => {
+    const { clock, setNow, sources, getEndedCount } = setup();
+    const heard = new HeardClock(clock, () => 60);
+    clock.setAudioOffset(21);
+    clock.setRate(0.5);
+    clock.seek(-21);
+    clock.play();
+    setNow(200);
+    const serial = clock.seekSerial;
+    const listener = vi.fn();
+    clock.subscribe(listener);
+    expect(heard.currentTime).toBe(49);
+    clock.reanchorSource();
+    expect(sources[0].stopped).toBe(true);
+    sources[0].simulateEnded();
+    expect(getEndedCount()).toBe(0);
+    expect(sources[1].startedAt).toBe(100);
+    expect(clock.currentTime).toBe(79);
+    expect(heard.currentTime).toBe(49);
+    setNow(220);
+    expect(heard.currentTime).toBe(59);
+    expect(clock.seekSerial).toBe(serial);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('暂停和自然结束后重锚均无效，保留下一次从头重播语义', () => {
+    const { clock, setNow, sources } = setup(1000);
+    const listener = vi.fn();
+    clock.subscribe(listener);
+    clock.reanchorSource();
+    expect(sources).toHaveLength(0);
+    expect(listener).not.toHaveBeenCalled();
+    clock.play();
+    setNow(1000);
+    sources[0].simulateEnded();
+    listener.mockClear();
+    clock.reanchorSource();
+    expect(listener).not.toHaveBeenCalled();
+    expect(sources).toHaveLength(1);
+    expect(clock.currentTime).toBe(1000);
+    expect(clock.seekSerial).toBe(0);
+    clock.play();
+    expect(clock.currentTime).toBe(0);
+    expect(clock.seekSerial).toBe(1);
+  });
+
+  it('无轨静默走字也可连续重锚', () => {
+    let now = 0;
+    const clock = new AudioClock({ now: () => now, createSource: () => null, getTrackLength: () => 0 });
+    clock.play();
+    now = 200;
+    clock.reanchorSource();
+    clock.reanchorSource();
+    now += 50;
+    expect(clock.currentTime).toBe(250);
+    expect(clock.seekSerial).toBe(0);
+  });
+
   it('初始：停在 0', () => {
     const { clock } = setup();
     expect(clock.isPlaying).toBe(false);

@@ -20,6 +20,7 @@ interface TitleBarProps {
    */
   merged?: boolean;
   dragSurfaceSelector?: string;
+  pageTitle?: string;
 }
 
 /** Interactive descendants of a merged drag surface never start a window drag. */
@@ -46,7 +47,7 @@ const MERGED_DRAG_EXCLUDE = [
   '.live-popover',
 ].join(',');
 
-export function TitleBar({ onCloseRequest, merged = false, dragSurfaceSelector }: TitleBarProps) {
+export function TitleBar({ onCloseRequest, merged = false, dragSurfaceSelector, pageTitle }: TitleBarProps) {
   const isMaximized = useDesktopStore((s) => s.isMaximized);
   const isFullscreen = useDesktopStore((s) => s.isFullscreen);
   const windowFocused = useDesktopStore((s) => s.windowFocused);
@@ -193,7 +194,9 @@ export function TitleBar({ onCloseRequest, merged = false, dragSurfaceSelector }
       data-testid="desktop-titlebar"
     >
       {!merged && (
-        <div className="hsb-titlebar-drag" />
+        <div className="hsb-titlebar-drag">
+          {pageTitle && <span className="hsb-titlebar-context">{pageTitle}</span>}
+        </div>
       )}
       <div className="hsb-titlebar-controls">
         <button

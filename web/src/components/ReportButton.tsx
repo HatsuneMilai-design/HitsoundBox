@@ -69,7 +69,7 @@ export function ReportButton({
       <button
         onClick={onClick}
         title="举报"
-        className={`text-zinc-600 transition-all cursor-pointer hover:text-amber-300 active:scale-90 ${className}`}
+        className={`text-zinc-600 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:text-amber-300 active:scale-90 ${className}`}
       >
         <Flag size={size} />
       </button>
@@ -90,7 +90,7 @@ export function ReportButton({
                   key={k.value}
                   aria-pressed={kind === k.value}
                   onClick={() => setKind(k.value)}
-                  className={`rounded-full px-2.5 py-1 text-[11px] transition-all cursor-pointer active:scale-95 ${
+                  className={`rounded-full px-2.5 py-1 text-[11px] transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer active:scale-95 ${
                     kind === k.value
                       ? 'bg-[#FF66AB] text-[var(--hsb-on-accent,#2a0f1f)]'
                       : 'bg-[#28243c] text-zinc-400 hover:bg-[#342f4e] hover:text-white'

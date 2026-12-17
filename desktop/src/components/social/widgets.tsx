@@ -95,7 +95,7 @@ export function FavoriteButton({
       disabled={busy}
       aria-label={favorited ? '取消收藏' : '收藏'}
       title={favorited ? '取消收藏' : '收藏'}
-      className={`flex items-center gap-1 transition-all cursor-pointer active:scale-90 disabled:cursor-not-allowed disabled:opacity-60 ${
+      className={`flex items-center gap-1 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer active:scale-90 disabled:cursor-not-allowed disabled:opacity-60 ${
         favorited ? 'text-[#FF66AB] hover:text-[#ff85bc]' : 'text-zinc-500 hover:text-[#FF66AB]'
       } ${className}`}
     >
@@ -174,7 +174,7 @@ export function StarRating({
           onMouseEnter={() => !isOwn && setHover(n)}
           onFocus={() => !isOwn && setHover(n)}
           onBlur={() => setHover(0)}
-          className={`transition-all ${
+          className={`transition-[background-color,border-color,color,box-shadow,opacity,transform] ${
             isOwn ? 'cursor-not-allowed opacity-60' : 'cursor-pointer active:scale-90'
           } ${n <= shown ? 'text-amber-300' : 'text-zinc-600 hover:text-amber-200'}`}
         >
@@ -260,7 +260,7 @@ export function FollowButton({
       type="button"
       disabled={busy}
       onClick={(e) => void onClick(e)}
-      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-all cursor-pointer active:scale-95 disabled:opacity-50 ${
+      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer active:scale-95 disabled:opacity-50 ${
         following
           ? 'border border-[#FF66AB]/50 text-[#FF66AB] hover:bg-[#FF66AB]/10'
           : 'bg-[#FF66AB] text-[var(--hsb-on-accent,#2a0f1f)] hover:bg-[#ff7fb6]'

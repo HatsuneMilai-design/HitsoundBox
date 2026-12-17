@@ -47,7 +47,7 @@
 
 .hsb-mascot-quick-chat {
   position: absolute;
-  top: 46%;
+  top: 34%;
   left: calc(20% - 38px);
   width: 32px;
   height: 32px;
@@ -759,8 +759,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 13px;
+  min-height: 38px;
+  padding: 0 14px;
   border-radius: 999px;
   border: 1px solid rgb(255 102 171 / 45%);
   background: rgb(20 18 34 / 92%);
@@ -770,6 +770,13 @@
   box-shadow: 0 10px 26px rgb(0 0 0 / 50%);
   cursor: pointer;
   transition: border-color 140ms ease, color 140ms ease, transform 100ms ease;
+}
+
+@media (max-width: 768px) {
+  .hsb-mascot-restore-pill {
+    min-height: 44px;
+    padding: 0 16px;
+  }
 }
 
 .hsb-mascot-restore-pill:hover {
@@ -1142,10 +1149,11 @@
   transform: scale(0.96);
 }
 
-/* 悬停双圆钮与免打扰未读角标 */
-.hsb-mascot-quick-drawer {
+/* 悬停圆钮与免打扰未读角标 */
+.hsb-mascot-quick-drawer,
+.hsb-mascot-quick-collapse {
   position: absolute;
-  top: 66%;
+  top: 56%;
   left: calc(20% - 38px);
   width: 32px;
   height: 32px;
@@ -1165,25 +1173,33 @@
   transition: opacity 150ms ease, transform 160ms ease, border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
 
-.hsb-mascot-quick-drawer.is-right {
+.hsb-mascot-quick-collapse {
+  top: 78%;
+}
+
+.hsb-mascot-quick-drawer.is-right,
+.hsb-mascot-quick-collapse.is-right {
   left: calc(78% + 6px);
   transform: translateY(-50%) translateX(-6px) scale(0.88);
 }
 
-.hsb-mascot-quick-drawer.is-visible {
+.hsb-mascot-quick-drawer.is-visible,
+.hsb-mascot-quick-collapse.is-visible {
   opacity: 1;
   pointer-events: auto;
   transform: translateY(-50%) translateX(0) scale(1);
 }
 
 .hsb-mascot-quick-drawer:hover,
-.hsb-mascot-quick-drawer.is-active {
+.hsb-mascot-quick-drawer.is-active,
+.hsb-mascot-quick-collapse:hover {
   border-color: #ff66ab;
   background: rgb(255 102 171 / 24%);
   color: #fff;
 }
 
-.hsb-mascot-quick-drawer.is-visible:active {
+.hsb-mascot-quick-drawer.is-visible:active,
+.hsb-mascot-quick-collapse.is-visible:active {
   transform: translateY(-50%) scale(0.92);
   filter: brightness(0.92);
 }

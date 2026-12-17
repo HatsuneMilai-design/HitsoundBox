@@ -202,6 +202,96 @@ interface FakeCtx {
 }
 
 describe('OutputLatencyTracker', () => {
+  function sampler(reported = 0, graph = 0) {
+    let now = 1000;
+    let ctx: FakeCtx = {
+      currentTime: 1, outputLatency: reported / 1000,
+      getOutputTimestamp: () => ({ contextTime: 1, performanceTime: now }),
+    };
+    const tracker = new OutputLatencyTracker(() => ctx, { now: () => now, graphLatencyMs: () => graph });
+    return (lag: number, replaceContext = false) => {
+      if (replaceContext) ctx = { ...ctx };
+      now += 50;
+      ctx.currentTime = 1 + lag / 1000;
+      return tracker.read();
+    };
+  }
+
+  it('上报偏差过大：冷启动直接回退并叠加一次图延迟', () => {
+    expect(sampler(50, 4)(500)).toBeCloseTo(54);
+  });
+
+  it('上报偏差过大：单次保留 EMA，连续异常回退并叠加一次图延迟', () => {
+    const read = sampler(50, 4);
+    expect(read(60)).toBeCloseTo(64);
+    expect(read(500)).toBeCloseTo(64);
+    expect(read(80)).toBeCloseTo(66);
+    expect(read(500)).toBeCloseTo(66);
+    for (let i = 0; i < 5; i++) expect(read(500)).toBeCloseTo(54);
+    expect(read(90)).toBeCloseTo(94);
+  });
+
+  it('差值恰好 40ms 仍走 EMA，候选聚簇含 40ms 边界', () => {
+    const read = sampler();
+    read(60);
+    expect(read(100)).toBeCloseTo(64);
+    expect(read(150)).toBeCloseTo(64);
+    expect(read(190)).toBeCloseTo(64);
+    expect(read(170)).toBeCloseTo(170);
+  });
+
+  it('滑动窗口保留仍可成簇的最近两次尖峰', () => {
+    const read = sampler();
+    for (const lag of [60, 150, 180, 210]) expect(read(lag)).toBeCloseTo(60);
+    expect(read(195)).toBeCloseTo(195);
+  });
+
+  it('高延迟设备按上报值的 1.5 倍放宽偏差，超限仍拒绝', () => {
+    expect(sampler(200)(500)).toBeCloseTo(500);
+    expect(sampler(200)(501)).toBeCloseTo(200);
+  });
+
+  it('无上报时也隔离尖峰，升降阶跃各需连续三次同向聚簇', () => {
+    const read = sampler();
+    expect(read(60)).toBeCloseTo(60);
+    for (const lag of [500, 510, 60, 300, 310]) expect(read(lag)).toBeCloseTo(60);
+    expect(read(305)).toBeCloseTo(305);
+    expect(read(60)).toBeCloseTo(305);
+    expect(read(60)).toBeCloseTo(305);
+    expect(read(60)).toBeCloseTo(60);
+    expect(read(80)).toBeCloseTo(62);
+  });
+
+  it('反向尖峰打断确认，恢复到 EMA 附近也清空候选', () => {
+    const read = sampler();
+    for (const lag of [150, 60, 60, 210, 210, 150, 210, 210]) expect(read(lag)).toBeCloseTo(150);
+    expect(read(210)).toBeCloseTo(210);
+  });
+
+  it('上报偏差异常打断设备切换，合法尖峰也打断连续偏差', () => {
+    const read = sampler(60);
+    for (const lag of [70, 140, 140, 500, 140, 500, 140, 140]) expect(read(lag)).toBeCloseTo(70);
+    expect(read(140)).toBeCloseTo(140);
+  });
+
+  it.each([0, -1, NaN, Infinity, 1001])('非法 lag %s 清空 EMA 和待确认的尖峰', lag => {
+    const read = sampler();
+    read(60); read(150); read(150);
+    expect(read(lag)).toBe(0);
+    expect(read(70)).toBeCloseTo(70);
+    expect(read(150)).toBeCloseTo(70);
+  });
+
+  it('更换 context 后不继承旧设备的采样和确认计数', () => {
+    const read = sampler(50);
+    read(70); read(140); read(140);
+    expect(read(80, true)).toBeCloseTo(80);
+    expect(read(140)).toBeCloseTo(80);
+    read(500);
+    expect(read(90, true)).toBeCloseTo(90);
+    expect(read(500)).toBeCloseTo(90);
+  });
+
   it('无 getOutputTimestamp → 浏览器上报 base + output（秒 → 毫秒）', () => {
     const ctx: FakeCtx = { currentTime: 1, baseLatency: 0.01, outputLatency: 0.05 };
     const t = new OutputLatencyTracker(() => ctx, { now: () => 0 });

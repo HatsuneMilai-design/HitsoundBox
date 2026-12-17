@@ -204,7 +204,7 @@ export function AdminFiles() {
       <div className="overflow-x-auto rounded-lg border border-[#28243c]">
         <table className="w-full text-left text-xs">
           <thead>
-            <tr className="border-b border-[#28243c] bg-[#0e0d18] text-[10px] uppercase tracking-wider text-zinc-500">
+            <tr className="border-b border-[#28243c] bg-[#0e0d18] text-xs font-medium text-zinc-400">
               <th className="px-3 py-2">文件</th>
               <th className="px-3 py-2">所属库</th>
               <th className="px-3 py-2 text-right">大小</th>
@@ -236,7 +236,7 @@ export function AdminFiles() {
                   ) : (
                     <div className="flex justify-end gap-0.5">
                       <button
-                        className="cursor-pointer rounded p-1 text-zinc-500 transition-all hover:bg-[#28243c] hover:text-white active:scale-90"
+                        className="cursor-pointer rounded p-1 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-white active:scale-90"
                         title="替换文件内容（同扩展名）"
                         onClick={() => {
                           setReplaceTarget(f);
@@ -246,14 +246,14 @@ export function AdminFiles() {
                         <Upload className="h-3.5 w-3.5" />
                       </button>
                       <button
-                        className="cursor-pointer rounded p-1 text-zinc-500 transition-all hover:bg-[#28243c] hover:text-white active:scale-90"
+                        className="cursor-pointer rounded p-1 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-white active:scale-90"
                         title="重算时长"
                         onClick={() => void doRegen(f)}
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
                       </button>
                       <button
-                        className="cursor-pointer rounded p-1 text-zinc-500 transition-all hover:bg-red-500/10 hover:text-red-400 active:scale-90"
+                        className="cursor-pointer rounded p-1 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-red-500/10 hover:text-red-400 active:scale-90"
                         title="删除文件"
                         onClick={() => void doDelete(f)}
                       >

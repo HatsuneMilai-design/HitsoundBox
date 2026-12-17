@@ -591,7 +591,7 @@ export default function Tutorial({
           <div className="flex items-center gap-3">
             <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1" aria-label={`第 ${idx + 1} 步，共 ${steps.length} 步`} data-testid="tutorial-progress">
               {steps.map((_, i) => (
-                <span key={i} className={`h-1.5 shrink-0 rounded-full transition-all ${i === idx ? 'w-3.5 bg-[#FF66AB]' : 'w-1.5 bg-[#3b375b]'}`} />
+                <span key={i} className={`h-1.5 shrink-0 rounded-full transition-[width,background-color] ${i === idx ? 'w-3.5 bg-[#FF66AB]' : 'w-1.5 bg-[#3b375b]'}`} />
               ))}
             </span>
             <span className="shrink-0 text-[11px] tabular-nums leading-4 text-zinc-400" aria-hidden="true">{idx + 1} / {steps.length}</span>

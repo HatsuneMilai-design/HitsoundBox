@@ -127,6 +127,64 @@ export function filterBeatmapFileItems(
   });
 }
 
+export function resolveBeatmapFileSelectionToggle(
+  deletableIds: readonly string[],
+  current: ReadonlySet<string>,
+  anchorId: string | null,
+  clickedId: string,
+  shiftKey: boolean,
+): { selected: Set<string>; anchorId: string | null } {
+  const clickedIdx = deletableIds.indexOf(clickedId);
+  if (clickedIdx < 0) return { selected: new Set(current), anchorId };
+  if (shiftKey && anchorId !== null) {
+    const anchorIdx = deletableIds.indexOf(anchorId);
+    if (anchorIdx >= 0) {
+      const selected = new Set(current);
+      const from = Math.min(anchorIdx, clickedIdx);
+      const to = Math.max(anchorIdx, clickedIdx);
+      for (let i = from; i <= to; i++) {
+        selected.add(deletableIds[i]);
+      }
+      return { selected, anchorId };
+    }
+  }
+  const selected = new Set(current);
+  if (selected.has(clickedId)) selected.delete(clickedId);
+  else selected.add(clickedId);
+  return { selected, anchorId: clickedId };
+}
+
+export function buildBatchDeleteConfirmMessage(targets: readonly BeatmapFileItem[]): string {
+  if (targets.length === 0) return '';
+  if (targets.length === 1) {
+    const item = targets[0];
+    if (item.kind === 'osu') {
+      return `确定删除难度「${item.filename}」吗？此操作不可撤销。`;
+    }
+    if (item.isCurrentBackground) {
+      return `「${item.filename}」正被当前难度用作背景，删除后背景将被清空，确定继续吗？`;
+    }
+    if (item.kind === 'sample' && item.isReferenced) {
+      return `音效「${item.filename}」正被当前谱面引用，删除后对应采样将无声，确定继续吗？`;
+    }
+    return `确定从当前图谱移除「${item.filename}」吗？`;
+  }
+  let osuCount = 0;
+  let refSampleCount = 0;
+  let hasCurBg = false;
+  for (const item of targets) {
+    if (item.kind === 'osu') osuCount += 1;
+    if (item.kind === 'sample' && item.isReferenced) refSampleCount += 1;
+    if (item.isCurrentBackground) hasCurBg = true;
+  }
+  const warnings: string[] = [];
+  if (osuCount > 0) warnings.push(`${osuCount} 个谱面难度`);
+  if (refSampleCount > 0) warnings.push(`${refSampleCount} 个已引用音效`);
+  if (hasCurBg) warnings.push('当前背景');
+  const suffix = warnings.length > 0 ? `（包含${warnings.join('、')}，删除后不可撤销）` : '';
+  return `确定从当前图谱批量移除这 ${targets.length} 个文件吗？${suffix}`;
+}
+
 function utf8Length(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }

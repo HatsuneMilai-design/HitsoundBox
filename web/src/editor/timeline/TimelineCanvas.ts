@@ -718,16 +718,16 @@ export class TimelineCanvas {
   };
 
   private onPointerUp = (e?: PointerEvent): void => {
+    const drag = this.drag;
+    if (drag?.mode === 'time' && e && e.pointerId !== drag.pointerId) return;
     if (e?.type === 'pointercancel' || e?.type === 'lostpointercapture') { this.cancelInputDrag(e); return; }
     if (this.options.isInputBlocked?.()) { this.cancelInputDrag(e); return; }
-    const drag = this.drag;
     if (drag?.mode === 'time') {
-      if (e && e.pointerId !== drag.pointerId) return;
-      if (!this.timeDragValid(drag) || e?.type === 'pointercancel' || e?.type === 'lostpointercapture') {
+      if (!this.timeDragValid(drag)) {
         this.cancelInputDrag(e); return;
       }
       if (drag.moved && e) {
-        this.viewport.followTime(this.clock.currentTime);
+        // 只更新松手坐标，沿用最后一帧可见视口，避免把卡顿时间写入物件。
         drag.curX = this.localX(e);
         this.updateTimeDrag(drag);
       }

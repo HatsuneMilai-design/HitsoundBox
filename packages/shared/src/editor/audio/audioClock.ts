@@ -1,7 +1,7 @@
 // AudioContext 主时钟（EDITOR_MIGRATION_PLAN §I）。
 // 主时钟公式：positionMs = anchorOffset + (now() − anchorNow) × rate − audioOffsetMs，
 // now() 注入（生产 = audioCtx.currentTime × 1000，测试 = 假时钟）。永不累加 rAF。
-// play/seek/rate 变更 = 停旧 source、新建 source.start(0, offset) 并重锚（mosu 模式）。
+// play/seek/rate 变更 = 停旧 source、新建 source 并按同一时刻起播与重锚。
 // 与 core/EditorClock 同构（EditorClockLike），EditorView 里替换实例化点即可。
 // 音频偏移（audioOffsetMs，2026-10-07）：beatmap 时间 = 音频位置 − offset，
 // 补偿播放端输出延迟（ppy「Audio offset」语义；默认 0 = 与原行为逐位一致）。
@@ -14,8 +14,8 @@ export const MAX_PLAYBACK_RATE = 2;
 
 /** 一次性音源句柄（AudioBufferSourceNode 的最小面；stop 必须静默——不触发 onEnded）。 */
 export interface AudioSourceHandle {
-  /** 从轨道 offset（ms）处开始播放。 */
-  start(offsetMs: number): void;
+  /** 在音频时钟 whenMs 时刻从轨道 offsetMs 处开始播放。 */
+  start(offsetMs: number, whenMs?: number): void;
   /** 立即停止（手动 stop/seek/重建用；不得触发 setOnEnded 的回调）。 */
   stop(): void;
   /** 自然播完回调（同时只有一个活动源；stop 前由时钟摘除）。 */
@@ -123,6 +123,14 @@ export class AudioClock implements EditorClockLike {
     this.emit();
   }
 
+  /** 仅重建播放源，保留可闻时钟的连续段和排程器的 seek 代际。 */
+  reanchorSource(): void {
+    if (!this.playing) return;
+    const pos = this.currentTime;
+    this.stopSource();
+    this.startSource(pos + this.audioOffset);
+  }
+
   seek(time: number): void {
     this.ended = false;
     this.seekSerialValue++;
@@ -167,12 +175,16 @@ export class AudioClock implements EditorClockLike {
   /** 从音频位置 audioPosMs 起播并重锚（beatmap 时间 = 音频位置 − audioOffset）。 */
   private startSource(audioPosMs: number): void {
     const pos = Math.max(0, audioPosMs);
-    this.anchorOffset = pos;
-    this.anchorNow = this.options.now();
     this.source = this.options.createSource(this.rate);
+    const startNow = this.options.now();
+    this.anchorOffset = pos;
+    this.anchorNow = startNow;
     if (this.source) {
       this.source.setOnEnded(this.handleSourceEnded);
-      this.source.start(pos);
+      this.source.start(pos, startNow);
+      // start 期间若发生阻塞，Web Audio 对已过期的调度时间按立即起播处理。
+      const afterNow = this.options.now();
+      if (afterNow > startNow) this.anchorNow = afterNow;
     }
   }
 

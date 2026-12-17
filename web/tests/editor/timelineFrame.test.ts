@@ -951,11 +951,34 @@ describe('物件轨时间移动', () => {
     g.pointer('pointerdown', 750, 70); g.pointer('pointermove', 1000, 70); g.pointer('pointerup', 1000, 70);
     expect(g.onObjectTimeMove).not.toHaveBeenCalled();
   });
-  it('播放／缩放后静止指针的预览也跟着更新，松手按最终细分终算', () => {
+  it('播放中最后一帧至松手卡顿 500ms，按可见预览提交一次', () => {
+    const f = movingFixture();
+    f.pointer('pointerdown', 750, 145);
+    f.pointer('pointermove', 1000, 145);
+    f.clock.time = 1125;
+    f.frame();
+    expect(f.clock.isPlaying).toBe(true);
+    expect(f.preview()?.objects[0].time).toBe(1375);
+    f.clock.time += 500;
+    f.pointer('pointerup', 1000, 145);
+    expect(f.onObjectTimeMove).toHaveBeenCalledExactlyOnceWith([{ id: f.circle.id, time: 1375 }]);
+    expect(f.preview()).toBeNull();
+  });
+  it.each(['pointerup', 'pointercancel', 'lostpointercapture'])('副指 %s 不提交也不取消主指预览', event => {
+    const f = movingFixture();
+    f.pointer('pointerdown', 750, 145);
+    f.pointer('pointermove', 1000, 145);
+    for (const type of ['pointerdown', 'pointermove', event]) f.pointer(type, 500, 145, { pointerId: 2 });
+    expect(f.preview()?.objects[0].time).toBe(1250);
+    expect(f.onObjectTimeMove).not.toHaveBeenCalled();
+    f.pointer('pointerup', 1000, 145);
+    expect(f.onObjectTimeMove).toHaveBeenCalledExactlyOnceWith([{ id: f.circle.id, time: 1250 }]);
+  });
+  it('播放帧更新静止指针预览，松手坐标变化按最后可见视口重新吸附', () => {
     const f = movingFixture(); f.pointer('pointerdown', 750, 145); f.pointer('pointermove', 1000, 145);
     f.clock.time = 1125; f.frame(); expect(f.preview()?.objects[0].time).toBe(1375);
     f.clock.time = 1250; f.pointer('pointerup', 750, 145);
-    expect(f.onObjectTimeMove).toHaveBeenCalledWith([{ id: f.circle.id, time: 1375 }]);
+    expect(f.onObjectTimeMove).toHaveBeenCalledWith([{ id: f.circle.id, time: 1250 }]);
   });
   it('低于阈值、落回原格或显式取消都不产生时间命令', () => {
     const f = movingFixture();

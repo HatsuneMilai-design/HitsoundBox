@@ -240,7 +240,7 @@ const RAW_DOCUMENTS: readonly RawLicenseDocument[] = [
   },
   {
     id: 'combo-font-ofl',
-    title: 'Nunito Bold — SIL Open Font License 1.1',
+    title: 'Nunito Bold · SIL Open Font License 1.1',
     path: 'desktop/licenses/combo-font/OFL.txt',
     license: 'SIL OFL 1.1',
     tone: 'info',
@@ -258,7 +258,7 @@ const RAW_DOCUMENTS: readonly RawLicenseDocument[] = [
   },
   {
     id: 'osu-framework-licence',
-    title: 'ppy/osu-framework — MIT Licence',
+    title: 'ppy/osu-framework · MIT Licence',
     path: 'desktop/licenses/lazer-fonts/osu-framework-LICENCE.txt',
     license: 'MIT Licence',
     tone: 'accent',
@@ -285,7 +285,7 @@ const RAW_DOCUMENTS: readonly RawLicenseDocument[] = [
   },
   {
     id: 'lucide-license',
-    title: 'Lucide Icons — ISC / MIT License',
+    title: 'Lucide Icons · ISC / MIT License',
     path: 'desktop/licenses/Lucide/LICENSE',
     license: 'ISC / MIT',
     tone: 'success',

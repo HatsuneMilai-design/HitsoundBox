@@ -33,7 +33,7 @@ export interface ShortcutsPanelProps {
 }
 
 const rowBtn =
-  'rounded px-2 py-0.5 text-[10px] transition-all bg-[#1b192e] text-zinc-300 hover:bg-[#28243c] active:scale-95 cursor-pointer';
+  'rounded px-2 py-0.5 text-[10px] transition-[background-color,border-color,color,box-shadow,opacity,transform] bg-[#1b192e] text-zinc-300 hover:bg-[#28243c] active:scale-95 cursor-pointer';
 
 /** 捕获态忽略纯修饰键按下（等后续真实键）。 */
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta']);

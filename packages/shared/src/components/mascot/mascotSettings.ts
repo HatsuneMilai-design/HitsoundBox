@@ -25,6 +25,7 @@ export const DEFAULT_MASCOT_SETTINGS: MascotSettings = {
 };
 
 export const BASE_MASCOT_SPRITE_SIZE: MascotSize = { width: 198, height: 202 };
+export const MASCOT_NARROW_VIEWPORT_MAX_WIDTH = 768;
 const SETTINGS_STORAGE_KEY = 'hsb.mascot.settings.v1';
 const SCALE_BASE_VERSION = 2;
 
@@ -33,10 +34,9 @@ export function clampMascotScale(raw: number): number {
   return Math.round(Math.min(1.5, Math.max(0.6, raw)) * 100) / 100;
 }
 
-export function resolveEffectiveScale(settings: MascotSettings, _isEditor = false): number {
-  void _isEditor;
+export function resolveEffectiveScale(settings: MascotSettings, isCompactWorkspace = false): number {
   if (settings.scale !== null) return clampMascotScale(settings.scale);
-  return 1;
+  return isCompactWorkspace ? 0.72 : 1;
 }
 
 export function resolveSpriteSize(scale: number): MascotSize {
@@ -107,8 +107,14 @@ function sameMascotSettings(a: MascotSettings, b: MascotSettings): boolean {
 const COLLAPSED_PERSIST_KEY = 'hsb.mascot.collapsed.v2';
 const COLLAPSED_LEGACY_SESSION_KEY = 'hsb.mascot.collapsed.v1';
 
-export function loadMascotCollapsed(): boolean {
+export function loadMascotCollapsed(viewportWidth?: number): boolean {
   try {
+    const width =
+      viewportWidth ??
+      (typeof window !== 'undefined' ? window.innerWidth : 1280);
+    if (width <= MASCOT_NARROW_VIEWPORT_MAX_WIDTH) {
+      return true;
+    }
     if (typeof window === 'undefined') return false;
     const saved = window.localStorage.getItem(COLLAPSED_PERSIST_KEY);
     if (saved === '1') return true;

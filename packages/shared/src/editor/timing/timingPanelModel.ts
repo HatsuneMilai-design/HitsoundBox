@@ -177,6 +177,15 @@ export function resolveTimingSelectionClick(
   return { selected: new Set([clickedId]), anchorId: clickedId };
 }
 
+export function selectAllVisibleTimings(
+  visibleIds: readonly string[],
+): { selected: Set<string>; anchorId: string | null } {
+  return {
+    selected: new Set(visibleIds),
+    anchorId: visibleIds[0] ?? null,
+  };
+}
+
 export function reconcileTimingSelection(
   items: readonly TimingListItem[], selected: ReadonlySet<string>, remap?: ReadonlyMap<string, string>,
 ): Set<string> {

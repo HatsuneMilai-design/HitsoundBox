@@ -203,8 +203,9 @@ export class TimeStretcher {
     let sentinel: ReturnType<AudioContextLike['createBufferSource']> | null = null;
     let ended: (() => void) | null = null;
     return {
-      start: (offsetMs) => {
-        const t = ctx.currentTime;
+      start: (offsetMs, whenMs) => {
+        const t = typeof whenMs === 'number' && Number.isFinite(whenMs)
+          ? Math.max(ctx.currentTime, whenMs / 1000) : ctx.currentTime;
         const offsetS = Math.max(0, offsetMs) / 1000;
         // 新播放取消上一次 stop 的延迟停用（seek/变速/快速 pause→play 复用同一 node）。
         this.clearStopTimer();

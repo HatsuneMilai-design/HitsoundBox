@@ -87,7 +87,7 @@ export function QuickTimingAdd({ store, onAdd, onRemove, demo }: QuickTimingAddP
             <button
               key={kind}
               role="menuitem"
-              className="flex h-7 cursor-pointer items-center gap-1.5 rounded px-2.5 text-[12px] text-zinc-200 transition-all hover:bg-[#28243c] active:scale-95"
+              className="flex h-7 cursor-pointer items-center gap-1.5 rounded px-2.5 text-[12px] text-zinc-200 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] active:scale-95"
               onClick={() => {
                 setShown(null);
                 setHovering(false);

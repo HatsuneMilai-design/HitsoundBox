@@ -215,6 +215,10 @@ const SAMPLE_INTERVAL_MS = 50;
 const EMA_ALPHA = 0.1;
 /** 合理的可闻滞后上限（ms）；超出视为测量异常。 */
 const MAX_PLAUSIBLE_LAG_MS = 1000;
+const SPIKE_THRESHOLD_MS = 40;
+const SPIKE_CONFIRM_COUNT = 3;
+// 秒转毫秒的浮点误差不应把刚好落在阈值上的采样判为越界。
+const TIMING_EPSILON_MS = 1e-6;
 
 /**
  * 输出延迟（ms，墙钟）：getOutputTimestamp 实测「渲染头 − 正在出声的 context 时间」（EMA 平滑）优先；
@@ -226,6 +230,8 @@ export class OutputLatencyTracker {
   private readonly measureGraphLatencyMs?: (sampleRate: number) => Promise<number>;
   private readonly graphLatencyMs?: () => number;
   private ema: number | null = null;
+  private readonly spikes: number[] = [];
+  private previousDeviation = false;
   private lastContext: OutputTimingContext | null = null;
   private lastSampleAt = Number.NEGATIVE_INFINITY;
   private graphMs = 0;
@@ -243,7 +249,7 @@ export class OutputLatencyTracker {
     const ctx = this.getContext();
     if (ctx !== this.lastContext) {
       this.lastContext = ctx;
-      this.ema = null;
+      this.resetSamples();
       this.lastSampleAt = Number.NEGATIVE_INFINITY;
       this.graphMs = 0;
       this.graphRequested = false;
@@ -258,20 +264,47 @@ export class OutputLatencyTracker {
     return (this.ema ?? reportedLatencyMs(ctx)) + (this.graphLatencyMs?.() ?? this.graphMs);
   }
 
+  private resetSamples(): void {
+    this.ema = null;
+    this.spikes.length = 0;
+    this.previousDeviation = false;
+  }
+
   private sample(ctx: OutputTimingContext, nowMs: number): void {
     const ts = ctx.getOutputTimestamp?.();
     const contextTime = ts?.contextTime ?? 0;
     const performanceTime = ts?.performanceTime ?? 0;
     if (!(contextTime > 0) || !(performanceTime > 0)) {
-      this.ema = null;
+      this.resetSamples();
       return;
     }
     const heardContextTime = contextTime + (nowMs - performanceTime) / 1000;
     const lag = (ctx.currentTime - heardContextTime) * 1000;
     if (!Number.isFinite(lag) || lag <= 0 || lag > MAX_PLAUSIBLE_LAG_MS) {
-      this.ema = null;
+      this.resetSamples();
       return;
     }
+    const reported = reportedLatencyMs(ctx);
+    if (reported > 0 && Math.abs(lag - reported) > Math.max(120, reported * 1.5) + TIMING_EPSILON_MS) {
+      // 首次偏离保留已有估计；连续两次失真则改用浏览器上报值。
+      this.spikes.length = 0;
+      if (this.previousDeviation) this.ema = null;
+      this.previousDeviation = true;
+      return;
+    }
+    this.previousDeviation = false;
+
+    const threshold = SPIKE_THRESHOLD_MS + TIMING_EPSILON_MS;
+    if (this.ema !== null && Math.abs(lag - this.ema) > threshold) {
+      // 只保留与新样本两两相差不超过阈值的连续后缀。反向尖峰必然相差超过两倍阈值。
+      while (this.spikes.some(value => Math.abs(value - lag) > threshold)) this.spikes.shift();
+      this.spikes.push(lag);
+      if (this.spikes.length < SPIKE_CONFIRM_COUNT) return;
+      this.ema = this.spikes.reduce((sum, value) => sum + value, 0) / SPIKE_CONFIRM_COUNT;
+      this.spikes.length = 0;
+      return;
+    }
+    this.spikes.length = 0;
     this.ema = this.ema === null ? lag : this.ema + EMA_ALPHA * (lag - this.ema);
   }
 

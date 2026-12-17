@@ -795,7 +795,7 @@
   border-radius: 16px;
   border: 1px solid #312d4c;
   background: #1a172b;
-  padding: 16px;
+  padding: 16px 16px 116px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -871,19 +871,30 @@
 .hsb-bml-stats-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 0;
   margin-top: 2px;
+  border: 1px solid rgb(200 190 255 / 8%);
+  border-radius: 12px;
+  background: rgb(10 9 20 / 45%);
+  overflow: hidden;
 }
 
 .hsb-bml-stat-tile {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 7px 10px 8px;
-  border-radius: 10px;
-  border: 1px solid #28243c;
-  background: #0f0e19;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-right: 1px solid rgb(200 190 255 / 6%);
+  border-bottom: 1px solid rgb(200 190 255 / 6%);
+  border-radius: 0;
+  background: transparent;
   min-width: 0;
+}
+
+.hsb-bml-stat-tile:nth-child(4n),
+.hsb-bml-stat-tile:last-child {
+  border-right: 0;
 }
 
 .hsb-bml-stat-tile.is-span-2 {
@@ -891,8 +902,8 @@
 }
 
 .hsb-bml-stat-label {
-  font-size: 11px;
-  color: #837ea9;
+  font-size: 12px;
+  color: var(--hsb-subtle, #938cbe);
 }
 
 .hsb-bml-stat-value {
@@ -1053,7 +1064,7 @@
 .hsb-bml-detail { border-color: var(--hsb-line-glass); border-radius: 18px; background: var(--hsb-glass); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); box-shadow: var(--hsb-shadow-card); }
 .hsb-bml-detail-cover { background: rgb(255 255 255 / 5%); box-shadow: inset 0 0 0 1px rgb(200 190 255 / 8%), 0 12px 28px -16px rgb(0 0 0 / 80%); }
 .hsb-bml-divider { background: var(--hsb-line-glass); }
-.hsb-bml-stat-tile { border-color: rgb(200 190 255 / 8%); background: rgb(10 9 20 / 50%); }
+.hsb-bml-stat-tile { border-color: rgb(200 190 255 / 6%); background: transparent; }
 .hsb-bml-help-backdrop { background: rgb(6 5 14 / 62%); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 .hsb-bml-help-dialog { border-color: var(--hsb-line-glass); border-radius: 16px; background: var(--hsb-glass-strong); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); box-shadow: var(--hsb-shadow-pop); }
 .hsb-bml-help-code { border-color: rgb(200 190 255 / 8%); background: rgb(10 9 20 / 55%); }

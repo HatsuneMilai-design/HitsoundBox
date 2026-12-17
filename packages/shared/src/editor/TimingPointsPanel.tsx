@@ -28,6 +28,7 @@ import {
   computeTimingBatchSummary,
   reconcileTimingSelection,
   resolveTimingSelectionClick,
+  selectAllVisibleTimings,
   svFromBeatLength,
   type TimingBatchPatch,
   type TimingFilter,
@@ -136,6 +137,13 @@ function buildRowIdMap(
     if (oldId && newId) remap.set(oldId, newId);
   }
   return remap;
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
 export function TimingPointsPanel(props: TimingPointsPanelProps) {
@@ -278,6 +286,25 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
     setAnchorId(next.anchorId);
   };
 
+  const handlePanelKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (activeTab !== 'points' || isEditableKeyboardTarget(e.target)) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = selectAllVisibleTimings(visibleItems.map((it) => it.id));
+      setSelectedIds(next.selected);
+      setAnchorId(next.anchorId);
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'Delete' || e.key === 'Backspace')) {
+      if (!readOnly && selectedRows.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        onRemoveTimings(selectedRows);
+      }
+    }
+  };
+
   const singleRow = singleItem?.row ?? null;
   const singleBpm = singleRow?.uninherited ? clampBpm(bpmFromBeatLength(singleRow.beatLength)) : 120;
   const singleSv = singleRow && !singleRow.uninherited ? svFromBeatLength(singleRow.beatLength) : 1;
@@ -285,7 +312,12 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
   const singleOmitBar = singleRow ? (singleRow.effects & 8) !== 0 : false;
 
   return (
-    <div className="@container flex min-h-0 flex-1 flex-col text-xs" data-testid="timing-points-panel">
+    <div
+      tabIndex={-1}
+      onKeyDown={handlePanelKeyDown}
+      className="@container flex min-h-0 flex-1 flex-col text-xs outline-none"
+      data-testid="timing-points-panel"
+    >
       {/* 顶层 Tab 切换：时间点 / 测速分析 */}
       <div className="flex items-center justify-between gap-2 border-b border-[#28243c] bg-[#12101e] px-3 py-1.5">
         <SegmentedControl
@@ -361,9 +393,9 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
           <button
             type="button"
             className={`${subtleBtnCls} hover:border-[#ff6b6b]/60 hover:bg-[#ff6b6b]/15 hover:text-[#ff9b9b]`}
-            disabled={selectedRows.length === 0}
+            disabled={readOnly || selectedRows.length === 0}
             onClick={() => onRemoveTimings(selectedRows)}
-            title="删除选中的红/绿线（Ctrl+Z 撤销）"
+            title="删除选中的红/绿线（Delete，Ctrl+Z 撤销）"
             data-testid="tp-panel-delete"
           >
             <Trash2 size={12} aria-hidden="true" />
@@ -877,7 +909,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
             <div className="flex flex-1 items-center justify-center text-center text-[11px] leading-5 text-zinc-500" data-testid="tp-detail-empty">
               单击选中时间点进行编辑，双击跳转到时间轴。
               <br />
-              按住 Ctrl / Shift 可多选批量修改 SV、音量与偏移。
+              按住 Ctrl / Shift 可多选，Ctrl+A 全选当前筛选，Delete 删除选中项。
             </div>
           )}
         </div>

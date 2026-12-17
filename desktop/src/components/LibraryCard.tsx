@@ -60,7 +60,7 @@ export function LibraryCard({
           onOpen?.();
         }
       }}
-      className={adaptDevice ? "group relative min-w-0 cursor-pointer overflow-hidden rounded-xl border border-[#28243c] bg-[#12111f] text-left transition-all hover:border-[#FF66AB]/50 hover:shadow-[0_10px_28px_-14px_rgba(255,102,171,0.45)] active:scale-[0.99]" : "group relative cursor-pointer overflow-hidden rounded-xl border border-[#28243c] bg-[#12111f] text-left transition-all hover:border-[#FF66AB]/50 hover:shadow-[0_10px_28px_-14px_rgba(255,102,171,0.45)] active:scale-[0.99]"}
+      className={adaptDevice ? "group relative min-w-0 cursor-pointer overflow-hidden rounded-xl border border-[#28243c] bg-[#12111f] text-left transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:border-[#FF66AB]/50 hover:shadow-[0_10px_28px_-14px_rgba(255,102,171,0.45)] active:scale-[0.99]" : "group relative cursor-pointer overflow-hidden rounded-xl border border-[#28243c] bg-[#12111f] text-left transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:border-[#FF66AB]/50 hover:shadow-[0_10px_28px_-14px_rgba(255,102,171,0.45)] active:scale-[0.99]"}
       data-testid="library-card"
       aria-label={lib.library_name}
     >
@@ -138,7 +138,7 @@ export function LibraryCard({
                 href={libraryZipUrl(lib.id)}
                 download
                 onClick={(e) => e.stopPropagation()}
-                className="flex items-center gap-0.5 text-zinc-500 transition-all hover:text-[#FF66AB] active:scale-95"
+                className="flex items-center gap-0.5 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:text-[#FF66AB] active:scale-95"
                 title="下载整库 ZIP（超过 300MB 时请逐文件下载）"
                 aria-label={`下载整库 ${lib.library_name}`}
               >
@@ -149,7 +149,7 @@ export function LibraryCard({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); openLibraryDetail(lib); }}
-              className="flex h-4 w-4 items-center justify-center rounded text-zinc-500 transition-all hover:text-[#FF66AB] active:scale-90 cursor-pointer"
+              className="flex h-4 w-4 items-center justify-center rounded text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:text-[#FF66AB] active:scale-90 cursor-pointer"
               title="详情、评分与评论"
               aria-label={`查看 ${lib.library_name} 详情`}
             >

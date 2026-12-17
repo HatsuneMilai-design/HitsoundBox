@@ -190,13 +190,12 @@ export default function DesktopDownloadPage() {
           {/* Hero */}
           <section className="dl-hero" aria-labelledby="dl-hero-title">
             <div className="dl-hero-body">
-              <p className="dl-eyebrow">WINDOWS 64-BIT · DESKTOP EDITION</p>
               <h1 id="dl-hero-title" className="dl-title">
                 HitsoundBox
-                <span className="dl-title-sub">桌面客户端</span>
+                <span className="dl-title-sub">Windows 桌面客户端</span>
               </h1>
               <p className="dl-lead">
-                直连本地 Songs 与 Skins 目录，编辑后一键写回谱面，与网页版云端数据无缝互通。
+                直连本地 Songs 与 Skins 目录，编辑后一键写回谱面，云端数据实时同步。
               </p>
 
               <div className="dl-actions">
@@ -206,23 +205,49 @@ export default function DesktopDownloadPage() {
                   className="dl-primary-btn"
                   data-testid="desktop-download-cta"
                 >
-                  <Download size={15} strokeWidth={1.8} />
+                  <Download size={16} strokeWidth={1.9} />
                   <span>{versionLabel ? `下载安装包 (${versionLabel})` : '下载 Windows 版'}</span>
                 </a>
-                <button
-                  type="button"
-                  className="dl-link-btn"
-                  onClick={() => setView('changelog')}
-                >
-                  <span>更新日志</span>
-                  <ArrowUpRight size={14} strokeWidth={1.7} />
-                </button>
               </div>
 
               <p className="dl-hero-meta">
-                {loading
-                  ? '正在获取版本信息…'
-                  : release ? `${versionLabel} / ${sizeLabel} / ${dateLabel} / ${osLabel}` : <>暂时无法获取版本信息 <button type="button" className="dl-retry-btn" onClick={() => { setLoading(true); setReleaseAttempt(n => n + 1); }}>重试</button></>}
+                {loading ? (
+                  '正在获取版本信息…'
+                ) : release ? (
+                  <>
+                    <span>{`${versionLabel} · ${sizeLabel} · ${dateLabel} · ${osLabel}`}</span>
+                    <button
+                      type="button"
+                      className="dl-inline-link"
+                      onClick={() => setView('changelog')}
+                    >
+                      <span>查看更新日志</span>
+                      <ArrowUpRight size={13} strokeWidth={1.7} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span>暂时无法获取版本信息</span>
+                    <button
+                      type="button"
+                      className="dl-retry-btn"
+                      onClick={() => {
+                        setLoading(true);
+                        setReleaseAttempt((n) => n + 1);
+                      }}
+                    >
+                      重试
+                    </button>
+                    <button
+                      type="button"
+                      className="dl-inline-link"
+                      onClick={() => setView('changelog')}
+                    >
+                      <span>更新日志</span>
+                      <ArrowUpRight size={13} strokeWidth={1.7} />
+                    </button>
+                  </>
+                )}
               </p>
             </div>
 
@@ -331,25 +356,20 @@ export default function DesktopDownloadPage() {
               </div>
             </div>
 
-            <div className="dl-vertical-note" aria-hidden="true">
-              本地谱面与音效工作流
-            </div>
           </section>
 
-          {/* 01 Desktop Features */}
+          {/* Desktop Features */}
           <section className="dl-band" aria-labelledby="dl-features-title">
             <header className="dl-band-rail">
-              <span className="dl-index">01</span>
               <h2 id="dl-features-title">桌面端独有体验</h2>
               <p>保留网页端全部音效库与云端协同，打通本地目录与原生下载。</p>
             </header>
 
             <div className="dl-band-body">
               <div className="dl-feature-list">
-                {HIGHLIGHTS.map((item, index) => (
+                {HIGHLIGHTS.map((item) => (
                   <article key={item.title} className="dl-feature-row">
                     <div className="dl-feature-head">
-                      <span className="dl-feature-num">{String(index + 1).padStart(2, '0')}</span>
                       <h3>{item.title}</h3>
                     </div>
                     <p>{item.desc}</p>
@@ -359,10 +379,9 @@ export default function DesktopDownloadPage() {
             </div>
           </section>
 
-          {/* 02 Release Notes & FAQ */}
+          {/* Release Notes & FAQ */}
           <section className="dl-band" aria-labelledby="dl-release-title">
             <header className="dl-band-rail">
-              <span className="dl-index">02</span>
               <h2 id="dl-release-title">发行与说明</h2>
               <p>更新包经本地签名校验，支持应用内一键升级。</p>
             </header>

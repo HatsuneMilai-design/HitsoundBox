@@ -184,7 +184,7 @@ export default function LibraryFilesDialog({
               type="button"
               disabled={!!busy}
               onClick={() => addInput.current?.click()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#3c375b] px-3 text-xs text-zinc-300 transition-all cursor-pointer hover:border-[#FF66AB]/50 hover:bg-[#FF66AB]/10 hover:text-white active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#3c375b] px-3 text-xs text-zinc-300 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:border-[#FF66AB]/50 hover:bg-[#FF66AB]/10 hover:text-white active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Plus size={14} /> 添加文件
             </button>
@@ -234,8 +234,8 @@ export default function LibraryFilesDialog({
                           aria-label={`重命名 ${file.path}`}
                           className="h-8 border-[#322e4c] bg-[#0e0d18] text-xs"
                         />
-                        <button type="button" disabled={!!busy} onClick={saveRename} className="rounded px-1.5 py-0.5 text-xs text-[#FF66AB] transition-all cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#ff85bd] active:scale-95 disabled:opacity-40">保存</button>
-                        <button type="button" disabled={!!busy} onClick={() => setRenamePath(null)} className="rounded px-1.5 py-0.5 text-xs text-zinc-500 transition-all cursor-pointer hover:bg-white/5 hover:text-zinc-200 active:scale-95 disabled:opacity-40">取消</button>
+                        <button type="button" disabled={!!busy} onClick={saveRename} className="rounded px-1.5 py-0.5 text-xs text-[#FF66AB] transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/15 hover:text-[#ff85bd] active:scale-95 disabled:opacity-40">保存</button>
+                        <button type="button" disabled={!!busy} onClick={() => setRenamePath(null)} className="rounded px-1.5 py-0.5 text-xs text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-white/5 hover:text-zinc-200 active:scale-95 disabled:opacity-40">取消</button>
                       </div>
                     ) : (
                       <div className="flex items-center gap-2">
@@ -246,9 +246,9 @@ export default function LibraryFilesDialog({
                           </div>
                           <SoundSourceAttribution source={file.source} currentLibraryId={lib.id} onNavigate={() => onOpenChange(false)} />
                         </div>
-                        <button type="button" disabled={!!busy} title="重命名 / 移动" aria-label={`重命名 ${file.name}`} onClick={() => { setRenamePath(file.path); setRenameValue(file.path); }} className="rounded-md p-1.5 text-zinc-500 transition-all cursor-pointer hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"><Pencil size={14} /></button>
-                        <button type="button" disabled={!!busy} title="替换文件" aria-label={`替换 ${file.name}`} onClick={() => chooseReplace(file.path)} className="rounded-md p-1.5 text-zinc-500 transition-all cursor-pointer hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"><Upload size={14} /></button>
-                        <button type="button" disabled={!!busy} title="删除文件" aria-label={`删除 ${file.name}`} onClick={() => remove(file.path)} className="rounded-md p-1.5 text-zinc-500 transition-all cursor-pointer hover:bg-red-500/15 hover:text-red-400 active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 size={14} /></button>
+                        <button type="button" disabled={!!busy} title="重命名 / 移动" aria-label={`重命名 ${file.name}`} onClick={() => { setRenamePath(file.path); setRenameValue(file.path); }} className="rounded-md p-1.5 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"><Pencil size={14} /></button>
+                        <button type="button" disabled={!!busy} title="替换文件" aria-label={`替换 ${file.name}`} onClick={() => chooseReplace(file.path)} className="rounded-md p-1.5 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"><Upload size={14} /></button>
+                        <button type="button" disabled={!!busy} title="删除文件" aria-label={`删除 ${file.name}`} onClick={() => remove(file.path)} className="rounded-md p-1.5 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-red-500/15 hover:text-red-400 active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 size={14} /></button>
                       </div>
                     )}
                   </div>
@@ -259,7 +259,7 @@ export default function LibraryFilesDialog({
               <button
                 type="button"
                 onClick={() => setVisible((value) => value + 100)}
-                className="mt-2 w-full rounded-md border border-[#28243c] py-2 text-xs text-zinc-400 transition-all cursor-pointer hover:border-[#FF66AB]/40 hover:bg-[#FF66AB]/8 hover:text-[#FF66AB] active:scale-[0.99]"
+                className="mt-2 w-full rounded-md border border-[#28243c] py-2 text-xs text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:border-[#FF66AB]/40 hover:bg-[#FF66AB]/8 hover:text-[#FF66AB] active:scale-[0.99]"
               >
                 显示更多（已显示 {shown.length} / {filtered.length}）
               </button>

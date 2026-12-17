@@ -5,7 +5,7 @@
 @media (max-width: 767px) {
   .site-topbar-brand > [data-brand-wordmark] { display: none; }
 }
-@media (max-width: 340px) {
+@media (max-width: 480px) {
   .site-topbar-changelog-full { display: none; }
   .site-topbar-changelog-short { display: inline; }
 }
@@ -13,11 +13,11 @@
 .site-topbar .site-topbar-inner { max-width: var(--hsb-page-max-width, 1520px); width: calc(100% - var(--hsb-page-gutter, 48px)); padding: 0; gap: 16px; }
 .site-topbar .site-topbar-brand { flex-shrink: 0; }
 .site-topbar .site-topbar-brand > div { box-shadow: none; }
-.site-topbar .site-topbar-brand > span { font-size: 13px; letter-spacing: 0; }
+.site-topbar .site-topbar-brand > span { font-size: 15px; font-weight: 700; letter-spacing: -0.015em; }
 .site-topbar .site-topbar-brand > span > span { color: #f5f3f7; }
 .site-topbar nav { margin-left: 32px; gap: 8px; }
 .site-topbar nav button,
-.site-topbar nav a.site-topbar-github { color: #a5a0c0; border-radius: 8px; font-size: 12px; padding: 6px 12px; }
+.site-topbar nav a.site-topbar-github { color: #a5a0c0; border-radius: 8px; font-size: 13px; padding: 7px 12px; }
 .site-topbar nav a.site-topbar-github { padding: 6px 8px; }
 .site-topbar nav button[aria-current="page"] { color: #ff8fc0; background: #36232f; }
 .site-topbar .site-topbar-volume { width: 124px; margin-right: 8px; }
@@ -27,26 +27,28 @@
 .site-topbar .site-topbar-account > span:last-child:not([data-slot="avatar"]) { display: none; }
 .site-topbar .site-topbar-account [data-slot="avatar"] { width: 28px; height: 28px; border-color: #ff66ab80; }
 @media (max-width: 767px) {
-  .site-topbar .site-topbar-inner { width: calc(100% - 32px); gap: 8px; }
+  .site-topbar .site-topbar-inner { width: calc(100% - 20px); gap: 4px; }
   .site-topbar .site-topbar-brand > span { display: none; }
-  .site-topbar nav { margin-left: 0; gap: 0; }
+  .site-topbar .site-topbar-spacer { display: none; }
+  .site-topbar nav { margin-left: 0; gap: 0; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .site-topbar nav::-webkit-scrollbar { display: none; }
   .site-topbar nav button,
-  .site-topbar nav a.site-topbar-github { padding-inline: 8px; }
+  .site-topbar nav a.site-topbar-github { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; padding-inline: 7px; font-size: 12.5px; }
   .site-topbar .site-topbar-volume { display: flex; width: 24px; margin: 0; }
   .site-topbar .site-topbar-volume > [data-slot="slider"] { display: none; }
 }
 @media (max-width: 420px) {
-  .site-topbar .site-topbar-inner { gap: 4px; }
+  .site-topbar .site-topbar-inner { gap: 2px; }
   .site-topbar nav button,
-  .site-topbar nav a.site-topbar-github { padding-inline: 6px; font-size: 11px; }
-  .site-topbar .site-topbar-upload > button { padding-inline: 8px; }
+  .site-topbar nav a.site-topbar-github { padding-inline: 6px; font-size: 12px; min-height: 44px; }
+  .site-topbar .site-topbar-upload > button { min-height: 44px; padding-inline: 8px; }
 }
 
 @media (hover: none) and (pointer: coarse) and (max-width: 340px) {
   .site-topbar-inner { gap: 2px; }
   .site-topbar-account { padding-inline: 2px; }
   .site-topbar .site-topbar-inner { gap: 2px; }
-  .site-topbar-inner nav button { padding-inline: 4px; }
+  .site-topbar-inner nav button { padding-inline: 5px; min-height: 44px; }
 }
 
 

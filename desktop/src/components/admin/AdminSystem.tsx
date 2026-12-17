@@ -95,13 +95,13 @@ export function AdminSettingsTab() {
       <button
         disabled={!isSuper || busy}
         onClick={() => void save({ [key]: s[key] === '1' ? '0' : '1' })}
-        className={`relative h-5 w-9 cursor-pointer rounded-full transition-all enabled:hover:brightness-110 enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+        className={`relative h-5 w-9 cursor-pointer rounded-full transition-[background-color,opacity,filter,transform] enabled:hover:brightness-110 enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
           s[key] === '1' ? 'bg-[#FF66AB]' : 'bg-[#28243c]'
         }`}
         title={isSuper ? '' : '仅超级管理员可修改'}
       >
         <span
-          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${
+          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-[left] ${
             s[key] === '1' ? 'left-4.5' : 'left-0.5'
           }`}
           style={{ left: s[key] === '1' ? '18px' : '2px' }}
@@ -269,7 +269,7 @@ export function AdminStorage() {
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {info.dirs.map((d) => (
           <div key={d.name} className="rounded-lg border border-[#28243c] bg-[#12111f] px-3 py-2.5">
-            <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-zinc-500">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-400">
               <HardDrive className="h-3 w-3 text-[#FF66AB]" />
               {d.name === 'shared-audio' ? '共享音频' : d.name}
             </div>
@@ -278,7 +278,7 @@ export function AdminStorage() {
           </div>
         ))}
         <div className="rounded-lg border border-[#28243c] bg-[#12111f] px-3 py-2.5">
-          <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-zinc-500">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-400">
             <DatabaseBackup className="h-3 w-3 text-[#FF66AB]" />
             D1 数据库
           </div>

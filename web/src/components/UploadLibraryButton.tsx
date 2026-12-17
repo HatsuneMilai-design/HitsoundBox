@@ -362,7 +362,7 @@ export function UploadLibraryButton({
                       type="button"
                       aria-pressed={sourceType === v}
                       onClick={() => setSourceType(v)}
-                      className={`flex-1 rounded-md border px-3 py-1.5 text-xs transition-all cursor-pointer active:scale-[0.98] ${
+                      className={`flex-1 rounded-md border px-3 py-1.5 text-xs transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer active:scale-[0.98] ${
                         sourceType === v
                           ? 'border-[#FF66AB] bg-[#FF66AB]/15 text-[#FF66AB]'
                           : 'border-[#28243c] text-zinc-400 hover:border-[#3c375b] hover:bg-white/[0.03] hover:text-white'

@@ -178,13 +178,14 @@ export default function MascotWidget() {
   const helpPresence = usePresence(helpOpen);
 
   const [settings, setSettings] = useState<MascotSettings>(loadMascotSettings);
-  const effectiveScale = resolveEffectiveScale(settings, view === 'editor');
+  const isCompactWorkspace = view === 'editor' || view === 'workshop';
+  const effectiveScale = resolveEffectiveScale(settings, isCompactWorkspace);
   const spriteSize = useMemo(() => resolveSpriteSize(effectiveScale), [effectiveScale]);
 
   const [viewport, setViewport] = useState<MascotSize>(readViewport);
   const [rawPos, setRawPos] = useState<MascotPoint>(() => {
     const vp = readViewport();
-    const initialScale = resolveEffectiveScale(loadMascotSettings(), false);
+    const initialScale = resolveEffectiveScale(loadMascotSettings(), view === 'editor' || view === 'workshop');
     const initialSize = resolveSpriteSize(initialScale);
     return loadSavedMascotPosition(vp, initialSize) ?? defaultMascotPosition(vp, initialSize);
   });
@@ -197,7 +198,7 @@ export default function MascotWidget() {
   const [liftedGlance, setLiftedGlance] = useState(false);
   const [isDodging, setIsDodging] = useState(false);
   const [mascotHover, setMascotHover] = useState(false);
-  const [collapsed, setCollapsed] = useState<boolean>(loadMascotCollapsed);
+  const [collapsed, setCollapsed] = useState<boolean>(() => loadMascotCollapsed(readViewport().width));
 
   const [inputOpen, setInputOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -295,6 +296,9 @@ export default function MascotWidget() {
   const inputHoverRef = useRef(false);
   const quickChatBtnRef = useRef<HTMLButtonElement>(null);
   const quickDrawerBtnRef = useRef<HTMLButtonElement>(null);
+  const quickCollapseBtnRef = useRef<HTMLButtonElement>(null);
+  const persistCollapsedRef = useRef(false);
+  const prevNarrowRef = useRef(readViewport().width <= 768);
   const hoverLeaveTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const settingsRefEl = useRef<HTMLDivElement>(null);
@@ -309,7 +313,19 @@ export default function MascotWidget() {
     saveMascotSettings(settings);
   }, [settings]);
   useEffect(() => { sendingRef.current = sending; }, [sending]);
-  useEffect(() => { collapsedRef.current = collapsed; saveMascotCollapsed(collapsed); }, [collapsed]);
+  useEffect(() => {
+    collapsedRef.current = collapsed;
+    if (!persistCollapsedRef.current) return;
+    persistCollapsedRef.current = false;
+    if (readViewport().width > 768) {
+      saveMascotCollapsed(collapsed);
+    }
+  }, [collapsed]);
+
+  const setUserCollapsed = useCallback((next: boolean) => {
+    persistCollapsedRef.current = true;
+    setCollapsed(next);
+  }, []);
   useEffect(() => { drawerOpenRef.current = drawerOpen; }, [drawerOpen]);
   useEffect(() => { editorPlayingRef.current = editorPlaying; }, [editorPlaying]);
 
@@ -320,7 +336,15 @@ export default function MascotWidget() {
   }, []);
 
   useEffect(() => {
-    const onResize = () => setViewport(readViewport());
+    const onResize = () => {
+      const next = readViewport();
+      setViewport(next);
+      const isNarrow = next.width <= 768;
+      if (isNarrow !== prevNarrowRef.current) {
+        prevNarrowRef.current = isNarrow;
+        setCollapsed(loadMascotCollapsed(next.width));
+      }
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -934,7 +958,7 @@ export default function MascotWidget() {
         e.preventDefault();
         e.stopPropagation();
         if (collapsedRef.current) {
-          setCollapsed(false);
+          setUserCollapsed(false);
           setDrawerOpen(true);
           setInputOpen(false);
           return;
@@ -947,7 +971,7 @@ export default function MascotWidget() {
     };
     window.addEventListener('keydown', onGlobalKey, true);
     return () => window.removeEventListener('keydown', onGlobalKey, true);
-  }, []);
+  }, [setUserCollapsed]);
 
   useEffect(() => {
     const hasOpen = Boolean(menuPos || settingsOpen || inputOpen || drawerOpen || bubble);
@@ -1025,6 +1049,7 @@ export default function MascotWidget() {
       if (inputBarRef.current && target && inputBarRef.current.contains(target)) return;
       if (quickChatBtnRef.current && target && quickChatBtnRef.current.contains(target)) return;
       if (quickDrawerBtnRef.current && target && quickDrawerBtnRef.current.contains(target)) return;
+      if (quickCollapseBtnRef.current && target && quickCollapseBtnRef.current.contains(target)) return;
       if (bubbleElRef.current && target && bubbleElRef.current.contains(target)) return;
       setInputOpen(false);
     };
@@ -1682,7 +1707,7 @@ export default function MascotWidget() {
         <button
           type="button"
           className="hsb-mascot-restore-pill"
-          onClick={() => setCollapsed(false)}
+          onClick={() => setUserCollapsed(false)}
           title="呼出看板娘「十云」 (Alt+/)"
         >
           <Sparkles size={14} />
@@ -2135,7 +2160,7 @@ export default function MascotWidget() {
                   setDraggingSound(false);
                   pendingFollowUpRef.current = null;
                   setBubble(null);
-                  setCollapsed(true);
+                  setUserCollapsed(true);
                 }}
               >
                 <EyeOff size={14} />
@@ -2242,6 +2267,31 @@ export default function MascotWidget() {
               }}
             >
               <MessagesSquare size={14} />
+            </button>
+            <button
+              ref={quickCollapseBtnRef}
+              type="button"
+              className={`hsb-mascot-quick-collapse${showQuickChatBtn ? ' is-visible' : ''}${quickChatOnRight ? ' is-right' : ''}`}
+              tabIndex={showQuickChatBtn ? 0 : -1}
+              aria-hidden={!showQuickChatBtn}
+              title="暂时收起十云"
+              aria-label="暂时收起十云"
+              onPointerEnter={handleMascotPointerEnter}
+              onPointerLeave={handleMascotPointerLeave}
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuPos(null);
+                setSettingsOpen(false);
+                setInputOpen(false);
+                setDrawerOpen(false);
+                stopBubbleAudio();
+                setDraggingSound(false);
+                pendingFollowUpRef.current = null;
+                setBubble(null);
+                setUserCollapsed(true);
+              }}
+            >
+              <EyeOff size={14} />
             </button>
           </div>
         </>

@@ -51,7 +51,7 @@ function buildCommentTree(rows: CommentRow[]): CommentNode[] {
   return roots;
 }
 
-const actionClass = 'inline-flex items-center gap-1.5 rounded-md border border-[#322e4c] bg-[#1a182c] px-3 py-1.5 text-xs text-zinc-300 transition-all cursor-pointer hover:border-[#FF66AB]/40 hover:bg-[#231f3a] hover:text-white active:scale-[0.97]';
+const actionClass = 'inline-flex items-center gap-1.5 rounded-md border border-[#322e4c] bg-[#1a182c] px-3 py-1.5 text-xs text-zinc-300 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:border-[#FF66AB]/40 hover:bg-[#231f3a] hover:text-white active:scale-[0.97]';
 
 export default function LibraryDetailDialog() {
   const lib = useStore((s) => s.libraryDetail);
@@ -254,7 +254,7 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
             <span className="ml-auto flex items-center gap-2 text-[10px]">
               <button
                 type="button"
-                className="rounded px-1.5 py-0.5 text-zinc-500 transition-all cursor-pointer hover:bg-[#FF66AB]/10 hover:text-[#FF66AB] active:scale-95"
+                className="rounded px-1.5 py-0.5 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/10 hover:text-[#FF66AB] active:scale-95"
                 onClick={() => setReplyTo(node.comment)}
               >
                 回复
@@ -265,7 +265,7 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
               {canDelete(node.comment) && (
                 <button
                   type="button"
-                  className="rounded p-1 text-zinc-600 transition-all cursor-pointer hover:bg-red-500/10 hover:text-red-400 active:scale-90"
+                  className="rounded p-1 text-zinc-600 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-red-500/10 hover:text-red-400 active:scale-90"
                   onClick={() => void removeComment(node.comment)}
                   aria-label={`删除 ${node.comment.user.username} 的评论`}
                 >
@@ -313,7 +313,7 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
             <DialogDescription className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-400">
               <button
                 type="button"
-                className="inline-flex items-center gap-1.5 transition-all cursor-pointer hover:text-[#FF66AB] active:scale-[0.98] disabled:cursor-default disabled:hover:text-inherit"
+                className="inline-flex items-center gap-1.5 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:text-[#FF66AB] active:scale-[0.98] disabled:cursor-default disabled:hover:text-inherit"
                 onClick={() => {
                   if (shown.owner_osu_id) {
                     setViewUser(shown.owner_osu_id);
@@ -411,7 +411,7 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
               <span className="text-[10px] tabular-nums text-zinc-500">{comments.length}</span>
               <button
                 type="button"
-                className="ml-auto rounded px-1.5 py-0.5 text-[10px] text-zinc-500 transition-all cursor-pointer hover:bg-[#FF66AB]/10 hover:text-[#FF66AB] active:scale-95 disabled:opacity-40"
+                className="ml-auto rounded px-1.5 py-0.5 text-[10px] text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/10 hover:text-[#FF66AB] active:scale-95 disabled:opacity-40"
                 disabled={loading}
                 onClick={() => void load(shown.id)}
               >
@@ -464,7 +464,7 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
                   <button
                     type="submit"
                     disabled={sending || !body.trim()}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#FF66AB] px-3 py-1.5 text-xs font-medium text-[var(--hsb-on-accent,#2a0f1f)] transition-all cursor-pointer hover:bg-[#ff80ba] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[#FF66AB]"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#FF66AB] px-3 py-1.5 text-xs font-medium text-[var(--hsb-on-accent,#2a0f1f)] transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#ff80ba] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[#FF66AB]"
                   >
                     {sending ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
                     {sending ? '发送中…' : '发送'}

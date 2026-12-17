@@ -1,4 +1,4 @@
-import { HsbSlider } from '@/components/ui';
+import { HsbCheckbox, HsbSlider } from '@/components/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
@@ -23,10 +23,12 @@ import { transcodeUnsupportedWavBlob } from '../lib/audio/wavFallback';
 import { usePresence } from '../lib/usePresence';
 import { EDITOR_MODAL_ATTR, useModalEscape } from './editorModal';
 import {
+  buildBatchDeleteConfirmMessage,
   filterBeatmapFileItems,
   formatFileBytes,
   isPreviewableImageFilename,
   MAX_BATCH_ADD_FILES,
+  resolveBeatmapFileSelectionToggle,
   type BeatmapFileCategory,
   type BeatmapFileItem,
 } from './persistence/beatmapFiles';
@@ -113,17 +115,11 @@ function FileTypeIcon({ item }: { item: BeatmapFileItem }) {
   return <FileText size={18} />;
 }
 
-function deleteConfirmMessage(item: BeatmapFileItem): string {
-  if (item.kind === 'osu') {
-    return `确定删除难度「${item.filename}」吗？此操作不可撤销。`;
-  }
-  if (item.isCurrentBackground) {
-    return `「${item.filename}」正被当前难度用作背景，删除后背景将被清空，确定继续吗？`;
-  }
-  if (item.kind === 'sample' && item.isReferenced) {
-    return `音效「${item.filename}」正被当前谱面引用，删除后对应采样将无声，确定继续吗？`;
-  }
-  return `确定从当前图谱移除「${item.filename}」吗？`;
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
 function kindLabel(item: BeatmapFileItem): string {
@@ -150,8 +146,20 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
   const [draggingOver, setDraggingOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
-  const [confirmItem, setConfirmItem] = useState<BeatmapFileItem | null>(null);
+  const [prevOpen, setPrevOpen] = useState(props.open);
+  const [confirmTargetIds, setConfirmTargetIds] = useState<string[] | null>(null);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [anchorId, setAnchorId] = useState<string | null>(null);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
+
+  if (prevOpen !== props.open) {
+    setPrevOpen(props.open);
+    if (!props.open) {
+      setSelectedIds(new Set());
+      setAnchorId(null);
+      setConfirmTargetIds(null);
+    }
+  }
 
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
   const [audioPlaying, setAudioPlaying] = useState(false);
@@ -163,6 +171,8 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
   const audioPlayTokenRef = useRef(0);
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const replaceAudioInputRef = useRef<HTMLInputElement | null>(null);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
+  const shiftSelectRef = useRef(false);
   const dragDepthRef = useRef(0);
   const activePointerCleanupRef = useRef<(() => void) | null>(null);
 
@@ -199,10 +209,49 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
     [lightboxId, props.items],
   );
 
-  const activeConfirmItem = useMemo(
-    () => (confirmItem ? props.items.find((i) => i.id === confirmItem.id) ?? null : null),
-    [confirmItem, props.items],
+  const activeConfirmTargets = useMemo(() => {
+    if (!confirmTargetIds || confirmTargetIds.length === 0) return [];
+    const wanted = new Set(confirmTargetIds);
+    return props.items.filter((item) => wanted.has(item.id) && !item.isProtected);
+  }, [confirmTargetIds, props.items]);
+
+  const deletableIdSet = useMemo(
+    () => new Set(props.items.filter((i) => !i.isProtected).map((i) => i.id)),
+    [props.items],
   );
+
+  const deletableFilteredItems = useMemo(
+    () => filteredItems.filter((item) => !item.isProtected),
+    [filteredItems],
+  );
+
+  const activeSelectedIds = useMemo(() => {
+    if (props.readOnly) return new Set<string>();
+    const next = new Set<string>();
+    for (const id of selectedIds) {
+      if (deletableIdSet.has(id)) next.add(id);
+    }
+    return next;
+  }, [deletableIdSet, props.readOnly, selectedIds]);
+
+  const selectedItems = useMemo(
+    () => props.items.filter((item) => !item.isProtected && activeSelectedIds.has(item.id)),
+    [activeSelectedIds, props.items],
+  );
+
+  const selectedVisibleCount = useMemo(
+    () => deletableFilteredItems.reduce((acc, item) => acc + (activeSelectedIds.has(item.id) ? 1 : 0), 0),
+    [activeSelectedIds, deletableFilteredItems],
+  );
+
+  const allVisibleSelected = deletableFilteredItems.length > 0 && selectedVisibleCount === deletableFilteredItems.length;
+  const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
 
   const stopAudioPreview = useCallback(() => {
     audioPlayTokenRef.current += 1;
@@ -453,25 +502,87 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
     [busy, props],
   );
 
+  const handleToggleSelect = useCallback(
+    (id: string, shiftKey: boolean) => {
+      if (props.readOnly || busy) return;
+      const deletableIds = deletableFilteredItems.map((i) => i.id);
+      const next = resolveBeatmapFileSelectionToggle(deletableIds, activeSelectedIds, anchorId, id, shiftKey);
+      setSelectedIds(next.selected);
+      setAnchorId(next.anchorId);
+    },
+    [activeSelectedIds, anchorId, busy, deletableFilteredItems, props.readOnly],
+  );
+
+  const handleToggleSelectAllVisible = useCallback(() => {
+    if (props.readOnly || busy) return;
+    if (deletableFilteredItems.length === 0) return;
+    setSelectedIds((prev) => {
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (deletableIdSet.has(id)) next.add(id);
+      }
+      if (allVisibleSelected) {
+        for (const item of deletableFilteredItems) next.delete(item.id);
+      } else {
+        for (const item of deletableFilteredItems) next.add(item.id);
+      }
+      return next;
+    });
+    setAnchorId(deletableFilteredItems[0]?.id ?? null);
+  }, [allVisibleSelected, busy, deletableFilteredItems, deletableIdSet, props.readOnly]);
+
+  const clearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setAnchorId(null);
+  }, []);
+
   const handleConfirmDelete = useCallback(async () => {
-    if (!activeConfirmItem || props.readOnly || busy) return;
-    const target = activeConfirmItem;
-    if (activeAudioId === target.id) stopAudioPreview();
-    if (lightboxId === target.id) setLightboxId(null);
+    if (activeConfirmTargets.length === 0 || props.readOnly || busy) return;
+    const targets = activeConfirmTargets;
+    const targetIds = new Set(targets.map((t) => t.id));
+    if (activeAudioId && targetIds.has(activeAudioId)) stopAudioPreview();
+    if (lightboxId && targetIds.has(lightboxId)) setLightboxId(null);
     setBusy(true);
     setNotice(null);
+    const removedIds = new Set<string>();
+    const errors: string[] = [];
     try {
-      const res = await props.onDeleteItem(target);
-      if (!res.ok) {
-        setNotice({ text: res.error, isError: true });
+      for (const target of targets) {
+        const res = await props.onDeleteItem(target);
+        if (res.ok) {
+          removedIds.add(target.id);
+        } else {
+          errors.push(`「${target.filename}」：${res.error}`);
+        }
+      }
+      if (removedIds.size > 0) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of removedIds) next.delete(id);
+          return next;
+        });
+      }
+      if (targets.length === 1) {
+        if (errors.length === 0) {
+          setNotice({ text: `已移除「${targets[0].filename}」`, isError: false });
+        } else {
+          setNotice({ text: errors[0].replace(/^「[^」]+」：/, ''), isError: true });
+        }
+      } else if (errors.length === 0) {
+        setNotice({ text: `已批量移除 ${removedIds.size} 个文件`, isError: false });
+      } else if (removedIds.size > 0) {
+        setNotice({
+          text: `已移除 ${removedIds.size} 个文件，${errors.length} 个失败（${errors[0]}）`,
+          isError: true,
+        });
       } else {
-        setNotice({ text: `已移除「${target.filename}」`, isError: false });
+        setNotice({ text: `批量删除失败：${errors[0]}`, isError: true });
       }
     } finally {
-      setConfirmItem(null);
+      setConfirmTargetIds(null);
       setBusy(false);
     }
-  }, [activeAudioId, activeConfirmItem, busy, lightboxId, props, stopAudioPreview]);
+  }, [activeAudioId, activeConfirmTargets, busy, lightboxId, props, stopAudioPreview]);
 
   const handleSetBg = useCallback(
     async (item: BeatmapFileItem) => {
@@ -497,6 +608,7 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
   return (
     <>
       <section
+        tabIndex={-1}
         className={`hsb-files-window${presence.state === 'closed' ? ' is-exiting' : ''}`}
         style={{
           left: rect.x,
@@ -506,6 +618,32 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
         }}
         role="region"
         aria-label="当前图谱文件"
+        onKeyDown={(e) => {
+          if (props.readOnly || lightboxItem || isEditableTarget(e.target)) return;
+          if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+            if (deletableFilteredItems.length > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              setSelectedIds((prev) => {
+                const next = new Set<string>();
+                for (const id of prev) {
+                  if (deletableIdSet.has(id)) next.add(id);
+                }
+                for (const item of deletableFilteredItems) next.add(item.id);
+                return next;
+              });
+              setAnchorId(deletableFilteredItems[0]?.id ?? null);
+            }
+            return;
+          }
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Delete') {
+            if (selectedItems.length > 0 && !busy && activeConfirmTargets.length === 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              setConfirmTargetIds(selectedItems.map((i) => i.id));
+            }
+          }
+        }}
         onDragEnter={(e) => {
           if (props.readOnly) return;
           e.preventDefault();
@@ -672,6 +810,44 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
           </div>
         </div>
 
+        {!props.readOnly && (deletableFilteredItems.length > 0 || selectedItems.length > 0) && (
+          <div className="hsb-files-batchbar" data-testid="bf-batchbar">
+            <HsbCheckbox
+              ref={selectAllRef}
+              size="sm"
+              checked={allVisibleSelected}
+              disabled={busy || deletableFilteredItems.length === 0}
+              onCheckedChange={handleToggleSelectAllVisible}
+              label={allVisibleSelected ? '取消全选' : `全选当前 (${deletableFilteredItems.length})`}
+              data-testid="bf-select-all"
+            />
+            {selectedItems.length > 0 && (
+              <div className="hsb-files-batch-actions">
+                <span className="hsb-files-batch-count">已选 {selectedItems.length} 项</span>
+                <button
+                  type="button"
+                  className="hsb-files-btn"
+                  disabled={busy}
+                  onClick={clearSelection}
+                  data-testid="bf-clear-selection"
+                >
+                  清空选择
+                </button>
+                <button
+                  type="button"
+                  className="hsb-files-btn is-danger"
+                  disabled={busy}
+                  onClick={() => setConfirmTargetIds(selectedItems.map((i) => i.id))}
+                  data-testid="bf-batch-delete"
+                >
+                  <Trash2 size={12} />
+                  批量删除 ({selectedItems.length})
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {activeAudioItem && (
           <div className="hsb-files-player">
             <button
@@ -715,15 +891,15 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
           </div>
         )}
 
-        {activeConfirmItem && !props.readOnly && (
+        {activeConfirmTargets.length > 0 && !props.readOnly && (
           <div className="hsb-files-confirm" role="alert">
-            <span>{deleteConfirmMessage(activeConfirmItem)}</span>
+            <span>{buildBatchDeleteConfirmMessage(activeConfirmTargets)}</span>
             <div className="hsb-files-confirm-actions">
               <button
                 type="button"
                 className="hsb-files-btn"
                 disabled={busy}
-                onClick={() => setConfirmItem(null)}
+                onClick={() => setConfirmTargetIds(null)}
               >
                 取消
               </button>
@@ -732,6 +908,7 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
                 className="hsb-files-btn is-danger"
                 disabled={busy}
                 onClick={() => void handleConfirmDelete()}
+                data-testid="bf-confirm-delete"
               >
                 确认删除
               </button>
@@ -753,8 +930,34 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
               {filteredItems.map((item) => {
                 const isThisAudio = activeAudioItem?.id === item.id;
                 const nonStdOsu = item.kind === 'osu' && item.difficultyMode !== undefined && item.difficultyMode !== 0;
+                const isSelected = activeSelectedIds.has(item.id);
                 return (
-                  <div key={item.id} className="hsb-files-row">
+                  <div key={item.id} className={`hsb-files-row${isSelected ? ' is-selected' : ''}`}>
+                    {!props.readOnly && (
+                      <div
+                        className="hsb-files-check-cell"
+                        onPointerDown={(e) => {
+                          shiftSelectRef.current = e.shiftKey;
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          shiftSelectRef.current = e.shiftKey;
+                        }}
+                      >
+                        <HsbCheckbox
+                          size="sm"
+                          checked={isSelected}
+                          disabled={busy || item.isProtected}
+                          aria-label={item.isProtected ? `${item.filename}（受保护不可选）` : `选择 ${item.filename}`}
+                          onCheckedChange={() => {
+                            const shift = shiftSelectRef.current;
+                            shiftSelectRef.current = false;
+                            handleToggleSelect(item.id, shift);
+                          }}
+                          data-testid={`bf-check-${item.id}`}
+                        />
+                      </div>
+                    )}
                     <div
                       className={`hsb-files-thumb${item.canPreviewImage && item.blob ? ' is-clickable' : ''}`}
                       onClick={() => {
@@ -849,7 +1052,7 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
                             disabled={busy}
                             aria-label={`删除 ${item.filename}`}
                             title="删除文件"
-                            onClick={() => setConfirmItem(item)}
+                            onClick={() => setConfirmTargetIds([item.id])}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -865,14 +1068,40 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
               {filteredItems.map((item) => {
                 const isThisAudio = activeAudioItem?.id === item.id;
                 const nonStdOsu = item.kind === 'osu' && item.difficultyMode !== undefined && item.difficultyMode !== 0;
+                const isSelected = activeSelectedIds.has(item.id);
                 return (
-                  <div key={item.id} className="hsb-files-card">
+                  <div key={item.id} className={`hsb-files-card${isSelected ? ' is-selected' : ''}`}>
                     <div
                       className={`hsb-files-card-preview${item.canPreviewImage && item.blob ? ' is-clickable' : ''}`}
                       onClick={() => {
                         if (item.canPreviewImage && item.blob) setLightboxId(item.id);
                       }}
                     >
+                      {!props.readOnly && !item.isProtected && (
+                        <div
+                          className="hsb-files-card-check"
+                          onPointerDown={(e) => {
+                            shiftSelectRef.current = e.shiftKey;
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            shiftSelectRef.current = e.shiftKey;
+                          }}
+                        >
+                          <HsbCheckbox
+                            size="sm"
+                            checked={isSelected}
+                            disabled={busy}
+                            aria-label={`选择 ${item.filename}`}
+                            onCheckedChange={() => {
+                              const shift = shiftSelectRef.current;
+                              shiftSelectRef.current = false;
+                              handleToggleSelect(item.id, shift);
+                            }}
+                            data-testid={`bf-grid-check-${item.id}`}
+                          />
+                        </div>
+                      )}
                       {item.canPreviewImage && item.blob && isPreviewableImageFilename(item.filename) ? (
                         <BlobImage blob={item.blob} alt={item.filename} />
                       ) : (
@@ -923,7 +1152,7 @@ export function BeatmapFilesWindow(props: BeatmapFilesWindowProps) {
                           className="hsb-files-icon-btn"
                           disabled={busy}
                           aria-label={`删除 ${item.filename}`}
-                          onClick={() => setConfirmItem(item)}
+                          onClick={() => setConfirmTargetIds([item.id])}
                         >
                           <Trash2 size={13} />
                         </button>

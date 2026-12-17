@@ -10,7 +10,7 @@
 //   （滑条行尾序号 ppy 不读，见 eventTable.sliderSampleExtrasIgnored）；
 // - 无法按序号查到的文件（行尾文件名引用、ppy 查不到的名字）归入 others。
 
-import type { BeatmapSampleSource, EditorBeatmapData, SampleSetName } from '../beatmap/types';
+import type { BeatmapSampleSource, EditorBeatmapData, SampleSetName, TimingPointRow } from '../beatmap/types';
 import { BEATMAP_SAMPLE_NAMES, parseSampleFileKey, sampleFileKey, sampleLookupKeys, type BeatmapSampleName } from './beatmapSamples';
 
 export const SAMPLE_GROUP_BANKS: readonly SampleSetName[] = ['normal', 'soft', 'drum'];
@@ -90,4 +90,45 @@ export function buildSampleGroups(data: EditorBeatmapData): SampleGroupsView {
     });
 
   return { groups, others };
+}
+
+/**
+ * 找出删除指定红/绿线后不再被任何剩余时间点或非滑条物件引用的音效组绑定的 sampleFiles key。
+ * 不包含按文件名直接引用的 others（parseSampleFileKey === null）。
+ */
+export function collectOrphanedSampleFileKeysAfterRemovingTimings(
+  data: Pick<EditorBeatmapData, 'timingPoints' | 'hitObjects' | 'sampleFiles'>,
+  removedRows: readonly TimingPointRow[],
+): string[] {
+  const removedIndices = new Set<number>();
+  for (const row of removedRows) {
+    if (row.sampleIndex > 0) removedIndices.add(row.sampleIndex);
+  }
+  if (removedIndices.size === 0) return [];
+
+  const removedSet = new Set(removedRows);
+  const stillReferenced = new Set<number>();
+  for (const tp of data.timingPoints) {
+    if (!removedSet.has(tp) && tp.sampleIndex > 0) stillReferenced.add(tp.sampleIndex);
+  }
+  for (const obj of data.hitObjects) {
+    if (obj.kind !== 'slider' && obj.hitSample.customIndex > 0) {
+      stillReferenced.add(obj.hitSample.customIndex);
+    }
+  }
+
+  const orphanedIndices = new Set<number>();
+  for (const idx of removedIndices) {
+    if (!stillReferenced.has(idx)) orphanedIndices.add(idx);
+  }
+  if (orphanedIndices.size === 0) return [];
+
+  const keys: string[] = [];
+  for (const key of Object.keys(data.sampleFiles).sort()) {
+    const parsed = parseSampleFileKey(key);
+    if (parsed && orphanedIndices.has(parsed.index)) {
+      keys.push(key);
+    }
+  }
+  return keys;
 }

@@ -55,7 +55,7 @@ export function ModQueueProfileCard({ osuId, isOwnProfile = false }: ModQueuePro
         </div>
         <button
           type="button"
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#FF66AB] px-3 py-2 text-xs font-semibold text-[#24141e] hover:bg-[#ff8cbe] active:scale-[0.98] transition-all cursor-pointer"
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#FF66AB] px-3 py-2 text-xs font-semibold text-[#24141e] hover:bg-[#ff8cbe] active:scale-[0.98] transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer"
           onClick={() => openModQueue(null)}
         >
           前往开通 Mod Queue <ArrowRight size={14} />
@@ -90,7 +90,7 @@ export function ModQueueProfileCard({ osuId, isOwnProfile = false }: ModQueuePro
       </div>
       <button
         type="button"
-        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#312d4c] bg-[#232136] px-3 py-2 text-xs font-medium text-zinc-100 hover:border-[#ff66ab] hover:bg-[#2b1f2a] hover:text-[#ffb4d5] active:scale-[0.98] transition-all cursor-pointer"
+        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#312d4c] bg-[#232136] px-3 py-2 text-xs font-medium text-zinc-100 hover:border-[#ff66ab] hover:bg-[#2b1f2a] hover:text-[#ffb4d5] active:scale-[0.98] transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer"
         onClick={() => openModQueue(q.owner.osuId)}
       >
         {isOwnProfile ? '管理我的队列' : q.isOpen ? '进入队列 / 投稿' : '查看队列'}

@@ -127,7 +127,7 @@ function Dashboard() {
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         {cards.map(([label, value, Icon]) => (
           <div key={label} className={adaptDevice ? "min-w-0 rounded-lg border border-[#28243c] bg-[#12111f] px-3 py-2.5" : "rounded-lg border border-[#28243c] bg-[#12111f] px-3 py-2.5"}>
-            <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-zinc-500">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-400">
               <Icon className="h-3 w-3 text-[#FF66AB]" />
               {label}
             </div>
@@ -270,7 +270,7 @@ function UsersTab() {
       <div className="overflow-x-auto rounded-lg border border-[#28243c]">
         <table className="w-full text-left text-xs">
           <thead>
-            <tr className="border-b border-[#28243c] bg-[#0e0d18] text-[10px] uppercase tracking-wider text-zinc-500">
+            <tr className="border-b border-[#28243c] bg-[#0e0d18] text-xs font-medium text-zinc-400">
               <th className="px-3 py-2">用户</th>
               <th className="px-3 py-2">osu! id</th>
               <th className="px-3 py-2">角色</th>
@@ -315,7 +315,7 @@ function UsersTab() {
                 <td className="px-3 py-1.5 text-right">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <button className="cursor-pointer rounded px-1.5 py-0.5 text-zinc-500 transition-all hover:bg-[#28243c] hover:text-white active:scale-90">
+                      <button className="cursor-pointer rounded px-1.5 py-0.5 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-white active:scale-90">
                         ⋯
                       </button>
                     </DropdownMenuTrigger>
@@ -466,7 +466,7 @@ function LogsTab() {
     <div className="overflow-x-auto rounded-lg border border-[#28243c]">
       <table className="w-full text-left text-xs">
         <thead>
-          <tr className="border-b border-[#28243c] bg-[#0e0d18] text-[10px] uppercase tracking-wider text-zinc-500">
+          <tr className="border-b border-[#28243c] bg-[#0e0d18] text-xs font-medium text-zinc-400">
             <th className="px-3 py-2">时间</th>
             <th className="px-3 py-2">操作者</th>
             <th className="px-3 py-2">动作</th>
@@ -483,7 +483,7 @@ function LogsTab() {
               <td className="px-3 py-1.5 text-[#FF66AB]">{l.actor_name}</td>
               <td className="px-3 py-1.5 font-mono text-[11px]">{l.action}</td>
               <td className="px-3 py-1.5 font-mono text-[11px] text-zinc-500">{l.target}</td>
-              <td className="px-3 py-1.5 max-w-80 truncate" title={l.detail}>{l.detail || '—'}</td>
+              <td className="px-3 py-1.5 max-w-80 truncate" title={l.detail}>{l.detail || '-'}</td>
             </tr>
           ))}
           {logs.length === 0 && (
@@ -576,7 +576,7 @@ export default function AdminPage() {
                 key={n.key}
                 onClick={() => setTab(n.key)}
                 aria-current={tab === n.key ? 'page' : undefined}
-                className={`${adaptDevice ? 'flex min-h-11 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs transition-all active:scale-[0.98] md:min-h-0 md:w-full' : 'flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs transition-all active:scale-[0.98]'} ${
+                className={`${adaptDevice ? 'flex min-h-11 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-[0.98] md:min-h-0 md:w-full' : 'flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-[0.98]'} ${
                   tab === n.key
                     ? 'bg-[#FF66AB]/15 text-[#FF66AB]'
                     : 'text-zinc-400 hover:bg-[#28243c] hover:text-white'

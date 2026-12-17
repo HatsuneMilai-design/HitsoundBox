@@ -17,7 +17,7 @@ import {
   buildToggleInheritedRow, clampBpm, clampMeter, clampSv, clampTimingSampleIndex,
   clampTimingVolume, computeTimingBatchSummary, reconcileTimingSelection,
   buildRedLineSyncPlan, countRedLineLinkedContent, isTimeInRedLineScope, mapTimeByRedLineChange,
-  resolveTimingSelectionClick, svFromBeatLength,
+  resolveTimingSelectionClick, selectAllVisibleTimings, svFromBeatLength,
 } from '@/editor/timing/timingPanelModel';
 
 function point(time: number, red: boolean, fields: Partial<TimingPointRow> = {}): TimingPointRow {
@@ -107,6 +107,11 @@ describe('timing selection', () => {
     expect(reconcileTimingSelection(next, new Set([next[0].id]), new Map([[next[0].id, 'gone']]))).toEqual(new Set());
     expect(reconcileTimingSelection(next, new Set([next[0].id, 'gone']))).toEqual(new Set([next[0].id]));
     expect([...selected]).toEqual([old[1].id, old[2].id]);
+  });
+
+  it('selects all currently visible items and handles empty lists', () => {
+    expect(selectAllVisibleTimings(ids)).toEqual({ selected: new Set(ids), anchorId: 'a' });
+    expect(selectAllVisibleTimings([])).toEqual({ selected: new Set(), anchorId: null });
   });
 });
 
@@ -533,6 +538,66 @@ describe('red line synchronization', () => {
       expect(updates2[0].after.time).toBe(150);
       expect(updates2[0].after.beatLength).toBe(250);
       expect(objChanges2).toBeUndefined();
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('supports Ctrl+A to select filtered timing points and Delete to remove them (ignoring inputs)', () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const div = document.createElement('div');
+    const root = createRoot(div);
+    const redRow = point(100, true, { beatLength: 500 });
+    const greenRow1 = point(200, false, { beatLength: -100 });
+    const greenRow2 = point(400, false, { beatLength: -50 });
+    const onRemoveTimings = vi.fn();
+    const byId = <T extends HTMLElement = HTMLButtonElement>(id: string) =>
+      div.querySelector<T>(`[data-testid="${id}"]`)!;
+
+    try {
+      act(() => root.render(createElement(TimingPointsPanel, {
+        visible: true,
+        rows: [redRow, greenRow1, greenRow2],
+        usedIndices: [],
+        previewTime: -1,
+        getCurrentTimeMs: () => 0,
+        onSeekToTime: vi.fn(),
+        onAddTiming: vi.fn(),
+        onRemoveTimings,
+        onUpdateTimings: vi.fn(),
+        onDragBegin: vi.fn(),
+        onDragEnd: vi.fn(),
+        onSetPreviewTime: vi.fn(),
+      })));
+
+      act(() => byId('tp-filter-green').click());
+      const panel = byId<HTMLDivElement>('timing-points-panel');
+
+      act(() => {
+        panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }));
+      });
+
+      const greenRows = div.querySelectorAll('[data-testid^="tp-panel-row-g:"]');
+      expect(greenRows).toHaveLength(2);
+      expect(Array.from(greenRows).every((el) => el.getAttribute('aria-selected') === 'true')).toBe(true);
+
+      act(() => {
+        panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+      });
+      expect(onRemoveTimings).toHaveBeenCalledTimes(1);
+      expect(onRemoveTimings.mock.calls[0][0]).toEqual([greenRow1, greenRow2]);
+
+      // Inside an input element, Ctrl+A / Delete must not trigger panel actions.
+      const svInput = byId<HTMLInputElement>('tp-batch-sv-input');
+      act(() => {
+        svInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+      });
+      expect(onRemoveTimings).toHaveBeenCalledTimes(1);
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();

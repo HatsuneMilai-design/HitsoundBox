@@ -75,7 +75,7 @@ export default function TopBar() {
         </a>
       </nav>
 
-      <div className={adaptDevice ? "min-w-0 flex-1" : "flex-1"} />
+      <div className={`site-topbar-spacer ${adaptDevice ? "min-w-0 flex-1" : "flex-1"}`} />
 
       {/* community upload */}
       <div className={`site-topbar-upload ${adaptDevice ? "shrink-0" : "hidden sm:block"}`} data-tour="upload-library">
@@ -92,7 +92,7 @@ export default function TopBar() {
             <button
               data-tour="user-avatar"
               aria-label={`打开 ${user.username} 的账号菜单`}
-              className="site-topbar-account flex items-center gap-2 rounded-full pl-0.5 pr-2 py-0.5 hover:bg-[#28243c] transition-colors"
+              className="site-topbar-account flex shrink-0 items-center gap-2 rounded-full pl-0.5 pr-2 py-0.5 hover:bg-[#28243c] transition-colors"
             >
               <Avatar className="h-8 w-8 border border-[#28243c]">
                 <AvatarImage src={user.avatar || undefined} alt={user.username} />
@@ -142,7 +142,7 @@ export default function TopBar() {
               data-testid="topbar-guest-avatar"
               aria-label="打开游客菜单"
               title="游客菜单（登录与设置）"
-              className="site-topbar-account flex items-center gap-2 rounded-full pl-0.5 pr-2 py-0.5 hover:bg-[#28243c] transition-colors cursor-pointer"
+              className="site-topbar-account flex shrink-0 items-center gap-2 rounded-full pl-0.5 pr-2 py-0.5 hover:bg-[#28243c] transition-colors cursor-pointer"
             >
               <Avatar className="h-8 w-8 border border-[#28243c] bg-[#28243c]">
                 <AvatarImage src={guestAvatarUrl} alt="游客" className="site-topbar-guest-avatar-img" />

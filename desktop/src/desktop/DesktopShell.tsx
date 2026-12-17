@@ -1027,6 +1027,18 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
           onCloseRequest={requestGracefulClose}
           merged={isEditorActive}
           dragSurfaceSelector=".hsb-stage-slot--edge.is-active .editor-main-header"
+          pageTitle={
+            view === 'library' ? '音效库'
+              : view === 'workshop' ? '音效工坊'
+              : view === 'beatmaps' ? '本地谱面库'
+              : view === 'modqueue' ? '活动'
+              : view === 'changelog' ? '更新日志'
+              : view === 'settings' ? '设置'
+              : view === 'profile' ? '个人主页'
+              : view === 'user' ? '用户主页'
+              : view === 'admin' ? '管理后台'
+              : undefined
+          }
         />
 
         <main className="hsb-desktop-stage">

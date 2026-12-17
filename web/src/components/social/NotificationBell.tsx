@@ -173,7 +173,7 @@ export function NotificationSession() {
     <DropdownMenu open={open} onOpenChange={(o) => { setOpen(o); if (o) void refresh(); }}>
       <DropdownMenuTrigger asChild>
         <button
-          className="relative flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 transition-all hover:bg-[#28243c] hover:text-white active:scale-95 data-[state=open]:bg-[#28243c] data-[state=open]:text-white"
+          className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-white active:scale-95 data-[state=open]:bg-[#28243c] data-[state=open]:text-white"
           title="通知"
         >
           <Bell size={16} />

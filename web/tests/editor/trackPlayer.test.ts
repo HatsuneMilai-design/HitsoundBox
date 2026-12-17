@@ -2,7 +2,7 @@
 // 覆盖：decode 防 detach 复制、惰性 resume、增益/变速接线、loop 回跳、双 load 竞态、
 // 主 gain 经主总线 limiter 输出（防爆音）、source 停止统一淡出路径（不裸停）。
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getMasterBus } from '@/editor/audio/outputBus';
 import {
   TRACK_FADE_TIME_CONSTANT_S,
@@ -129,6 +129,96 @@ function setup(bufferDurationSec = 60) {
   const player = new TrackPlayer({ context: ctx });
   return { ctx, player };
 }
+
+describe('TrackPlayer.play 异步恢复', () => {
+  function suspended() {
+    const { ctx, player } = setup(5);
+    player.loadBuffer(ctx.nextBuffer!);
+    ctx.state = 'suspended';
+    const finish: Array<() => void> = [];
+    ctx.resume = () => new Promise<void>(resolve => finish.push(resolve));
+    return { ctx, player, finish };
+  }
+
+  it('BufferSource 从时钟锚点起播', () => {
+    const { ctx, player } = setup(5);
+    player.loadBuffer(ctx.nextBuffer!);
+    ctx.currentTime = 2;
+    player.seek(500);
+    player.play();
+    expect(ctx.sources[0].startArgs).toEqual({ when: 2, offset: 0.5 });
+  });
+
+  it('恢复后按当前位置静默重锚一次', async () => {
+    const { ctx, player, finish } = suspended();
+    ctx.currentTime = 2;
+    player.seek(500);
+    player.play();
+    expect(finish).toHaveLength(1);
+    expect(ctx.sources).toHaveLength(1);
+    const serial = player.clock.seekSerial;
+    const listener = vi.fn();
+    player.clock.subscribe(listener);
+    ctx.state = 'running';
+    ctx.currentTime = 2.25;
+    finish[0]();
+    await Promise.resolve();
+    expect(ctx.sources).toHaveLength(2);
+    expect(ctx.sources[0].stopped).toBe(true);
+    expect(ctx.sources[1].startArgs).toEqual({ when: 2.25, offset: 0.75 });
+    expect(player.clock.currentTime).toBe(750);
+    expect(player.clock.seekSerial).toBe(serial);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it.each(['pause', 'suspended', 'closed'])('resume 完成时为 %s 不重建', async state => {
+    const { ctx, player, finish } = suspended();
+    player.play();
+    if (state === 'pause') player.pause();
+    ctx.state = state === 'pause' ? 'running' : state;
+    finish[0]();
+    await Promise.resolve();
+    expect(ctx.sources).toHaveLength(1);
+    expect(player.clock.isPlaying).toBe(state !== 'pause');
+  });
+
+  it('resume 被拒绝时保持现有源，不触发重锚', async () => {
+    const { ctx, player } = suspended();
+    ctx.resume = () => Promise.reject(new Error('resume failed'));
+    player.play();
+    await Promise.resolve();
+    expect(ctx.sources).toHaveLength(1);
+    expect(ctx.sources[0].stopped).toBe(false);
+  });
+
+  it.each([0, 1])('快速暂停再播放，第 %i 个 resume 先完成也只有新请求可重锚', async first => {
+    const { ctx, player, finish } = suspended();
+    player.play();
+    player.pause();
+    player.play();
+    expect(finish).toHaveLength(2);
+    ctx.state = 'running';
+    finish[first]();
+    await Promise.resolve();
+    expect(ctx.sources).toHaveLength(first === 0 ? 2 : 3);
+    finish[1 - first]();
+    await Promise.resolve();
+    expect(ctx.sources).toHaveLength(3);
+    expect(ctx.sources[2].stopped).toBe(false);
+  });
+
+  it('旧 resume 完成前已通过时钟暂停并在 running 下再播，不干扰新源', async () => {
+    const { ctx, player, finish } = suspended();
+    player.play();
+    player.clock.pause();
+    ctx.state = 'running';
+    player.clock.play();
+    finish[0]();
+    await Promise.resolve();
+    expect(ctx.sources).toHaveLength(2);
+    expect(ctx.sources[1].stopped).toBe(false);
+  });
+});
 
 describe('TrackPlayer.load / unload', () => {
   it('带21ms偏移自然结束后首次重播从头开始；手动seek仍按目标播放', async () => {

@@ -131,7 +131,7 @@ function DesktopLoginModalBody() {
           <button
             type="button"
             onClick={handleClose}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[#a5a0c0] transition-all hover:bg-[#232136] hover:text-white active:scale-90"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[#a5a0c0] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#232136] hover:text-white active:scale-90"
             aria-label="关闭"
           >
             <X size={15} />
@@ -164,7 +164,7 @@ function DesktopLoginModalBody() {
               <button
                 type="button"
                 onClick={() => void handleCopyUrl()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#312d4c] bg-[#232136] px-3 py-1.5 text-xs text-[#e4e2ec] transition-all hover:border-[#ff66ab]/50 active:scale-[0.97]"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#312d4c] bg-[#232136] px-3 py-1.5 text-xs text-[#e4e2ec] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:border-[#ff66ab]/50 active:scale-[0.97]"
               >
                 <Copy size={13} />
                 复制链接
@@ -172,7 +172,7 @@ function DesktopLoginModalBody() {
               <button
                 type="button"
                 onClick={() => void openExternalUrl(session.authorizationUrl)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#ff66ab] px-3 py-1.5 text-xs font-medium text-[#160a11] transition-all hover:bg-[#ff80ba] active:scale-[0.97] active:brightness-95"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#ff66ab] px-3 py-1.5 text-xs font-medium text-[#160a11] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#ff80ba] active:scale-[0.97] active:brightness-95"
               >
                 <ExternalLink size={13} />
                 再次打开浏览器
@@ -184,7 +184,7 @@ function DesktopLoginModalBody() {
               type="button"
               disabled={loading}
               onClick={() => void beginLogin()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#ff66ab] px-3 py-1.5 text-xs font-medium text-[#160a11] transition-all hover:bg-[#ff80ba] enabled:active:scale-[0.97] enabled:active:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#ff66ab] px-3 py-1.5 text-xs font-medium text-[#160a11] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#ff80ba] enabled:active:scale-[0.97] enabled:active:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RefreshCw size={13} />
               重新尝试
@@ -193,7 +193,7 @@ function DesktopLoginModalBody() {
           <button
             type="button"
             onClick={handleClose}
-            className="cursor-pointer rounded-lg border border-[#312d4c] px-3 py-1.5 text-xs text-[#a5a0c0] transition-all hover:bg-[#232136] hover:text-white active:scale-[0.97]"
+            className="cursor-pointer rounded-lg border border-[#312d4c] px-3 py-1.5 text-xs text-[#a5a0c0] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#232136] hover:text-white active:scale-[0.97]"
           >
             取消
           </button>

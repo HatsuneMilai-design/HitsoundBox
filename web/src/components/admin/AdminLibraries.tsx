@@ -126,7 +126,7 @@ export function AdminLibraries() {
       <div className="overflow-x-auto rounded-lg border border-[#28243c]">
         <table className="w-full text-left text-xs">
           <thead>
-            <tr className="border-b border-[#28243c] bg-[#0e0d18] text-[10px] uppercase tracking-wider text-zinc-500">
+            <tr className="border-b border-[#28243c] bg-[#0e0d18] text-xs font-medium text-zinc-400">
               <th className="px-3 py-2">音效库</th>
               <th className="px-3 py-2">作者</th>
               <th className="px-3 py-2 text-right">文件</th>

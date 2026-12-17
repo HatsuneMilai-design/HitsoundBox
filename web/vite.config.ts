@@ -114,6 +114,16 @@ export default defineConfig({
             return 'editor-midi';
           }
           if (
+            norm.endsWith('/src/editor/BeatmapFilesWindow.tsx') ||
+            norm.endsWith('/src/editor/BeatmapSamplesPanel.tsx') ||
+            norm.endsWith('/src/editor/TimingPointsPanel.tsx') ||
+            norm.endsWith('/src/editor/SongSetupDialog.tsx') ||
+            norm.includes('/packages/shared/src/editor/TimingPointsPanel.tsx') ||
+            norm.includes('/packages/shared/src/editor/timing/')
+          ) {
+            return 'editor-panels';
+          }
+          if (
             (norm.includes('/src/editor/playfield/') && !norm.endsWith('/playfieldRect.ts')) ||
             norm.includes('/src/editor/timeline/') ||
             (norm.includes('/src/editor/hitsound/') && !norm.endsWith('/addSample.ts')) ||

@@ -119,6 +119,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutActionDef[] = [
     repeatable: true,
   },
   { id: 'save', label: '保存', keywords: 'save 保存 本地', category: '编辑', defaults: [{ key: 's', ctrl: true }] },
+  { id: 'save-cloud', label: '保存到云端', keywords: 'save cloud upload 保存 云端 上传', category: '编辑', defaults: [{ key: 's', ctrl: true, alt: true }] },
   { id: 'select-all', label: '全选', keywords: 'select all 全选', category: '编辑', defaults: [{ key: 'a', ctrl: true }], repeatable: true },
   { id: 'copy', label: '复制物件', keywords: 'copy 复制', category: '编辑', defaults: [{ key: 'c', ctrl: true }], repeatable: true },
   { id: 'cut', label: '剪切物件', keywords: 'cut 剪切', category: '编辑', defaults: [{ key: 'x', ctrl: true }], repeatable: true },
@@ -459,6 +460,7 @@ export interface EditorShortcutHandlers {
   onRedo?: () => void;
   /** Ctrl+S：立即保存。 */
   onSave?: () => void;
+  onSaveCloud?: () => void;
   onTool?: (tool: 'select' | 'circle' | 'slider' | 'spinner') => void;
   /** Q（stable）：切换选中物件的 NC；无选择时设置下一个物件。模式限制由调用方处理。 */
   onToggleNewCombo?: () => boolean | void;
@@ -528,6 +530,8 @@ function dispatch(actionId: string, handlers: EditorShortcutHandlers): (() => bo
       return handlers.onRedo;
     case 'save':
       return handlers.onSave;
+    case 'save-cloud':
+      return handlers.onSaveCloud;
     case 'tool-select':
       return handlers.onTool ? () => handlers.onTool!('select') : undefined;
     case 'tool-circle':

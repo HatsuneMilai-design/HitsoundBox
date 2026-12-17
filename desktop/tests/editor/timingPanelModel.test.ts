@@ -13,7 +13,7 @@ import {
   buildToggleInheritedRow, clampBpm, clampMeter, clampSv, clampTimingSampleIndex,
   clampTimingVolume, computeTimingBatchSummary, reconcileTimingSelection,
   buildRedLineSyncPlan, countRedLineLinkedContent, isTimeInRedLineScope, mapTimeByRedLineChange,
-  resolveTimingSelectionClick, svFromBeatLength,
+  resolveTimingSelectionClick, selectAllVisibleTimings, svFromBeatLength,
 } from '@/editor/timing/timingPanelModel';
 
 function point(time: number, red: boolean, fields: Partial<TimingPointRow> = {}): TimingPointRow {
@@ -103,6 +103,11 @@ describe('timing selection', () => {
     expect(reconcileTimingSelection(next, new Set([next[0].id]), new Map([[next[0].id, 'gone']]))).toEqual(new Set());
     expect(reconcileTimingSelection(next, new Set([next[0].id, 'gone']))).toEqual(new Set([next[0].id]));
     expect([...selected]).toEqual([old[1].id, old[2].id]);
+  });
+
+  it('selects all currently visible items and handles empty lists', () => {
+    expect(selectAllVisibleTimings(ids)).toEqual({ selected: new Set(ids), anchorId: 'a' });
+    expect(selectAllVisibleTimings([])).toEqual({ selected: new Set(), anchorId: null });
   });
 });
 

@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyBeatmapData, type EditorBeatmapData, type TimingPointRow } from '@/editor/beatmap/types';
 import { createCircle, createSlider } from '@/editor/objects/hitObject';
-import { buildSampleGroups } from '@/editor/hitsound/sampleGroups';
+import { buildSampleGroups, collectOrphanedSampleFileKeysAfterRemovingTimings } from '@/editor/hitsound/sampleGroups';
 
 function tp(time: number, sampleIndex: number, uninherited = false): TimingPointRow {
   return { time, beatLength: uninherited ? 500 : -100, meter: 4, sampleSet: 'normal', sampleIndex, volume: 80, uninherited, effects: 0 };
@@ -123,5 +123,58 @@ describe('buildSampleGroups', () => {
     );
     expect(r.others.map((o) => o.key).sort()).toEqual(['kick', 'soft-hitclap1']);
     expect(r.groups.map((g) => g.index)).toEqual([2]);
+  });
+});
+
+describe('collectOrphanedSampleFileKeysAfterRemovingTimings', () => {
+  it('删除绿线后，仅清理不再被任何剩余时间点或非滑条物件引用的序号组绑定', () => {
+    const g2a = tp(1000, 2);
+    const g3a = tp(2000, 3);
+    const g3b = tp(2500, 3);
+    const g4a = tp(3000, 4);
+    const g5a = tp(3500, 5);
+    const d = data((draft) => {
+      draft.timingPoints.push(g2a, g3a, g3b, g4a, g5a);
+      draft.hitObjects.push(
+        createCircle({
+          x: 0,
+          y: 0,
+          time: 3100,
+          hitSample: { normalSet: 'normal', additionSet: 'normal', customIndex: 4, volume: 0 },
+        }),
+        createSlider({
+          x: 0,
+          y: 0,
+          time: 3600,
+          curvePoints: [
+            { x: 0, y: 0, type: 'L' },
+            { x: 100, y: 0 },
+          ],
+          pixelLength: 100,
+          hitSample: { normalSet: 'normal', additionSet: 'normal', customIndex: 5, volume: 0 },
+        }),
+      );
+      draft.sampleFiles = {
+        'normal-hitnormal2': emb('normal-hitnormal2.wav'),
+        'soft-hitclap2': emb('soft-hitclap2.wav'),
+        'normal-hitnormal3': emb('normal-hitnormal3.wav'),
+        'normal-hitnormal4': emb('normal-hitnormal4.wav'),
+        'normal-hitnormal5': emb('normal-hitnormal5.wav'),
+        kick: emb('kick.wav'),
+      };
+    });
+
+    // 删除 g2a（无其他引用）、g3a（还有 g3b 引用 3）、g4a（还有圆圈引用 4）、g5a（仅滑条引用，不计）
+    const keys = collectOrphanedSampleFileKeysAfterRemovingTimings(d, [g2a, g3a, g4a, g5a]);
+    expect(keys).toEqual(['normal-hitnormal2', 'normal-hitnormal5', 'soft-hitclap2']);
+  });
+
+  it('序号 0 或无 sampleFiles 绑定时返回空数组，不触及按文件名引用的 others', () => {
+    const g0 = tp(1000, 0);
+    const d = data((draft) => {
+      draft.timingPoints.push(g0);
+      draft.sampleFiles = { kick: emb('kick.wav') };
+    });
+    expect(collectOrphanedSampleFileKeysAfterRemovingTimings(d, [g0])).toEqual([]);
   });
 });

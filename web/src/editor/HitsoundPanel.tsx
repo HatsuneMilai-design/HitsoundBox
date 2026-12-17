@@ -50,14 +50,14 @@ const DEFAULT_HOTKEYS: HitsoundHotkeys = {
 };
 
 const chip =
-  'rounded px-1.5 py-0.5 text-[10px] transition-all bg-[#1b192e] text-zinc-400 hover:bg-[#28243c] active:scale-95 cursor-pointer';
+  'rounded px-1.5 py-0.5 text-[10px] transition-[background-color,border-color,color,box-shadow,opacity,transform] bg-[#1b192e] text-zinc-400 hover:bg-[#28243c] active:scale-95 cursor-pointer';
 
 /** 布局整改（§6 参考 stable）：面板控件加大——节点行按钮、复制/粘贴/替换入口。 */
 const bigChip =
-  'inline-flex h-8 items-center justify-center rounded-md px-2.5 text-[11px] font-medium transition-all bg-[#1b192e] text-zinc-300 hover:bg-[#28243c] active:scale-95 cursor-pointer';
+  'inline-flex h-8 items-center justify-center rounded-md px-2.5 text-[11px] font-medium transition-[background-color,border-color,color,box-shadow,opacity,transform] bg-[#1b192e] text-zinc-300 hover:bg-[#28243c] active:scale-95 cursor-pointer';
 /** 大号下拉（Sampleset/Additions 带标签）。 */
 const bigSelect =
-  'h-10 w-full cursor-pointer rounded-md bg-[#1b192e] px-2 text-[13px] text-zinc-200 outline-hidden transition-all hover:bg-[#28243c] active:scale-[0.99]';
+  'h-10 w-full cursor-pointer rounded-md bg-[#1b192e] px-2 text-[13px] text-zinc-200 outline-hidden transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] active:scale-[0.99]';
 
 export interface HitsoundPanelProps {
   /** Browser preference only; does not edit objects or participate in beatmap history. */
@@ -260,7 +260,7 @@ export function HitsoundPanel(props: HitsoundPanelProps) {
                     ? '滑条身子只有 sliderslide / sliderwhistle：Finish / Clap 不作用于身子'
                     : `快捷键 ${hotkeys[a.flag]}${state === 'some' ? '（部分物件/节点已开，按下 = 全部打开）' : ''}`
                 }
-                className={`flex h-[100px] w-full min-w-[140px] cursor-pointer items-center gap-3 rounded-xl border px-4 text-left transition-all enabled:active:scale-[0.98] enabled:active:brightness-95 disabled:cursor-not-allowed disabled:opacity-35 ${
+                className={`flex h-[100px] w-full min-w-[140px] cursor-pointer items-center gap-3 rounded-xl border px-4 text-left transition-[background-color,border-color,color,box-shadow,opacity,transform] enabled:active:scale-[0.98] enabled:active:brightness-95 disabled:cursor-not-allowed disabled:opacity-35 ${
                   on
                     ? 'border-[#ff66ab] text-[#ff9cc8] hover:border-[#ff8fc0]'
                     : state === 'some'
