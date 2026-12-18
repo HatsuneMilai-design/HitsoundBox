@@ -111,13 +111,12 @@ export async function apiAdminUsers(request: Request, env: Env, url: URL) {
   const where: string[] = [];
   const args: any[] = [];
   if (q) {
-    const like = `%${q.replace(/[%_\\]/g, (c) => '\\' + c)}%`;
-    if (/^\d+$/.test(q)) {
-      where.push(`(lower(u.username) LIKE ? ESCAPE '\\' OR u.osu_id = ?)`);
-      args.push(like, Number(q));
+    if (/^\d+$/.test(q) && Number.isSafeInteger(Number(q))) {
+      where.push(`(instr(lower(u.username), lower(?)) > 0 OR u.osu_id = ?)`);
+      args.push(q, Number(q));
     } else {
-      where.push(`lower(u.username) LIKE ? ESCAPE '\\'`);
-      args.push(like);
+      where.push(`instr(lower(u.username), lower(?)) > 0`);
+      args.push(q);
     }
   }
   if (USER_STATUSES.includes(status)) {

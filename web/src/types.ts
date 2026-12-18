@@ -39,6 +39,8 @@ export interface SoundEntry extends SoundContentMetadata {
   tags?: string[];
   /** Built-in pitched instrument sample MIDI center key (0..127) */
   rootNote?: number;
+  /** Database file row id for concurrency manifest verification */
+  fileId?: number;
 }
 
 export interface SoundsIndex {

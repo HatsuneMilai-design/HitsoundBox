@@ -42,6 +42,7 @@
 
 .editor-sound-library .sls-tree-avatar { width: 24px; height: 24px; flex-shrink: 0; border: 1px solid rgb(255 255 255 / 12%); }
 .editor-sound-library .sls-tree-avatar [data-slot='avatar-fallback'] { background: var(--sls-soft); color: var(--sls-accent); font-size: 11px; font-weight: 600; }
+.editor-sound-library .sls-tree-personal-badge { display: grid; place-items: center; width: 24px; height: 24px; flex-shrink: 0; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--sls-accent) 32%, transparent); background: color-mix(in srgb, var(--sls-accent) 14%, transparent); color: var(--sls-accent); }
 .editor-sound-library .sls-tree-chevron { display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex-shrink: 0; color: var(--sls-muted); opacity: 0.78; }
 .editor-sound-library .sls-tree-end { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: 4px; }
 
@@ -64,8 +65,13 @@
 .editor-sound-library .sls-entry-row:hover,
 .editor-sound-library .sls-entry-row:focus-within { background: var(--sls-soft); }
 .editor-sound-library .sls-entry-play,
+.editor-sound-library .sls-entry-fav,
 .editor-sound-library .sls-entry-add,
 .editor-sound-library .sls-entry-edit { display: grid; place-items: center; width: 28px; height: 34px; flex-shrink: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--sls-accent); cursor: pointer; transition: background-color 120ms ease, color 120ms ease, transform 100ms ease; }
+.editor-sound-library .sls-entry-fav { color: var(--sls-muted); }
+.editor-sound-library .sls-entry-fav:hover { color: #FF66AB; }
+.editor-sound-library .sls-entry-fav[data-favorited='true'] { color: #FF66AB; }
+.editor-sound-library .sls-entry-fav[data-favorited='true']:hover { color: #ff85bc; }
 .editor-sound-library .sls-entry-add { color: var(--sls-muted); }
 .editor-sound-library .sls-entry-add:hover { color: var(--sls-text); }
 .editor-sound-library .sls-entry-row button:hover:not(:disabled) { background: var(--sls-accent-hover); }
@@ -105,17 +111,27 @@
 .editor-sound-library .sls-tree-entry-play:hover { color: var(--sls-accent); }
 .editor-sound-library .sls-tree-entry-play:hover { background: var(--sls-accent-hover); }
 .editor-sound-library .sls-tree-entry-play:active { transform: scale(0.9); }
-.editor-sound-library .sls-tree-entry-action { display: grid; place-items: center; width: 22px; height: 22px; flex-shrink: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--sls-muted); opacity: 0.45; cursor: pointer; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease, transform 100ms ease; }
+.editor-sound-library .sls-tree-entry-action,
+.editor-sound-library .sls-tree-entry-fav { display: grid; place-items: center; width: 22px; height: 22px; flex-shrink: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--sls-muted); opacity: 0.45; cursor: pointer; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease, transform 100ms ease; }
 .editor-sound-library .sls-tree-entry:hover .sls-tree-entry-action,
-.editor-sound-library .sls-tree-entry:focus-within .sls-tree-entry-action { opacity: 1; color: var(--sls-text); }
+.editor-sound-library .sls-tree-entry:focus-within .sls-tree-entry-action,
+.editor-sound-library .sls-tree-entry:hover .sls-tree-entry-fav,
+.editor-sound-library .sls-tree-entry:focus-within .sls-tree-entry-fav { opacity: 1; color: var(--sls-text); }
 .editor-sound-library .sls-tree-entry-action:hover { background: var(--sls-accent-hover); color: var(--sls-accent); }
-.editor-sound-library .sls-tree-entry-action:active { transform: scale(0.9); }
+.editor-sound-library .sls-tree-entry .sls-tree-entry-fav:hover { background: var(--sls-accent-hover); color: #FF66AB; }
+.editor-sound-library .sls-tree-entry-fav[data-favorited='true'],
+.editor-sound-library .sls-tree-entry:hover .sls-tree-entry-fav[data-favorited='true'],
+.editor-sound-library .sls-tree-entry:focus-within .sls-tree-entry-fav[data-favorited='true'] { opacity: 1; color: #FF66AB; }
+.editor-sound-library .sls-tree-entry .sls-tree-entry-fav[data-favorited='true']:hover { color: #ff85bc; }
+.editor-sound-library .sls-tree-entry-action:active,
+.editor-sound-library .sls-tree-entry-fav:active { transform: scale(0.9); }
 .editor-sound-library .sls-tree-entry-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 1.25; color: var(--sls-text); cursor: pointer; }
-.editor-sound-library .sls-tree-entry-meta { flex-shrink: 0; font-size: 9.5px; color: var(--sls-muted); opacity: 0.72; font-variant-numeric: tabular-nums; }
 
 @media (hover: none), (pointer: coarse) {
   .editor-sound-library .sls-tree-entry-play,
+  .editor-sound-library .sls-tree-entry-fav,
   .editor-sound-library .sls-tree-entry-action { width: 24px; height: 24px; }
+  .editor-sound-library .sls-tree-entry-fav,
   .editor-sound-library .sls-tree-entry-action { opacity: 0.9; }
 }
 
@@ -123,5 +139,6 @@
   .editor-sound-library .sls-tree-row,
   .editor-sound-library .sls-tree-entry,
   .editor-sound-library .sls-tree-entry-play,
+  .editor-sound-library .sls-tree-entry-fav,
   .editor-sound-library .sls-tree-entry-action { transition: none; }
 }

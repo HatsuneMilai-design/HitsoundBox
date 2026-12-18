@@ -17,7 +17,7 @@ import {
   deleteRecommendationApi,
   patchRecommendationCommentApi,
   type AddRecommendationInput,
-  fetchMyFavoritesApi,
+  fetchMyFavoriteKeysApi,
   favoriteRequestRevision,
 } from './lib/api';
 import { routeFromPath, type AdminTab, type ModQueueTab, type Route } from './lib/route';
@@ -44,6 +44,7 @@ function detailToSoundEntries(id: number, detail: LibraryDetail): SoundEntry[] {
     duration: f.duration ?? null,
     baseUrl: `/community/${id}`,
     tags: f.tags ?? [],
+    ...(Number.isSafeInteger(f.id) ? { fileId: f.id } : {}),
     ...(f.sha256 ? { sha256: f.sha256 } : {}),
     ...(f.source ? { source: f.source } : {}),
   }));
@@ -425,9 +426,10 @@ export const useStore = create<AppState>()(
       },
       silentRefreshCommunityFiles: async (id) => {
         const session = apiSessionVersion();
-        const revision = libraryDetailRevision(id);
         try {
-          const files = detailToSoundEntries(id, await fetchLibraryDetail(id, { force: true }));
+          const pending = fetchLibraryDetail(id, { force: true });
+          const revision = libraryDetailRevision(id);
+          const files = detailToSoundEntries(id, await pending);
           if (session !== apiSessionVersion()) return get().communityFiles[id] ?? [];
           if (revision === libraryDetailRevision(id)) {
             communityFileRevisions.set(id, revision);
@@ -450,12 +452,16 @@ export const useStore = create<AppState>()(
         try {
           while (session === apiSessionVersion()) {
             const revision = favoriteRequestRevision();
-            const groups = await fetchMyFavoritesApi();
+            const res = await fetchMyFavoriteKeysApi();
             if (session !== apiSessionVersion()) return;
             if (revision !== favoriteRequestRevision()) continue;
             const keys = new Set<string>();
-            for (const rows of [groups.library, groups.file, groups.beatmap]) {
-              for (const r of rows ?? []) keys.add(`${r.target_type}:${r.target_id}`);
+            if (Array.isArray(res.keys)) {
+              for (const k of res.keys) keys.add(k);
+            } else {
+              for (const rows of [res.library, res.file, res.beatmap]) {
+                for (const r of rows ?? []) keys.add(`${r.target_type}:${r.target_id}`);
+              }
             }
             set({ myFavoriteKeys: keys });
             return;

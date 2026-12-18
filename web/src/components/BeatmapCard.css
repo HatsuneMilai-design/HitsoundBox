@@ -88,8 +88,8 @@ a.beatmap-owner:focus-visible { color: #ff9bc7; outline: 2px solid #ff66ab; outl
     0 0 0 1px rgb(255 102 171 / 24%),
     inset 0 1px 0 rgb(255 102 171 / 18%);
 }
-.redesigned-beatmap--profile .redesigned-beatmap-main { display: grid; grid-template-columns: 144px minmax(0, 1fr); align-items: center; gap: 14px; padding: 12px 14px 12px 12px; }
-.redesigned-beatmap--profile .redesigned-beatmap-cover { width: 144px; aspect-ratio: 16 / 9; min-height: 0; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.08); flex-shrink: 0; }
+.redesigned-beatmap--profile .redesigned-beatmap-main { display: grid; grid-template-columns: 144px minmax(0, 1fr); align-items: stretch; gap: 12px; padding: 12px; }
+.redesigned-beatmap--profile .redesigned-beatmap-cover { width: 144px; min-height: 81px; height: 100%; align-self: stretch; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.08); flex-shrink: 0; }
 .redesigned-beatmap--profile .redesigned-beatmap-cover > img, .redesigned-beatmap--profile .redesigned-beatmap-placeholder { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .redesigned-beatmap--profile .redesigned-beatmap-content { padding: 0; min-height: 81px; }
 .redesigned-beatmap--profile .redesigned-beatmap-heading h3 { font-size: 15px; line-height: 21px; }
@@ -106,8 +106,8 @@ a.beatmap-owner:focus-visible { color: #ff9bc7; outline: 2px solid #ff66ab; outl
 .redesigned-beatmap-profile-actions .redesigned-beatmap-delete:hover { color: #f87171; background: rgb(248 113 113 / 14%); }
 .redesigned-beatmap-profile-actions .redesigned-beatmap-favorite { margin-left: 0; }
 .redesigned-beatmap-profile-actions .redesigned-beatmap-favorite > button { min-width: 28px; min-height: 28px; }
-.profile-diff-bar { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; margin-top: 0; }
-.profile-diff-bar .redesigned-beatmap-mapper { min-width: 0; flex: 1; }
+.redesigned-beatmap-profile-footer .redesigned-beatmap-mapper { min-width: 0; flex: 1; }
+.profile-diff-bar { display: flex; align-items: center; min-width: 0; margin-top: 6px; }
 .profile-diff-toggle { display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; max-width: 100%; padding: 3px 8px; border-radius: 8px; border: 1px solid rgb(200 190 255 / 10%); background: rgb(255 255 255 / 4%); color: #b9b4d4; font-size: 11px; line-height: 16px; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
 .profile-diff-toggle:hover { background: rgb(255 255 255 / 8%); border-color: rgb(255 102 171 / 40%); color: #f5f3f7; }
 .profile-diff-toggle[aria-expanded='true'] { background: rgb(255 102 171 / 12%); border-color: rgb(255 102 171 / 42%); color: #ffd4e7; }
@@ -167,13 +167,13 @@ a.beatmap-owner:focus-visible { color: #ff9bc7; outline: 2px solid #ff66ab; outl
 .profile-diff-guest-tag { flex-shrink: 0; padding: 1px 6px; border-radius: 999px; background: rgb(255 102 171 / 18%); color: #ff9bc7; font-size: 10px; font-weight: 600; border: 1px solid rgb(255 102 171 / 32%); }
 .profile-diff-stats { flex-shrink: 0; font-size: 11px; color: #9c97b8; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 1180px) and (min-width: 701px) {
-  .redesigned-beatmap--profile .redesigned-beatmap-main { grid-template-columns: 128px minmax(0, 1fr); gap: 12px; padding: 10px 12px 10px 10px; }
-  .redesigned-beatmap--profile .redesigned-beatmap-cover { width: 128px; }
+  .redesigned-beatmap--profile .redesigned-beatmap-main { grid-template-columns: 128px minmax(0, 1fr); gap: 10px; padding: 10px; }
+  .redesigned-beatmap--profile .redesigned-beatmap-cover { width: 128px; min-height: 72px; }
   .redesigned-beatmap--profile .redesigned-beatmap-content { min-height: 72px; }
   .redesigned-beatmap--profile .redesigned-beatmap-heading { flex-wrap: wrap; gap: 4px; }
 }
 @media (max-width: 700px) {
-  .redesigned-beatmap--profile .redesigned-beatmap-main { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 11px 12px; }
+  .redesigned-beatmap--profile .redesigned-beatmap-main { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px; }
   .redesigned-beatmap--profile .redesigned-beatmap-cover { width: 100%; aspect-ratio: 16 / 9; height: auto; min-height: 0; }
   .redesigned-beatmap--profile .redesigned-beatmap-content { padding: 0; min-height: 0; }
 }

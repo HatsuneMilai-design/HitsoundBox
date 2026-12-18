@@ -1,5 +1,5 @@
 ﻿import { describe, it, expect } from 'vitest';
-import { isValidLiveHitObject, isValidLiveOp } from '@/editor/live/protocol';
+import { isValidLiveAssetRefInput, isValidLiveHitObject, isValidLiveOp, isValidLiveSampleSource } from '@/editor/live/protocol';
 import { parseLiveStoredDifficulty, resolveLiveBackgroundRef } from '@/editor/live/liveDifficulty';
 import { createEmptyBeatmapData } from '@/editor/beatmap/types';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
@@ -32,5 +32,13 @@ describe('live validation regressions', () => {
     const beatmap = new EditorBeatmap(data);
     applyRemoteOpToBeatmap(beatmap, { kind: 'update-objects', objects: [make('a', 30)] });
     expect(beatmap.objects.map(o => o.id)).toEqual(['b', 'a']);
+  });
+  it('accepts safe subdirectory embedded sample paths while rejecting traversal and reserved segments', () => {
+    expect(isValidLiveSampleSource({ kind: 'embedded', filename: 'fx/snare.wav' })).toBe(true);
+    expect(isValidLiveAssetRefInput({ filename: 'fx/snare.wav', sha256: 'a'.repeat(64), size: 12 })).toBe(true);
+    for (const bad of ['../snare.wav', 'fx/../snare.wav', '/fx/snare.wav', 'fx\\snare.wav', 'fx//snare.wav', 'C:snare.wav', 'fx/con.wav']) {
+      expect(isValidLiveSampleSource({ kind: 'embedded', filename: bad })).toBe(false);
+      expect(isValidLiveAssetRefInput({ filename: bad, sha256: 'a'.repeat(64), size: 12 })).toBe(false);
+    }
   });
 });

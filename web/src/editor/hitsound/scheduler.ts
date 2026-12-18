@@ -11,7 +11,7 @@
 import type { AudioContextLike } from '../audio/trackPlayer';
 import { audioDebug } from '../audio/debugAudio';
 import type { EditorClockLike } from '../core/editorClock';
-import { collectSampleSpecs, type HitSoundEvent } from './eventTable';
+import type { HitSoundEvent } from './eventTable';
 import type { SampleCache } from './sampleCache';
 import type { SampleResolver } from './sampleResolver';
 
@@ -47,6 +47,7 @@ export class HitSoundScheduler {
   private cursor = 0;
   /** 事件表顺序扫描游标，避免每帧从 0 扫描全部历史事件。 */
   private scanIndex = 0;
+  private prefetchIndex = 0;
   /** 上一次 update 采样的时钟位置（回跳保险用；与采样值直接比较，不做浮点反推）。 */
   private lastNow = 0;
   /** 上次 reset 时的 seek 代际（时钟只在真正 seek 时递增）。 */
@@ -95,28 +96,49 @@ export class HitSoundScheduler {
     return import.meta.env.DEV ? this.diagnostics!.duplicates : 0;
   }
 
-  /** 换表（事件表重建后调用）：按时间排序 + 预取全部引用样本。 */
+  private firstEventAt(time: number): number {
+    let lo = 0, hi = this.events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.events[mid].time < time) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  private prefetchWindow(now: number, rate: number, restart = false): void {
+    if (restart) {
+      this.cache.cancelPrefetch?.(this);
+      this.prefetchIndex = this.firstEventAt(now - CURSOR_EPSILON_MS);
+    }
+    const horizon = now + Math.max(5000, this.lookaheadMs) * Math.max(rate, 0.0001);
+    while (this.prefetchIndex < this.events.length && this.events[this.prefetchIndex].time <= horizon) {
+      const event = this.events[this.prefetchIndex++];
+      if (event.time < now - CURSOR_EPSILON_MS) continue;
+      for (const sample of event.samples) {
+        for (const url of this.resolver.resolveSpecAll(sample)) this.cache.prefetch(url, this);
+      }
+    }
+  }
+
+  /** 换表只预热播放头附近的样本。相同规格解析到新 URL 仍需重新排程。 */
   setEvents(events: readonly HitSoundEvent[]): void {
     const next = [...events].sort((a, b) => a.time - b.time);
-    const signature = JSON.stringify(next.map(event => [event, event.samples.map(sample => this.resolver.resolveSpec(sample))]));
-    if (signature !== this.eventSignature) {
-      const previous = this.events;
-      const now = this.clock.currentTime;
-      const atCurrent = (e: HitSoundEvent) => e.time >= now - CURSOR_EPSILON_MS && e.time <= now + CURSOR_EPSILON_MS;
-      const hadCurrent = previous.some(atCurrent), hasCurrent = next.some(atCurrent);
-      if (previous.length) this.reset(); // 声音变化才取消尚未出声的计划及旧解码。
-      // seek 后同帧换表：保留目标时刻的回退；新增当前时刻事件也要能排程，已有事件不重放。
-      const includeCurrent = this.pendingSeek || (hasCurrent && !hadCurrent);
-      this.cursor = includeCurrent ? now - CURSOR_EPSILON_MS : now;
-      // 只有“新增了当前时刻事件”才在恢复时回退；已有事件已发声，不能再叠一层。
-      if (!this.clock.isPlaying) this.pendingPausedEvents = this.pendingPausedEvents || (hasCurrent && !hadCurrent);
-    }
+    const signature = JSON.stringify(next.map(event => [event, event.samples.map(sample => this.resolver.resolveSpecAll(sample))]));
+    if (this.disposed || signature === this.eventSignature) return;
+    const previous = this.events;
+    const now = this.clock.currentTime;
+    const atCurrent = (e: HitSoundEvent) => e.time >= now - CURSOR_EPSILON_MS && e.time <= now + CURSOR_EPSILON_MS;
+    const hadCurrent = previous.some(atCurrent), hasCurrent = next.some(atCurrent);
+    if (previous.length) this.reset(); // 声音变化才取消尚未出声的计划及旧解码。
+    // seek 后同帧换表：保留目标时刻的回退；新增当前时刻事件也要能排程，已有事件不重放。
+    const includeCurrent = this.pendingSeek || (hasCurrent && !hadCurrent);
+    this.cursor = includeCurrent ? now - CURSOR_EPSILON_MS : now;
+    // 只有“新增了当前时刻事件”才在恢复时回退；已有事件已发声，不能再叠一层。
+    if (!this.clock.isPlaying) this.pendingPausedEvents = this.pendingPausedEvents || (hasCurrent && !hadCurrent);
     this.events = next; this.eventSignature = signature;
-    this.scanIndex = 0;
-    for (const spec of collectSampleSpecs(this.events)) {
-      const url = this.resolver.resolveSpec(spec);
-      if (url) this.cache.prefetch(url);
-    }
+    this.scanIndex = this.firstEventAt(this.cursor);
+    this.prefetchWindow(now, this.playbackRate(), true);
   }
 
   /** 每帧调用（rAF 驱动）。逐帧采样 clock.currentTime。 */
@@ -132,6 +154,7 @@ export class HitSoundScheduler {
     // 否则旧 voice 与新排程叠加 = 多层。
     if (now < this.lastNow) this.reset(true); // 防御回跳：强制回退游标
     this.lastNow = now;
+    this.prefetchWindow(now, rate);
     this.pendingSeek = false; // 本次 update 已使用过 seek 回退窗口
     const horizon = now + this.lookaheadMs * Math.max(rate, 0.0001);
     if (horizon <= this.cursor) return;
@@ -147,37 +170,38 @@ export class HitSoundScheduler {
       if (e.time > horizon) break;
       this.scanIndex = idx + 1;
       const when = ctxNow + (e.time - now) / rate / 1000;
-      for (const s of e.samples) {        const url = this.resolver.resolveSpec(s);
-        if (!url) continue; // 缺失：已计入 resolver.missing
-        const volume = s.volume;
-        const dupKey = import.meta.env.DEV ? `${e.objectId}|${e.time}|${s.name}|${s.bank}|${s.customIndex}|${s.sampleRef?.entryKey ?? ''}|${s.rawFilename ?? ''}` : '';
-        void this.cache
-          .get(url)
-          .then((buffer) => {
-            if (this.disposed || this.generation !== gen) return;
-            if (!this.clock.isPlaying) return;
-            const whenClamped = Math.max(when, this.context.currentTime);
-            if (when - this.context.currentTime < -STALE_TOLERANCE_S) return; // 已过期不补放
-            if (import.meta.env.DEV) {
-              // 叠层侦测：同 key 上一 voice 尚未结束又发声 = 多层叠加（正常路径不应出现）。
-              const diagnostics = this.diagnostics!;
-              const ctxNowCb = this.context.currentTime;
-              for (const [k, exp] of diagnostics.recentScheduled) {
-                if (exp <= ctxNowCb) diagnostics.recentScheduled.delete(k);
+      for (const s of e.samples) {
+        for (const [layerIndex, url] of this.resolver.resolveSpecAll(s).entries()) {
+          const volume = s.volume;
+          const dupKey = import.meta.env.DEV ? `${e.objectId}|${e.time}|${s.name}|${s.bank}|${s.customIndex}|${s.sampleRef?.entryKey ?? ''}|${s.rawFilename ?? ''}|${layerIndex}` : '';
+          void this.cache
+            .get(url)
+            .then((buffer) => {
+              if (this.disposed || this.generation !== gen) return;
+              if (!this.clock.isPlaying) return;
+              const whenClamped = Math.max(when, this.context.currentTime);
+              if (when - this.context.currentTime < -STALE_TOLERANCE_S) return; // 已过期不补放
+              if (import.meta.env.DEV) {
+                // 叠层侦测：同 key 上一 voice 尚未结束又发声 = 多层叠加（正常路径不应出现）。
+                const diagnostics = this.diagnostics!;
+                const ctxNowCb = this.context.currentTime;
+                for (const [k, exp] of diagnostics.recentScheduled) {
+                  if (exp <= ctxNowCb) diagnostics.recentScheduled.delete(k);
+                }
+                const prev = diagnostics.recentScheduled.get(dupKey);
+                if (prev !== undefined && prev > ctxNowCb) {
+                  diagnostics.duplicates++;
+                  audioDebug.schedulerDuplicate(dupKey);
+                }
+                diagnostics.recentScheduled.set(dupKey, whenClamped + buffer.duration + 0.02);
               }
-              const prev = diagnostics.recentScheduled.get(dupKey);
-              if (prev !== undefined && prev > ctxNowCb) {
-                diagnostics.duplicates++;
-                audioDebug.schedulerDuplicate(dupKey);
-              }
-              diagnostics.recentScheduled.set(dupKey, whenClamped + buffer.duration + 0.02);
-            }
-            this.cache.playSample(buffer, { volume, when: whenClamped });
-            if (import.meta.env.DEV) this.diagnostics!.scheduled++;
-          })
-          .catch(() => {
-            // 取音失败（网络/decode）：静默跳过，缺失清单在 resolver。
-          });
+              this.cache.playSample(buffer, { volume, when: whenClamped });
+              if (import.meta.env.DEV) this.diagnostics!.scheduled++;
+            })
+            .catch(() => {
+              // 取音失败（网络/decode）：静默跳过，缺失清单在 resolver。
+            });
+        }
       }
     }
     this.cursor = horizon;
@@ -205,10 +229,11 @@ export class HitSoundScheduler {
       this.pendingPausedEvents = false;
     }
     this.generation++;
-    this.scanIndex = 0;
     this.cache.cancelPending();
     const now = this.clock.currentTime;
     this.cursor = rewind ? now - CURSOR_EPSILON_MS : now;
+    this.scanIndex = this.firstEventAt(this.cursor);
+    if (seeked || forceRewind) this.prefetchWindow(now, this.playbackRate(), true);
     this.lastNow = now;
     if (import.meta.env.DEV) this.diagnostics!.recentScheduled.clear();
   }
@@ -217,6 +242,7 @@ export class HitSoundScheduler {
     if (this.disposed) return;
     this.disposed = true;
     this.generation++;
+    this.cache.cancelPrefetch?.(this);
     this.cache.stopAll();
     this.unsubscribeClock();
   }

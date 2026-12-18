@@ -57,7 +57,7 @@ describe('PWA 壳与离线边界', () => {
 
   it('service worker 只缓存静态壳，不碰 API、音频和跨域资源', () => {
     const sw = readFileSync('public/sw.js', 'utf8');
-    expect(sw).toContain("const VERSION = 'osl-pwa-v70'");
+    expect(sw).toContain("const VERSION = 'osl-pwa-v71'");
     for (const prefix of ['/api/', '/community/', '/sounds/', '/samples/']) expect(sw).toContain(prefix);
     expect(sw).toContain("request.mode === 'navigate'");
     expect(sw).toContain("url.origin !== self.location.origin");
@@ -74,14 +74,14 @@ describe('PWA 壳与离线边界', () => {
     expect(sw.stored).toEqual(['/assets/EditorView-Next0000.js']);
   });
 
-  it('新版本激活后清除v25..v69旧缓存并接管页面，保留当前缓存', async () => {
+  it('新版本激活后清除v25..v70旧缓存并接管页面，保留当前缓存', async () => {
     const listeners = new Map<string, (event: { waitUntil: (work: Promise<unknown>) => void }) => void>();
-    const oldCaches = Array.from({ length: 69 - 25 + 1 }, (_, i) => `osl-pwa-v${25 + i}`);
+    const oldCaches = Array.from({ length: 70 - 25 + 1 }, (_, i) => `osl-pwa-v${25 + i}`);
     const deleted: string[] = [];
     let claimed = false;
     runInNewContext(readFileSync('public/sw.js', 'utf8'), {
       caches: {
-        keys: async () => [...oldCaches, 'osl-pwa-v70', 'hsb-midi-timbres-v1', 'hsb-midi-timbres-v2'],
+        keys: async () => [...oldCaches, 'osl-pwa-v71', 'hsb-midi-timbres-v1', 'hsb-midi-timbres-v2'],
         delete: async (key: string) => { deleted.push(key); return true; },
       },
       self: {

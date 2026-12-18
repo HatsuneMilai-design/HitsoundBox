@@ -496,7 +496,7 @@ export class EditorBeatmap {
    * source = null → 删除该文件。来源按值拷贝。
    */
   setSampleFile(key: string, source: BeatmapSampleSource | null): void {
-    if (source) this.data.sampleFiles[key] = { ...source };
+    if (source) this.data.sampleFiles[key] = structuredClone(source);
     else delete this.data.sampleFiles[key];
     this.emit({ type: 'sample-files-changed' });
   }
@@ -542,6 +542,13 @@ export class EditorBeatmap {
   updateTimingPoint(before: TimingPointRow, after: TimingPointRow): boolean {
     if (!this.controlPoints.remove(before)) return false;
     this.controlPoints.add(after);
+    this.emit({ type: 'control-points-changed' });
+    return true;
+  }
+
+  restoreTimingPointAtSlot(before: TimingPointRow, after: TimingPointRow, slotIndex: number): boolean {
+    if (!this.controlPoints.remove(before)) return false;
+    this.controlPoints.addAtSlot(after, slotIndex);
     this.emit({ type: 'control-points-changed' });
     return true;
   }

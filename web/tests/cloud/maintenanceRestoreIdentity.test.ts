@@ -10,6 +10,9 @@ vi.mock('../../cloud/src/favoriteBeatmaps', async original => ({ ...await origin
 vi.mock('../../cloud/src/libraryClassification', async original => ({ ...await original<typeof import('../../cloud/src/libraryClassification')>(), repairLibraryClassification: async () => {} }));
 vi.mock('../../cloud/src/archiveReader', () => ({ openArchive: vi.fn() }));
 import { retireCover } from '../../cloud/src/coverWrites';
+import { ensureEventMediaGc } from '../../cloud/src/eventMediaLifecycle';
+import { ensureEventPostsSchema } from '../../cloud/src/eventPostSchema';
+import { libraryAudioSnapshot } from '../../cloud/src/restoreGuards';
 import { apiAdminBackupRestore } from '../../cloud/src/adminOps';
 const fixtures: ReturnType<typeof fixture>[] = [];
 function fixture(count = 2) {
@@ -87,6 +90,60 @@ describe('维护恢复保持账号身份与私人工程隔离',()=>{
 });
 
 describe('局部恢复的外键闭包和目标库的事务保护',()=>{
+ it.each(['same','missing','replacement','legacy-missing','oversize'])('按社区音频的对象清单核对恢复（%s）',async scenario=>{
+  const f=fixture();
+  f.sqlite.exec(`CREATE TABLE libraries(id INTEGER PRIMARY KEY,owner_id INTEGER,version TEXT);
+   INSERT INTO libraries VALUES(7,1,'1.0');
+   CREATE TABLE library_files(library_id INTEGER,path TEXT,size INTEGER);
+   INSERT INTO library_files VALUES(7,'a.wav',5)`);
+  const libs=[{id:7,owner_id:1,version:'1.0'}],audio=[{library_id:7,path:'a.wav',size:5}];
+  const object={key:'community/7/a.wav',size:5,etag:'original'};
+  f.bucket.list.mockResolvedValue({objects:[object],truncated:false});
+  const snapshot=await libraryAudioSnapshot(f.env.SOUNDS,libs,audio,false);
+  const payload:Record<string,unknown>={'meta/libraries.json':libs,'meta/library_files.json':audio};
+  if(scenario!=='legacy-missing')payload['manifest.json']={format:'osl-d1-json-1',tables:{libraries:1,library_files:1},libraryAudio:snapshot};
+  if(scenario.includes('missing'))f.bucket.list.mockResolvedValue({objects:[],truncated:false});
+  if(scenario==='replacement')f.bucket.list.mockResolvedValue({objects:[{...object,etag:'different'}],truncated:false});
+  if(scenario==='oversize')f.bucket.list.mockResolvedValue({objects:[],truncated:true,cursor:'next'});
+  const result=await apiAdminBackupRestore(restore(null,payload),f.env);
+  expect(result.status).toBe(scenario==='same'?200:scenario==='oversize'?413:409);
+  if(scenario!=='same') noWrites(f);
+  expect(f.bucket.get).not.toHaveBeenCalled();
+ });
+
+ it.each([{owner_id:2},{id:2},{created_at:'old'},{sound_storage:'sounds'},{is_system:1}])('备份与实际音效库身份不符（%o）时回滚整笔事务',async change=>{
+  const f=fixture();
+  f.sqlite.exec(`CREATE TABLE libraries(id INTEGER PRIMARY KEY,owner_id INTEGER,created_at TEXT,sound_storage TEXT,is_system INTEGER,initializing INTEGER DEFAULT 0);
+    INSERT INTO libraries VALUES(1,1,'now','community',0,0)`);
+  const original=f.sqlite.prepare('SELECT * FROM libraries').get();
+  const response=await apiAdminBackupRestore(restore(null,{'meta/libraries.json':[{...original,...change}],
+    'meta/settings.json':[{key:'other',value:'changed'}]}),f.env);
+  expect(response.status).toBe(409);
+  expect(f.sqlite.prepare('SELECT * FROM libraries').get()).toEqual(original);
+  expect(f.sqlite.prepare('SELECT key FROM settings').get()).toEqual({key:'before'});
+ });
+
+ it.each(['claimed','removed','moved','partial','valid'])('活动图片恢复与回收在同一事务互斥（%s）',async scenario=>{
+  const f=fixture();
+  await ensureEventPostsSchema(f.env.DB);
+  await ensureEventMediaGc(f.env.DB);
+  const id=crypto.randomUUID()+'.jpg',key='event-posts/media/'+id;
+  f.sqlite.prepare("INSERT INTO event_media VALUES(?,?,'image/jpeg',4,1,1)").run(id,key);
+  f.sqlite.exec("INSERT INTO event_posts(id,author_id,title,body,category,feature_type,published_at,created_at,updated_at) VALUES('p',1,'title','current','event','none',1,1,1)");
+  const files:Record<string,unknown>={'meta/event_post_comments.json':[
+    {id:'c',post_id:'p',author_id:1,body:'![image](/api/events/media/'+id+')',created_at:2}]};
+  if(scenario!=='partial')files['meta/event_media.json']=f.sqlite.prepare('SELECT * FROM event_media').all();
+  f.onBatch(()=>{
+    if(scenario==='removed') f.sqlite.exec('DELETE FROM event_media');
+    if(scenario==='moved') f.sqlite.exec("UPDATE event_media SET r2_key='new-key'");
+    if(scenario==='claimed'||scenario==='partial') f.sqlite.prepare('INSERT INTO event_media_gc VALUES(?,?)').run(id,key);
+  });
+  const result=await apiAdminBackupRestore(restore(null,files),f.env);
+  expect(result.status).toBe(scenario==='valid'?200:409);
+  expect(f.sqlite.prepare('SELECT * FROM event_post_comments').all()).toHaveLength(scenario==='valid'?1:0);
+  expect(f.sqlite.prepare('SELECT r2_key FROM event_media').get()?.r2_key).toBe(scenario==='removed'?undefined:scenario==='moved'?'new-key':key);
+ });
+
  it.each(['favorites','editor_bookmark_scopes','editor_bookmarks'])('%s 单表导入在写入前拒绝，后代行保持不变',async table=>{
   const f=fixture();
   f.sqlite.exec(`PRAGMA foreign_keys=ON;

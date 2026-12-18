@@ -316,6 +316,11 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
       desc: '左侧集中管理收藏的音效库与音效文件：音效文件可直接试听、下载或取消收藏，点击文件名跳转到对应目录。',
     },
     {
+      target: '[data-tour="profile-content"]',
+      title: '我的音效库',
+      desc: '在这里管理你上传的音效库：编辑信息、管理库内文件、维护版本、更换封面或删除；首次分享时可直接上传音效包。',
+    },
+    {
       target: '[data-tour="profile-favorite-beatmaps"]',
       title: '收藏谱面',
       desc: '收藏谱面单独显示为卡片，可以试听、跳转官网、下载无视频谱面或直接载入编辑器；点爱心取消收藏。',
@@ -324,11 +329,6 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
       target: '[data-tour="profile-recs"]',
       title: '推荐谱面',
       desc: '粘贴 osu! 谱面链接即可推荐谱面，推荐会展示在首页「玩家推荐谱面」中；也可在这里修改推荐语或删除自己的推荐。',
-    },
-    {
-      target: '[data-tour="profile-content"]',
-      title: '我的音效库',
-      desc: '在这里管理你上传的音效库：编辑信息、管理库内文件、维护版本、更换封面或删除；首次分享时可直接上传音效包。',
     },
   ],
 

@@ -957,7 +957,7 @@ export async function buildEditorMapsetSnapshot(params: {
     files.push({
       filename: expectedName,
       kind: 'sample',
-      source: src.kind === 'library' ? `library:${src.entryKey}` : 'embedded',
+      source: src.kind === 'library' ? `library:${src.entryKey}` : src.kind,
       referencedBy: refs ? [...refs] : [],
       unused: !refs || refs.size === 0,
     });

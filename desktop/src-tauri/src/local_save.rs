@@ -443,6 +443,8 @@ struct SaveFile {
     relative: String,
     had_original: bool,
     digest: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_digest: Option<[u8; 32]>,
 }
 
 fn digest_file(path: &Path) -> io::Result<[u8; 32]> {
@@ -516,6 +518,7 @@ fn pending_save(
             relative: path_to_journal_string(relative),
             had_original,
             digest: digest_file(&staged.join(relative))?,
+            original_digest: None,
         });
     }
     Ok(SaveJournal {
@@ -528,7 +531,7 @@ fn pending_save(
     })
 }
 
-fn rollback_save(root: &Path, transaction: &Path, journal: &SaveJournal) -> io::Result<()> {
+fn restore_save_files(root: &Path, transaction: &Path, journal: &SaveJournal) -> io::Result<()> {
     if !is_valid_existing_folder_name(&journal.folder) {
         return Err(io::Error::other("保存恢复记录的目标目录无效"));
     }
@@ -543,6 +546,17 @@ fn rollback_save(root: &Path, transaction: &Path, journal: &SaveJournal) -> io::
         let destination = target.join(&relative);
         let backup = originals.join(&relative);
         let has_backup = backup.try_exists()?;
+        if let Some(expected) = file.original_digest {
+            let original = if has_backup { &backup } else { &destination };
+            if digest_file(original)? != expected {
+                return Err(io::Error::other(format!(
+                    "保存中断后原文件已变更：{}",
+                    original.display()
+                )));
+            }
+        } else if !file.had_original && has_backup {
+            return Err(io::Error::other("保存恢复记录与备份不一致"));
+        }
         if !has_backup && (file.had_original || staged.join(&relative).try_exists()?) {
             continue;
         }
@@ -564,6 +578,11 @@ fn rollback_save(root: &Path, transaction: &Path, journal: &SaveJournal) -> io::
         ensure_no_symlink_components(&target, &relative).map_err(io::Error::other)?;
         let _ = fs::remove_dir(target.join(relative));
     }
+    Ok(())
+}
+
+fn rollback_save(root: &Path, transaction: &Path, journal: &SaveJournal) -> io::Result<()> {
+    restore_save_files(root, transaction, journal)?;
     move_save_file(
         &transaction.join(SAVE_JOURNAL),
         &transaction.join("rolled-back.json"),
@@ -572,6 +591,165 @@ fn rollback_save(root: &Path, transaction: &Path, journal: &SaveJournal) -> io::
 }
 
 const SAVE_MARKER: &str = ".hsb-save-marker";
+const SOURCE_PREFIX: &str = ".hsb-save-src-";
+const SOURCE_RECOVERY: &str = "source-save-recovery";
+
+// Source maps can live outside either configured Songs folder. Store the
+// authority to recover them in app data, never in a user-supplied folder.
+#[derive(serde::Deserialize, Serialize)]
+struct SourceRecovery {
+    root: PathBuf,
+    staging_name: String,
+    journal: SaveJournal,
+}
+
+fn source_record_path(data_root: &Path, canonical_root: &Path) -> io::Result<PathBuf> {
+    let directory = data_root.join(SOURCE_RECOVERY);
+    if is_symlink_or_reparse(&directory) {
+        return Err(io::Error::other("源文件恢复目录不可为链接"));
+    }
+    let identity = canonical_root
+        .to_str()
+        .ok_or_else(|| io::Error::other("源目录编码无效"))?;
+    #[cfg(windows)]
+    let identity = identity.to_lowercase();
+    let digest = Sha256::digest(identity.as_bytes());
+    Ok(directory.join(format!("{digest:x}.json")))
+}
+
+fn register_source_save(
+    data_root: &Path,
+    root: &Path,
+    staging: &Path,
+    journal: &mut SaveJournal,
+) -> io::Result<PathBuf> {
+    let root = fs::canonicalize(root)?;
+    let record = source_record_path(data_root, &root)?;
+    let directory = record.parent().unwrap();
+    fs::create_dir_all(directory)?;
+    let target = root.join(&journal.folder);
+    for file in &mut journal.files {
+        if file.had_original {
+            let relative = safe_journal_relative_path(&file.relative).map_err(io::Error::other)?;
+            file.original_digest = Some(digest_file(&target.join(relative))?);
+        }
+    }
+    let mut draft = tempfile::NamedTempFile::new_in(directory)?;
+    let staging_name = staging
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| io::Error::other("暂存目录无效"))?;
+    serde_json::to_writer(
+        &mut draft,
+        &serde_json::json!({
+            "root": root, "staging_name": staging_name, "journal": journal
+        }),
+    )
+    .map_err(io::Error::other)?;
+    draft.as_file().sync_all()?;
+    draft.persist_noclobber(&record).map_err(|e| e.error)?;
+    Ok(record)
+}
+
+fn read_source_record(path: &Path) -> io::Result<SourceRecovery> {
+    if is_symlink_or_reparse(path) {
+        return Err(io::Error::other("源文件恢复记录不可为链接"));
+    }
+    serde_json::from_reader(io::BufReader::new(fs::File::open(path)?)).map_err(io::Error::other)
+}
+
+// A transaction directory in a user-controlled folder can change while the
+// app is closed. Only remove staged files we can still identify and empty
+// directories. An unexpected file must never be swept up with the backup.
+fn cleanup_recovered_source(transaction: &Path, journal: &SaveJournal) {
+    let staged = transaction.join("files");
+    let originals = transaction.join("originals");
+    for file in &journal.files {
+        let Ok(relative) = safe_journal_relative_path(&file.relative) else {
+            continue;
+        };
+        for base in [&staged, &originals] {
+            if ensure_no_symlink_components(base, &relative).is_err() {
+                continue;
+            }
+            let path = base.join(&relative);
+            if base == &staged && path.is_file() && digest_file(&path).ok() == Some(file.digest) {
+                let _ = fs::remove_file(path);
+            }
+            for parent in relative.ancestors().skip(1) {
+                let _ = fs::remove_dir(base.join(parent));
+            }
+        }
+    }
+    let marker = transaction.join(SAVE_MARKER);
+    if fs::symlink_metadata(&marker).is_ok_and(|meta| meta.is_file() && meta.len() == 0) {
+        let _ = fs::remove_file(marker);
+    }
+    let _ = fs::remove_dir(transaction);
+}
+
+// Called under the same root lock as publication; re-read after acquiring
+// it because another client may have already committed or rolled back.
+fn recover_source_locked(data_root: &Path, root: &Path) -> io::Result<()> {
+    let canonical = fs::canonicalize(root)?;
+    let path = source_record_path(data_root, &canonical)?;
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let record = read_source_record(&path)?;
+    if record.root != canonical
+        || !is_valid_existing_folder_name(&record.staging_name)
+        || !record.staging_name.starts_with(SOURCE_PREFIX)
+        || record
+            .journal
+            .files
+            .iter()
+            .any(|f| f.had_original != f.original_digest.is_some())
+    {
+        return Err(io::Error::other("源文件恢复记录与目录不匹配"));
+    }
+    let transaction = canonical.join(&record.staging_name);
+    if is_symlink_or_reparse(&transaction) || !transaction.is_dir() {
+        return Err(io::Error::other("原始谱面暂存目录不可用"));
+    }
+    restore_save_files(&canonical, &transaction, &record.journal)?;
+    fs::remove_file(path)?;
+    cleanup_recovered_source(&transaction, &record.journal);
+    Ok(())
+}
+
+pub fn recover_source_saves(data_root: &Path) -> io::Result<()> {
+    let directory = data_root.join(SOURCE_RECOVERY);
+    if !directory.try_exists()? {
+        return Ok(());
+    }
+    if is_symlink_or_reparse(&directory) {
+        return Err(io::Error::other("源文件恢复目录不可为链接"));
+    }
+    let mut result = Ok(());
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let recover = || -> io::Result<()> {
+            let root = read_source_record(&path)?.root;
+            if !root.is_absolute()
+                || source_record_path(data_root, &root)? != path
+                || is_symlink_or_reparse(&root)
+                || fs::canonicalize(&root)? != root
+            {
+                return Err(io::Error::other("源目录已更改，保留恢复记录"));
+            }
+            let _lock = lock_save_root(&root)?;
+            recover_source_locked(data_root, &root)
+        };
+        if let Err(error) = recover() {
+            result = Err(error);
+        }
+    }
+    result
+}
 
 fn recover_locked(root: &Path, exclude: Option<&Path>) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
@@ -580,10 +758,14 @@ fn recover_locked(root: &Path, exclude: Option<&Path>) -> io::Result<()> {
         if exclude.is_some_and(|ex| ex == directory) {
             continue;
         }
-        if !entry
+        if entry
             .file_name()
             .to_string_lossy()
-            .starts_with(".hsb-save-")
+            .starts_with(SOURCE_PREFIX)
+            || !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".hsb-save-")
             || !entry.file_type()?.is_dir()
             || is_symlink_or_reparse(&directory)
         {
@@ -635,19 +817,22 @@ fn publish_overwrite(
     root: &Path,
     staging: tempfile::TempDir,
     target: &Path,
-    journal: SaveJournal,
+    mut journal: SaveJournal,
+    source_data_root: Option<&Path>,
 ) -> io::Result<()> {
-    let draft = staging.path().join("journal.tmp");
-    let mut file = fs::File::create_new(&draft)?;
-    serde_json::to_writer(&mut file, &journal).map_err(io::Error::other)?;
-    file.sync_all()?;
-    drop(file);
+    let pending = if let Some(data_root) = source_data_root {
+        register_source_save(data_root, root, staging.path(), &mut journal)?
+    } else {
+        let draft = staging.path().join("journal.tmp");
+        let mut file = fs::File::create_new(&draft)?;
+        serde_json::to_writer(&mut file, &journal).map_err(io::Error::other)?;
+        file.sync_all()?;
+        drop(file);
+        let pending = staging.path().join(SAVE_JOURNAL);
+        move_save_file(&draft, &pending)?;
+        pending
+    };
     let transaction = staging.keep();
-    let pending = transaction.join(SAVE_JOURNAL);
-    if let Err(error) = move_save_file(&draft, &pending) {
-        let _ = fs::remove_dir_all(&transaction);
-        return Err(error);
-    }
     let result = (|| {
         for file in &journal.files {
             let relative = safe_journal_relative_path(&file.relative).map_err(io::Error::other)?;
@@ -660,10 +845,20 @@ fn publish_overwrite(
             }
             move_save_file(&transaction.join("files").join(&relative), &destination)?;
         }
-        move_save_file(&pending, &transaction.join("committed.json"))
+        if source_data_root.is_some() {
+            fs::remove_file(&pending)
+        } else {
+            move_save_file(&pending, &transaction.join("committed.json"))
+        }
     })();
     if result.is_err() {
-        rollback_save(root, &transaction, &journal).map_err(|error| {
+        let rollback = if source_data_root.is_some() {
+            restore_save_files(root, &transaction, &journal)
+                .and_then(|()| fs::remove_file(&pending))
+        } else {
+            rollback_save(root, &transaction, &journal)
+        };
+        rollback.map_err(|error| {
             io::Error::other(format!(
                 "原文件待恢复（{}）：{error}",
                 transaction.display()
@@ -695,6 +890,7 @@ pub fn save_beatmap_zip_to_folder_checked(
 }
 
 pub fn save_beatmap_zip_to_source(
+    data_root: &Path,
     songs_root: &Path,
     source: &Path,
     original_osu_names: &HashSet<String>,
@@ -707,7 +903,7 @@ pub fn save_beatmap_zip_to_source(
         Some(source),
         folder_name,
         zip_bytes,
-        Some(original_osu_names),
+        Some((original_osu_names, data_root)),
         |target| target == Path::new(source),
     )
 }
@@ -717,7 +913,7 @@ fn save_beatmap_zip_inner(
     existing_folder_name: Option<&str>,
     suggested_folder_name: &str,
     zip_bytes: &[u8],
-    original_osu_names: Option<&HashSet<String>>,
+    source: Option<(&HashSet<String>, &Path)>,
     allow_target: impl FnOnce(&Path) -> bool,
 ) -> Result<LocalSaveResult, String> {
     if zip_bytes.is_empty() {
@@ -768,7 +964,11 @@ fn save_beatmap_zip_inner(
     }
     fs::create_dir_all(songs_root).map_err(|e| format!("无法创建本地 Songs 保存目录：{e}"))?;
     let staging = tempfile::Builder::new()
-        .prefix(".hsb-save-")
+        .prefix(if source.is_some() {
+            SOURCE_PREFIX
+        } else {
+            ".hsb-save-"
+        })
         .tempdir_in(songs_root)
         .map_err(|e| format!("创建保存暂存目录失败：{e}"))?;
     let _ = fs::File::create_new(staging.path().join(SAVE_MARKER));
@@ -798,8 +998,12 @@ fn save_beatmap_zip_inner(
     let incoming_set_id = extract_beatmap_set_id_from_dir(&staged);
 
     let _lock = lock_save_root(songs_root).map_err(|e| format!("锁定本地保存目录失败：{e}"))?;
-    recover_locked(songs_root, Some(staging.path()))
-        .map_err(|e| format!("恢复上次保存失败：{e}"))?;
+    if let Some((_, data_root)) = source {
+        recover_source_locked(data_root, songs_root)
+    } else {
+        recover_locked(songs_root, Some(staging.path()))
+    }
+    .map_err(|e| format!("恢复上次保存失败：{e}"))?;
     let (folder_name, target_dir) = resolve_target_folder(
         songs_root,
         existing_folder_name,
@@ -807,7 +1011,7 @@ fn save_beatmap_zip_inner(
         incoming_set_id,
     )?;
     if !allow_target(&target_dir) {
-        return Err(if original_osu_names.is_some() {
+        return Err(if source.is_some() {
             "源路径中的谱面身份已更改，已取消写入".into()
         } else {
             "本地保存目标属于受保护的根目录或路径不安全，已取消写入".into()
@@ -817,12 +1021,15 @@ fn save_beatmap_zip_inner(
         return Err(format!("拒绝写入符号链接目录：{}", target_dir.display()));
     }
     if !target_dir.try_exists().map_err(|e| e.to_string())? {
+        if source.is_some() {
+            return Err("源路径已不存在，已取消写入".into());
+        }
         move_save_file(&staged, &target_dir).map_err(|e| format!("提交谱面文件夹失败：{e}"))?;
     } else {
         let journal = pending_save(&target_dir, &staged, &folder_name, &entries)
             .map_err(|e| format!("准备本地保存失败：{e}"))?;
         // Check the same locked, symlink-checked preimage that the transaction will publish.
-        if let Some(allowed) = original_osu_names {
+        if let Some((allowed, _)) = source {
             for file in &journal.files {
                 if file.had_original
                     && file.relative.to_ascii_lowercase().ends_with(".osu")
@@ -835,8 +1042,14 @@ fn save_beatmap_zip_inner(
                 }
             }
         }
-        publish_overwrite(songs_root, staging, &target_dir, journal)
-            .map_err(|e| format!("本地保存失败：{e}"))?;
+        publish_overwrite(
+            songs_root,
+            staging,
+            &target_dir,
+            journal,
+            source.map(|(_, data_root)| data_root),
+        )
+        .map_err(|e| format!("本地保存失败：{e}"))?;
     }
     let written_files = entries.len();
 
@@ -1072,7 +1285,14 @@ mod tests {
         fs::write(map.join("other.osu"), b"unrelated").unwrap();
         let mut allowed = HashSet::new();
         let save = |names: &HashSet<String>, entries: &[(&str, &[u8])]| {
-            save_beatmap_zip_to_source(tmp.path(), &map, names, "Map", &make_stored_zip(entries))
+            save_beatmap_zip_to_source(
+                &tmp.path().join("data"),
+                tmp.path(),
+                &map,
+                names,
+                "Map",
+                &make_stored_zip(entries),
+            )
         };
         let receipt = save(&allowed, &[("new.osu", b"first"), ("a.wav", b"sample")]).unwrap();
         let json = serde_json::to_value(receipt).unwrap();
@@ -1101,7 +1321,15 @@ mod tests {
         let imported = crate::files::pack_local_osu_with_audio(&map.join("original.osu"))
             .unwrap()
             .original_osu_names;
-        let err = save_beatmap_zip_to_source(tmp.path(), &map, &imported, "Map", &zip).unwrap_err();
+        let err = save_beatmap_zip_to_source(
+            &tmp.path().join("data"),
+            tmp.path(),
+            &map,
+            &imported,
+            "Map",
+            &zip,
+        )
+        .unwrap_err();
         assert!(err.contains("other.osu") && err.contains("未导入"), "{err}");
         assert_eq!(
             fs::read_to_string(map.join("other.osu")).unwrap(),
@@ -1112,7 +1340,15 @@ mod tests {
             "[General]\nAudioFilename: a.mp3"
         );
         let valid = make_stored_zip(&[("original.osu", b"edited"), ("new.osu", b"added")]);
-        save_beatmap_zip_to_source(tmp.path(), &map, &imported, "Map", &valid).unwrap();
+        save_beatmap_zip_to_source(
+            &tmp.path().join("data"),
+            tmp.path(),
+            &map,
+            &imported,
+            "Map",
+            &valid,
+        )
+        .unwrap();
         assert_eq!(fs::read(map.join("original.osu")).unwrap(), b"edited");
         assert_eq!(fs::read(map.join("new.osu")).unwrap(), b"added");
     }
@@ -1129,6 +1365,7 @@ mod tests {
         fs::write(right.join("map.osu"), b"[Metadata]\nBeatmapSetID:222").unwrap();
         let zip = make_stored_zip(&[("map.osu", b"[Metadata]\nBeatmapSetID:222\nchanged")]);
         assert!(save_beatmap_zip_to_source(
+            &tmp.path().join("data"),
             root,
             &wrong,
             &HashSet::from(["map.osu".into()]),
@@ -1167,6 +1404,96 @@ mod tests {
         assert!(!map.join("new").exists());
         assert!(map.join("occupied").is_dir());
         assert_eq!(fs::read_dir(&songs).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn restores_only_registered_sources_across_roots_and_preserves_conflicts() {
+        let data = tempfile::tempdir().unwrap();
+        let client = data.path().join("Songs");
+        let source = tempfile::tempdir().unwrap();
+        let root = source.path();
+        let target = root.join("Map");
+        let transaction = root.join(".hsb-save-src-test");
+        let staged = transaction.join("files");
+        let originals = transaction.join("originals");
+        let foreign = root.join(".hsb-save-unknown");
+        fs::create_dir_all(&foreign).unwrap();
+        fs::write(foreign.join(SAVE_JOURNAL), b"not a trusted journal").unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&staged).unwrap();
+        fs::create_dir_all(&originals).unwrap();
+        fs::write(target.join("a.osu"), b"original").unwrap();
+        fs::write(staged.join("a.osu"), b"new").unwrap();
+        fs::write(staged.join("b.wav"), b"added").unwrap();
+        let mut journal = pending_save(
+            &target,
+            &staged,
+            "Map",
+            &[(0, "a.osu".into()), (1, "b.wav".into())],
+        )
+        .unwrap();
+        let record = register_source_save(data.path(), root, &transaction, &mut journal).unwrap();
+        move_save_file(&target.join("a.osu"), &originals.join("a.osu")).unwrap();
+        move_save_file(&staged.join("b.wav"), &target.join("b.wav")).unwrap();
+        // A third-party change must stop recovery without discarding the backup.
+        fs::write(target.join("b.wav"), b"changed").unwrap();
+        recover_pending_saves(&client).unwrap();
+        assert!(recover_source_saves(data.path()).is_err());
+        assert!(record.exists());
+        assert_eq!(fs::read(originals.join("a.osu")).unwrap(), b"original");
+        assert_eq!(fs::read(target.join("b.wav")).unwrap(), b"changed");
+        fs::write(target.join("b.wav"), b"added").unwrap();
+        recover_source_saves(data.path()).unwrap();
+        recover_source_saves(data.path()).unwrap();
+        assert_eq!(fs::read(target.join("a.osu")).unwrap(), b"original");
+        assert!(!target.join("b.wav").exists());
+        assert!(!record.exists() && !transaction.exists());
+        save_beatmap_zip_to_source(
+            data.path(),
+            root,
+            &target,
+            &HashSet::from(["a.osu".into()]),
+            "Map",
+            &make_stored_zip(&[("a.osu", b"saved")]),
+        )
+        .unwrap();
+        recover_source_saves(data.path()).unwrap();
+        assert_eq!(fs::read(target.join("a.osu")).unwrap(), b"saved");
+        assert!(foreign.join(SAVE_JOURNAL).exists());
+    }
+
+    #[test]
+    fn interrupted_source_recovery_verifies_nested_backups_and_preserves_unknown_files() {
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let root = source.path();
+        let target = root.join("Map");
+        let transaction = root.join(".hsb-save-src-nested");
+        let staged = transaction.join("files");
+        let originals = transaction.join("originals");
+        for dir in [&target, &staged, &originals] {
+            fs::create_dir_all(dir.join("samples")).unwrap();
+        }
+        let relative = Path::new("samples").join("hit.wav");
+        let backup = originals.join(&relative);
+        let extra = originals.join("other.wav");
+        fs::write(target.join(&relative), b"original").unwrap();
+        fs::write(staged.join(&relative), b"new").unwrap();
+        let mut journal = pending_save(&target, &staged, "Map", &[(0, relative.clone())]).unwrap();
+        let record = register_source_save(data.path(), root, &transaction, &mut journal).unwrap();
+        move_save_file(&target.join(&relative), &backup).unwrap();
+        move_save_file(&staged.join(&relative), &target.join(&relative)).unwrap();
+        fs::write(&backup, b"changed").unwrap();
+        fs::write(&extra, b"unrelated").unwrap();
+        assert!(recover_source_saves(data.path()).is_err());
+        assert!(record.exists());
+        assert_eq!(fs::read(target.join(&relative)).unwrap(), b"new");
+        assert_eq!(fs::read(&backup).unwrap(), b"changed");
+        fs::write(&backup, b"original").unwrap();
+        recover_source_saves(data.path()).unwrap();
+        assert!(!record.exists());
+        assert_eq!(fs::read(target.join(&relative)).unwrap(), b"original");
+        assert_eq!(fs::read(extra).unwrap(), b"unrelated");
     }
 
     #[test]
@@ -1315,11 +1642,13 @@ mod tests {
                 files: vec![
                     SaveFile {
                         relative: r"sb\bg.png".to_string(),
+                        original_digest: None,
                         had_original: true,
                         digest: digest_file(&staged2.join("sb").join("bg.png")).unwrap(),
                     },
                     SaveFile {
                         relative: r"sb\frames\new.png".to_string(),
+                        original_digest: None,
                         had_original: false,
                         digest: digest_file(&staged2.join("sb").join("frames").join("new.png"))
                             .unwrap(),

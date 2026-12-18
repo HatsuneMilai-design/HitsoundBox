@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createEmptyBeatmapData, type EditorBeatmapData, type Slider } from '@/editor/beatmap/types';
 import { ControlPoints } from '@/editor/beatmap/controlPoints';
 import { saveMidiTrack } from '@/editor/midi/midiStore';
-import { createMidiMixFromPreset } from '@/editor/midi/midiMixer';
-import { applyMidiTrackToExport, bakeMultiDifficultyMidi } from '@/editor/midi/midiExport';
+import { RAW_MIDI_MIX, createMidiMixFromPreset } from '@/editor/midi/midiMixer';
+import { applyMidiTrackToExport, bakeMultiDifficultyMidi, createMidiBaseSampleLoader } from '@/editor/midi/midiExport';
+import { encodeWav } from '@/workshop/pcm';
 import type { PcmAudio } from '@/editor/midi/midiRender';
 import {
   DEFAULT_MIDI_TRACK,
@@ -44,6 +45,22 @@ function makeTrack(patch: Partial<MidiTrack>): MidiTrack {
 }
 
 describe('applyMidiTrackToExport', () => {
+  it('keeps original order at equal distance and prefers playable anchors at the 10 ms boundary', async () => {
+    const beatmap = makeBeatmap();
+    beatmap.hitObjects = [1010, 990, 1000, 1010].map(time => createCircle({ x: 100, y: 100, time }));
+    beatmap.hitObjects[2].hitSample.rawFilename = 'custom.wav';
+    const render = vi.fn(async () => fakePcm());
+    const res = await applyMidiTrackToExport({
+      beatmap, render, loadBase: async () => fakePcm(),
+      track: makeTrack({ exportMode: 'mount', mountBank: 'soft', mountName: 'hitnormal',
+        notes: [1000, 1021].map(time => ({ id: String(time), time, length: 200, pitch: 60, velocity: 0.8 })),
+      }),
+    });
+    expect(res.report.matchedNotes).toBe(1);
+    expect(res.report.unmatchedNotes).toBe(1);
+    expect(res.beatmap.hitObjects.map(obj => obj.hitSample.normalSet)).toEqual(['soft', 'normal', 'normal', 'normal']);
+  });
+
   it('1. mount mode binds circle customIndex >= 1, mixes base, and clears stale raw', async () => {
     const bm = makeBeatmap();
     bm.hitObjects = [
@@ -913,4 +930,128 @@ it('resets pre-existing circle customIndex to 0 so green line takes effect while
   expect(new ControlPoints(res.beatmap.timingPoints).samplePointAt(1005).sampleIndex).toBe(1);
   expect(res.files.get('normal-hitnormal.wav')).toEqual(Uint8Array.of(7, 8));
   expect(res.files.has('normal-hitwhistle.wav')).toBe(true);
+});
+
+it('does not deduplicate chords with different channel grouping when saturation or limiter nonlinearity is active without glueComp', async () => {
+  const bm = makeBeatmap();
+  bm.hitObjects = [
+    createCircle({ x: 100, y: 100, time: 1000 }),
+    createCircle({ x: 200, y: 100, time: 2000 }),
+  ];
+  const satMix = { ...RAW_MIDI_MIX, preset: 'custom' as const, glueComp: 0, saturation: 0.45 };
+  const track = makeTrack({
+    exportMode: 'free-slot',
+    channels: [
+      {
+        id: 'ch1',
+        name: 'A',
+        timbre: 'piano',
+        enabled: true,
+        mix: satMix,
+        notes: [
+          { id: 'n1', time: 1000, length: 200, pitch: 60, velocity: 0.8 },
+          { id: 'n2', time: 1000, length: 200, pitch: 64, velocity: 0.8 },
+          { id: 'n3', time: 2000, length: 200, pitch: 60, velocity: 0.8 },
+        ],
+      },
+      {
+        id: 'ch2',
+        name: 'B',
+        timbre: 'piano',
+        enabled: true,
+        mix: satMix,
+        notes: [
+          { id: 'n4', time: 2000, length: 200, pitch: 64, velocity: 0.8 },
+        ],
+      },
+    ],
+    activeChannelId: 'ch1',
+  });
+
+  const render = vi.fn(async () => fakePcm());
+  const res = await applyMidiTrackToExport({
+    beatmap: bm,
+    track,
+    render,
+    loadBase: async () => null,
+  });
+
+  expect(res.report.chordsRendered).toBe(2);
+  expect(render).toHaveBeenCalledTimes(2);
+});
+
+it('preserves default and composite companion sampleFiles when migrating slots', async () => {
+  const bm = makeBeatmap();
+  bm.hitObjects = [
+    createCircle({
+      x: 100,
+      y: 100,
+      time: 1000,
+      hitSound: { whistle: false, finish: false, clap: false },
+      hitSample: { normalSet: 'normal', additionSet: 'normal', customIndex: 2, volume: 0 },
+    }),
+  ];
+  bm.sampleFiles = {
+    'normal-hitnormal2': { kind: 'default', bank: 'soft', name: 'hitnormal' },
+    'normal-hitclap2': {
+      kind: 'composite',
+      layers: [
+        { kind: 'default', bank: 'drum', name: 'hitclap' },
+        { kind: 'library', entryKey: '/sounds|kicks/clap.wav' },
+      ],
+    },
+  };
+
+  const res = await applyMidiTrackToExport({
+    beatmap: bm,
+    track: makeTrack({
+      exportMode: 'free-slot',
+      notes: [at(1000)],
+    }),
+    render: async () => fakePcm(),
+    loadBase: async () => null,
+  });
+
+  expect(res.beatmap.sampleFiles['normal-hitnormal']).toEqual({
+    kind: 'default',
+    bank: 'soft',
+    name: 'hitnormal',
+  });
+  expect(res.beatmap.sampleFiles['normal-hitclap']).toEqual({
+    kind: 'composite',
+    layers: [
+      { kind: 'default', bank: 'drum', name: 'hitclap' },
+      { kind: 'library', entryKey: '/sounds|kicks/clap.wav' },
+    ],
+  });
+});
+
+it('loads composite and default base samples in createMidiBaseSampleLoader', async () => {
+  const wavBytes = (amp: number) =>
+    new Uint8Array(encodeWav([Float32Array.of(amp, -amp)], 44100));
+  const loader = createMidiBaseSampleLoader({
+    context: {
+      decodeAudioData: async (ab: ArrayBuffer) => {
+        const pcm = new Int16Array(ab, 44);
+        const f32 = Float32Array.from(pcm, (v) => v / 32768);
+        return { sampleRate: 44100, numberOfChannels: 1, duration: f32.length / 44100, getChannelData: () => f32 };
+      },
+    } as never,
+    sampleFiles: {
+      'normal-hitnormal2': {
+        kind: 'composite',
+        layers: [
+          { kind: 'embedded', filename: 'a.wav' },
+          { kind: 'embedded', filename: 'b.wav' },
+        ],
+      },
+    },
+    loadEmbeddedSample: async (filename) =>
+      filename === 'a.wav' ? wavBytes(0.6) : filename === 'b.wav' ? wavBytes(0.6) : null,
+  });
+
+  const pcm = await loader('normal', 'hitnormal', 2, 1000);
+  expect(pcm).not.toBeNull();
+  expect(pcm!.channels[0][0]).toBeCloseTo(0.95, 2);
+  expect(pcm!.channels[0][1]).toBeCloseTo(-0.95, 2);
 });

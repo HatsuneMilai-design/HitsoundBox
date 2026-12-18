@@ -47,7 +47,7 @@ vi.mock('@/store', async (original) => {
 
 const lib: CommunityLibrary = {
   id: 7, library_name: 'Pack', owner_id: 42, owner_username: 'Alice', file_count: 2,
-  visibility: 'public', version: '1', created_at: '', tags: '', cover_image: '', is_system: 0,
+  visibility: 'public', status: 'visible', verification_status: 'approved', version: '1', created_at: '', tags: '', cover_image: '', is_system: 0,
 };
 const files = { 7: ['kick', 'snare'].map((name) => ({
   name, path: `${name}.wav`, category: '', format: 'wav', size: 4, duration: 1,

@@ -21,6 +21,8 @@ export function FavoriteButton({
   initialFavorited = false,
   onToggleConfirmed,
   recommendationId,
+  iconSize = 14,
+  testId,
 }: {
   targetType: 'library' | 'file' | 'beatmap';
   targetId: string;
@@ -31,6 +33,8 @@ export function FavoriteButton({
   /** Only notify after the server accepts the change, so failed removals stay visible. */
   onToggleConfirmed?: (favorited: boolean) => void;
   recommendationId?: number;
+  iconSize?: number;
+  testId?: string;
 }) {
   const user = useStore((s) => s.user);
   const keys = useStore((s) => s.myFavoriteKeys);
@@ -92,14 +96,21 @@ export function FavoriteButton({
     <button
       type="button"
       onClick={(e) => void onClick(e)}
+      onDragStart={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      draggable={false}
       disabled={busy}
+      data-testid={testId}
+      data-favorited={favorited ? 'true' : undefined}
       aria-label={favorited ? '取消收藏' : '收藏'}
       title={favorited ? '取消收藏' : '收藏'}
       className={`flex items-center gap-1 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer active:scale-90 disabled:cursor-not-allowed disabled:opacity-60 ${
         favorited ? 'text-[#FF66AB] hover:text-[#ff85bc]' : 'text-zinc-500 hover:text-[#FF66AB]'
       } ${className}`}
     >
-      <Heart size={14} className={favorited ? 'fill-[#FF66AB]' : ''} />
+      <Heart size={iconSize} className={favorited ? 'fill-[#FF66AB]' : ''} />
       {showCount && <span className="text-[10px] tabular-nums">{count}</span>}
     </button>
   );

@@ -66,6 +66,13 @@ interface StereoPannerNodeLike {
   disconnect?(): void;
 }
 
+interface WaveShaperNodeLike {
+  curve: Float32Array<ArrayBuffer> | Float32Array | null;
+  oversample: 'none' | '2x' | '4x';
+  connect(node: unknown): void;
+  disconnect?(): void;
+}
+
 interface ChannelSplitterNodeLike {
   connect(node: unknown, outputIndex?: number, inputIndex?: number): void;
   disconnect?(): void;
@@ -80,6 +87,7 @@ interface FullWebAudioContextLike extends DspAudioContextLike {
   createBiquadFilter(): BiquadFilterNodeLike;
   createConvolver(): ConvolverNodeLike;
   createDynamicsCompressor(): DynamicsCompressorNodeLike;
+  createWaveShaper?(): WaveShaperNodeLike;
   createStereoPanner?(): StereoPannerNodeLike;
   createChannelSplitter?(numberOfOutputs?: number): ChannelSplitterNodeLike;
   createChannelMerger?(numberOfInputs?: number): ChannelMergerNodeLike;
@@ -93,6 +101,61 @@ export interface MidiChannelStrip {
 }
 
 const IR_CACHE = new WeakMap<object, Map<string, DspAudioBufferLike>>();
+const SATURATION_CURVE_CACHE = new Map<number, Float32Array<ArrayBuffer>>();
+let SOFT_LIMITER_CURVE: Float32Array<ArrayBuffer> | null = null;
+
+function createTapeSaturationCurve(amount: number): Float32Array<ArrayBuffer> | null {
+  const clamped = Math.min(1, Math.max(0, Number.isFinite(amount) ? amount : 0));
+  if (clamped <= 0.002) return null;
+  const key = Math.round(clamped * 100);
+  const hit = SATURATION_CURVE_CACHE.get(key);
+  if (hit) return hit;
+
+  const samples = 2048;
+  const curve = new Float32Array(samples);
+  const normAmount = key / 100;
+  // Airwindows-inspired warm tape curve: odd tanh compression + subtle even-order bias,
+  // equal-loudness normalized around -10 dBFS (0.32 linear) with zero DC at x = 0.
+  const drive = 1 + normAmount * 2.6;
+  const asym = 0.055 * normAmount;
+  const ref = 0.32;
+  const refOut = Math.tanh(drive * ref + asym * ref * ref);
+  const norm = refOut > 1e-5 ? ref / refOut : 1;
+
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    const raw = Math.tanh(drive * x + asym * x * x) * norm;
+    curve[i] = Math.max(-0.98, Math.min(0.98, raw));
+  }
+
+  if (SATURATION_CURVE_CACHE.size > 32) {
+    const oldest = SATURATION_CURVE_CACHE.keys().next().value;
+    if (oldest !== undefined) SATURATION_CURVE_CACHE.delete(oldest);
+  }
+  SATURATION_CURVE_CACHE.set(key, curve);
+  return curve;
+}
+
+function getSoftLimiterCurve(): Float32Array<ArrayBuffer> {
+  if (SOFT_LIMITER_CURVE) return SOFT_LIMITER_CURVE;
+  const samples = 2048;
+  const curve = new Float32Array(samples);
+  const knee = 0.85;
+  const headroom = 0.13;
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    const absX = Math.abs(x);
+    if (absX <= knee) {
+      curve[i] = x;
+    } else {
+      const sign = x < 0 ? -1 : 1;
+      const t = (absX - knee) / Math.max(0.01, 1 - knee);
+      curve[i] = sign * (knee + headroom * Math.tanh(t));
+    }
+  }
+  SOFT_LIMITER_CURVE = curve;
+  return curve;
+}
 
 function supportsFullDsp(ctx: DspAudioContextLike): ctx is FullWebAudioContextLike {
   const c = ctx as Partial<FullWebAudioContextLike>;
@@ -131,18 +194,20 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * Generate a stereo dark Room/Plate impulse response buffer.
- * Uses deterministic noise + dual-stage decay + gentle 1-pole low-pass damping so the wet tail
- * sits warmly behind dry music rather than sounding metallic or bright.
+ * Generate a stereo Room/Plate impulse response buffer with early reflections and dark damping.
+ * Uses deterministic asymmetric early taps + diffuse exponential tail + 1-pole low-pass damping
+ * so the wet space sits behind dry music rather than sounding metallic or muddy.
  */
 export function createReverbImpulseBuffer(
   ctx: { createBuffer: FullWebAudioContextLike['createBuffer']; sampleRate?: number },
   decaySeconds: number,
+  preDelayMs = 20,
 ): DspAudioBufferLike {
   // ConvolverNode requires an exact match, including fractional sample rates.
   const sampleRate = ctx.sampleRate ?? 44100;
   const clampedDecay = Math.min(3.5, Math.max(0.35, Number.isFinite(decaySeconds) ? decaySeconds : 1.2));
-  const decayKey = `${sampleRate}:${clampedDecay.toFixed(2)}`;
+  const clampedPreDelay = Math.min(80, Math.max(0, Number.isFinite(preDelayMs) ? preDelayMs : 20));
+  const decayKey = `${sampleRate}:${clampedDecay.toFixed(2)}:${Math.round(clampedPreDelay)}`;
 
   let cache = IR_CACHE.get(ctx as object);
   if (!cache) {
@@ -152,7 +217,7 @@ export function createReverbImpulseBuffer(
   const hit = cache.get(decayKey);
   if (hit) return hit;
 
-  const preDelayFrames = Math.round(0.012 * sampleRate);
+  const preDelayFrames = Math.round((clampedPreDelay / 1000) * sampleRate);
   const tailFrames = Math.max(256, Math.round(clampedDecay * 1.15 * sampleRate));
   const totalFrames = preDelayFrames + tailFrames;
   const buffer = ctx.createBuffer(2, totalFrames, sampleRate);
@@ -163,23 +228,41 @@ export function createReverbImpulseBuffer(
   // Exponential decay reaching -60 dB around clampedDecay seconds.
   const decayRate = Math.log(1000) / Math.max(0.2, clampedDecay);
 
+  // Asymmetric prime-spaced early reflection taps (ms relative to preDelayFrames)
+  const earlyTapsL = [
+    [0.0023, 0.55],
+    [0.0067, -0.44],
+    [0.0119, 0.36],
+    [0.0181, -0.28],
+    [0.0257, 0.22],
+    [0.0341, -0.17],
+  ] as const;
+  const earlyTapsR = [
+    [0.0031, -0.52],
+    [0.0079, 0.43],
+    [0.0137, -0.35],
+    [0.0199, 0.27],
+    [0.0283, -0.21],
+    [0.0367, 0.16],
+  ] as const;
+
   for (let ch = 0; ch < 2; ch++) {
     const out = buffer.getChannelData(ch);
     const rand = ch === 0 ? randL : randR;
+    const taps = ch === 0 ? earlyTapsL : earlyTapsR;
     let lpState = 0;
     let hpPrevIn = 0;
     let hpPrevOut = 0;
-    let energy = 0;
 
     for (let i = preDelayFrames; i < totalFrames; i++) {
       const t = (i - preDelayFrames) / sampleRate;
       const white = rand() * 2 - 1;
-      // Early cluster sheen + smooth exponential tail
-      const earlyBoost = t < 0.045 ? 1.25 : 1.0;
-      const env = earlyBoost * Math.exp(-decayRate * t);
+      // Smooth 16ms diffusion build-up avoids hard metallic edge on fast transients
+      const buildUp = t < 0.016 ? t / 0.016 : 1.0;
+      const env = buildUp * Math.exp(-decayRate * t);
 
-      // Time-varying 1-pole low-pass damping: tail darkens as it decays
-      const lpAlpha = Math.max(0.16, 0.58 - 0.34 * Math.min(1, t / clampedDecay));
+      // Time-varying 1-pole low-pass damping: tail darkens naturally as it decays
+      const lpAlpha = Math.max(0.14, 0.56 - 0.34 * Math.min(1, t / clampedDecay));
       lpState = lpState + lpAlpha * (white - lpState);
 
       // Gentle DC/low-end clean-up
@@ -187,9 +270,19 @@ export function createReverbImpulseBuffer(
       hpPrevIn = lpState;
       hpPrevOut = hpOut;
 
-      const sample = hpOut * env;
-      out[i] = sample;
-      energy += sample * sample;
+      out[i] = hpOut * env;
+    }
+
+    for (const [offsetSec, amp] of taps) {
+      const idx = preDelayFrames + Math.round(offsetSec * sampleRate);
+      if (idx >= preDelayFrames && idx < totalFrames) {
+        out[idx] += amp;
+      }
+    }
+
+    let energy = 0;
+    for (let i = preDelayFrames; i < totalFrames; i++) {
+      energy += out[i] * out[i];
     }
 
     // Normalize L2 energy so wet tail loudness stays independent of sample rate and decay time.
@@ -200,7 +293,7 @@ export function createReverbImpulseBuffer(
     }
   }
 
-  if (cache.size > 12) {
+  if (cache.size > 16) {
     const oldest = cache.keys().next().value;
     if (oldest) cache.delete(oldest);
   }
@@ -268,17 +361,32 @@ export function createMidiChannelStrip(
 
   const warmthLow = ctx.createBiquadFilter();
   warmthLow.type = 'peaking';
-  warmthLow.frequency.value = 280;
-  warmthLow.Q.value = 0.9;
+  warmthLow.frequency.value = Math.min(190, nyquist);
+  warmthLow.Q.value = 0.85;
 
-  const harshCut = ctx.createBiquadFilter();
-  harshCut.type = 'peaking';
-  harshCut.frequency.value = 3100;
-  harshCut.Q.value = 1.1;
+  const mudCut = ctx.createBiquadFilter();
+  mudCut.type = 'peaking';
+  mudCut.frequency.value = Math.min(320, nyquist);
+  mudCut.Q.value = 1.3;
+
+  const presenceEq = ctx.createBiquadFilter();
+  presenceEq.type = 'peaking';
+  presenceEq.frequency.value = Math.min(3200, nyquist);
+  presenceEq.Q.value = 1.1;
+
+  const airShelf = ctx.createBiquadFilter();
+  airShelf.type = 'highshelf';
+  airShelf.frequency.value = Math.min(10000, nyquist);
+  airShelf.Q.value = 0.707;
 
   hpf.connect(lpf);
   lpf.connect(warmthLow);
-  warmthLow.connect(harshCut);
+  warmthLow.connect(mudCut);
+  mudCut.connect(presenceEq);
+  presenceEq.connect(airShelf);
+
+  let saturator: WaveShaperNodeLike | null = null;
+  let softLimiter: WaveShaperNodeLike | null = null;
 
   let widthNodes: {
     splitter: ChannelSplitterNodeLike;
@@ -296,7 +404,7 @@ export function createMidiChannelStrip(
   const dryGain = ctx.createGain();
   const reverbPreHpf = ctx.createBiquadFilter();
   reverbPreHpf.type = 'highpass';
-  reverbPreHpf.frequency.value = 260;
+  reverbPreHpf.frequency.value = Math.min(260, nyquist);
   reverbPreHpf.Q.value = 0.7;
 
   const convolver = ctx.createConvolver();
@@ -304,13 +412,20 @@ export function createMidiChannelStrip(
 
   const reverbPostLpf = ctx.createBiquadFilter();
   reverbPostLpf.type = 'lowpass';
-  reverbPostLpf.frequency.value = Math.min(4800, nyquist);
+  reverbPostLpf.frequency.value = Math.min(4500, nyquist);
   reverbPostLpf.Q.value = 0.7;
 
   const wetGain = ctx.createGain();
   const outputGain = ctx.createGain();
 
-  let preCompTail: { connect(node: unknown): void } = harshCut;
+  let preCompTail: { connect(node: unknown): void } = airShelf;
+
+  if (typeof ctx.createWaveShaper === 'function') {
+    saturator = ctx.createWaveShaper();
+    saturator.oversample = 'none';
+    preCompTail.connect(saturator);
+    preCompTail = saturator;
+  }
 
   if (typeof ctx.createChannelSplitter === 'function' && typeof ctx.createChannelMerger === 'function') {
     const splitter = ctx.createChannelSplitter(2);
@@ -351,9 +466,18 @@ export function createMidiChannelStrip(
   reverbPostLpf.connect(wetGain);
   wetGain.connect(outputGain);
 
-  outputGain.connect(destination);
+  if (typeof ctx.createWaveShaper === 'function') {
+    softLimiter = ctx.createWaveShaper();
+    softLimiter.curve = getSoftLimiterCurve();
+    softLimiter.oversample = 'none';
+    outputGain.connect(softLimiter);
+    softLimiter.connect(destination);
+  } else {
+    outputGain.connect(destination);
+  }
 
-  let lastDecayKey = '';
+  let lastIrKey = '';
+  let lastSatKey = -1;
   let bypassed: boolean | undefined;
 
   const update = (mix?: MidiSynthMix | null, rampMs = 0) => {
@@ -368,10 +492,22 @@ export function createMidiChannelStrip(
       bypassed = rawMode;
     }
 
-    setParamSmooth(hpf.frequency, eff.highPassHz, now, rampMs);
+    setParamSmooth(hpf.frequency, Math.min(eff.highPassHz, nyquist), now, rampMs);
     setParamSmooth(lpf.frequency, Math.min(eff.brightnessHz, nyquist), now, rampMs);
-    setParamSmooth(warmthLow.gain, eff.warmthDb * 0.7, now, rampMs);
-    setParamSmooth(harshCut.gain, -eff.warmthDb * 0.7, now, rampMs);
+    setParamSmooth(warmthLow.gain, eff.warmthDb, now, rampMs);
+    setParamSmooth(mudCut.gain, eff.mudCutDb, now, rampMs);
+    setParamSmooth(presenceEq.gain, eff.presenceDb, now, rampMs);
+    setParamSmooth(airShelf.gain, eff.airDb, now, rampMs);
+    setParamSmooth(reverbPostLpf.frequency, Math.min(eff.reverbDampHz, nyquist), now, rampMs);
+
+    if (saturator) {
+      const satKey = rawMode || eff.saturation <= 0.002 ? 0 : Math.round(eff.saturation * 100);
+      if (satKey !== lastSatKey) {
+        saturator.curve = satKey > 0 ? createTapeSaturationCurve(satKey / 100) : null;
+        saturator.oversample = satKey > 0 ? '2x' : 'none';
+        lastSatKey = satKey;
+      }
+    }
 
     if (widthNodes) {
       const w = eff.stereoWidth;
@@ -400,7 +536,7 @@ export function createMidiChannelStrip(
       setParamSmooth(compressor.threshold, -8 - g * 18, now, rampMs);
       setParamSmooth(compressor.ratio, 1.3 + g * 2.7, now, rampMs);
       setParamSmooth(compressor.knee, 18, now, rampMs);
-      setParamSmooth(compressor.attack, 0.032, now, rampMs);
+      setParamSmooth(compressor.attack, eff.compAttackMs / 1000, now, rampMs);
       setParamSmooth(compressor.release, 0.18, now, rampMs);
       setParamSmooth(compMakeup.gain, 1, now, rampMs);
     }
@@ -409,18 +545,24 @@ export function createMidiChannelStrip(
       setParamSmooth(dryGain.gain, 1, now, rampMs);
       setParamSmooth(wetGain.gain, 0, now, rampMs);
     } else {
-      const decayKey = eff.reverbDecay.toFixed(1);
-      if (decayKey !== lastDecayKey) {
-        convolver.buffer = createReverbImpulseBuffer(ctx, Number(decayKey));
-        lastDecayKey = decayKey;
+      const quantizedDecay = Number(eff.reverbDecay.toFixed(1));
+      const quantizedPreDelay = Math.round(eff.reverbPreDelayMs);
+      const irKey = `${quantizedDecay.toFixed(1)}:${quantizedPreDelay}`;
+      if (irKey !== lastIrKey) {
+        convolver.buffer = createReverbImpulseBuffer(ctx, quantizedDecay, quantizedPreDelay);
+        lastIrKey = irKey;
       }
       const mixAngle = eff.reverbMix * Math.PI * 0.5;
       setParamSmooth(dryGain.gain, Math.cos(mixAngle), now, rampMs);
       setParamSmooth(wetGain.gain, Math.sin(mixAngle), now, rampMs);
     }
 
-    const warmthTrimDb = !rawMode && eff.warmthDb > 0 ? -eff.warmthDb * 0.25 : 0;
-    setParamSmooth(outputGain.gain, rawMode ? 0 : dbToLinear(eff.gainDb + warmthTrimDb), now, rawMode ? 0 : rampMs);
+    const eqPositiveDb =
+      Math.max(0, eff.warmthDb) * 0.22 +
+      Math.max(0, eff.presenceDb) * 0.12 +
+      Math.max(0, eff.airDb) * 0.15;
+    const eqTrimDb = !rawMode ? -eqPositiveDb : 0;
+    setParamSmooth(outputGain.gain, rawMode ? 0 : dbToLinear(eff.gainDb + eqTrimDb), now, rawMode ? 0 : rampMs);
   };
 
   update(initialMix, 0);
@@ -434,7 +576,10 @@ export function createMidiChannelStrip(
         hpf,
         lpf,
         warmthLow,
-        harshCut,
+        mudCut,
+        presenceEq,
+        airShelf,
+        saturator,
         widthNodes?.splitter ?? null,
         widthNodes?.ll ?? null,
         widthNodes?.rl ?? null,
@@ -450,6 +595,7 @@ export function createMidiChannelStrip(
         reverbPostLpf,
         wetGain,
         outputGain,
+        softLimiter,
       ];
       for (const node of nodes) {
         try {

@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use super::casefold::simple_casefold;
 use super::parser::DifficultyRow;
-use super::query::{execute_query, execute_query_over_rows};
+use super::query::{execute_query, execute_query_over_rows, QueryOutput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SortKey {
@@ -286,6 +286,9 @@ pub struct BeatmapCatalog {
     pub root: String,
     pub revision: u64,
     pub is_preview: bool,
+    // Only attach a reader at publication. After a write starts, even a cancelled
+    // scan may have advanced SQLite beyond these rows. Never reopen by root alone.
+    reader: Mutex<Option<Connection>>,
     all_sets: Vec<Arc<IndexedBeatmapSet>>,
     total_diffs: usize,
     sorted_orders: Mutex<HashMap<SortKey, Arc<Vec<usize>>>>,
@@ -326,12 +329,51 @@ impl BeatmapCatalog {
             root,
             revision,
             is_preview,
+            reader: Mutex::new(None),
             all_sets,
             total_diffs,
             sorted_orders: Mutex::new(orders),
             last_filtered: Mutex::new(None),
             published_views: Mutex::new(VecDeque::new()),
         }
+    }
+
+    pub fn attach_reader(&self, connection: Connection) {
+        *self.reader.lock().unwrap_or_else(|e| e.into_inner()) = Some(connection);
+    }
+
+    pub fn invalidate_reader(&self) {
+        self.reader.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    pub fn db_ready(&self) -> bool {
+        self.reader.lock().is_ok_and(|r| r.is_some())
+    }
+
+    pub fn can_reuse(&self, root: &str) -> bool {
+        !self.is_preview && self.db_ready() && super::db::same_songs_root(&self.root, root)
+    }
+
+    pub fn with_reader<T>(&self, run: impl FnOnce(Option<&Connection>) -> T) -> T {
+        let reader = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        run(reader.as_ref())
+    }
+
+    pub fn query_paths(
+        &self,
+        connection: Option<&Connection>,
+        expression: &str,
+        mode: i32,
+        status: u8,
+    ) -> Result<QueryOutput, String> {
+        if let Some(conn) = connection {
+            return execute_query(conn, expression, mode, status);
+        }
+        let rows = self
+            .all_sets
+            .iter()
+            .flat_map(|s| s.difficulties.iter().map(Arc::as_ref));
+        Ok(execute_query_over_rows(rows, expression, mode, status))
     }
 
     pub fn publish_groups(
@@ -489,15 +531,7 @@ impl BeatmapCatalog {
             (filtered, diffs_count, false)
         } else {
             // Text / osu! syntax expression: use SQLite FTS5 when available, else exact in-memory fallback.
-            let qout = if let Some(c) = conn {
-                execute_query(c, trimmed, mode_filter, status_filter)?
-            } else {
-                let all_iter = self
-                    .all_sets
-                    .iter()
-                    .flat_map(|s| s.difficulties.iter().map(Arc::as_ref));
-                execute_query_over_rows(all_iter, trimmed, mode_filter, status_filter)
-            };
+            let qout = self.query_paths(conn, trimmed, mode_filter, status_filter)?;
             if !qout.error.is_empty() {
                 return Ok(CatalogPageOutput {
                     sets: Vec::new(),
@@ -600,6 +634,64 @@ mod tests {
         r.bpm = 180.0;
         r.length_seconds = 120.0;
         r
+    }
+
+    #[test]
+    fn cancelled_publication_cannot_reuse_the_old_same_root_catalog() {
+        use super::super::{db::open_readonly_validated, scanner::scan_local_beatmaps_smart};
+        let temp = tempfile::tempdir().unwrap();
+        let songs = temp.path().join("Songs");
+        std::fs::create_dir(&songs).unwrap();
+        let root = songs.to_str().unwrap();
+        let db = temp.path().join("index.db");
+        let write_map = |title| {
+            std::fs::write(songs.join("map.osu"), format!(
+            "osu file format v14\n[General]\nAudioFilename: loop.mp3\nMode: 0\n[Metadata]\nTitle: {title}\nArtist: Artist\nCreator: Mapper\nVersion: easy\n"
+        )).unwrap()
+        };
+        let scan = |previous: Option<&BeatmapCatalog>| {
+            scan_local_beatmaps_smart(
+                root,
+                Some(&db),
+                None,
+                HashMap::new,
+                || false,
+                Some(|| {
+                    if let Some(catalog) = previous {
+                        catalog.invalidate_reader();
+                    }
+                }),
+                None::<fn(usize)>,
+                None::<fn(&[DifficultyRow])>,
+            )
+        };
+        write_map("Before");
+        let first = scan(None);
+        assert!(first.db_updated);
+        let old = BeatmapCatalog::from_rows(root.into(), 1, false, first.rows);
+        old.attach_reader(open_readonly_validated(&db, root).unwrap());
+        assert!(old.can_reuse(root));
+        write_map("After");
+        // Cancel between a successful SQLite commit and publication of its rows.
+        assert!(scan(Some(&old)).db_updated);
+        let next = scan(Some(&old));
+        assert!(!next.rows_changed && !next.db_updated);
+        assert!(!old.can_reuse(root));
+        let fresh = BeatmapCatalog::from_rows(root.into(), 2, false, next.rows);
+        assert!(!fresh.can_reuse(root));
+        for (catalog, term) in [(&old, "Before"), (&fresh, "After")] {
+            let matches = catalog
+                .with_reader(|conn| catalog.query_paths(conn, term, -1, 0))
+                .unwrap();
+            assert_eq!(matches.paths.len(), 1);
+            assert!(!matches.used_fts);
+        }
+        fresh.attach_reader(open_readonly_validated(&db, root).unwrap());
+        assert!(fresh.can_reuse(root));
+        let matches = fresh
+            .with_reader(|conn| fresh.query_paths(conn, "After", -1, 0))
+            .unwrap();
+        assert_eq!(matches.paths.len(), 1);
     }
 
     /// Reproduce with cargo test catalog_scale_query -- --ignored --nocapture.

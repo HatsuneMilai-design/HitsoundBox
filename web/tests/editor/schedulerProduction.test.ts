@@ -46,7 +46,10 @@ function setup(code: string, getBuffer = async () => ({ duration: 60 })) {
   const clock = { currentTime: 0, isPlaying: false, seekSerial: 0, rate: 1, subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); } };
   const scheduler = new module.exports.HitSoundScheduler({
     clock, context: context as never, playbackRate: () => clock.rate,
-    resolver: { resolveSpec: () => '/formal-hitnormal.wav' } as never,
+    resolver: {
+      resolveSpec: () => '/formal-hitnormal.wav',
+      resolveSpecAll: () => ['/formal-hitnormal.wav'],
+    } as never,
     cache: { prefetch: (url: string) => prefetched.push(url), get: getBuffer,
       playSample: (_buffer: unknown, options: { volume: number; when: number }) => calls.push({ ...options }),
       cancelPending: () => { cancellations++; }, stopAll: () => { stops++; } } as never,

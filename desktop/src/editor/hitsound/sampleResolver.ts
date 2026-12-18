@@ -1,3 +1,4 @@
+import { layersOfSampleSource } from './compositeSamples';
 // hitsound 样本解析（EDITOR_MIGRATION_PLAN §F.2/F.3）：
 // (bank, name, customIndex, sampleRef?, rawFilename?) → 可 fetch 的 URL 或 null（缺失）。
 //
@@ -21,7 +22,7 @@
 import { entryKeyUrl } from '@/lib/api';
 import { OFFICIAL_STABLE_SOUNDS, STABLE_BASE_URL } from '@/lib/officialStable';
 import type { ExistsResult } from '@/lib/sounds/soundLibraryService';
-import type { BeatmapSampleSource, SampleRef, SampleSetName } from '../beatmap/types';
+import type { BeatmapSampleLayer, BeatmapSampleSource, SampleRef, SampleSetName } from '../beatmap/types';
 import { sampleLookupKeys } from './beatmapSamples';
 import type { HitSoundSampleSpec } from './eventTable';
 
@@ -94,41 +95,52 @@ export class SampleResolver {
   }
 
   resolve(bank: SampleSetName, name: string, customIndex: number, sampleRef?: SampleRef, rawFilename?: string): string | null {
+    return this.resolveAll(bank, name, customIndex, sampleRef, rawFilename)[0] ?? null;
+  }
+
+  resolveAll(bank: SampleSetName, name: string, customIndex: number, sampleRef?: SampleRef, rawFilename?: string): string[] {
     if (sampleRef) {
       const url = sampleRefUrl(sampleRef);
-      // 畸形引用不回退（数据损坏应显式暴露）。
-      if (!url) return this.recordMissing({ bank, name, customIndex, sampleRef, reason: 'ref-malformed' });
-      if (this.exists?.(sampleRef.entryKey) !== 'no') return url;
-      // 条目已被删除：记 ref-missing，继续走内嵌/槽位/官方回退（播放回退默认 bank，§F.3）。
+      if (!url) {
+        this.recordMissing({ bank, name, customIndex, sampleRef, reason: 'ref-malformed' });
+        return [];
+      }
+      if (this.exists?.(sampleRef.entryKey) !== 'no') return [url];
       this.recordMissing({ bank, name, customIndex, sampleRef, reason: 'ref-missing' });
     }
-
-    // Phase 9 内嵌样本通道：.osz 带入的自定义文件样本（ppy 文件样本语义，
-    // 优先于槽位/官方；未命中静默回退）。
     if (rawFilename) {
-      const embeddedUrl = this.getEmbeddedUrl?.(rawFilename);
-      if (embeddedUrl) return embeddedUrl;
+      const url = this.getEmbeddedUrl?.(rawFilename);
+      if (url) return [url];
     }
-
-    // 谱面音效文件（各序号独立；序号 0 → 空列表，直接默认）。
     for (const key of sampleLookupKeys(bank, name, customIndex)) {
       const source = this.getSampleFile(key);
       if (!source) continue;
-      if (source.kind === 'embedded') {
-        const url = this.getEmbeddedUrl?.(source.filename);
-        if (url) return url;
-        continue;
+      const urls: string[] = [];
+      for (const layer of layersOfSampleSource(source)) {
+        const url = this.resolveLayer(layer);
+        if (url) urls.push(url);
+        else if (layer.kind === 'library') {
+          this.recordMissing({ bank, name, customIndex, sampleRef: layer,
+            reason: sampleRefUrl(layer) ? 'ref-missing' : 'ref-malformed' });
+        }
       }
-      const ref: SampleRef = { kind: 'library', entryKey: source.entryKey };
-      const url = sampleRefUrl(ref);
-      if (!url) {
-        this.recordMissing({ bank, name, customIndex, sampleRef: ref, reason: 'ref-malformed' });
-        continue;
-      }
-      if (this.exists?.(source.entryKey) !== 'no') return url;
-      this.recordMissing({ bank, name, customIndex, sampleRef: ref, reason: 'ref-missing' });
+      if (urls.length) return urls;
     }
+    const url = this.defaultUrl(bank, name);
+    if (url) return [url];
+    this.recordMissing({ bank, name, customIndex, sampleRef, reason: 'not-in-manifest' });
+    return [];
+  }
 
+  resolveLayer(layer: BeatmapSampleLayer): string | null {
+    switch (layer.kind) {
+      case 'embedded': return this.getEmbeddedUrl?.(layer.filename) ?? null;
+      case 'library': return this.exists?.(layer.entryKey) === 'no' ? null : sampleRefUrl(layer);
+      case 'default': return this.defaultUrl(layer.bank, layer.name);
+    }
+  }
+
+  private defaultUrl(bank: SampleSetName, name: string): string | null {
     const skinUrl = this.getSkinSample?.(bank, name);
     if (skinUrl) return skinUrl;
     const path = `${bank}/${name}.wav`;
@@ -138,7 +150,11 @@ export class SampleResolver {
       const bankless = `${dir}/${name}.wav`;
       if (OFFICIAL_PATHS.has(bankless)) return `${STABLE_BASE_URL}/${bankless}`;
     }
-    return this.recordMissing({ bank, name, customIndex, sampleRef, reason: 'not-in-manifest' });
+    return null;
+  }
+
+  resolveSpecAll(spec: HitSoundSampleSpec): string[] {
+    return this.resolveAll(spec.bank, spec.name, spec.customIndex, spec.sampleRef, spec.rawFilename);
   }
 
   /** 以事件表样本规格解析。 */

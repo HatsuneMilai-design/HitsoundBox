@@ -4,6 +4,7 @@ import { MAX_ENTRIES, MAX_TOTAL_UNCOMPRESSED } from './zipGuard';
 import { ensureRevisionSchema, repairIncompleteLegacyCapture, revisionIndexFiles, type RevisionFile } from './libraryRevisions';
 import { libraryFileKey, libraryLivePrefix, registeredLibraryLiveEntries } from './libraryStorage';
 import { listAllKeys, deleteKeys } from './r2';
+import { sha256 } from './sharedSoundStorage';
 import { reservePersistentWrite, assertPersistentWrite, finishPersistentWrite } from './scanUploadSessions';
 import type { Env } from './env';
 
@@ -14,6 +15,7 @@ interface CurrentLibrary {
 }
 interface CurrentFile extends RevisionFile { id: number }
 type Change =
+  | { kind: 'organize'; moves: { from: string; to: string }[]; deletes: string[]; expectedManifestSha256?: string }
   | { kind: 'delete'; path: string }
   | { kind: 'replace'; path: string; bytes: Uint8Array; duration: number | null }
   | { kind: 'rename'; path: string; newPath: string }
@@ -22,53 +24,84 @@ const safePath = (path: string) => path.length > 0 && path.length <= 512 && !pat
   && path.split('/').every(segment => segment && segment !== '.' && segment !== '..' && ![...segment].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127));
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 
+function pathFields(path: string) {
+  const slash = path.lastIndexOf('/');
+  return { path, filename: path.slice(slash + 1), category: slash < 0 ? '' : path.slice(0, slash) };
+}
+
 /** 单一 header nonce 同时保护文件清单、指针发布与过期回收。 */
 export async function maintainLibraryFile(env: Env, lib: CurrentLibrary, actorId: number, change: Change): Promise<void> {
   if (lib.initializing) throw fail(409, '音效库仍在创建，请稍后重试');
   await ensureRevisionSchema(env.DB);
   const db = env.DB;
-  if (!lib.active_prefix) await repairIncompleteLegacyCapture(db, lib.id, lib.version);
   const before = (await db.prepare('SELECT id,filename,path,category,format,size,duration FROM library_files WHERE library_id=? ORDER BY path')
     .bind(lib.id).all<CurrentFile>()).results;
-  const exists = (path: string) => before.some(f => f.path === path);
+  if (change.kind === 'organize' && change.expectedManifestSha256 !== undefined) {
+    // 绑定文件 ID 和路径，等长文件互换后路径集合不变也能识别。
+    const manifest = before.map(f => `${f.id}:${f.path}`).sort().join('\n');
+    if (await sha256(new TextEncoder().encode(manifest)) !== change.expectedManifestSha256) {
+      throw fail(409, '音效库文件清单已在其他窗口变更，请刷新后重试');
+    }
+  }
+  const paths = new Set(before.map(f => f.path));
+  const moves = new Map<string, string>();
+  const deletes = new Set<string>();
+  if (change.kind === 'organize') {
+    for (const { from, to } of change.moves) {
+      if (!paths.has(from)) throw fail(409, '文件清单已变化，请刷新后重试');
+      if (from !== to) moves.set(from, to);
+    }
+    for (const path of change.deletes) {
+      if (!paths.has(path)) throw fail(409, '文件清单已变化，请刷新后重试');
+      deletes.add(path);
+    }
+    if (!moves.size && !deletes.size) return;
+    // 只比较最终清单，允许互换、链式改名和占用本次删除腾出的路径。
+    const finalPaths = new Set<string>();
+    for (const file of before) {
+      if (deletes.has(file.path)) continue;
+      const lowerPath = (moves.get(file.path) ?? file.path).toLowerCase();
+      if (finalPaths.has(lowerPath)) throw fail(409, '目标路径存在重名冲突，请调整后再保存');
+      finalPaths.add(lowerPath);
+    }
+  }
+  if (!lib.active_prefix) await repairIncompleteLegacyCapture(db, lib.id, lib.version);
   const lowerExists = (path: string) => before.some(f => f.path.toLowerCase() === path.toLowerCase());
   if (change.kind === 'add') {
     if (before.length >= MAX_ENTRIES) throw fail(413, '单库文件数量已达上限');
     if (before.reduce((sum, file) => sum + file.size, change.bytes.byteLength) > MAX_TOTAL_UNCOMPRESSED) {
       throw fail(413, '单库文件总大小超过 1 GB 上限');
     }
-    if (!safePath(change.path) || exists(change.path) || lowerExists(change.path)) throw fail(409, '目标路径已存在或非法，请换一个文件名');
-  } else if (!exists(change.path)) {
+    if (!safePath(change.path) || lowerExists(change.path)) throw fail(409, '目标路径已存在或非法，请换一个文件名');
+  } else if (change.kind !== 'organize' && !paths.has(change.path)) {
     throw fail(409, '文件清单已变化，请刷新后重试');
   }
   if (change.kind === 'rename') {
-    if (!safePath(change.newPath) || exists(change.newPath) || lowerExists(change.newPath)) throw fail(409, '目标路径已存在或非法，请换一个文件名');
+    if (!safePath(change.newPath) || lowerExists(change.newPath)) throw fail(409, '目标路径已存在或非法，请换一个文件名');
+    moves.set(change.path, change.newPath);
   }
+  if (change.kind === 'delete') deletes.add(change.path);
   if (registeredLibraryLiveEntries({ ...lib, cover_image: null }, before.map(f => f.path)).length !== before.length) {
     throw fail(422, '音效库包含非法文件路径，请先修复索引');
   }
   const files: RevisionFile[] = [];
+  const sourcePaths = new Map<string, string>();
   for (const file of before) {
-    if (file.path === change.path && change.kind === 'delete') continue;
-    if (file.path === change.path && change.kind === 'replace') {
+    if (deletes.has(file.path)) continue;
+    if (change.kind === 'replace' && file.path === change.path) {
       files.push({ ...file, size: change.bytes.byteLength, duration: change.duration });
       continue;
     }
-    if (file.path === change.path && change.kind === 'rename') {
-      const slash = change.newPath.lastIndexOf('/');
+    const newPath = moves.get(file.path);
+    if (newPath || change.kind === 'organize') {
       let size = file.size;
       if (!lib.active_prefix && size === 0) {
         const head = await env.SOUNDS.head(libraryFileKey(lib, file.path));
         if (!head || head.size <= 0) throw fail(422, '当前音效文件缺失或为空，未修改音效库');
         size = head.size;
       }
-      files.push({
-        ...file,
-        size,
-        path: change.newPath,
-        filename: slash >= 0 ? change.newPath.slice(slash + 1) : change.newPath,
-        category: slash >= 0 ? change.newPath.slice(0, slash) : '',
-      });
+      if (newPath) sourcePaths.set(newPath, file.path);
+      files.push(newPath ? { ...file, size, ...pathFields(newPath) } : { ...file, size });
       continue;
     }
     const head = await env.SOUNDS.head(libraryFileKey(lib, file.path));
@@ -126,12 +159,8 @@ export async function maintainLibraryFile(env: Env, lib: CurrentLibrary, actorId
       await assertMaintenance();
       if ((change.kind === 'replace' && file.path === change.path) || (change.kind === 'add' && file.path === change.path)) {
         await env.SOUNDS.put(prefix + file.path, change.bytes);
-      } else if (change.kind === 'rename' && file.path === change.newPath) {
-        const source = await env.SOUNDS.get(libraryFileKey(lib, change.path));
-        if (!source || source.size !== file.size) throw fail(409, '音效文件已变化，请刷新后重试');
-        await env.SOUNDS.put(prefix + file.path, source.body, { httpMetadata: source.httpMetadata });
       } else {
-        const source = await env.SOUNDS.get(libraryFileKey(lib, file.path));
+        const source = await env.SOUNDS.get(libraryFileKey(lib, sourcePaths.get(file.path) ?? file.path));
         if (!source || source.size !== file.size) throw fail(409, '音效文件已变化，请刷新后重试');
         await env.SOUNDS.put(prefix + file.path, source.body, { httpMetadata: source.httpMetadata });
       }
@@ -179,6 +208,36 @@ export async function maintainLibraryFile(env: Env, lib: CurrentLibrary, actorId
           json_extract(value,'$.format'),json_extract(value,'$.size'),json_extract(value,'$.duration') FROM json_each(?)
         WHERE EXISTS(SELECT 1 FROM library_revisions WHERE id=?) AND ${match}`)
         .bind(legacyId, manifest, legacyId, ...args));
+    }
+    if (change.kind === 'organize') {
+      // 每个阶段使用整批 JSON 参数，不按文件增加 SQL 语句或占位符。
+      const tables = ['file_tags', 'file_stats', 'library_files'];
+      const removePaths = (table: string, paths: string[]) => {
+        if (paths.length) statements.push(db.prepare(`DELETE FROM ${table}
+          WHERE library_id=? AND path IN (SELECT value FROM json_each(?)) AND ${match}`)
+          .bind(lib.id, JSON.stringify(paths), ...args));
+      };
+      for (const table of tables) removePaths(table, [...deletes]);
+      if (moves.size) {
+        const orphans = [...moves.values()].filter(to => !moves.has(to) && !deletes.has(to));
+        for (const table of ['file_tags', 'file_stats']) removePaths(table, orphans);
+        const mapping = JSON.stringify([...moves].map(([from, to], idx) => ({
+          from, temp: `__hsb_org_${nonce}_${idx}`, ...pathFields(to),
+        })));
+        // 先让出所有源路径，再写最终路径，避免唯一键冲突和链式二次移动。
+        for (const table of tables) {
+          statements.push(db.prepare(`UPDATE ${table} SET path=json_extract(m.value,'$.temp')
+            FROM json_each(?) AS m WHERE library_id=? AND ${table}.path=json_extract(m.value,'$.from') AND ${match}`)
+            .bind(mapping, lib.id, ...args));
+        }
+        for (const table of tables) {
+          const fields = table === 'library_files'
+            ? ", filename=json_extract(m.value,'$.filename'), category=json_extract(m.value,'$.category')" : '';
+          statements.push(db.prepare(`UPDATE ${table} SET path=json_extract(m.value,'$.path')${fields}
+            FROM json_each(?) AS m WHERE library_id=? AND ${table}.path=json_extract(m.value,'$.temp') AND ${match}`)
+            .bind(mapping, lib.id, ...args));
+        }
+      }
     }
     statements.push(db.prepare(`UPDATE libraries SET active_prefix=? WHERE id=? AND ${match}`).bind(prefix, lib.id, ...args));
     if (change.kind === 'delete') {

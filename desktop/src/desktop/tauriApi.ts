@@ -27,6 +27,8 @@ export interface NativeBeatmapDownloadResult {
 }
 
 export interface NativeUserSoundDownloadItem {
+  visibility?: string;
+  ownerId?: number;
   sha256?: string;
   url: string;
   relativePath: string;
@@ -117,6 +119,7 @@ export interface AuthStateSnapshot {
 }
 
 export interface BootstrapInfo {
+  saveRecoveryFailed?: boolean;
   catalogDifficultyPaging?: boolean;
   port: number;
   origin: string;

@@ -76,6 +76,32 @@ export class ControlPoints {
     else this.greenRows.splice(upperBound(this.greenRows, row.time), 0, row);
   }
 
+  /** 返回同一时刻、同色组内的相对序号（未找到返回 -1）。 */
+  slotIndexOf(row: TimingPointRow): number {
+    let count = 0;
+    for (const r of this.rows) {
+      if (r === row) return count;
+      if (r.time === row.time && r.uninherited === row.uninherited) count++;
+    }
+    return -1;
+  }
+
+  /** 按同一时刻、同色组内的相对序号插回，保持同刻多条线的先后顺序。 */
+  addAtSlot(row: TimingPointRow, slotIndex: number): void {
+    const rowsHi = upperBound(this.rows, row.time, row);
+    let rowsLo = rowsHi;
+    while (rowsLo > 0 && compareTimingPoints(this.rows[rowsLo - 1], row) === 0) rowsLo--;
+    const rowsPos = slotIndex < 0 ? rowsHi : Math.min(rowsHi, rowsLo + slotIndex);
+    this.rows.splice(rowsPos, 0, row);
+
+    const view = row.uninherited ? this.redRows : this.greenRows;
+    const viewHi = upperBound(view, row.time);
+    let viewLo = viewHi;
+    while (viewLo > 0 && view[viewLo - 1].time === row.time) viewLo--;
+    const viewPos = slotIndex < 0 ? viewHi : Math.min(viewHi, viewLo + slotIndex);
+    view.splice(viewPos, 0, row);
+  }
+
   /** 整体替换（导入用），保持 rows 数组引用不变（EditorBeatmap.data.timingPoints 共享身份）。 */
   replaceAll(rows: TimingPointRow[]): void {
     this.rows.length = 0;

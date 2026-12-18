@@ -299,46 +299,46 @@ export function BeatmapCard({
           <div className="redesigned-beatmap-toolbar" aria-label="谱面操作" data-testid="beatmap-card-actions">
             <div className="redesigned-beatmap-tools">{website}{downloadActions}</div>
           </div>
-        </> : <div className="redesigned-beatmap-profile-footer">
-          {(difficulties.length > 0 || Boolean(rec.mapper)) && (
+        </> : <>
+          {difficulties.length > 0 && (
             <div className="profile-diff-bar">
-              {difficulties.length > 0 && (
-                <button
-                  type="button"
-                  className="profile-diff-toggle"
-                  aria-expanded={expanded}
-                  data-testid="beatmap-difficulties-toggle"
-                  onClick={toggleExpanded}
-                  title={expanded ? '收起难度列表' : `展开全部 ${difficulties.length} 个难度`}
-                >
-                  <span className="profile-diff-dots" aria-hidden="true">
-                    {difficulties.slice(0, 16).map((d) => (
-                      <span
-                        key={d.id}
-                        className={`profile-diff-dot${d.is_guest ? ' is-guest' : ''}`}
-                        style={{ background: difficultyColor(d.stars) }}
-                        title={`${d.version || '未命名难度'} (${formatDifficultyStars(d.stars)})`}
-                      />
-                    ))}
-                    {difficulties.length > 16 && (
-                      <span className="profile-diff-more">+{difficulties.length - 16}</span>
-                    )}
-                  </span>
-                  <span className="profile-diff-count">{difficulties.length} 难度</span>
-                  <ChevronDown size={13} className={`profile-diff-chevron${expanded ? ' is-open' : ''}`} />
-                </button>
-              )}
-              {rec.mapper && <p className="redesigned-beatmap-mapper" title={rec.mapper}>mapped by {rec.mapper}</p>}
+              <button
+                type="button"
+                className="profile-diff-toggle"
+                aria-expanded={expanded}
+                data-testid="beatmap-difficulties-toggle"
+                onClick={toggleExpanded}
+                title={expanded ? '收起难度列表' : `展开全部 ${difficulties.length} 个难度`}
+              >
+                <span className="profile-diff-dots" aria-hidden="true">
+                  {difficulties.slice(0, 16).map((d) => (
+                    <span
+                      key={d.id}
+                      className={`profile-diff-dot${d.is_guest ? ' is-guest' : ''}`}
+                      style={{ background: difficultyColor(d.stars) }}
+                      title={`${d.version || '未命名难度'} (${formatDifficultyStars(d.stars)})`}
+                    />
+                  ))}
+                  {difficulties.length > 16 && (
+                    <span className="profile-diff-more">+{difficulties.length - 16}</span>
+                  )}
+                </span>
+                <span className="profile-diff-count">{difficulties.length} 难度</span>
+                <ChevronDown size={13} className={`profile-diff-chevron${expanded ? ' is-open' : ''}`} />
+              </button>
             </div>
           )}
-          <div className="redesigned-beatmap-profile-actions" data-testid="beatmap-card-actions" aria-label="谱面操作">
-            {website}
-            {downloadActions}
-            {onEditComment && !editing && <button type="button" title={rec.comment ? '修改推荐语' : '写推荐语'} aria-label={rec.comment ? '修改推荐语' : '写推荐语'} className="redesigned-beatmap-action" onClick={() => setEditing(true)}><Pencil size={15} /></button>}
-            {canDelete && onDelete && <button type="button" title="删除推荐" aria-label="删除推荐" className="redesigned-beatmap-action redesigned-beatmap-delete" onClick={() => onDelete(rec.id)}><Trash2 size={15} /></button>}
-            <div className="redesigned-beatmap-favorite">{favorite}</div>
+          <div className="redesigned-beatmap-profile-footer">
+            {rec.mapper && <p className="redesigned-beatmap-mapper" title={rec.mapper}>mapped by {rec.mapper}</p>}
+            <div className="redesigned-beatmap-profile-actions" data-testid="beatmap-card-actions" aria-label="谱面操作">
+              {website}
+              {downloadActions}
+              {onEditComment && !editing && <button type="button" title={rec.comment ? '修改推荐语' : '写推荐语'} aria-label={rec.comment ? '修改推荐语' : '写推荐语'} className="redesigned-beatmap-action" onClick={() => setEditing(true)}><Pencil size={15} /></button>}
+              {canDelete && onDelete && <button type="button" title="删除推荐" aria-label="删除推荐" className="redesigned-beatmap-action redesigned-beatmap-delete" onClick={() => onDelete(rec.id)}><Trash2 size={15} /></button>}
+              <div className="redesigned-beatmap-favorite">{favorite}</div>
+            </div>
           </div>
-        </div>}
+        </>}
       </div>
     );
     return (

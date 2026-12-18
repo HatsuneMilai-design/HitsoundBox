@@ -337,13 +337,14 @@ describe('MidiSampler runtime safety & polyphony', () => {
     const future = ctx.sources.find(s => s.startedAt === 1.15)!;
     const playing = ctx.sources.find(s => s.startedAt === 1)!;
     const gain = vi.mocked(future.connect).mock.calls[0][0] as GainNodeLike;
-    sync(createMidiMixFromPreset('felt-piano'));
+    const felt = createMidiMixFromPreset('felt-piano');
+    sync(felt);
     scheduler.update();
     expect(playing.stopCalls).toBe(1);
-    expect(future.stoppedAt).toBeCloseTo(1.15 + 0.1 + 0.42 + 0.01);
+    expect(future.stoppedAt).toBeCloseTo(1.15 + 0.1 + felt.releaseMs / 1000 + 0.01);
     expect(gain.gain.cancelScheduledValues).toHaveBeenCalledWith(1.15);
-    expect(gain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.8, expect.closeTo(1.174, 4));
-    sync({ ...createMidiMixFromPreset('felt-piano'), bypass: true });
+    expect(gain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.8, expect.closeTo(1.15 + felt.attackMs / 1000, 4));
+    sync({ ...felt, bypass: true });
     expect(future.stoppedAt).toBeCloseTo(1.15 + 0.1 + 0.08 + 0.01);
     expect(ctx.sources).toHaveLength(2);
     scheduler.dispose();
@@ -379,10 +380,11 @@ describe('MidiSampler runtime safety & polyphony', () => {
     const sampler = new MidiSampler({ context: ctx });
     await sampler.preload('piano');
 
+    const feltMix = createMidiMixFromPreset('felt-piano');
     sampler.setChannelMixes(
       [
         { id: 'raw-ch', mix: createMidiMixFromPreset('raw') },
-        { id: 'felt-ch', mix: createMidiMixFromPreset('felt-piano') },
+        { id: 'felt-ch', mix: feltMix },
       ],
       'felt-ch',
     );
@@ -391,8 +393,8 @@ describe('MidiSampler runtime safety & polyphony', () => {
     await new Promise((r) => setTimeout(r, 10));
     const audSrc = ctx.sources[ctx.sources.length - 1];
     aud.release();
-    // felt-piano releaseMs is 420ms -> stop scheduled >= 0.42s after release
-    expect((audSrc.stoppedAt ?? 0) - (audSrc.startedAt ?? 0)).toBeGreaterThanOrEqual(0.4);
+    // felt-piano releaseMs is 360ms -> stop scheduled >= 0.36s after release
+    expect((audSrc.stoppedAt ?? 0) - (audSrc.startedAt ?? 0)).toBeGreaterThanOrEqual(feltMix.releaseMs / 1000 - 0.02);
 
     await sampler.scheduleNote(
       { id: 'felt-1', time: 100, length: 100, pitch: 60, velocity: 0.8 },
@@ -402,7 +404,7 @@ describe('MidiSampler runtime safety & polyphony', () => {
       'felt-ch',
     );
     const schedSrc = ctx.sources[ctx.sources.length - 1];
-    expect((schedSrc.stoppedAt ?? 0) - (schedSrc.startedAt ?? 0)).toBeGreaterThanOrEqual(0.51);
+    expect((schedSrc.stoppedAt ?? 0) - (schedSrc.startedAt ?? 0)).toBeGreaterThanOrEqual(0.1 + feltMix.releaseMs / 1000 - 0.01);
     sampler.dispose();
   });
 });
@@ -507,7 +509,7 @@ describe('localCache MIDI orphan cleanup', () => {
     ...(cloudSyncedAt !== undefined ? { cloudSyncedAt } : {}),
   });
 
-  it('removes MIDI tracks when projects are purged on startup, dropped blank, or discarded without snapshot', async () => {
+  it('preserves projects with MIDI on startup and blank autosave until explicit discard', async () => {
     clearMidiMemoryStore();
     const backend = createMemoryBackend();
     const store = new EditorProjectStore(backend);
@@ -525,12 +527,13 @@ describe('localCache MIDI orphan cleanup', () => {
     await saveMidiTrack(midiTrackKey('old-synced', 'main')!, noteTrack);
     await saveMidiTrack(midiTrackKey('latest', 'main')!, noteTrack);
     await startupLocalCache(store, assets);
-    expect(await loadMidiTrack(midiTrackKey('old-synced', 'main')!)).toBeNull();
+    expect(await store.load('old-synced')).not.toBeNull();
+    expect(await loadMidiTrack(midiTrackKey('old-synced', 'main')!)).toEqual(noteTrack);
     expect(await loadMidiTrack(midiTrackKey('latest', 'main')!)).not.toBeNull();
 
     await saveMidiTrack(midiTrackKey('blank-p', 'd1')!, noteTrack);
-    expect(await writeLocalCache(store, assets, project('blank-p', 300))).toBe('dropped');
-    expect(await loadMidiTrack(midiTrackKey('blank-p', 'd1')!)).toBeNull();
+    expect(await writeLocalCache(store, assets, project('blank-p', 300))).toBe('saved');
+    expect(await loadMidiTrack(midiTrackKey('blank-p', 'd1')!)).toEqual(noteTrack);
 
     await store.save(project('no-snap', 400));
     await saveMidiTrack(midiTrackKey('no-snap', 'main')!, noteTrack);

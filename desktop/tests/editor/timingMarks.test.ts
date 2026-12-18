@@ -7,6 +7,7 @@ import { timingMarkerKey } from '@/editor/timeline/timingMarkers';
 import {
   markedTimingRows,
   NO_TIMING_MARKS,
+  remapTimingMarks,
   setTimingMark,
   timingMarkRuns,
   timingMarkStatus,
@@ -31,6 +32,22 @@ function row(time: number, red = false, over: Partial<TimingPointRow> = {}): Tim
 const rows = [row(0, true), row(500), row(1000), row(1500, true), row(1500), row(2000), row(2500)];
 const k = (i: number) => timingMarkerKey(rows[i]);
 const keys = (...idx: number[]) => new Set(idx.map(k));
+
+describe('remapTimingMarks', () => {
+  it('maps endpoints, members and pending once even when destinations overlap old keys', () => {
+    const range = setTimingMark(setTimingMark(NO_TIMING_MARKS, rows, k(1), true), rows, k(4), true);
+    const state = setTimingMark(range, rows, k(5), true);
+    const map = new Map([[k(1), k(2)], [k(2), k(4)], [k(4), k(5)], [k(5), k(6)]]);
+    expect(remapTimingMarks(state, map)).toEqual({
+      marked: keys(2, 3, 4, 5, 6), pending: k(6),
+      ranges: [{ start: k(2), end: k(5), members: keys(2, 3, 4, 5) }],
+    });
+    expect(state.marked).toEqual(keys(1, 2, 3, 4, 5));
+    expect(remapTimingMarks(state, new Map())).toBe(state);
+    expect(remapTimingMarks(NO_TIMING_MARKS, map)).toBe(NO_TIMING_MARKS);
+    expect(remapTimingMarks({ marked: keys(1), pending: null }, map).marked).toEqual(keys(2));
+  });
+});
 
 describe('setTimingMark', () => {
   it('第一次勾 = 起点：只标这一条，记为待定起点', () => {

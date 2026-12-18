@@ -1,3 +1,4 @@
+import { collectLibraryEntryKeys } from './compositeSamples';
 // 音效库绑定助手（Phase 7，EDITOR_MIGRATION_PLAN §F.3/F.4）。
 // 纯函数：从谱面数据反查 entryKey 引用（「已绑定 N 物件」徽记）、扫描缺失引用
 // （exists 注入，驱动 HitsoundPanel 缺失清单）、构造重绑命令批（一步 undo）。
@@ -30,7 +31,7 @@ function effectiveRef(obj: HitObject): SampleRef | null {
 function libraryFiles(data: EditorBeatmapData): [string, string][] {
   const out: [string, string][] = [];
   for (const [key, source] of Object.entries(data.sampleFiles)) {
-    if (source.kind === 'library') out.push([key, source.entryKey]);
+    for (const entryKey of new Set(collectLibraryEntryKeys(source))) out.push([key, entryKey]);
   }
   return out;
 }
@@ -97,10 +98,13 @@ export function buildRebindCommands(
       cmds.push(new SetHitSampleCommand(o.id, o.hitSample, { ...o.hitSample, sampleRef: { ...to } }));
     }
   }
-  for (const [fileKey, entryKey] of libraryFiles(data)) {
-    if (entryKey === oldKey) {
-      cmds.push(new SetSampleFileCommand(fileKey, { kind: 'library', entryKey }, { kind: 'library', entryKey: to.entryKey }));
-    }
+  for (const [fileKey, source] of Object.entries(data.sampleFiles)) {
+    if (!collectLibraryEntryKeys(source).includes(oldKey)) continue;
+    const next = source.kind === 'composite' ? {
+      ...source,
+      layers: source.layers.map(layer => layer.kind === 'library' && layer.entryKey === oldKey ? { ...to } : layer),
+    } : { ...to };
+    cmds.push(new SetSampleFileCommand(fileKey, source, next));
   }
   return cmds;
 }

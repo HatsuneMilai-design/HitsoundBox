@@ -12,7 +12,9 @@ import type { Env } from '../../cloud/src/env';
 
 vi.mock('../../cloud/src/archiveReader', () => ({ openArchive: vi.fn() }));
 import { apiAdminFileDelete, apiAdminFileReplace } from '../../cloud/src/adminOps';
-import { apiOwnerFileAdd, apiOwnerFileDelete, apiOwnerFileRename, apiOwnerFileReplace } from '../../cloud/src/ownerFiles';
+import { apiOwnerFileAdd, apiOwnerFileDelete, apiOwnerFileRename, apiOwnerFileReplace, apiOwnerFilesOrganize } from '../../cloud/src/ownerFiles';
+import worker from '../../cloud/src/worker';
+import { classifyMutationEvents } from '../../cloud/src/siteEvents';
 
 const approvedId = '11111111-1111-4111-8111-111111111111';
 const approvedPrefix = `community/1/revisions/${approvedId}/`;
@@ -318,6 +320,238 @@ describe('后台文件维护保留批准版本的原始内容', () => {
     expect((await apiAdminFileDelete(deleteRequest(), env)).status).toBe(403);
     expect(writes).toEqual([]);
     expect(objects.has(approvedPrefix + 'a.wav')).toBe(true);
+  });
+});
+
+describe('库主批量整理', () => {
+  const path = '/api/libraries/1/files/organize';
+  let ownerToken: string;
+  const request = (body: unknown, session = ownerToken) => new Request('https://example.test' + path, {
+    method: 'POST', headers: { Cookie: 'osl_session=' + session, 'Content-Type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  const organize = (body: unknown, session = ownerToken) => apiOwnerFilesOrganize(request(body, session), env, '1');
+  const move = (from: string, to: string) => ({ from, to });
+  const rows = () => fixture.sqlite.prepare('SELECT id,path,filename,category,size,duration FROM library_files WHERE library_id=1 ORDER BY id').all();
+  const tags = () => fixture.sqlite.prepare('SELECT path,tag FROM file_tags WHERE library_id=1 ORDER BY id').all();
+  const stats = () => fixture.sqlite.prepare('SELECT path,plays,downloads FROM file_stats WHERE library_id=1 ORDER BY plays').all();
+  const revisions = () => fixture.sqlite.prepare('SELECT id,state FROM library_revisions').all();
+  const original = () => {
+    expect(revisions()).toEqual([{ id: approvedId, state: 'approved' }]);
+    expect(fixture.sqlite.prepare('SELECT revision_id,path FROM library_revision_files ORDER BY path').all())
+      .toEqual(['a.wav', 'b.wav'].map(path => ({ revision_id: approvedId, path })));
+    expect([...objects.keys()].sort()).toEqual([approvedPrefix + 'a.wav', approvedPrefix + 'b.wav']);
+  };
+  beforeEach(async () => {
+    ownerToken = await createSession(fixture.db, 1);
+    fixture.sqlite.exec(`UPDATE library_files SET duration=id*0.5;
+      INSERT INTO file_tags(library_id,path,tag) VALUES(1,'a.wav','same'),(1,'a.wav','first'),(1,'b.wav','same');
+      INSERT INTO file_stats VALUES(1,'a.wav',10,1),(1,'b.wav',20,2);`);
+  });
+
+  it('Worker 分发 POST 并计入内容限流', async () => {
+    fixture.sqlite.exec("INSERT OR REPLACE INTO schema_meta(key,v) VALUES('library-classification',3)");
+    const res = await worker.fetch(request({}), env, { waitUntil() {} } as ExecutionContext);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, moved: 0, deleted: 0 });
+    expect(fixture.sqlite.prepare("SELECT n FROM rate_limits WHERE k LIKE 'content:%'").get()).toEqual({ n: 1 });
+  });
+  it('仅 POST 失效当前库和文件清单', () => {
+    expect(classifyMutationEvents('POST', path)).toEqual([
+      { scope: 'libraries', libraryId: '1' }, { scope: 'library_files', libraryId: '1' },
+    ]);
+    expect(classifyMutationEvents('DELETE', path)).toEqual([]);
+  });
+
+  it('多文件归入目录、重命名整个目录、删除整个目录，每次仅发布一个副本并保留批准历史', async () => {
+    fixture.sqlite.exec("UPDATE libraries SET verification_status='verified'");
+    const res = await organize({ moves: [move('a.wav', 'Kit/a.wav'), move('b.wav', 'Kit/Sub/b.wav')] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, moved: 2, deleted: 0 });
+    const first = (await current()).active_prefix;
+    expect(first).not.toBe(approvedPrefix);
+    expect(revisions()).toHaveLength(2);
+    expect(writes).toHaveLength(4);
+    expect((await organize({ moves: [move('Kit/a.wav', '新/a.wav'), move('Kit/Sub/b.wav', '新/Sub/b.wav')] })).status).toBe(200);
+    const second = (await current()).active_prefix;
+    expect(fixture.sqlite.prepare('SELECT state FROM library_revisions WHERE prefix=?').get(first)).toEqual({ state: 'failed' });
+    expect(rows()).toEqual([
+      { id: 1, path: '新/a.wav', filename: 'a.wav', category: '新', size: 3, duration: 0.5 },
+      { id: 2, path: '新/Sub/b.wav', filename: 'b.wav', category: '新/Sub', size: 2, duration: 1 },
+    ]);
+    const index = (prefix: string, file: string) => JSON.parse(new TextDecoder().decode(objects.get(prefix + '_index/' + file + '.json')));
+    expect(index(second, 'audio').sounds.map((f: { path: string }) => f.path).sort()).toEqual(['新/Sub/b.wav', '新/a.wav']);
+    expect(index(second, 'tree').children[0]).toMatchObject({ path: '新', count: 2 });
+    expect(objects.get(second + '新/Sub/b.wav')).toEqual(new Uint8Array([2, 2]));
+    const removed = await organize({ deletes: ['新/a.wav', '新/Sub/b.wav'] });
+    expect(await removed.json()).toEqual({ ok: true, moved: 0, deleted: 2 });
+    expect([rows(), tags(), stats()]).toEqual([[], [], []]);
+    const lib = await current();
+    expect(index(lib.active_prefix, 'audio').sounds).toEqual([]);
+    expect((await historicalRevisionFiles(env, lib, '1.0')).map(e => e.file.path)).toEqual(['a.wav', 'b.wav']);
+    expect(objects.get(approvedPrefix + 'a.wav')).toEqual(new Uint8Array([1, 1, 1]));
+    expect(fixture.sqlite.prepare('SELECT * FROM storage_write_reservations').all()).toEqual([]);
+  });
+
+  it.each([
+    ['互换', 'b.wav', 'a.wav'],
+    ['链式改名并清理目标孤儿', 'b.wav', 'old.wav'],
+    ['仅大小写改名和恒等移动', 'A.WAV', 'b.wav'],
+  ])('%s 按原路径复制，文件 ID、标签和统计跟随原文件', async (_, a, b) => {
+    if (b === 'old.wav') fixture.sqlite.exec(`INSERT INTO file_tags(library_id,path,tag) VALUES(1,'old.wav','stale');
+      INSERT INTO file_stats VALUES(1,'old.wav',99,99);`);
+    const res = await organize({ moves: [move('a.wav', a), move('b.wav', b)] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, moved: b === 'b.wav' ? 1 : 2, deleted: 0 });
+    expect(rows()).toEqual([
+      { id: 1, path: a, filename: a, category: '', size: 3, duration: 0.5 },
+      { id: 2, path: b, filename: b, category: '', size: 2, duration: 1 },
+    ]);
+    expect(tags()).toEqual([{ path: a, tag: 'same' }, { path: a, tag: 'first' }, { path: b, tag: 'same' }]);
+    expect(stats()).toEqual([{ path: a, plays: 10, downloads: 1 }, { path: b, plays: 20, downloads: 2 }]);
+    const prefix = (await current()).active_prefix;
+    expect(objects.get(prefix + a)).toEqual(new Uint8Array([1, 1, 1]));
+    expect(objects.get(prefix + b)).toEqual(new Uint8Array([2, 2]));
+  });
+
+  it('删除腾出的路径可以接收移动，不能继承已删文件的统计或标签', async () => {
+    const res = await organize({ moves: [move('a.wav', 'b.wav')], deletes: ['b.wav'] });
+    expect(await res.json()).toEqual({ ok: true, moved: 1, deleted: 1 });
+    expect(rows()).toEqual([{ id: 1, path: 'b.wav', filename: 'b.wav', category: '', size: 3, duration: 0.5 }]);
+    expect(tags()).toEqual([{ path: 'b.wav', tag: 'same' }, { path: 'b.wav', tag: 'first' }]);
+    expect(stats()).toEqual([{ path: 'b.wav', plays: 10, downloads: 1 }]);
+  });
+
+  it('两个窗口持有同一清单，等长文件互换后旧窗口不能按原路径误删另一个文件', async () => {
+    fixture.sqlite.exec('UPDATE library_files SET size=3,duration=1');
+    objects.set(approvedPrefix + 'b.wav', new Uint8Array([2, 2, 2]));
+    const digest = createHash('sha256').update('1:a.wav\n2:b.wav').digest('hex');
+    const swap = await organize({
+      moves: [move('a.wav', 'b.wav'), move('b.wav', 'a.wav')],
+      expectedManifestSha256: digest.toUpperCase(),
+    });
+    expect(swap.status).toBe(200);
+    const prefix = (await current()).active_prefix;
+    expect(objects.get(prefix + 'a.wav')).toEqual(new Uint8Array([2, 2, 2]));
+    const swapped = rows(), snapshot = revisions();
+    expect(swapped.map(f => [f.id, f.path, f.size])).toEqual([[1, 'b.wav', 3], [2, 'a.wav', 3]]);
+    const calls = (['head', 'get', 'list', 'put', 'delete'] as const).map(method => vi.spyOn(env.SOUNDS, method));
+    const stale = await organize({ deletes: ['a.wav'], expectedManifestSha256: digest });
+    expect.soft(stale.status).toBe(409);
+    expect.soft(rows()).toEqual(swapped);
+    expect(await stale.json()).toEqual({ error: '音效库文件清单已在其他窗口变更，请刷新后重试' });
+    expect((await current()).active_prefix).toBe(prefix);
+    expect(revisions()).toEqual(snapshot);
+    for (const call of calls) expect(call).not.toHaveBeenCalled();
+
+    const fresh = createHash('sha256').update('1:b.wav\n2:a.wav').digest('hex');
+    const retry = await organize({ deletes: ['b.wav'], expectedManifestSha256: fresh });
+    expect(retry.status).toBe(200);
+    expect(rows().map(f => f.id)).toEqual([2]);
+  });
+
+  it('空操作和恒等移动也校验清单摘要，匹配时仍跳过发布', async () => {
+    const digest = createHash('sha256').update('1:a.wav\n2:b.wav').digest('hex');
+    for (const moves of [[], [move('a.wav', 'a.wav')]]) {
+      expect((await organize({ moves, expectedManifestSha256: '0'.repeat(64) })).status).toBe(409);
+      const res = await organize({ moves, expectedManifestSha256: digest });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, moved: 0, deleted: 0 });
+    }
+    expect(writes).toEqual([]);
+    original();
+  });
+
+  it('清单摘要必须为 64 位十六进制字符串', async () => {
+    for (const expectedManifestSha256 of [null, 42, false, {}, ['a'.repeat(64)], '', 'a'.repeat(63), 'a'.repeat(65), 'g'.repeat(64)]) {
+      expect((await organize({ expectedManifestSha256 })).status).toBe(422);
+    }
+    expect(writes).toEqual([]);
+    original();
+  });
+
+  it('空操作或有效恒等移动返回 200，不创建版本或写入 R2', async () => {
+    for (const body of [{}, { moves: [], deletes: [] }, { moves: [move('a.wav', 'a.wav')] }]) {
+      const res = await organize(body);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, moved: 0, deleted: 0 });
+    }
+    expect(writes).toEqual([]);
+    original();
+  });
+  it.each([
+    ['缺少移动源', { moves: [move('missing.wav', 'x.wav')] }],
+    ['缺少恒等源', { moves: [move('missing.wav', 'missing.wav')] }],
+    ['缺少删除源', { deletes: ['missing.wav'] }],
+    ['与保留文件重名', { moves: [move('a.wav', 'B.wav')] }],
+    ['两个目标重名', { moves: [move('a.wav', 'x.wav'), move('b.wav', 'X.wav')] }],
+  ] as const)('%s 拒绝整批', async (label, body) => {
+    const res = await organize(body);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: label.startsWith('缺少') ? '文件清单已变化，请刷新后重试' : '目标路径存在重名冲突，请调整后再保存' });
+    expect(writes).toEqual([]);
+    original();
+  });
+  it('校验 JSON、实际字节上限、数组类型、操作总数及重复源', async () => {
+    expect((await organize('{')).status).toBe(400);
+    expect((await organize('{}'.padEnd(256 * 1024 + 1))).status).toBe(413);
+    expect((await organize('{}'.padEnd(256 * 1024))).status).toBe(200);
+    const deletes = Array.from({ length: 2000 }, (_, i) => i + '.wav');
+    expect((await organize({ deletes })).status).toBe(409);
+    for (const body of [
+      null, [], { moves: null }, { deletes: {} }, { moves: [null] }, { deletes: [1] },
+      { moves: [move('a.wav', 'a.mp3')] }, { moves: [move('a.wav', 'a.wav')], deletes },
+      { moves: [move('a.wav', 'a.wav'), move('a.wav', 'x.wav')] },
+      { deletes: ['a.wav', 'a.wav'] }, { moves: [move('a.wav', 'a.wav')], deletes: ['a.wav'] },
+    ]) expect((await organize(body)).status).toBe(422);
+    expect(writes).toEqual([]);
+    original();
+  });
+  it('拒绝非法源、删除路径、非法目标及内部目录', async () => {
+    for (const bad of ['', '../a.wav', '/a.wav', './a.wav', 'a//b.wav', 'a\\b.wav', 'x\0.wav', 'x\n.wav', 'x'.repeat(509) + '.wav']) {
+      expect((await organize({ moves: [move(bad, 'x.wav')] })).status).toBe(422);
+      expect((await organize({ moves: [move('a.wav', bad)] })).status).toBe(422);
+      expect((await organize({ deletes: [bad] })).status).toBe(422);
+    }
+    for (const bad of ['C:/a.wav', 'versions/a.wav', 'revisions/a.wav', '_index/a.wav']) {
+      expect((await organize({ moves: [move('a.wav', bad)] })).status).toBe(422);
+    }
+    expect(writes).toEqual([]);
+    original();
+  });
+  it('登录写权限、库主、非系统、原创和审核门禁均在空操作前执行', async () => {
+    expect((await organize({}, '')).status).toBe(401);
+    expect((await organize({}, token)).status).toBe(404);
+    fixture.sqlite.exec("UPDATE users SET status='suspended' WHERE id=1");
+    expect((await organize({})).status).toBe(403);
+    fixture.sqlite.exec("UPDATE users SET status='normal'; UPDATE libraries SET is_system=1");
+    expect((await organize({})).status).toBe(404);
+    fixture.sqlite.exec("UPDATE libraries SET is_system=0,source_type='reupload'");
+    expect((await organize({})).status).toBe(409);
+    fixture.sqlite.exec("UPDATE libraries SET source_type='original',verification_status='pending'");
+    expect((await organize({})).status).toBe(409);
+    fixture.sqlite.exec("UPDATE libraries SET verification_status='approved'; INSERT OR REPLACE INTO settings VALUES('reviewMode','all')");
+    expect((await organize({})).status).toBe(409);
+    expect(writes).toEqual([]);
+  });
+  it.each(['R2 写入失败', '源长度变化', '清单并发变化', 'D1 最终改名失败'])('%s 时撤销副本、预留和临时路径', async reason => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const before = rows(), oldTags = tags(), oldStats = stats();
+    if (reason === 'R2 写入失败') failPut = key => key.endsWith('/y.wav');
+    if (reason === '源长度变化') objects.set(approvedPrefix + 'b.wav', new Uint8Array(4));
+    if (reason === '清单并发变化') onPut = () => { fixture.sqlite.exec('UPDATE library_files SET duration=9 WHERE id=2'); };
+    if (reason === 'D1 最终改名失败') fixture.sqlite.exec(`CREATE TRIGGER stop_publish BEFORE UPDATE OF path ON library_files
+      WHEN NEW.path='x.wav' BEGIN SELECT RAISE(ABORT,'fixture'); END;`);
+    const res = await organize({ moves: [move('a.wav', 'x.wav'), move('b.wav', 'y.wav')] });
+    expect(res.status).toBe(reason.endsWith('失败') ? 500 : 409);
+    expect(writes.length).toBeGreaterThan(0);
+    expect((await current()).active_prefix).toBe(approvedPrefix);
+    if (reason === '清单并发变化') before[1].duration = 9;
+    expect(rows()).toEqual(before);
+    expect(tags()).toEqual(oldTags);
+    expect(stats()).toEqual(oldStats);
+    expect(fixture.sqlite.prepare('SELECT * FROM storage_write_reservations').all()).toEqual([]);
+    original();
   });
 });
 

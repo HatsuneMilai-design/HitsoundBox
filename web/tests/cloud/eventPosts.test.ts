@@ -439,6 +439,21 @@ it('collects only old unreferenced media, retaining failed R2 deletions', async 
   expect(f.sqlite.prepare('SELECT id FROM event_media ORDER BY id').all().map(r => r.id)).toEqual(['fresh.png','retry.png','used.png']);
 });
 
+it('rechecks old pending media deletions after a previous restore reattached the image',async()=>{
+  const f=await setup();
+  const p=await f.create();
+  const id=crypto.randomUUID()+'.png',key='event-posts/media/'+id;
+  f.sqlite.prepare("INSERT INTO event_media VALUES(?,?,'image/png',1,1,0)").run(id,key);
+  const {cleanupOrphanEventMedia}=await import('../../cloud/src/eventPosts');
+  const deletion=vi.spyOn(f.env.SOUNDS,'delete').mockRejectedValueOnce(new Error('retry'));
+  await cleanupOrphanEventMedia(f.env);
+  expect(f.sqlite.prepare('SELECT id FROM event_media_gc').get()).toEqual({id});
+  f.sqlite.prepare('UPDATE event_posts SET body=? WHERE id=?').run('![](/api/events/media/'+id+')',p.id);
+  for(let i=0;i<2;i++)expect(await cleanupOrphanEventMedia(f.env)).toEqual({deleted:0});
+  expect(deletion).toHaveBeenCalledOnce();
+  expect(f.sqlite.prepare('SELECT id FROM event_media').get()).toEqual({id});
+});
+
 it('serializes adoption of a draft image with collection, and retries a failed delete', async () => {
   const f = await setup();
   const p = await f.create();

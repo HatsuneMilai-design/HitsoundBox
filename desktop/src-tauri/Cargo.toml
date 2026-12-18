@@ -1,6 +1,6 @@
 [package]
 name = "hitsoundbox-desktop"
-version = "2026.12.16"
+version = "2026.12.18"
 description = "HitsoundBox lightweight desktop client (Tauri v2 + Rust)"
 authors = ["HitsoundBox"]
 edition = "2021"
@@ -50,6 +50,7 @@ webview2-com = "0.39.1"
 windows-core = "0.62.2"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Memory",

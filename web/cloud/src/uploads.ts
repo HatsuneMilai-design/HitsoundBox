@@ -22,6 +22,8 @@
  */
 import {
   insertLibrary,
+  ensureLibraryIds,
+  filesOfLibrary,
   getLibrary,
   insertFiles,
   deleteFilesOfLibrary,
@@ -416,6 +418,38 @@ async function materializeUpload(
   return rows;
 }
 
+async function creationReceipt(db: D1Database, uploadId: string, ownerId: number, hash: string) {
+  await ensureLibraryIds(db);
+  return db.prepare(`SELECT r.library_id FROM library_creation_receipts r JOIN libraries l
+    ON l.id=r.library_id AND l.owner_id=r.owner_id AND l.initializing=0
+    WHERE r.upload_id=? AND r.owner_id=? AND r.request_hash=?`)
+    .bind(uploadId,ownerId,hash).first<{library_id:number}>();
+}
+
+async function commitCreation(db:D1Database, lease:ScanLease, libraryId:number, visibility:string, hash:string) {
+  const { uploadId, userId, token } = lease;
+  // A lost D1 acknowledgement must not leave a published library with a reusable scan.
+  // The receipt, publication and consumption become visible together, or none do.
+  try {
+    const [receipt] = await db.batch([
+      db.prepare(`INSERT INTO library_creation_receipts(upload_id,owner_id,library_id,request_hash)
+        SELECT s.upload_id,s.user_id,l.id,? FROM scan_upload_sessions s JOIN libraries l ON l.owner_id=s.user_id
+        WHERE s.upload_id=? AND s.user_id=? AND s.lock_token=? AND s.state='consuming' AND s.lease_until>?
+        AND l.id=? AND l.initializing=1`).bind(hash,uploadId,userId,token,Date.now(),libraryId),
+      db.prepare(`UPDATE libraries SET initializing=0,visibility=? WHERE id=? AND initializing=1
+        AND EXISTS (SELECT 1 FROM library_creation_receipts WHERE upload_id=? AND library_id=?)`)
+        .bind(visibility,libraryId,uploadId,libraryId),
+      db.prepare(`UPDATE scan_upload_sessions SET state='cleanup' WHERE upload_id=? AND user_id=? AND lock_token=?
+        AND state='consuming' AND EXISTS (SELECT 1 FROM library_creation_receipts WHERE upload_id=? AND library_id=?)`)
+        .bind(uploadId,userId,token,uploadId,libraryId),
+    ]);
+    if (!receipt.meta.changes) throw fail(409,'建库上传已过期，请重新上传');
+  } catch (error) {
+    const published = await creationReceipt(db,uploadId,userId,hash);
+    if (published?.library_id !== libraryId) throw error;
+  }
+}
+
 export async function apiCreateLibrary(request: Request, env: Env): Promise<Response> {
   const a = await requireAuth(request, env);
   if ('res' in a) return a.res;
@@ -436,8 +470,18 @@ export async function apiCreateLibrary(request: Request, env: Env): Promise<Resp
   const vis = visibility === 'private' ? 'private' : 'public';
   const tagStr = typeof tags === 'string' ? tags.trim().slice(0, 200) : '';
 
+  if (typeof uploadId !== 'string' || !UPLOAD_ID_RE.test(uploadId)) return json({ error: '上传已过期或不存在，请重新上传' }, 422);
+  const requestHash = await sha256(new TextEncoder().encode(JSON.stringify([libName,vis,tagStr,source.fields])));
   const manifest = await readManifest(env, uploadId, a.user.id);
-  if (!manifest) return json({ error: '上传已过期或不存在，请重新上传' }, 422);
+  if (!manifest) {
+    const receipt = await creationReceipt(env.DB, uploadId, a.user.id, requestHash);
+    if (!receipt) return json({ error: '上传已过期或不存在，请重新上传' }, 422);
+    const library = await getLibrary(env.DB,receipt.library_id);
+    if (!library || library.owner_id!==a.user.id || library.initializing) return json({ error:'音效库已不可用' },409);
+    const rows = (await filesOfLibrary(env.DB,receipt.library_id)) ?? [];
+    return json({library:{...library,file_count:rows.length},replayed:true,
+      tree:buildTree(rows.map(r=>r.path),new Map(rows.map(r=>[r.path,r.size])))});
+  }
   if (manifest.paths.some(f=>isLibraryInternalPath(f.path))) return json({error:'压缩包使用了音效库保留目录，请更换目录名'},422);
   // 每人配额（2026-10-08）：库数 + 存储（新库会写 live + v1.0 快照两份）
   const overCount = await libraryCountExceeded(env, a.user);
@@ -478,8 +522,7 @@ export async function apiCreateLibrary(request: Request, env: Env): Promise<Resp
       });
       await env.DB.prepare('UPDATE library_versions SET review_status=? WHERE id=?').bind(f.verificationStatus==='pending'?'pending':'approved',initialVersion).run();
       await assertScanLease(env,lease);
-      const initialized = await env.DB.prepare('UPDATE libraries SET initializing=0,visibility=? WHERE id=? AND initializing=1').bind(vis,libraryId).run();
-      if(Number(initialized.meta.changes)!==1) throw fail(409,'建库上传已过期，请重新上传');
+      await commitCreation(env.DB,lease,libraryId,vis,requestHash);
       // 提交点之后库和音频已是正式数据：通知/回读失败只能报错，不能回滚删除。
       committed = true;
       // Phase H1: 公开库通知粉丝；通知失败只记日志，不回滚已提交的库。
@@ -506,8 +549,8 @@ export async function apiCreateLibrary(request: Request, env: Env): Promise<Resp
     } catch (err: any) {
       // 仅在提交点之前回滚；已提交库的响应/通知失败保留全部数据。
       if (!committed) {
-        await env.DB.prepare('UPDATE libraries SET initializing=2 WHERE id=? AND initializing=1').bind(libraryId).run();
-        try {
+        const marked = await env.DB.prepare('UPDATE libraries SET initializing=2 WHERE id=? AND initializing=1').bind(libraryId).run();
+        if (marked.meta.changes) try {
           await finishLibraryDeletion(env, libraryId);
         } catch(cleanup) { console.error('[uploads] failed library cleanup deferred',cleanup); }
       }

@@ -8,6 +8,7 @@
 // AudioContext 与 TrackPlayer 共用（getSharedAudioContext），保证 hitsound 排程与
 // 歌曲时钟同一时间线。
 
+import { onAudioCacheInvalidate } from '../../lib/audioCache';
 import { getMasterBus } from '../audio/outputBus';
 import { audioDebug } from '../audio/debugAudio';
 import { decodeAudioDataWithFallback } from '../../lib/audio/wavFallback';
@@ -19,6 +20,9 @@ import {
   type GainNodeLike,
 } from '../audio/trackPlayer';
 
+const MAX_PREFETCH_ACTIVE = 4;
+const MAX_PREFETCH_QUEUE = 60;
+const isLibrarySample = (url: string) => !url.startsWith('blob:') && !url.startsWith('/samples/');
 export const DEFAULT_MAX_VOICES = 32;
 export const DEFAULT_MAX_CACHED_ENTRIES = 128;
 export const DEFAULT_MAX_CACHED_PCM_BYTES = 32 * 1024 * 1024;
@@ -91,7 +95,7 @@ interface Voice {
 }
 
 async function defaultFetch(url: string): Promise<ArrayBuffer> {
-  const res = await fetch(url);
+  const res = await fetch(url, isLibrarySample(url) ? { cache: 'no-cache' } : undefined);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.arrayBuffer();
 }
@@ -104,6 +108,11 @@ export class SampleCache {
   private readonly maxCachedPcmBytes: number;
 
   private readonly buffers = new Map<string, Promise<AudioBufferLike>>();
+  private readonly prefetchQueue = new Map<string, object>();
+  private prefetchActive = 0;
+  private unsubscribeLibrary?: () => void;
+  private readonly invalidated = new WeakSet<Promise<AudioBufferLike>>();
+  private readonly libraryUrls = new WeakMap<AudioBufferLike, string>();
   private readonly pinned = new Set<string>();
   private readonly unpinnedBytes = new Map<string, number>();
   private totalUnpinnedBytes = 0;
@@ -233,6 +242,7 @@ export class SampleCache {
 
   /** 物件/谱面切换撤销 ObjectURL 时释放解码缓存；已起播 source 自己持有 buffer，照常播完。 */
   forget(url: string): void {
+    this.prefetchQueue.delete(url);
     this.buffers.delete(url);
     this.pinned.delete(url);
     this.releaseUnpinnedAccounting(url);
@@ -245,8 +255,29 @@ export class SampleCache {
     this.buffers.set(url, getMasterBus(this.context).ready.then(() => buffer));
   }
 
+  private invalidateLibrary = (prefix?: string): void => {
+    const matches = (url: string) => isLibrarySample(url) && (!prefix || url.startsWith(prefix));
+    for (const url of this.prefetchQueue.keys()) if (matches(url)) this.prefetchQueue.delete(url);
+    for (const [url, pending] of this.buffers) {
+      if (!matches(url)) continue;
+      this.invalidated.add(pending);
+      this.forget(url);
+    }
+    // Voices can outlive their LRU entries. Stop only the affected library.
+    for (let i = this.voices.length - 1; i >= 0; i--) {
+      const buffer = this.voices[i].source.buffer;
+      const url = buffer && this.libraryUrls.get(buffer);
+      if (url && matches(url)) {
+        this.stopVoice(this.voices[i]);
+        this.voices.splice(i, 1);
+      }
+    }
+  };
+
   /** 解码缓存（inflight 去重；未固定样本受 PCM LRU 上限约束）。失败清除缓存并向上抛。 */
   get(url: string): Promise<AudioBufferLike> {
+    this.prefetchQueue.delete(url); // Direct playback takes priority over background work.
+    if (isLibrarySample(url)) this.unsubscribeLibrary ??= onAudioCacheInvalidate(this.invalidateLibrary);
     let p = this.buffers.get(url);
     if (p) {
       this.buffers.delete(url);
@@ -261,10 +292,13 @@ export class SampleCache {
     this.fetchCount++;
     const ready = getMasterBus(this.context).ready;
     p = this.fetcher(url).then(async data => {
+      if (this.invalidated.has(p!)) throw new Error('音效库缓存已失效');
       const [buffer] = await Promise.all([
         decodeAudioDataWithFallback(this.context, data, { allowSilentEmpty: true }),
         ready,
       ]);
+      if (this.invalidated.has(p!)) throw new Error('音效库缓存已失效');
+      if (isLibrarySample(url)) this.libraryUrls.set(buffer, url);
       if (this.buffers.get(url) === p && !this.isPinned(url)) {
         this.recordUnpinned(url, buffer);
       }
@@ -282,8 +316,27 @@ export class SampleCache {
   }
 
   /** 预热（失败静默——缺失由 SampleResolver 清单呈现）。 */
-  prefetch(url: string): void {
-    void this.get(url).catch(() => {});
+  prefetch(url: string, owner: object = this): void {
+    if (this.buffers.has(url) || this.prefetchQueue.size >= MAX_PREFETCH_QUEUE) return;
+    if (isLibrarySample(url)) this.unsubscribeLibrary ??= onAudioCacheInvalidate(this.invalidateLibrary);
+    this.prefetchQueue.set(url, owner);
+    this.pumpPrefetch();
+  }
+
+  cancelPrefetch(owner: object): void {
+    for (const [url, source] of this.prefetchQueue) if (source === owner) this.prefetchQueue.delete(url);
+  }
+
+  private pumpPrefetch(): void {
+    while (this.prefetchActive < MAX_PREFETCH_ACTIVE && this.prefetchQueue.size) {
+      const url = this.prefetchQueue.keys().next().value!;
+      this.prefetchQueue.delete(url);
+      this.prefetchActive++;
+      void this.get(url).catch(() => {}).finally(() => {
+        this.prefetchActive--;
+        this.pumpPrefetch();
+      });
+    }
   }
 
   /**
@@ -443,6 +496,10 @@ export class SampleCache {
    * 下次播放时 ensureBus() 会按需重新挂载。
    */
   disconnectBus(): void {
+    this.prefetchQueue.clear();
+    this.unsubscribeLibrary?.();
+    this.unsubscribeLibrary = undefined;
+    this.invalidateLibrary();
     this.stopAll();
     if (this.bus) {
       try { this.bus.disconnect?.(); } catch { /* ignore */ }

@@ -209,27 +209,6 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
                 </aside>
 
                 <div className="profile-main">
-                  <section className="profile-recommendations" aria-labelledby="public-profile-recs-title">
-                    <div className="profile-section-heading">
-                      <h2 id="public-profile-recs-title">推荐谱面</h2>
-                      <span className="profile-section-count">{String(data.recommendations_total ?? data.recommendations.length).padStart(2, '0')}</span>
-                    </div>
-                    {data.recommendations.length > 0 ? (
-                      <div className="profile-recommendation-list">
-                        {data.recommendations.map((r) => (
-                          <BeatmapCard key={r.id} variant="profile" rec={{ ...r, owner_username: data.user.username, owner_avatar: data.user.avatar }} />
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="profile-empty">
-                        <span className="profile-empty-icon"><Music2 size={24} /></span>
-                        <p>还没有推荐的谱面。</p>
-                      </div>
-                    )}
-                  </section>
-
-                  <ProfileBeatmaps osuId={data.user.osu_id} isSystemUser={data.user.is_system_user} />
-
                   <section className="profile-libraries" aria-labelledby="public-profile-libraries-title">
                     <div className="profile-section-heading">
                       <h2 id="public-profile-libraries-title">音效库</h2>
@@ -280,6 +259,27 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
                       </div>
                     )}
                   </section>
+
+                  <section className="profile-recommendations" aria-labelledby="public-profile-recs-title">
+                    <div className="profile-section-heading">
+                      <h2 id="public-profile-recs-title">推荐谱面</h2>
+                      <span className="profile-section-count">{String(data.recommendations_total ?? data.recommendations.length).padStart(2, '0')}</span>
+                    </div>
+                    {data.recommendations.length > 0 ? (
+                      <div className="profile-recommendation-list">
+                        {data.recommendations.map((r) => (
+                          <BeatmapCard key={r.id} variant="profile" rec={{ ...r, owner_username: data.user.username, owner_avatar: data.user.avatar }} />
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="profile-empty">
+                        <span className="profile-empty-icon"><Music2 size={24} /></span>
+                        <p>还没有推荐的谱面。</p>
+                      </div>
+                    )}
+                  </section>
+
+                  <ProfileBeatmaps osuId={data.user.osu_id} isSystemUser={data.user.is_system_user} />
                 </div>
               </div>
             </>

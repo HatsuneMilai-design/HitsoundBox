@@ -217,7 +217,7 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
     const host = new FakeSocket();
     host.serializeAttachment({ clientId: 'host', isHost: true, userId: 1, sessionHash });
     const viewer = new FakeSocket();
-    viewer.serializeAttachment({ clientId: 'viewer' });
+    viewer.serializeAttachment({ clientId: 'viewer', userId: null, isGuest: true });
     sockets.add(host);
     sockets.add(viewer);
     const room = new LiveRoomDO(state, env);
@@ -1868,6 +1868,7 @@ describe('直播上传和房间租期的并发约束', () => {
       expect(fake.getAlarm()).toBe(expires);
       const socket=new FakeSocket();
       socket.serializeAttachment({clientId:before?.hostClientId,generation:before?.generation,isHost:true,userId:1,sessionHash:await hashSessionToken(ctx.cookie.split('=')[1])});
+      fake.sockets.add(socket);
       await resumed.webSocketMessage(socket as unknown as WebSocket,JSON.stringify({type:'ping'}));
       expect(Number(ctx.sqlite.prepare('SELECT expires_at FROM live_rooms WHERE code=?').get(ctx.code)?.expires_at)).toBe(Date.now()+LIVE_ROOM_TTL_MS);
       expect(fake.getAlarm()).toBe(Date.now()+LIVE_ROOM_TTL_MS);
@@ -1991,6 +1992,21 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     expect(await f.room['loadMap']()).toMatchObject({ rev: 2, beatmap: { editor: { bookmarks: [42] } } });
   });
 
+  it('accepts composite file ops, projects pipe keys and rejects nesting without advancing rev', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl + '&libraryPipe=1');
+    const viewer = await f.connect(await f.issue(f.editorCookie) + '&fullTiming=1');
+    await f.message(host, f.snapshot('map'));
+    const source = { kind: 'composite', layers: [
+      { kind: 'default', bank: 'soft', name: 'hitclap' }, { kind: 'library', entryKey: '/sounds|kick.wav' },
+    ] };
+    const op = { kind: 'set-sample-file', key: 'kick', source };
+    await f.message(host, { ...f.op('map', 1), op });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'op', rev: 2, op });
+    expect(viewer.sent.at(-1)).toMatchObject({ type: 'map-snapshot', snapshot: { rev: 2, beatmap: { sampleFiles: { kick: source } } } });
+    await f.message(host, { ...f.op('map', 2), op: { ...op, source: { ...source, layers: [source, source] } } });
+    expect(await f.room['loadMap']()).toMatchObject({ rev: 2, beatmap: { sampleFiles: { kick: source } } });
+  });
+
   function pipeBinding(nested: boolean): LiveAtomicOp {
     const source = { kind: 'library' as const, entryKey: '/sounds|kick.wav' };
     if (!nested) return { kind: 'set-sample-file', key: 'kick', source };
@@ -2019,7 +2035,7 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     await f.message(host, f.snapshot('map'));
     const peers = Array.from({ length: 2 + legacyCount }, (_, i) => {
       const peer = new FakeSocket();
-      peer.serializeAttachment({ clientId: 'viewer-' + i, isHost: false, libraryPipe: i < 2 });
+      peer.serializeAttachment({ clientId: 'viewer-' + i, userId: null, isGuest: true, isHost: false, libraryPipe: i < 2 });
       f.fake.sockets.add(peer);
       return peer;
     });
@@ -2274,6 +2290,35 @@ describe('直播切谱、权限与跨存储状态回归', () => {
       expect.objectContaining({rev:2,op:{kind:'set-bookmarks',bookmarks:[1]}}),
       expect.objectContaining({rev:3,op:{kind:'set-bookmarks',bookmarks:[2]}}),
     ]);
+  });
+
+  it.each(['ban', 'logout', 'expiry', 'ping'])('失效的协作会话不能继续被动接收广播 %s', async reason => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const viewer = await f.connect(await f.issue(f.editorCookie));
+    await f.message(host, f.snapshot('song'));
+    if (reason === 'logout') f.sqlite.exec('DELETE FROM sessions WHERE user_id=2');
+    else if (reason === 'expiry') f.sqlite.exec("UPDATE sessions SET expires_at='2000-01-01' WHERE user_id=2");
+    else await setUserStatus(f.db, 2, 'banned', 'test', 1);
+    viewer.sent.length = 0;
+    if (reason === 'ping') {
+      await f.message(viewer, { type: 'ping' });
+      expect(viewer.closed).toBe(true);
+    }
+    await f.message(host, { type: 'chat', text: 'after revoke' });
+    await f.message(host, f.op('song', 33));
+    expect(viewer.sent).toEqual([{ type: 'room-closed', reason: 'session-revoked' }]);
+    expect(viewer.closeCode).toBe(1008);
+    expect(host.sent.some(m => m.type === 'chat')).toBe(true);
+    expect(host.sent.filter(m => m.type === 'participant-left')).toHaveLength(1);
+  });
+
+  it('只读用户仍可心跳与收取消息', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const viewer = await f.connect(await f.issue(f.editorCookie));
+    f.sqlite.exec("UPDATE users SET status='suspended' WHERE id=2");
+    await f.message(viewer, { type: 'ping', t: 123 });
+    await f.message(host, { type: 'chat', text: 'hello' });
+    expect(viewer.sent.slice(-2).map(m => m.type)).toEqual(['pong', 'chat']);
   });
 
   it('封禁前签发的主播或编辑票、连接和上传凭据均失效，解封后只能使用新会话',async()=>{

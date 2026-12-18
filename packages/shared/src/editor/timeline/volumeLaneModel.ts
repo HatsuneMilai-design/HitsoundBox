@@ -1,10 +1,23 @@
 /**
- * 物件音量条与 MIDI 力度条共用的 5% 步进映射与命中辅助逻辑。
+ * 物件音量条与 MIDI 力度条共用的步进映射与命中辅助逻辑，默认步进 5%。
  */
 
 export const VOLUME_MIN_PCT = 5;
 export const VOLUME_MAX_PCT = 100;
 export const VOLUME_STEP_PCT = 5;
+export const VOLUME_STEP_MIN_PCT = 5;
+export const VOLUME_STEP_MAX_PCT = 50;
+export const VOLUME_STEP_DELTA_PCT = 5;
+
+export function normalizeVolumeStepPct(step: number): number {
+  if (!Number.isFinite(step)) return VOLUME_STEP_PCT;
+  const rounded = Math.round(step / VOLUME_STEP_DELTA_PCT) * VOLUME_STEP_DELTA_PCT;
+  return Math.max(VOLUME_STEP_MIN_PCT, Math.min(VOLUME_STEP_MAX_PCT, rounded));
+}
+
+export function stepVolumeStepPct(current: number, direction: 1 | -1): number {
+  return normalizeVolumeStepPct(normalizeVolumeStepPct(current) + direction * VOLUME_STEP_DELTA_PCT);
+}
 
 export interface VolumeLaneItem {
   id: string;
@@ -124,19 +137,20 @@ export function visibleVolumeLaneNodes<T extends { time: number }>(
   return nodes.slice(bound(start, false), bound(end, true));
 }
 
-/** 将百分比夹紧到 [5, 100] 并按 5% 步进对齐。 */
-export function snapVolumePercent(pct: number): number {
-  if (!Number.isFinite(pct)) return VOLUME_MAX_PCT;
-  const clamped = Math.min(VOLUME_MAX_PCT, Math.max(VOLUME_MIN_PCT, pct));
-  const snapped = Math.round(clamped / VOLUME_STEP_PCT) * VOLUME_STEP_PCT;
+/** 保留两端极值，即使步进不能整除 100。 */
+export function snapVolumePercent(pct: number, stepPct = VOLUME_STEP_PCT): number {
+  if (!Number.isFinite(pct) || pct >= VOLUME_MAX_PCT) return VOLUME_MAX_PCT;
+  if (pct <= VOLUME_MIN_PCT) return VOLUME_MIN_PCT;
+  const step = normalizeVolumeStepPct(stepPct);
+  const snapped = Math.round(pct / step) * step;
   return Math.min(VOLUME_MAX_PCT, Math.max(VOLUME_MIN_PCT, snapped));
 }
 
-/** 由画布垂直坐标 y 计算 5% 步进音量百分比（顶部 = 100%，底部留白之上 = 5%）。 */
-export function volumePercentFromLaneY(y: number, h: number, pad = 8): number {
+/** 由画布垂直坐标 y 计算音量百分比（顶部 = 100%，底部留白之上 = 5%）。 */
+export function volumePercentFromLaneY(y: number, h: number, pad = 8, stepPct = VOLUME_STEP_PCT): number {
   const usable = Math.max(12, h - pad * 2);
   const ratio = 1 - (y - pad) / usable;
-  return snapVolumePercent(ratio * 100);
+  return snapVolumePercent(ratio * 100, stepPct);
 }
 
 /** 由画布垂直坐标 y 计算 5% 步进 MIDI 力度（0.05–1.00）。 */

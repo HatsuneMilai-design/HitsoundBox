@@ -12,12 +12,57 @@
 import { strToU8 } from 'fflate';
 import { packOsz } from '../oszArchive';
 import { entryKeyUrl } from '@/lib/api';
-import type { BeatmapMetadata, EditorBeatmapData } from '../beatmap/types';
+import type { BeatmapMetadata, BeatmapSampleLayer, BeatmapSampleSource, EditorBeatmapData, SampleSetName } from '../beatmap/types';
 import { entryKeyExtension } from '../hitsound/addSample';
+import { parseSampleFileKey } from '../hitsound/beatmapSamples';
 import { baseName, sampleArchivePath } from '../import/fileNames';
 import { osuExportFilename, sanitizeFilename, serializeOsu } from './osuWriter';
 
+import { decodeAudioDataWithFallback } from '@/lib/audio/wavFallback';
+import type { AudioContextLike } from '../audio/trackPlayer';
+import { mergeCompositeSampleBytes, type CompositeMergeOptions } from './compositeAudioMerge';
+
+const LOOP_SAMPLE_NAMES = new Set(['sliderslide', 'sliderwhistle', 'spinnerspin']);
+
+function detectSampleExtension(bytes: Uint8Array): '.wav' | '.ogg' | '.mp3' {
+  if (bytes.length >= 4 && bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+    return '.ogg';
+  }
+  if (
+    (bytes.length >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+    (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
+  ) {
+    return '.mp3';
+  }
+  return '.wav';
+}
+
+function embeddedExportPath(key: string, filename: string): string {
+  if (parseSampleFileKey(key) !== null) {
+    const extMatch = /\.[^./\\]+$/.exec(filename);
+    const ext = extMatch ? extMatch[0].toLowerCase() : '.wav';
+    return sanitizeFilename(key + ext) || sampleArchivePath(filename);
+  }
+  return sampleArchivePath(filename);
+}
+
+export function mergeExportAudio(
+  context: AudioContextLike,
+  bytes: readonly Uint8Array[],
+  options?: CompositeMergeOptions,
+): Promise<Uint8Array> {
+  return mergeCompositeSampleBytes(bytes, async layer => {
+    const audio = await decodeAudioDataWithFallback(context, layer.slice().buffer, { allowSilentEmpty: false });
+    return {
+      sampleRate: audio.sampleRate, numberOfChannels: audio.numberOfChannels,
+      length: audio.getChannelData(0).length, getChannelData: channel => audio.getChannelData(channel),
+    };
+  }, options);
+}
+
 export interface OszExportInput {
+  resolveDefaultSampleUrl?: (bank: SampleSetName, name: string) => string | null;
+  mergeCompositeAudio?: (layerBytes: readonly Uint8Array[], options?: CompositeMergeOptions) => Promise<Uint8Array>;
   beatmap: EditorBeatmapData;
   /** entryKey → 净化文件名（Phase 8 sampleMap 侧车）。 */
   sampleMap: Readonly<Record<string, string>>;
@@ -107,6 +152,16 @@ export function packStoredZip(files: Record<string, Uint8Array>): Promise<Uint8A
   return packOsz(files, 0);
 }
 
+async function loadLayer(input: OszExportInput, layer: BeatmapSampleLayer): Promise<Uint8Array | null> {
+  try {
+    if (layer.kind === 'embedded') return await input.loadEmbeddedSample?.(layer.filename) ?? null;
+    const url = layer.kind === 'library' ? entryKeyUrl(layer.entryKey) : input.resolveDefaultSampleUrl?.(layer.bank, layer.name);
+    return url ? await input.fetchSample(url) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 收集完整谱面集文件（.osu + 音频 + 背景 + 谱面音效 + 逐物件引用音效 + 附带文件），不压缩。 */
 export async function buildBeatmapFiles(input: OszExportInput): Promise<BeatmapFilesResult> {
   const { beatmap } = input;
@@ -135,10 +190,21 @@ export async function buildBeatmapFiles(input: OszExportInput): Promise<BeatmapF
   );
   const otherBeatmaps = others.flatMap((d) => (d.kind === 'beatmap' ? [d] : []));
 
+  const allSampleFiles: Record<string, BeatmapSampleSource> = {};
+  for (const bm of [beatmap, ...otherBeatmaps.map(d => d.beatmap)]) {
+    for (const [k, src] of Object.entries(bm.sampleFiles)) {
+      if (!Object.hasOwn(allSampleFiles, k)) allSampleFiles[k] = src;
+    }
+  }
+
   // 音频与谱面音效同名时，osu! 会按固定音效名查找；不能把音效静默改成 -2。
   const normalizeName = (name: string) => (sanitizeFilename(name) || name).toLowerCase();
   const reservedSampleNames = new Set<string>([
-    ...Object.values(beatmap.sampleFiles).flatMap((source) => source.kind === 'embedded' ? [sampleArchivePath(source.filename).toLowerCase()] : []),
+    ...Object.entries(allSampleFiles).flatMap(([key, source]) => {
+      if (source.kind === 'embedded') return [embeddedExportPath(key, source.filename).toLowerCase()];
+      if (source.kind === 'default') return ['.wav', '.ogg', '.mp3'].map(ext => normalizeName(key + ext));
+      return source.kind === 'library' ? [] : [normalizeName(key + '.wav')];
+    }),
     ...Object.values(input.sampleMap).map(normalizeName),
   ]);
   const audioWanted = beatmap.general.audioFilename || input.audio?.filename || '';
@@ -184,9 +250,9 @@ export async function buildBeatmapFiles(input: OszExportInput): Promise<BeatmapF
   // 谱面音效文件表（先于逐物件引用音效占名：osu! 按文件名查找，不能被 -2 改名）。
   const fetches: { name: string; url: string }[] = [];
   const exportedEmbeddedPaths = new Set<string>();
-  for (const [key, source] of Object.entries(beatmap.sampleFiles)) {
+  for (const [key, source] of Object.entries(allSampleFiles)) {
     if (source.kind === 'embedded') {
-      const name = sampleArchivePath(source.filename);
+      const name = embeddedExportPath(key, source.filename);
       const pathKey = name.toLowerCase();
       if (exportedEmbeddedPaths.has(pathKey)) continue;
       exportedEmbeddedPaths.add(pathKey);
@@ -195,6 +261,35 @@ export async function buildBeatmapFiles(input: OszExportInput): Promise<BeatmapF
       const data = await input.loadEmbeddedSample?.(source.filename).catch(() => null);
       if (data && data.length > 0) files[name] = data;
       else skipped.push({ name: source.filename, reason: '谱面音效的内嵌文件字节缺失（工程资产未找到），未入包' });
+      continue;
+    }
+    if (source.kind === 'default' || source.kind === 'composite') {
+      const layers = source.kind === 'default' ? [source] : source.layers;
+      const loaded = await Promise.all(layers.map(layer => loadLayer(input, layer)));
+      const bytes = loaded.filter((b): b is Uint8Array => !!b?.length);
+      if (!bytes.length) {
+        const fallbackName = sanitizeFilename(key + '.wav');
+        if (!fallbackName || used.has(fallbackName.toLowerCase())) throw new Error(`音效文件路径冲突：${fallbackName}`);
+        used.add(fallbackName.toLowerCase());
+        skipped.push({ name: fallbackName, reason: '音效样本均不可用，未入包' });
+        continue;
+      }
+      const ext = source.kind === 'default' ? detectSampleExtension(bytes[0]) : '.wav';
+      const name = sanitizeFilename(key + ext);
+      if (!name || used.has(name.toLowerCase())) throw new Error(`音效文件路径冲突：${name}`);
+      used.add(name.toLowerCase());
+      try {
+        const parsedKey = parseSampleFileKey(key);
+        const loop = parsedKey ? LOOP_SAMPLE_NAMES.has(parsedKey.name) : false;
+        const result = source.kind === 'default'
+          ? bytes[0]
+          : await input.mergeCompositeAudio?.(bytes, loop ? { loop: true } : undefined);
+        if (!result?.length) throw new Error('缺少混音数据');
+        files[name] = result;
+        if (bytes.length < layers.length) skipped.push({ name, reason: `已混音，跳过 ${layers.length - bytes.length} 个不可用音效层` });
+      } catch {
+        skipped.push({ name, reason: '组合音效解码或混音失败，未入包' });
+      }
       continue;
     }
     const url = entryKeyUrl(source.entryKey);

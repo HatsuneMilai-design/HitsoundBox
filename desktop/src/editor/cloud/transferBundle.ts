@@ -1,3 +1,4 @@
+import { MAX_COMPOSITE_SAMPLE_LAYERS } from '../hitsound/compositeSamples';
 // 收到的云端快照只经转交端点读取，落盘时分配新 ID，绝不继承发送者的云同步标记。
 import { downloadCloudSave, type CloudManifest, type RestoredFile } from './cloudBundle';
 import type { TransferApi } from './transferApi';
@@ -5,6 +6,7 @@ import { parseProjectFile } from '../persistence/projectFile';
 import type { EditorBeatmapData } from '../beatmap/types';
 import type { EditorProjectStore, ProjectAssetStore } from '../persistence/localStore';
 import { validateCloudManifest } from './cloudManifestPolicy';
+import { publishWithCloudMidi } from '../midi/cloudMidi';
 
 const SHA = /^[a-f0-9]{64}$/;
 const MAX_BYTES = 1024 * 1024 * 1024;
@@ -38,6 +40,20 @@ const safeEntryKey = (value: unknown): value is string => {
   // eslint-disable-next-line no-control-regex
   return !/[\u0000-\u001f\u007f]/.test(path);
 };
+
+function validLayer(layer: unknown): boolean {
+  if (!object(layer)) return false;
+  if (layer.kind === 'embedded') return safeRelName(layer.filename);
+  if (layer.kind === 'library') return safeEntryKey(layer.entryKey);
+  return layer.kind === 'default' && bank(layer.bank) && text(layer.name) && layer.name.length <= 260 &&
+    /^[a-z0-9_-]+$/i.test(layer.name) && safeKey(layer.name);
+}
+
+function validSource(source: unknown): boolean {
+  if (!object(source) || source.kind !== 'composite') return validLayer(source);
+  return Array.isArray(source.layers) && source.layers.length >= 2 && source.layers.length <= MAX_COMPOSITE_SAMPLE_LAYERS &&
+    Array.from(source.layers).every(validLayer);
+}
 
 /** 跨玩家的 JSON 必须先通过形状／数值／展开数量校验，再交给派生渲染器。 */
 export function validateTransferredBeatmap(data: EditorBeatmapData): void {
@@ -80,7 +96,7 @@ export function validateTransferredBeatmap(data: EditorBeatmapData): void {
   if (!object(data.colours) || !Array.isArray(data.colours.combo) || !data.colours.combo.every((c) => Array.isArray(c) && c.length === 3 && c.every(number))) invalid();
   if (!object(data.sampleFiles)) invalid();
   for (const [key, source] of Object.entries(data.sampleFiles)) {
-    if (!safeKey(key) || !object(source) || !(source.kind === 'embedded' ? safeRelName(source.filename) : source.kind === 'library' && safeEntryKey(source.entryKey))) invalid();
+    if (!safeKey(key) || !validSource(source)) invalid();
   }
 }
 
@@ -112,6 +128,11 @@ export async function downloadReceivedMap(api: TransferApi, id: string, signal?:
     getSave: async () => save,
     getBlob: (sha, downloadSignal, maxBytes) => api.getBlob(id, sha, downloadSignal, maxBytes),
   }, id, signal, validateIncomingCloudManifest);
+  for (const { track } of restored.midi?.tracks ?? []) {
+    for (const { customSample } of track.channels ?? []) {
+      if (customSample?.source === 'library' && !safeEntryKey(customSample.entryKey)) invalid();
+    }
+  }
   for (const d of restored.difficulties) {
     signal?.throwIfAborted();
     if (d.stored.kind === 'beatmap') validateTransferredBeatmap(d.stored.beatmap);
@@ -141,8 +162,10 @@ export async function writeReceivedMap(store: EditorProjectStore, assets: Projec
     for (const d of r.difficulties) await write(() => assets.saveDifficulty(id, d.id, d.stored));
     for (const f of r.extraFiles) await write(() => assets.saveExtraFile(id, f.filename, f.blob));
     signal?.throwIfAborted();
-    await write(() => store.saveSnapshot(r.record));
-    await write(() => store.save(r.record));
+    await publishWithCloudMidi(id, r.midi, async () => {
+      await write(() => store.saveSnapshot(r.record));
+      await write(() => store.save(r.record));
+    }, signal);
   } catch (error) {
     await store.delete(id).catch(() => {});
     await assets.deleteAllFor(id).catch(() => {});

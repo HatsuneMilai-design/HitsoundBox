@@ -49,6 +49,12 @@ import { fetchBeatmapInfo } from './beatmapInfo';
 import { readBoundedBody } from './bodyLimit';
 import { syncChangelogNotifications } from './changelogNotifications';
 import { STABLE_INDEX_PREFIX } from '../../src/lib/officialStable';
+import {
+  SITE_LIBRARY_NAME,
+  lookupBuiltinFavorite,
+  parseBuiltinFavoriteTarget,
+  resolveBuiltinFavorites,
+} from './builtinFavorites';
 
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 
@@ -89,7 +95,10 @@ function favoriteTargetSyntax(targetType: unknown, targetId: unknown): string {
     if (raw.length > 20 || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) <= 0) throw fail(422, 'targetId 格式非法');
     return String(Number(raw));
   }
-  // file: '<libraryId>:<path>'
+  // file: '<libraryId>:<path>' | 'drums:<packId>/<file>' | 'instruments:<packId>/<file>'
+  const builtin = parseBuiltinFavoriteTarget(raw);
+  if (builtin) return `${builtin.kind}:${builtin.path}`;
+  if (/^(drums|instruments):/.test(raw)) throw fail(422, '文件路径非法');
   const m = /^(\d+):(.+)$/.exec(raw);
   if (!m) throw fail(422, "文件收藏 targetId 需为 '<libraryId>:<path>'");
   if (!Number.isSafeInteger(Number(m[1])) || Number(m[1]) <= 0) throw fail(422, 'targetId 格式非法');
@@ -98,9 +107,19 @@ function favoriteTargetSyntax(targetType: unknown, targetId: unknown): string {
   return `${m[1]}:${p}`;
 }
 
-export async function normalizeFavoriteTarget(env: Env, targetType: unknown, targetId: unknown, viewer: unknown = null) {
+export async function normalizeFavoriteTarget(
+  env: Env,
+  targetType: unknown,
+  targetId: unknown,
+  viewer: unknown = null,
+  origin?: string,
+) {
   const raw = favoriteTargetSyntax(targetType, targetId);
   if (targetType === 'beatmap') return raw;
+  if (targetType === 'file' && parseBuiltinFavoriteTarget(raw)) {
+    if (!(await lookupBuiltinFavorite(env, raw, origin))) throw fail(404, '音效文件不存在');
+    return raw;
+  }
   const libraryId = Number(targetType === 'file' ? raw.slice(0, raw.indexOf(':')) : raw);
   // 新收藏必须沿用可见性门禁；既有失效收藏的取消在 API 中单独处理。
   const lib = await getLibrary(env.DB, libraryId);
@@ -132,9 +151,10 @@ export async function apiFavoriteToggle(request: Request, env: Env) {
     const body = await bodyJson(request);
     const targetType = typeof body?.targetType === 'string' ? body.targetType : '';
     const raw = favoriteTargetSyntax(targetType, body?.targetId);
+    const origin = new URL(request.url).origin;
     let canonical = raw;
     let equivalentFileTargetId: string | undefined;
-    if (targetType === 'file') {
+    if (targetType === 'file' && !parseBuiltinFavoriteTarget(raw)) {
       const [id, path] = [raw.slice(0, raw.indexOf(':')), raw.slice(raw.indexOf(':') + 1)];
       const lib = await getLibrary(env.DB, Number(id));
       if (lib?.is_system) {
@@ -144,7 +164,7 @@ export async function apiFavoriteToggle(request: Request, env: Env) {
       }
     }
     const existing = await queryOne(env.DB, 'SELECT id FROM favorites WHERE user_id = ? AND target_type = ? AND target_id IN (?, ?)', [a.user.id, targetType, canonical, equivalentFileTargetId ?? canonical]);
-    const targetId = existing ? canonical : await normalizeFavoriteTarget(env, targetType, canonical, a.user);
+    const targetId = existing ? canonical : await normalizeFavoriteTarget(env, targetType, canonical, a.user, origin);
     let recommendationId: number | undefined;
     let sourceRecommendation: FavoriteBeatmapSource | undefined;
     if (!existing && targetType === 'beatmap' && body.recommendationId != null) {
@@ -192,6 +212,25 @@ export async function apiFavoriteToggle(request: Request, env: Env) {
 export async function apiFavoritesMine(request: Request, env: Env, url: URL) {
   const a = await requireAuth(request, env);
   if ('res' in a) return a.res;
+  if (url.searchParams.get('keys_only') === '1') {
+    const rows = await queryAll<{ key: string }>(env.DB, `
+      SELECT DISTINCT target_type || ':' || CASE
+        WHEN target_type = 'file' AND sep > 1 AND sep < length(target_id)
+          AND substr(target_id, sep + 1, length(?)) <> ?
+          AND substr(target_id, sep + 1, length(?)) <> ?
+          AND EXISTS (
+            SELECT 1 FROM libraries l
+            WHERE substr(target_id, 1, sep - 1) NOT GLOB '*[^0-9]*'
+              AND l.id = CAST(substr(target_id, 1, sep - 1) AS INTEGER) AND l.is_system = 1
+          )
+        THEN substr(target_id, 1, sep) || ? || substr(target_id, sep + 1)
+        ELSE target_id END AS key
+      FROM (
+        SELECT target_type, target_id, instr(target_id, ':') AS sep
+        FROM favorites WHERE user_id = ?
+      )`, [STABLE_INDEX_PREFIX, STABLE_INDEX_PREFIX, '__extra__/', '__extra__/', STABLE_INDEX_PREFIX, a.user.id]);
+    return json({ keys: rows.map(r => r.key) });
+  }
   const typeQ = url.searchParams.get('type');
   const type = typeQ && FAVORITE_TYPES.has(typeQ) ? typeQ : null;
   const includeCounts = url.searchParams.get('include_counts') === '1';
@@ -203,9 +242,15 @@ export async function apiFavoritesMine(request: Request, env: Env, url: URL) {
   type FavoriteFile = { target_id: string; libraryId: number | null; path: string; available: boolean };
   const grouped: Record<string, unknown[]> & { file: FavoriteFile[] } = { library: [], file: [], beatmap: beatmaps };
   const fileTargets = (files ?? []).map(f => {
+    const builtin = parseBuiltinFavoriteTarget(f.target_id);
+    if (builtin) return { f, builtin, rawPrefix: null, libraryId: null, rawPath: builtin.path };
     const match = /^(\d+):(.+)$/.exec(f.target_id);
-    return { f, rawPrefix: match?.[1] ?? null, libraryId: match ? Number(match[1]) : null, rawPath: match?.[2] ?? '' };
+    return { f, builtin: null, rawPrefix: match?.[1] ?? null, libraryId: match ? Number(match[1]) : null, rawPath: match?.[2] ?? '' };
   });
+  const builtinTargetIds = fileTargets.flatMap(item => item.builtin ? [item.f.target_id] : []);
+  const builtinMeta = builtinTargetIds.length
+    ? await resolveBuiltinFavorites(env, builtinTargetIds, url.origin)
+    : new Map();
   const ids = new Set((libraries ?? []).map(f => Number(f.target_id)));
   for (const { libraryId } of fileTargets) if (libraryId !== null) ids.add(libraryId);
   const pageLibraries = ids.size ? await queryAll(env.DB,
@@ -238,7 +283,28 @@ export async function apiFavoritesMine(request: Request, env: Env, url: URL) {
     [JSON.stringify(lookups)]) : [];
   const byPath = new Map(pageFiles.map(file => [`${file.library_id}:${file.path}`, file]));
   const resolvedFiles = new Set<string>();
-  for (const { f, rawPrefix, libraryId, rawPath } of fileTargets) {
+  for (const { f, builtin, rawPrefix, libraryId, rawPath } of fileTargets) {
+    if (builtin) {
+      if (resolvedFiles.has(f.target_id)) continue;
+      resolvedFiles.add(f.target_id);
+      const meta = builtinMeta.get(f.target_id) ?? null;
+      grouped.file.push({
+        ...f,
+        target_id: f.target_id,
+        libraryId: null,
+        path: meta?.path ?? builtin.path,
+        filename: meta?.filename ?? builtin.path.split('/').pop() ?? '',
+        libraryName: SITE_LIBRARY_NAME,
+        is_system: true,
+        available: !!meta,
+        size: meta?.size ?? null,
+        format: meta?.format ?? 'wav',
+        duration: meta?.duration ?? null,
+        category: meta?.category ?? null,
+        ...(meta?.sha256 ? { sha256: meta.sha256 } : {}),
+      });
+      continue;
+    }
     const lib = libraryId === null ? null : visible.get(libraryId);
     const path = favoriteFilePath(rawPath, !!lib?.is_system);
     const targetId = rawPrefix === null ? f.target_id : `${rawPrefix}:${path}`;

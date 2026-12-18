@@ -414,6 +414,9 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
         if (disposed || !info) return;
         setDesktopPublicOrigin(info.apiBase);
         setBootstrap(info);
+        if (info.saveRecoveryFailed) {
+          toast.error('上次谱面保存未能自动恢复。请确认原磁盘已连接后重启客户端，保留暂存目录和恢复记录。', { duration: Infinity });
+        }
         useStore.getState().setVolume(Math.max(0, Math.min(1, info.settings.siteVolume / 100)));
         applyAuthSnap(info.auth, info.auth.signedIn);
       } catch {

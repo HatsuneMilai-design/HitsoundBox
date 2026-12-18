@@ -1,6 +1,6 @@
-import { HsbSlider } from '../../components/ui';
+import { CollapsePanel, HsbSlider } from '../../components/ui';
 import * as React from 'react';
-import { RotateCcw } from 'lucide-react';
+import { ChevronDown, RotateCcw } from 'lucide-react';
 import {
   MIDI_MIX_PARAM_BOUNDS,
   MIDI_MIX_PRESETS,
@@ -70,8 +70,8 @@ const SLIDER_GROUPS: readonly SliderGroupSpec[] = [
       },
       {
         key: 'warmthDb',
-        label: '温暖度 (EQ)',
-        hint: '正向增强低中频厚度并微削 3kHz 尖刺，负向更清瘦',
+        label: '温暖度 (190Hz)',
+        hint: '增强 190Hz 温暖厚度，负向更清瘦',
         format: (v) => `${v > 0.05 ? '+' : ''}${v.toFixed(1)} dB`,
       },
     ],
@@ -125,6 +125,62 @@ const SLIDER_GROUPS: readonly SliderGroupSpec[] = [
   },
 ];
 
+const ADVANCED_SLIDER_GROUPS: readonly SliderGroupSpec[] = [
+  {
+    title: '专业均衡与染色',
+    items: [
+      {
+        key: 'mudCutDb',
+        label: '去闷 (320Hz)',
+        hint: '衰减 250-400Hz 纸盒浑浊感，避免与伴奏中低频冲突',
+        format: (v) => `${v > 0.05 ? '+' : ''}${v.toFixed(1)} dB`,
+      },
+      {
+        key: 'presenceDb',
+        label: '临场 (3.2kHz)',
+        hint: '负值让合成器退后半步不抢音乐，正值增强穿透清晰度',
+        format: (v) => `${v > 0.05 ? '+' : ''}${v.toFixed(1)} dB`,
+      },
+      {
+        key: 'airDb',
+        label: '空气感 (10kHz)',
+        hint: '高频柔顺空气光泽，轻提不增刺耳度',
+        format: (v) => `${v > 0.05 ? '+' : ''}${v.toFixed(1)} dB`,
+      },
+      {
+        key: 'saturation',
+        label: '磁带饱和',
+        hint: '柔和模拟磁带谐波染色，消除干冷电子味并略微收拢峰值',
+        format: (v) => `${Math.round(v * 100)}%`,
+      },
+    ],
+  },
+  {
+    title: '动态与空间精调',
+    items: [
+      {
+        key: 'compAttackMs',
+        label: '压缩起音',
+        hint: '起音越长越能放过敲击瞬态，越短越稳住和弦尖峰',
+        format: (v) => `${Math.round(v)} ms`,
+      },
+      {
+        key: 'reverbPreDelayMs',
+        label: '混响预延时',
+        hint: '延迟空间尾音出现时间，让干声起音先清晰穿透再托底',
+        format: (v) => `${Math.round(v)} ms`,
+      },
+      {
+        key: 'reverbDampHz',
+        label: '混响阻尼',
+        hint: '收暗混响高频尾音，让空间感藏在音乐后方不发糊',
+        scale: 'log',
+        format: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)} kHz` : `${Math.round(v)} Hz`),
+      },
+    ],
+  },
+];
+
 const LOG_STEPS = 1000;
 
 function toSliderPosition(spec: SliderSpec, value: number): number {
@@ -156,6 +212,7 @@ export const MidiMixerPopover: React.FC<MidiMixerPopoverProps> = ({
   onChange,
 }) => {
   const lastPresetByChannelRef = React.useRef<Record<string, Exclude<MidiMixPresetId, 'custom'>>>({});
+  const [advancedOpen, setAdvancedOpen] = React.useState(false);
 
   React.useEffect(() => {
     if (mix.preset !== 'custom') {
@@ -182,6 +239,67 @@ export const MidiMixerPopover: React.FC<MidiMixerPopoverProps> = ({
       [key]: targetVal,
     }));
   };
+
+  const hasAdvancedActive =
+    Math.abs((mix.mudCutDb ?? RAW_MIDI_MIX.mudCutDb) - RAW_MIDI_MIX.mudCutDb) >= 0.05 ||
+    Math.abs((mix.presenceDb ?? RAW_MIDI_MIX.presenceDb) - RAW_MIDI_MIX.presenceDb) >= 0.05 ||
+    Math.abs((mix.airDb ?? RAW_MIDI_MIX.airDb) - RAW_MIDI_MIX.airDb) >= 0.05 ||
+    (mix.saturation ?? 0) > 0.005 ||
+    (mix.glueComp > 0.002 && Math.abs((mix.compAttackMs ?? RAW_MIDI_MIX.compAttackMs) - RAW_MIDI_MIX.compAttackMs) >= 1) ||
+    (mix.reverbMix > 0.002 &&
+      (Math.abs((mix.reverbPreDelayMs ?? RAW_MIDI_MIX.reverbPreDelayMs) - RAW_MIDI_MIX.reverbPreDelayMs) >= 1 ||
+        Math.abs((mix.reverbDampHz ?? RAW_MIDI_MIX.reverbDampHz) - RAW_MIDI_MIX.reverbDampHz) >= 50));
+
+  const renderSliderGroup = (group: SliderGroupSpec) => (
+    <div key={group.title} className="editor-midi-mixer-group">
+      <div className="editor-midi-mixer-group-title">{group.title}</div>
+      <div className="editor-midi-mixer-sliders">
+        {group.items.map((spec) => {
+          const bounds = MIDI_MIX_PARAM_BOUNDS[spec.key];
+          const rawVal = mix[spec.key] ?? RAW_MIDI_MIX[spec.key];
+          const sliderVal = toSliderPosition(spec, rawVal);
+          return (
+            <label
+              key={spec.key}
+              className="editor-midi-mixer-row"
+              title={`${spec.hint}（双击滑块复位）`}
+            >
+              <div className="editor-midi-mixer-row-head">
+                <span className="editor-midi-mixer-row-label">{spec.label}</span>
+                <span className="editor-midi-mixer-row-val">{spec.format(rawVal)}</span>
+              </div>
+              <HsbSlider
+                size="compact"
+                className="editor-midi-mixer-slider"
+                min={spec.scale === 'log' ? 0 : bounds.min}
+                max={spec.scale === 'log' ? LOG_STEPS : bounds.max}
+                step={spec.scale === 'log' ? 1 : bounds.step}
+                value={sliderVal}
+                aria-label={spec.label}
+                onKeyDown={(event) => {
+                  if (spec.scale !== 'log') return;
+                  const up = event.key === 'ArrowUp' || event.key === 'ArrowRight';
+                  if (!up && event.key !== 'ArrowDown' && event.key !== 'ArrowLeft') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const next = rawVal + (up ? bounds.step : -bounds.step);
+                  handleParamChange(spec.key, Math.max(bounds.min, Math.min(bounds.max, next)));
+                }}
+                onChange={(e) => {
+                  const next = fromSliderPosition(spec, Number(e.target.value));
+                  handleParamChange(spec.key, next);
+                }}
+                onDoubleClick={(e) => {
+                  e.preventDefault();
+                  handleParamReset(spec.key);
+                }}
+              />
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   return (
     <div
@@ -250,56 +368,30 @@ export const MidiMixerPopover: React.FC<MidiMixerPopoverProps> = ({
       )}
 
       <div className={`editor-midi-mixer-groups ${mix.bypass ? 'is-bypassed' : ''}`}>
-        {SLIDER_GROUPS.map((group) => (
-          <div key={group.title} className="editor-midi-mixer-group">
-            <div className="editor-midi-mixer-group-title">{group.title}</div>
-            <div className="editor-midi-mixer-sliders">
-              {group.items.map((spec) => {
-                const bounds = MIDI_MIX_PARAM_BOUNDS[spec.key];
-                const rawVal = mix[spec.key];
-                const sliderVal = toSliderPosition(spec, rawVal);
-                return (
-                  <label
-                    key={spec.key}
-                    className="editor-midi-mixer-row"
-                    title={`${spec.hint}（双击滑块复位）`}
-                  >
-                    <div className="editor-midi-mixer-row-head">
-                      <span className="editor-midi-mixer-row-label">{spec.label}</span>
-                      <span className="editor-midi-mixer-row-val">{spec.format(rawVal)}</span>
-                    </div>
-                    <HsbSlider
-                      size="compact"
-                      className="editor-midi-mixer-slider"
-                      min={spec.scale === 'log' ? 0 : bounds.min}
-                      max={spec.scale === 'log' ? LOG_STEPS : bounds.max}
-                      step={spec.scale === 'log' ? 1 : bounds.step}
-                      value={sliderVal}
-                      aria-label={spec.label}
-                      onKeyDown={(event) => {
-                        if (spec.scale !== 'log') return;
-                        const up = event.key === 'ArrowUp' || event.key === 'ArrowRight';
-                        if (!up && event.key !== 'ArrowDown' && event.key !== 'ArrowLeft') return;
-                        event.preventDefault();
-                        event.stopPropagation();
-                        const next = rawVal + (up ? bounds.step : -bounds.step);
-                        handleParamChange(spec.key, Math.max(bounds.min, Math.min(bounds.max, next)));
-                      }}
-                      onChange={(e) => {
-                        const next = fromSliderPosition(spec, Number(e.target.value));
-                        handleParamChange(spec.key, next);
-                      }}
-                      onDoubleClick={(e) => {
-                        e.preventDefault();
-                        handleParamReset(spec.key);
-                      }}
-                    />
-                  </label>
-                );
-              })}
+        {SLIDER_GROUPS.map(renderSliderGroup)}
+
+        <div>
+          <button
+            type="button"
+            className={`editor-midi-mixer-adv-toggle ${advancedOpen ? 'is-open' : ''}`}
+            aria-expanded={advancedOpen}
+            data-testid="midi-mixer-advanced-toggle"
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+          >
+            <span className="editor-midi-mixer-adv-label">
+              {hasAdvancedActive && <span className="editor-midi-mixer-badge-dot" aria-hidden="true" />}
+              <span>专业进阶</span>
+              <span className="editor-midi-mixer-adv-sub">均衡 / 磁带染色 / 空间精调</span>
+            </span>
+            <ChevronDown size={14} className="editor-midi-mixer-adv-chevron" />
+          </button>
+
+          <CollapsePanel open={advancedOpen}>
+            <div className="editor-midi-mixer-adv-groups">
+              {ADVANCED_SLIDER_GROUPS.map(renderSliderGroup)}
             </div>
-          </div>
-        ))}
+          </CollapsePanel>
+        </div>
       </div>
     </div>
   );

@@ -46,6 +46,18 @@ beforeEach(() => {
 afterEach(() => { sqlite.close(); vi.restoreAllMocks(); vi.resetModules(); });
 
 describe('搜索读取开销与可见性', () => {
+  it.each(['鼓'.repeat(17), 'A'.repeat(49), '_%'.repeat(20)])('长词仍能按完整字面量命中 %s', async word => {
+    const { searchAll } = await import('../../cloud/src/search');
+    sqlite.exec(readFileSync('cloud/migrations/0031_sound_search_trigrams.sql', 'utf8'));
+    sqlite.prepare('UPDATE library_files SET filename=? WHERE library_id=101').run(word + '1.wav');
+    sqlite.prepare('UPDATE libraries SET library_name=? WHERE id=101').run(word + '1');
+    sqlite.prepare('UPDATE users SET username=? WHERE id=101').run(word + '1');
+    const result = await searchAll(db, word.toLowerCase());
+    expect(result.files.map(file => file.path)).toEqual(['kick-101.wav']);
+    expect(result.libraries.map(lib => lib.id)).toEqual([101]);
+    expect(result.users).toHaveLength(1);
+    expect((await searchAll(db, word + '2')).files).toEqual([]);
+  });
   it('多词查询用较短的稀有词缩小候选，继续校验全部查询词',async()=>{
     sqlite.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1500)
       INSERT INTO library_files(library_id,filename,path) SELECT 101,'percussion-'||i,'set/percussion-'||i FROM n`);

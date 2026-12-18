@@ -27,6 +27,19 @@ export interface TimingMarks {
 
 export const NO_TIMING_MARKS: TimingMarks = { marked: new Set(), pending: null, ranges: [] };
 
+/** 同一批移动可能占用另一成员的旧键，各键只按移动前的映射替换一次。 */
+export function remapTimingMarks(state: TimingMarks, keyMap: ReadonlyMap<string, string>): TimingMarks {
+  if (!keyMap.size || (!state.marked.size && state.pending === null && !state.ranges?.length)) return state;
+  const remap = (key: string) => keyMap.get(key) ?? key;
+  return {
+    marked: new Set(Array.from(state.marked, remap)),
+    pending: state.pending === null ? null : remap(state.pending),
+    ranges: state.ranges?.map(({ start, end, members }) => ({
+      start: remap(start), end: remap(end), members: new Set(Array.from(members, remap)),
+    })),
+  };
+}
+
 export type TimingPatch = Partial<Pick<TimingPointRow, 'sampleSet' | 'sampleIndex' | 'volume' | 'beatLength'>>;
 
 /**

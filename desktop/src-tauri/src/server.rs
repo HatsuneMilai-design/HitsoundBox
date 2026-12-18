@@ -2938,17 +2938,12 @@ mod tests {
             hitsound_root,
         ));
         cache
-            .register_downloaded_items(
-                "PlayerA",
-                &[(
-                    "/community/5/hit%201.wav".to_string(),
-                    "MyPack/hit 1.wav".to_string(),
-                    15,
-                    Some("public".to_string()),
-                    None,
-                    None,
-                )],
-            )
+            .reconcile_user_sounds(serde_json::from_value(serde_json::json!({
+                "userKey": "user:42", "username": "PlayerA",
+                "libraries": [{"id":5,"visibility":"public","owner_id":42,"status":"visible","verification_status":"approved"}],
+                "filesByLibrary": {},
+                "items": [{"url":"/community/5/hit%201.wav","relativePath":"MyPack/hit 1.wav","size":15}]
+            })).unwrap())
             .unwrap();
 
         let auth = AuthManager::new(

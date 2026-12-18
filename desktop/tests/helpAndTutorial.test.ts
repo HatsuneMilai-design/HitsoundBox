@@ -218,6 +218,14 @@ describe('desktop client contextual help & editor help', () => {
     }
   });
 
+  it('Ctrl+S 只保存到本机，云端需要另按 Ctrl+Alt+S', () => {
+    const files = EDITOR_HELP.find(section => section.id === 'files')!;
+    const save = files.items.find(item => item.keys?.includes('Ctrl+S'))!;
+    expect(save.desc).toContain('只保存到本机');
+    expect(save.desc).toContain('Ctrl+Alt+S');
+    expect(save.desc).not.toContain('同时存到云端');
+  });
+
   it('keeps EDITOR_HELP structured, preserves splitCombo, and avoids removed web-only wording', () => {
     expect(splitCombo('Ctrl+Shift+←')).toEqual(['Ctrl', 'Shift', '←']);
     for (const sec of EDITOR_HELP) {

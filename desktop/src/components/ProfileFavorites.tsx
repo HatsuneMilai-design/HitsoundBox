@@ -24,7 +24,11 @@ export function FavoriteSounds({ favorites }: { favorites: FavoritesState }) {
   };
   const openFile = (file: FavoriteFile) => {
     const sound = favoriteSoundEntry(file);
-    if (!sound || file.libraryId === null) return;
+    if (!sound) return;
+    if (file.libraryId === null) {
+      navigateLibrary('official', { category: sound.category, sound });
+      return;
+    }
     navigateLibrary(file.is_system ? 'official' : { kind: 'community', id: file.libraryId }, { category: sound.category, sound });
   };
   const libraries = favorites.groups?.library ?? [];

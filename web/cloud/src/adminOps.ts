@@ -52,7 +52,8 @@ import { libraryFileKey, libraryLivePrefix, isLibraryInternalPath } from './libr
 import { repairLibraryClassification } from './libraryClassification';
 import { MaintenanceState } from './maintenanceCache';
 import { readMemoryZipDirectory, extractMemoryZipEntry } from './zipReader';
-import { restoreGuards, restoreGuardError } from './restoreGuards';
+import { restoreGuards, restoreGuardError, libraryAudioSnapshot, checkLibraryAudio } from './restoreGuards';
+import { guardRestoredEventMedia } from './eventMediaLifecycle';
 import { BACKUP_TABLES, EVENT_BACKUP_TABLES } from './backupTables';
 import { BACKUP_MAX_ROW_BYTES, readBackupSnapshot, userRestorePayload } from './backupSnapshot';
 import { rawSharedSoundBucket } from './sharedSoundStorage';
@@ -193,9 +194,8 @@ export async function apiAdminLibraries(request: Request, env: Env, url: URL) {
   const where: string[] = [];
   const args: any[] = [];
   if (q) {
-    const like = `%${q.replace(/[%_\\]/g, (c) => '\\' + c)}%`;
-    where.push(`(lower(l.library_name) LIKE ? ESCAPE '\\' OR lower(u.username) LIKE ? ESCAPE '\\')`);
-    args.push(like, like);
+    where.push(`(instr(lower(l.library_name), lower(?)) > 0 OR instr(lower(u.username), lower(?)) > 0)`);
+    args.push(q, q);
   }
   if (status === 'visible' || status === 'hidden') {
     where.push(`COALESCE(l.status, 'visible') = ?`);
@@ -255,9 +255,8 @@ export async function apiAdminFiles(request: Request, env: Env, url: URL) {
   const where: string[] = [];
   const args: any[] = [];
   if (q) {
-    const like = `%${q.replace(/[%_\\]/g, (c) => '\\' + c)}%`;
-    where.push(`(lower(f.filename) LIKE ? ESCAPE '\\' OR lower(f.path) LIKE ? ESCAPE '\\')`);
-    args.push(like, like);
+    where.push(`(instr(lower(f.filename), lower(?)) > 0 OR instr(lower(f.path), lower(?)) > 0)`);
+    args.push(q, q);
   }
   if (Number.isInteger(libraryId) && libraryId > 0) {
     where.push('f.library_id = ?');
@@ -641,9 +640,8 @@ export async function apiAdminComments(request: Request, env: Env, url: URL) {
   const args: any[] = [];
   let cond = '';
   if (q) {
-    const like = `%${q.replace(/[%_\\]/g, (c) => '\\' + c)}%`;
-    cond = ` WHERE lower(c.content) LIKE ? ESCAPE '\\' OR lower(u.username) LIKE ? ESCAPE '\\'`;
-    args.push(like, like);
+    cond = ` WHERE instr(lower(c.content), lower(?)) > 0 OR instr(lower(u.username), lower(?)) > 0`;
+    args.push(q, q);
   }
   const comments = await queryAll(
     env.DB,
@@ -1032,8 +1030,13 @@ export async function createBackup(env: Env, actor: any = null) {
     await ensureEventPostsSchema(env.DB);
     const enc = new TextEncoder();
     const {files,counts:tables}=await readBackupSnapshot(env.DB,BACKUP_TABLES,RESTORE_MAX_ROWS,RESTORE_ZIP_MAX_UNCOMPRESSED,bindable);
+    const tableRows=(table:string)=>JSON.parse(new TextDecoder().decode(files['meta/'+table+'.json']));
+    const libraryAudio=tables.libraries && tables.library_files
+      ? await libraryAudioSnapshot(env.SOUNDS,tableRows('libraries'),tableRows('library_files'),false)
+          .catch(error=>{console.error('[backup] community audio inventory incomplete',error);return {incomplete:true};})
+      : undefined;
     files['manifest.json'] = enc.encode(
-      JSON.stringify({ createdAt: new Date().toISOString(), format: BACKUP_FORMAT, version: BACKUP_VERSION, tables }, null, 1),
+      JSON.stringify({ createdAt: new Date().toISOString(), format: BACKUP_FORMAT, version: BACKUP_VERSION, tables, libraryAudio }, null, 1),
     );
     const uncompressed = Object.values(files).reduce((sum, bytes) => sum + bytes.byteLength, 0);
     if (uncompressed > RESTORE_ZIP_MAX_UNCOMPRESSED || Object.keys(files).length > RESTORE_ZIP_MAX_ENTRIES) {
@@ -1124,6 +1127,7 @@ export async function apiAdminBackupRestore(request: Request, env: Env) {
   // The presence of a manifest always selects strict validation, including older format-1 exports
   // whose version is encoded only in the format string.
   let counts: Record<string,unknown> | null = null;
+  let libraryAudio:unknown;
   if (Object.hasOwn(unzipped,'manifest.json')) {
     let manifest;
     try { manifest=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(unzipped['manifest.json'])); }
@@ -1138,6 +1142,7 @@ export async function apiAdminBackupRestore(request: Request, env: Env) {
       return json({error:'备份清单的表名或行数无效，未恢复'},422);
     }
     counts=declared;
+    libraryAudio=manifest.libraryAudio;
   }
   const parsed: { table: string; rows: any[] }[] = [];
   let totalRows = 0;
@@ -1235,7 +1240,10 @@ export async function apiAdminBackupRestore(request: Request, env: Env) {
 
   const restoredTables = new Set(plan.map(item => item.table));
   let statements: D1PreparedStatement[], postconditions:D1PreparedStatement[];
-  try { ({before:statements,after:postconditions}=await restoreGuards(env.DB, restoredTables)); }
+  try {
+    ({before:statements,after:postconditions}=await restoreGuards(env.DB, restoredTables));
+    await checkLibraryAudio(env.SOUNDS,plan,libraryAudio);
+  }
   catch(error) { return errorResponse(error,'restore.preflight'); }
 
   // 旧备份可能早于 private 讨论策略：恢复计划执行前保留当前 private 行，恢复该表后以「更严格者保留」UPSERT 覆盖。
@@ -1306,6 +1314,7 @@ export async function apiAdminBackupRestore(request: Request, env: Env) {
   try {
     await ensureFavoriteBeatmaps(env.DB);
     if (EVENT_BACKUP_TABLES.some(table => restoredTables.has(table))) await ensureEventPostsSchema(env.DB);
+    await guardRestoredEventMedia(env.DB, plan, statements, postconditions);
     try { await env.DB.batch([...statements,...postconditions]); }
     catch (error) {
       const failure=restoreGuardError(error);

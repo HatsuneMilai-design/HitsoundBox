@@ -5,6 +5,7 @@ import type { EditorProjectStore, ProjectAssetStore } from './persistence/localS
 import type { TransferApi } from './cloud/transferApi';
 import { downloadReceivedMap, writeReceivedMap } from './cloud/transferBundle';
 import type { RestoredFile } from './cloud/cloudBundle';
+import { deleteMidiTracksByPrefix } from './midi/midiStore';
 import { clearTransferRequest, getTransferRequest, notifyTransferUpdates, subscribeTransferRequest } from './cloud/transferInbox';
 import { editorInputBlocked } from './editorModal';
 
@@ -115,6 +116,7 @@ export function useReceivedMap(deps: ReceivedMapDeps) {
       if (storedId && !applied) {
         await d.projectStore.delete(storedId).catch(() => {});
         await d.assetStore.deleteAllFor(storedId).catch(() => {});
+        await deleteMidiTracksByPrefix(storedId).catch(() => {});
       }
       if (!applied && originalProjectId && latest.current.userId === intent.userId) await d.projectStore.touch(originalProjectId).catch(() => {});
       if (active.current === controller) {

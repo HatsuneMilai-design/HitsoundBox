@@ -2,7 +2,7 @@
 import { createElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CommunityLibrary, SoundEntry, User } from '@/types';
+import type { CommunityLibrary, FavoriteGroups, SoundEntry, User } from '@/types';
 import { OFFICIAL_STABLE_TREE } from '@/lib/officialStable';
 import { SoundLibraryPanel, type SoundLibraryPanelProps } from '@/editor/SoundLibraryPanel';
 import { decodeSoundEntryDrag, SOUND_ENTRY_DRAG_TYPE } from '@/editor/hitsound/addSample';
@@ -18,9 +18,22 @@ const harness = vi.hoisted(() => ({
   effects: [] as { deps?: readonly unknown[]; cleanup?: () => void }[],
   pendingEffects: [] as (() => void)[],
   libraries: [] as CommunityLibrary[],
+  myLibraries: [] as CommunityLibrary[],
+  favorites: null as FavoriteGroups | null,
+  favoriteKeys: new Set<string>() as Set<string> | null,
   user: null as User | null,
   files: {} as Record<number, SoundEntry[]>,
+  builtinDrumsSounds: [] as SoundEntry[],
+  builtinDrumsLoaded: false,
   listLibraries: vi.fn(async () => [] as CommunityLibrary[]),
+  fetchMine: vi.fn(async () => {}),
+  fetchLibraries: vi.fn(async () => {}),
+  silentRefreshCommunityFiles: vi.fn(async () => {}),
+  refreshFavorites: vi.fn(async () => {}),
+  fetchMyFavoriteKeys: vi.fn(async () => {}),
+  applyFavoriteToggle: vi.fn(),
+  search: vi.fn(async () => [] as Array<{ entryKey: string; name: string; path: string; category: string; format: string; duration: number | null; libraryName: string; official: boolean; entry: SoundEntry }>),
+  cancelSearch: vi.fn(),
   getLibraryFiles: vi.fn<(id: number) => Promise<SoundEntry[]>>(),
   refreshLibraryFiles: vi.fn(async () => [] as SoundEntry[]),
 }));
@@ -64,11 +77,47 @@ vi.mock('@/editor/VirtualList', () => ({
       p.items.map((item) => createElement('div', { key: p.getKey(item) }, p.renderRow(item)))),
 }));
 
-vi.mock('@/store', () => ({
-  useStore: (selector: (state: unknown) => unknown) => selector({
+vi.mock('@/store', () => {
+  const getState = () => ({
     communityLibraries: harness.libraries,
     communityFiles: harness.files,
+    myLibraries: harness.myLibraries,
+    fetchMine: harness.fetchMine,
+    fetchLibraries: harness.fetchLibraries,
+    silentRefreshCommunityFiles: harness.silentRefreshCommunityFiles,
     user: harness.user,
+    myFavoriteKeys: harness.favoriteKeys,
+    fetchMyFavoriteKeys: harness.fetchMyFavoriteKeys,
+    applyFavoriteToggle: harness.applyFavoriteToggle,
+  });
+  return {
+    useStore: Object.assign(
+      (selector: (state: unknown) => unknown) => selector(getState()),
+      { getState },
+    ),
+  };
+});
+vi.mock('@/lib/builtinDrums', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/builtinDrums')>();
+  return {
+    ...actual,
+    useBuiltinDrums: () => ({
+      tree: { name: actual.SITE_LIBRARY_NAME, path: actual.DRUM_LIBRARY_ROOT, count: harness.builtinDrumsSounds.length, files: 0, children: [] },
+      sounds: harness.builtinDrumsSounds,
+      loaded: harness.builtinDrumsLoaded,
+      loading: false,
+      error: null,
+      reload: vi.fn(),
+    }),
+  };
+});
+vi.mock('@/lib/useMyFavorites', () => ({
+  useMyFavorites: () => ({
+    groups: harness.favorites,
+    error: null,
+    loading: false,
+    refresh: harness.refreshFavorites,
+    changed: vi.fn(),
   }),
 }));
 vi.mock('@/lib/sounds/soundLibraryService', async (importOriginal) => {
@@ -79,6 +128,8 @@ vi.mock('@/lib/sounds/soundLibraryService', async (importOriginal) => {
       listLibraries: harness.listLibraries,
       getLibraryFiles: harness.getLibraryFiles,
       refreshLibraryFiles: harness.refreshLibraryFiles,
+      search: harness.search,
+      cancelSearch: harness.cancelSearch,
     },
   };
 });
@@ -187,8 +238,21 @@ beforeEach(() => {
     ...library(9, 9, 'osu!', 45), is_system: 1,
   }];
   harness.user = null;
+  harness.myLibraries = [];
+  harness.favorites = null;
+  harness.favoriteKeys = new Set<string>();
+  harness.builtinDrumsSounds = [];
+  harness.builtinDrumsLoaded = false;
   harness.files = { 1: [file('hits/clap')], 3: [file('hits/clap'), file('', 'root.wav')], 4: [file('fx')] };
   harness.listLibraries.mockReset().mockResolvedValue(harness.libraries);
+  harness.fetchMine.mockReset().mockResolvedValue(undefined);
+  harness.fetchLibraries.mockReset().mockResolvedValue(undefined);
+  harness.silentRefreshCommunityFiles.mockReset().mockResolvedValue(undefined);
+  harness.refreshFavorites.mockReset().mockResolvedValue(undefined);
+  harness.fetchMyFavoriteKeys.mockReset().mockResolvedValue(undefined);
+  harness.applyFavoriteToggle.mockReset();
+  harness.search.mockReset().mockResolvedValue([]);
+  harness.cancelSearch.mockReset();
   harness.getLibraryFiles.mockReset().mockResolvedValue([]);
   harness.refreshLibraryFiles.mockReset().mockResolvedValue([]);
 });
@@ -558,5 +622,207 @@ describe('SoundLibraryPanel 保留编辑器条目动作', () => {
     expect(onAudition).not.toHaveBeenCalled();
     (byId(root, 'sls-rebind-cancel').props.onClick as () => void)();
     expect(onCancelRebind).toHaveBeenCalledOnce();
+  });
+});
+
+describe('SoundLibraryPanel 我的收藏与我的音效', () => {
+  it('未登录或没有收藏与上传时，不显示我的收藏和我的音效', () => {
+    const loggedOutHtml = renderToStaticMarkup(panel());
+    expect(loggedOutHtml).not.toContain('sls-cat-my-favorites');
+    expect(loggedOutHtml).not.toContain('sls-cat-my-sounds');
+
+    harness.user = { id: 99, role: 'user', status: 'normal', username: 'EmptyUser', osu_id: 99, avatar: '' } as User;
+    harness.myLibraries = [library(88, 99, 'EmptyUser', 0)];
+    harness.files = { ...harness.files, 88: [] };
+    harness.favorites = { library: [], file: [], beatmap: [] };
+    const emptyHtml = renderToStaticMarkup(panel());
+    expect(emptyHtml).not.toContain('sls-cat-my-favorites');
+    expect(emptyHtml).not.toContain('sls-cat-my-sounds');
+  });
+
+  it('收藏库与下方用户目录共享同一失败库时，两者均可独立显示重试并重新拉取', async () => {
+    harness.user = { id: 1, role: 'user', status: 'normal', username: 'Alice', osu_id: 101, avatar: '' } as User;
+    harness.favorites = {
+      library: [{
+        id: 1,
+        target_type: 'library',
+        target_id: '7',
+        created_at: '2026-12-18',
+        name: '用户库 7',
+        available: true,
+        is_system: false,
+      }],
+      file: [],
+      beatmap: [],
+    };
+    harness.libraries = [...harness.libraries, library(7, 20, 'Bob', 2)];
+    harness.getLibraryFiles.mockRejectedValueOnce(new Error('network fail'));
+
+    click(panel(), 'sls-cat-my-favorites');
+    click(panel(), 'sls-cat-my-favorites:lib-7');
+    click(panel(), 'sls-user-20');
+    await settleRequests();
+
+    const failedRoot = panel();
+    expect(byId(failedRoot, 'sls-retry-fav-7').props.title).toBe('network fail');
+    expect(byId(failedRoot, 'sls-retry-20').props.title).toBe('network fail');
+  });
+
+  it('存在收藏与个人上传时在顶部显示【我的收藏】【我的音效】，下方玩家列表去重自己', () => {
+    harness.user = { id: 1, role: 'user', status: 'normal', username: 'Alice', osu_id: 101, avatar: '' } as User;
+    harness.myLibraries = [
+      library(4, 1, 'Alice', 1),
+      { ...library(10, 1, 'Alice', 1), visibility: 'private' },
+    ];
+    harness.files = {
+      ...harness.files,
+      10: [file('custom/snare', 'snare.wav')],
+    };
+    harness.favorites = {
+      library: [{
+        id: 1,
+        target_type: 'library',
+        target_id: '3',
+        created_at: '2026-12-18',
+        name: '用户库 3',
+        available: true,
+        is_system: false,
+      }],
+      file: [{
+        id: 2,
+        target_type: 'file',
+        target_id: '1:hits/clap/clap.wav',
+        created_at: '2026-12-18',
+        libraryId: 1,
+        libraryName: '用户库 1',
+        path: 'hits/clap/clap.wav',
+        filename: 'clap.wav',
+        category: 'hits/clap',
+        format: 'wav',
+        size: 100,
+        duration: 0.4,
+        available: true,
+        is_system: false,
+      }],
+      beatmap: [],
+    };
+
+    const initialHtml = renderToStaticMarkup(panel());
+    expect(initialHtml).toContain('sls-cat-my-favorites');
+    expect(initialHtml).toContain('sls-cat-my-sounds');
+    expect(initialHtml).toContain('我的收藏');
+    expect(initialHtml).toContain('我的音效');
+    expect(initialHtml.indexOf('sls-cat-my-favorites')).toBeLessThan(initialHtml.indexOf('sls-cat-my-sounds'));
+    expect(initialHtml.indexOf('sls-cat-my-sounds')).toBeLessThan(initialHtml.indexOf('sls-cat-stable'));
+    // 下方玩家列表去重 Alice (user id = 1)
+    expect(initialHtml).not.toContain('sls-user-1');
+    expect(initialHtml).toContain('sls-user-2');
+
+    // 展开【我的收藏】可见收藏库与收藏单曲，展开收藏库可浏览其目录
+    click(panel(), 'sls-cat-my-favorites');
+    click(panel(), 'sls-cat-my-favorites:lib-3');
+    const favExpanded = treeItems(panel());
+    expect(favExpanded.some((item) => item.kind === 'entry' && item.entry?.name === 'clap.wav' && item.key.startsWith('my-favorites|'))).toBe(true);
+    expect(favExpanded.some((item) => item.kind === 'entry' && item.entry?.name === 'root.wav' && item.key.startsWith('my-favorites:lib-3|'))).toBe(true);
+
+    // 展开【我的音效】可见包含私有库在内的个人上传目录
+    click(panel(), 'sls-cat-my-sounds');
+    click(panel(), 'sls-cat-my-sounds:custom');
+    click(panel(), 'sls-cat-my-sounds:custom/snare');
+    expect(visibleEntries(panel(), 'custom/snare').map((item) => item.entry?.baseUrl)).toEqual(['/community/10']);
+  });
+});
+
+describe('SoundLibraryPanel 树内与搜索条目收藏心心', () => {
+  it('树内音效行不显示时长而显示收藏心心按钮，涵盖官方、社区与站内内置音效并同步已收藏状态', async () => {
+    harness.user = { id: 1, role: 'user', status: 'normal', username: 'Alice', osu_id: 101, avatar: '' } as User;
+    harness.files = {
+      ...harness.files,
+      1: [{ ...file('hits/clap', 'clap.wav'), duration: 1.4, baseUrl: '/community/1' }],
+    };
+    harness.favoriteKeys = new Set([
+      'file:1:hits/clap/clap.wav',
+      'file:9:__stable__/normal/hitnormal.wav',
+      'file:drums:black-pearl/36-Pearl-22-Kick-1.wav',
+    ]);
+
+    // 1. 社区音效行（带 duration）：树行无 sls-tree-entry-meta 时长，有实心收藏心心
+    click(panel(), 'sls-user-2');
+    click(panel(), 'sls-cat-user2:hits');
+    click(panel(), 'sls-cat-user2:hits/clap');
+    const communityRoot = panel();
+    const communityHtml = renderToStaticMarkup(communityRoot);
+    expect(communityHtml).not.toContain('sls-tree-entry-meta');
+    expect(communityHtml).not.toContain('1.4s');
+    const communityFav = byId(selectedEntry(communityRoot).row, 'sls-fav');
+    expect(communityFav.props.targetId).toBe('1:hits/clap/clap.wav');
+    expect(renderToStaticMarkup(communityFav)).toContain('data-favorited="true"');
+
+    // 2. 官方音效行：目标 ID 自动映射为 <officialId>:__stable__/...
+    click(panel(), `sls-cat-stable:${OFFICIAL_STABLE_TREE.children[0].path}`);
+    const stableHtml = renderToStaticMarkup(panel());
+    expect(stableHtml).toContain('data-testid="sls-fav"');
+    expect(stableHtml).not.toContain('sls-tree-entry-meta');
+
+    // 3. 搜索结果保留副标题时长并补上收藏心心（含站内鼓组 / 乐器）
+    const drumEntry: SoundEntry = {
+      name: 'Pearl 22寸底鼓 力度1.wav',
+      path: 'black-pearl/36-Pearl-22-Kick-1.wav',
+      category: '__drums__/真实鼓组/黑珍珠/底鼓',
+      format: 'wav',
+      size: 100,
+      duration: 1.6,
+      baseUrl: '/samples/drums',
+    };
+    const instEntry: SoundEntry = {
+      name: '钢琴强奏 A0.wav',
+      path: 'upright-kw/A0vH.wav',
+      category: '__drums__/KW 立式钢琴/强奏',
+      format: 'wav',
+      size: 200,
+      duration: 2.3,
+      baseUrl: '/samples/instruments',
+    };
+    harness.builtinDrumsLoaded = true;
+    harness.builtinDrumsSounds = [drumEntry, instEntry];
+    const searchInput = byId(panel(), 'sls-search');
+    (searchInput.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: 'a' } });
+    panel();
+    await settleRequests();
+    const searchHtml = renderToStaticMarkup(panel());
+    expect(searchHtml).toContain('1.6s');
+    expect(searchHtml).toContain('2.3s');
+    expect(searchHtml).toContain('data-testid="sls-fav"');
+    expect(searchHtml).toContain('data-favorited="true"');
+  });
+
+  it('我的收藏条目保留原始 target_id，不因重新推导而变成另一条收藏', () => {
+    harness.user = { id: 1, role: 'user', status: 'normal', username: 'Alice', osu_id: 101, avatar: '' } as User;
+    harness.favoriteKeys = new Set(['file:01:hits/clap/clap.wav']);
+    harness.favorites = {
+      library: [],
+      file: [{
+        id: 2,
+        target_type: 'file',
+        target_id: '01:hits/clap/clap.wav',
+        created_at: '2026-12-18',
+        libraryId: 1,
+        libraryName: '用户库 1',
+        path: 'hits/clap/clap.wav',
+        filename: 'clap.wav',
+        category: 'hits/clap',
+        format: 'wav',
+        size: 100,
+        duration: 0.4,
+        available: true,
+        is_system: false,
+      }],
+      beatmap: [],
+    };
+    click(panel(), 'sls-cat-my-favorites');
+    const favRow = selectedEntry(panel()).row;
+    const favBtn = byId(favRow, 'sls-fav');
+    expect(favBtn.props.targetId).toBe('01:hits/clap/clap.wav');
+    expect(renderToStaticMarkup(favBtn)).toContain('data-favorited="true"');
   });
 });

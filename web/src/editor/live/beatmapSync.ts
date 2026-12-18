@@ -1,17 +1,10 @@
+import { collectEmbeddedFilenames, sameSampleSource } from '../hitsound/compositeSamples';
 // EditorBeatmap 变更事件 ↔ 协同直播 LiveAtomicOp 双向转换。
 
 import type { EditorBeatmap, EditorBeatmapEvent } from '../beatmap/editorBeatmap';
 import type { BeatmapSampleSource } from '../beatmap/types';
 import { reserveObjectIds } from '../objects/hitObject';
 import type { LiveAssetRef, LiveAtomicOp } from './protocol';
-
-function sameSampleSource(a: BeatmapSampleSource | undefined, b: BeatmapSampleSource | undefined): boolean {
-  if (!a && !b) return true;
-  if (!a || !b || a.kind !== b.kind) return false;
-  return a.kind === 'embedded' && b.kind === 'embedded'
-    ? a.filename === b.filename
-    : a.kind === 'library' && b.kind === 'library' && a.entryKey === b.entryKey;
-}
 
 /**
  * 将本地 EditorBeatmap 的一次批处理变更转换为最小 LiveAtomicOp。
@@ -50,13 +43,18 @@ export function buildLiveOpFromEvents(
         ops.push({ kind: 'set-bookmarks', bookmarks: [...beatmap.data.editor.bookmarks] });
         break;
       case 'sample-files-changed': {
+        if (nextSampleFiles !== prevSampleFiles) break;
         const current = beatmap.data.sampleFiles;
         const keys = new Set([...Object.keys(prevSampleFiles), ...Object.keys(current)]);
         for (const key of keys) {
           if (sameSampleSource(prevSampleFiles[key], current[key])) continue;
           const src = current[key] ?? null;
-          const asset = src?.kind === 'embedded' ? resolveEmbeddedAsset?.(src.filename) : undefined;
-          ops.push({ kind: 'set-sample-file', key, source: src ? structuredClone(src) : null, ...(asset ? { asset } : {}) });
+          // 协议每条 op 仅有一个 asset，多个字节引用随同一个 batch 提交。
+          const names = src ? new Set(collectEmbeddedFilenames(src)) : [];
+          const assets = [...names].map(name => resolveEmbeddedAsset?.(name)).filter(asset => asset !== undefined);
+          for (const asset of assets.length ? assets : [undefined]) {
+            ops.push({ kind: 'set-sample-file', key, source: structuredClone(src), ...(asset ? { asset: { ...asset } } : {}) });
+          }
         }
         nextSampleFiles = structuredClone(current);
         break;

@@ -134,12 +134,43 @@ pub fn parse_community_library_id(url_key: &str) -> Option<i64> {
     id.parse().ok()
 }
 fn library_access(lib: &serde_json::Value) -> (Option<&str>, Option<i64>) {
+    // An owner can download unreviewed and hidden libraries. A public flag alone
+    // is not evidence that a guest should see the files after an account switch.
+    let public = lib["visibility"] == "public"
+        && lib["status"] == "visible"
+        && (lib["is_system"] == 1
+            || lib["is_system"] == true
+            || matches!(
+                lib["verification_status"].as_str(),
+                Some("approved" | "verified")
+            ));
     (
-        lib.get("visibility").and_then(|v| v.as_str()),
+        Some(if public { "public" } else { "private" }),
         lib.get("owner_id")
             .or_else(|| lib.get("ownerId"))
             .and_then(|v| v.as_i64()),
     )
+}
+
+fn cached_access_allowed(
+    entry: &LocalSoundUrlEntry,
+    catalog: (Option<&str>, Option<i64>),
+    current_user_id: Option<i64>,
+) -> bool {
+    // Until reconciliation supplies review evidence, a bare URL mapping
+    // (including legacy mappings) grants no access to guests. A private
+    // download also overrides a previously public catalog during that gap.
+    let visibility = if entry.visibility.as_deref() == Some("private") {
+        Some("private")
+    } else {
+        catalog.0
+    };
+    let owner = if catalog.0.is_some() {
+        catalog.1
+    } else {
+        entry.owner_id
+    };
+    is_library_allowed_for_user(visibility, owner, current_user_id)
 }
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -539,11 +570,7 @@ impl LocalSoundCache {
                     .find(|lib| lib.get("id").and_then(|v| v.as_i64()) == Some(id))
                     .map(library_access)
                     .unwrap_or((None, None));
-                if !is_library_allowed_for_user(
-                    fallback.0.or(entry.visibility.as_deref()),
-                    fallback.1.or(entry.owner_id),
-                    current_user_id,
-                ) {
+                if !cached_access_allowed(entry, fallback, current_user_id) {
                     return None;
                 }
             }
@@ -595,6 +622,7 @@ impl LocalSoundCache {
                 .inner
                 .write()
                 .map_err(|_| "本地音效索引写入锁异常".to_string())?;
+            let mut restricted_ids = HashSet::new();
             for (raw_url, rel_inside_user, size, visibility, owner_id, sha256) in entries {
                 let Some(url_key) = normalize_sound_url_key(raw_url) else {
                     continue;
@@ -603,6 +631,11 @@ impl LocalSoundCache {
                 else {
                     continue;
                 };
+                if visibility.as_deref() == Some("private") {
+                    if let Some(id) = parse_community_library_id(&url_key) {
+                        restricted_ids.insert(id);
+                    }
+                }
                 guard.urls.insert(
                     url_key,
                     LocalSoundUrlEntry {
@@ -614,6 +647,18 @@ impl LocalSoundCache {
                     },
                 );
                 added += 1;
+            }
+            // A download can finish while its owner is signing out. Revoke
+            // the old catalog immediately even if reconciliation never runs.
+            if !restricted_ids.is_empty() {
+                for lib in guard.catalogs.values_mut().flat_map(|c| &mut c.libraries) {
+                    if lib["id"]
+                        .as_i64()
+                        .is_some_and(|id| restricted_ids.contains(&id))
+                    {
+                        lib["visibility"] = "private".into();
+                    }
+                }
             }
         }
         if added > 0 {
@@ -866,11 +911,7 @@ impl LocalSoundCache {
                     if url.starts_with("/community/") {
                         let Some(id) = library else { continue };
                         let (visibility, owner) = access.get(&id).copied().unwrap_or_default();
-                        if !is_library_allowed_for_user(
-                            visibility.or(entry.visibility.as_deref()),
-                            owner.or(entry.owner_id),
-                            current_user_id,
-                        ) {
+                        if !cached_access_allowed(entry, (visibility, owner), current_user_id) {
                             continue;
                         }
                     }
@@ -942,7 +983,7 @@ mod tests {
             user_key: "user:42".into(),
             username: "Alice".into(),
             libraries: vec![
-                serde_json::json!({"id":7,"visibility":"public","owner_id":42}),
+                serde_json::json!({"id":7,"visibility":"public","owner_id":42,"status":"visible","verification_status":"approved"}),
                 serde_json::json!({"id":8,"visibility":"private","owner_id":42}),
             ],
             files_by_library: HashMap::new(),
@@ -1339,7 +1380,7 @@ mod tests {
             matched_files: 1,
             libraries: vec![
                 serde_json::json!({"id":7,"visibility":"private","owner_id":42}),
-                serde_json::json!({"id":8,"visibility":"public"}),
+                serde_json::json!({"id":8,"visibility":"public","status":"visible","verification_status":"verified"}),
             ],
             files_by_library: HashMap::from([("7".into(), vec![]), ("8".into(), vec![])]),
         };
@@ -1372,6 +1413,90 @@ mod tests {
         assert_eq!(parse_community_library_id("/community/7/a"), Some(7));
         assert_eq!(parse_community_library_id("/community/no/a"), None);
         assert!(!is_library_allowed_for_user(None, None, None));
+    }
+
+    #[test]
+    fn private_download_revokes_the_previous_public_catalog_before_reconcile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("sounds");
+        fs::create_dir_all(root.join("Alice")).unwrap();
+        for name in ["a.wav", "b.wav"] {
+            fs::write(root.join("Alice").join(name), b"a").unwrap();
+        }
+        let index = tmp.path().join("cache.json");
+        let cache = LocalSoundCache::load(index.clone(), root.clone());
+        let mut plan = request(&[
+            ("/community/7/a.wav", "a.wav"),
+            ("/community/7/b.wav", "b.wav"),
+        ]);
+        plan.libraries.truncate(1);
+        cache.reconcile_user_sounds(plan).unwrap();
+        assert_eq!(cache.snapshot_state(None).total_indexed_urls, 2);
+        cache
+            .register_downloaded_items(
+                "Alice",
+                &[(
+                    "/community/7/a.wav".into(),
+                    "a.wav".into(),
+                    1,
+                    Some("private".into()),
+                    Some(42),
+                    None,
+                )],
+            )
+            .unwrap();
+        let fresh = LocalSoundCache::load(index, root);
+        assert!(fresh.snapshot_state(None).cached_users.is_empty());
+        assert!(fresh
+            .resolve_disk_file("/community/7/b.wav", None)
+            .is_none());
+        assert_eq!(fresh.snapshot_state(Some(42)).total_indexed_urls, 2);
+    }
+
+    #[test]
+    fn restricted_catalogs_are_owner_only_on_disk_and_after_logout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("sounds");
+        fs::create_dir_all(root.join("Alice")).unwrap();
+        fs::write(root.join("Alice/a.wav"), b"a").unwrap();
+        let index = tmp.path().join("cache.json");
+        let url = "/community/7/a.wav";
+        let cache = LocalSoundCache::load(index.clone(), root.clone());
+        cache
+            .register_downloaded_items(
+                "Alice",
+                &[(
+                    url.into(),
+                    "a.wav".into(),
+                    1,
+                    Some("public".into()),
+                    Some(42),
+                    None,
+                )],
+            )
+            .unwrap();
+        assert!(cache.resolve_disk_file(url, None).is_none());
+        assert!(cache.resolve_disk_file(url, Some(42)).is_some());
+        for (status, review) in [
+            ("hidden", "verified"),
+            ("visible", "pending"),
+            ("visible", "rejected"),
+            ("visible", ""),
+            ("", "approved"),
+        ] {
+            let mut plan = request(&[(url, "a.wav")]);
+            plan.libraries.truncate(1);
+            plan.libraries[0]["verification_status"] = review.into();
+            plan.libraries[0]["status"] = status.into();
+            assert_eq!(cache.reconcile_user_sounds(plan).unwrap().matched_files, 1);
+            let fresh = LocalSoundCache::load(index.clone(), root.clone());
+            assert!(fresh.resolve_disk_file(url, Some(42)).is_some());
+            for viewer in [None, Some(91)] {
+                assert!(fresh.resolve_disk_file(url, viewer).is_none());
+                assert!(fresh.snapshot_state(viewer).cached_users.is_empty());
+                assert_eq!(fresh.snapshot_state(viewer).total_indexed_urls, 0);
+            }
+        }
     }
 
     #[test]
@@ -1426,7 +1551,7 @@ mod tests {
             .reconcile_user_sounds(ReconcileLocalUserSoundsRequest {
                 user_key: "user:42".to_string(),
                 username: "Alice".to_string(),
-                libraries: vec![serde_json::json!({ "id": 7, "library_name": "Pack A", "visibility": "public" })],
+                libraries: vec![serde_json::json!({ "id": 7, "library_name": "Pack A", "visibility": "public", "status": "visible", "verification_status":"approved" })],
                 files_by_library: HashMap::from([(
                     "7".to_string(),
                     vec![serde_json::json!({ "name": "kick 1.wav", "path": "kick 1.wav" })],

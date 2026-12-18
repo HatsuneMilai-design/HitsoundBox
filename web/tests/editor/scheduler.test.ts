@@ -426,3 +426,24 @@ describe('HitSoundScheduler：缺失样本与换表', () => {
     expect(scheduler.scheduledTotal).toBe(1);
   });
 });
+
+it('暂停只预取附近，重复换表不取数，跳转后改为预热目标附近', async () => {
+  const { clock, cache, scheduler } = setup();
+  const events = Array.from({ length: 256 }, (_, i) => {
+    const e = event(i * 500);
+    e.samples[0].sampleRef = { entryKey: '/community/1|' + i + '.wav' };
+    return e;
+  });
+  scheduler.setEvents(events);
+  expect(cache.fetchedCount).toBe(4);
+  await flush();
+  expect(cache.fetchedCount).toBe(11);
+  scheduler.setEvents([...events]);
+  await flush();
+  expect(cache.fetchedCount).toBe(11);
+  clock.seek(125000);
+  await flush();
+  expect(cache.fetchedCount).toBe(17);
+  scheduler.dispose();
+  cache.disconnectBus();
+});

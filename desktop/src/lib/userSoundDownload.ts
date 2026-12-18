@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { Zip, ZipPassThrough } from 'fflate';
 import { toast } from 'sonner';
 import { entryUrl, fetchLibraryDetail } from '@/lib/api';
-import { reconcileAfterDownload } from '@/lib/localSoundCache';
+import { isOfflinePublicLibrary, reconcileAfterDownload } from '@/lib/localSoundCache';
 import { OFFICIAL_STABLE_SOUNDS, STABLE_INDEX_PREFIX } from '@/lib/officialStable';
 import { DRUM_LIBRARY_ROOT, loadBuiltinDrumsLibrary } from '@/lib/builtinDrums';
 import { useStore } from '@/store';
@@ -342,7 +342,7 @@ export function buildUserSoundDownloadPlan(
         relativePath: rel,
         size: s.size,
         ...(s.sha256 ? { sha256: s.sha256 } : {}),
-        visibility: lib.visibility,
+        visibility: isOfflinePublicLibrary(lib) ? 'public' : 'private',
         ownerId: lib.owner_id,
       });
     }

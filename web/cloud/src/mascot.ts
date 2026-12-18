@@ -25,7 +25,7 @@ import {
   type ValidatedClarificationRequest,
   type ValidatedEditProposal,
 } from './mascotEditSchema';
-import { escapeLike, searchAll } from './search';
+import { searchAll } from './search';
 
 export type { MascotPlayableSound };
 export type MascotMood = 'normal' | 'happy' | 'shy' | 'speechless';
@@ -455,18 +455,17 @@ export async function lookupOsuPlayers(
   if (!q) return { players: [], officialLookupAvailable: false };
 
   const numericId = /^\d{1,12}$/.test(q) ? Number(q) : null;
-  const like = `%${escapeLike(q)}%`;
   const localSql = `SELECT osu_id, username, pp, rank, country
     FROM users
     WHERE osu_id IS NOT NULL
       AND COALESCE(is_system_user, 0) = 0
-      AND (${numericId !== null ? 'osu_id = ? OR ' : ''}lower(username) LIKE lower(?) ESCAPE '\\')
+      AND (${numericId !== null ? 'osu_id = ? OR ' : ''}instr(lower(username), lower(?)) > 0)
     ORDER BY
       ${numericId !== null ? 'CASE WHEN osu_id = ? THEN 0 ELSE 1 END, ' : ''}
       CASE WHEN lower(username) = lower(?) THEN 0 ELSE 1 END,
       lower(username)
     LIMIT 5`;
-  const localArgs = numericId !== null ? [numericId, like, numericId, q] : [like, q];
+  const localArgs = numericId !== null ? [numericId, q, numericId, q] : [q, q];
   const localRows = await queryAll<{
     osu_id: number;
     username: string;

@@ -4,11 +4,24 @@ import { TIMELINE_VOLUME_LANE_HEIGHT } from './panelLayout';
 import { resolveAlignedTimeRange, timeToX, xToTime } from '../midi/pianoRollGeometry';
 import {
   effectiveObjectVolume,
+  normalizeVolumeStepPct,
   pickVolumeLaneTargetIds,
+  stepVolumeStepPct,
   VOLUME_MIN_PCT,
+  VOLUME_STEP_PCT,
   visibleVolumeLaneNodes,
   volumePercentFromLaneY,
 } from '../timeline/volumeLaneModel';
+
+const STEP_STORAGE_KEY = 'hsb.editor.volumeLaneStepPct';
+
+function readVolumeStep(): number {
+  try {
+    return normalizeVolumeStepPct(Number(window.localStorage.getItem(STEP_STORAGE_KEY) ?? VOLUME_STEP_PCT));
+  } catch {
+    return VOLUME_STEP_PCT;
+  }
+}
 
 export interface VolumeLaneObject {
   id: string;
@@ -69,6 +82,9 @@ function syncCanvasSize(canvas: HTMLCanvasElement): { w: number; h: number; dpr:
 export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => {
   const { visible, compact, onClose, subscribeViewport, subscribeClock, subscribeData, viewRev } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const controlsRef = useRef<HTMLDivElement | null>(null);
+  const [stepPct, setStepPct] = useState(readVolumeStep);
+  const stepPctRef = useRef(stepPct);
   const dragPointer = useRef<number | null>(null);
   const activeTargetIdsRef = useRef<Set<string>>(new Set());
   const drawRafRef = useRef(0);
@@ -213,6 +229,31 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
     return () => canvas.removeEventListener('wheel', onWheel);
   }, [visible]);
 
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!visible || !controls) return;
+    let accumulated = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.deltaY === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const unit = e.deltaMode === 1 ? 34 : e.deltaMode === 2 ? 100 : 1;
+      if (accumulated * e.deltaY < 0) accumulated = 0;
+      accumulated += e.deltaY * unit;
+      if (Math.abs(accumulated) < 100) return;
+      const next = stepVolumeStepPct(stepPctRef.current, accumulated < 0 ? 1 : -1);
+      accumulated = 0;
+      if (next === stepPctRef.current) return;
+      stepPctRef.current = next;
+      setStepPct(next);
+      try {
+        window.localStorage.setItem(STEP_STORAGE_KEY, String(next));
+      } catch { /* 禁用存储时仍保留本次会话的步进。 */ }
+    };
+    controls.addEventListener('wheel', onWheel, { passive: false });
+    return () => controls.removeEventListener('wheel', onWheel);
+  }, [visible]);
+
   const applyVolumeAtPointer = (clientX: number, clientY: number) => {
     const cur = latestRef.current;
     const canvas = canvasRef.current;
@@ -230,7 +271,7 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
       .filter((obj) => obj.selected || Math.abs(obj.time - targetTime) <= tolMs)
       .map((obj) => ({ ...obj, inheritedVolume: 100 }));
     const targetIds = pickVolumeLaneTargetIds(visibleItems, targetTime, tolMs);
-    const pct = volumePercentFromLaneY(y, rect.height);
+    const pct = volumePercentFromLaneY(y, rect.height, 8, stepPctRef.current);
     if (targetIds.length === 0) {
       activeTargetIdsRef.current = new Set();
       setReadout(null);
@@ -328,6 +369,7 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
         className={`flex shrink-0 flex-col items-center justify-between border-l border-[#28243c] bg-[#101018] py-1.5 ${
           compact ? 'w-[88px]' : 'w-[58px]'
         }`}
+        ref={controlsRef}
         data-testid="timeline-volume-controls"
       >
         <div className="flex w-full items-center justify-between px-1.5">
@@ -343,7 +385,11 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
             <X size={11} aria-hidden="true" />
           </button>
         </div>
-        <span className="text-[9.5px] tabular-nums text-zinc-500">5% 步进</span>
+        <span
+          className="text-[9.5px] tabular-nums text-zinc-500"
+          data-testid="timeline-volume-step"
+          title="按住 Alt + 滚轮上下调整步进（5%–50%，每档 ±5%）"
+        >{stepPct}% 步进</span>
       </div>
     </div>
   );

@@ -4,6 +4,8 @@
 // 内容没变的文件不重传（服务端 /blobs/check 查缺），清单没变 → 服务端回 unchanged、不新增版本。
 // 读回 = 下载清单与全部引用文件 → 写进本机缓存（先清同 id 旧资产）并标为已同步 + 一次保存点（快照）。
 
+import { packCloudMidi, publishWithCloudMidi, unpackCloudMidi, type CloudMidiRefs, type RestoredMidi } from '../midi/cloudMidi';
+import { listMidiTrackKeys } from '../midi/midiStore';
 import type { StoredDifficulty } from '../beatmap/difficultySet';
 import type { EditorProjectStore, ProjectAssetStore, StoredProject } from '../persistence/localStore';
 import type { CloudApi, CloudSaveSummary } from './cloudApi';
@@ -29,6 +31,8 @@ export interface CloudManifest {
   difficulties: { id: string; sha: string }[];
   /** 谱面附带文件（皮肤图 / storyboard；2026-10-09）。没有时不写这个键：老文件的清单哈希不变。 */
   extraFiles?: NamedRef[];
+  /** 旧版本和没有 MIDI 的项目不含此键。 */
+  midi?: CloudMidiRefs;
 }
 
 export interface CloudBundle {
@@ -69,6 +73,10 @@ export async function buildCloudBundle(record: StoredProject, assets: ProjectAss
   const named = async (r: { filename: string; blob: Blob } | null): Promise<NamedRef | null> =>
     r ? { filename: r.filename, sha: await add(r.blob) } : null;
 
+  const midi = await packCloudMidi(record.id, record.difficultySet?.entries.map(e => e.id) ?? ['main'], add, track => {
+    jsonBudget.consume(track);
+    return jsonBlob(track);
+  });
   const audio = await named(await assets.loadAudio(record.id));
   if (record.audioRef && audio?.filename !== record.audioRef.filename) throw new Error(`缺少工程音频：${record.audioRef.filename}`);
   const storedBackground = await assets.loadBackground(record.id);
@@ -112,6 +120,7 @@ export async function buildCloudBundle(record: StoredProject, assets: ProjectAss
     embeddedSamples,
     difficulties,
     ...(extraFiles.length ? { extraFiles } : {}),
+    ...(midi ? { midi } : {}),
     ...(thumbnail ? { thumbnail } : {}),
   };
   jsonBudget.consume(manifest);
@@ -123,7 +132,7 @@ export async function buildCloudBundle(record: StoredProject, assets: ProjectAss
 
 const CLOUD_TRANSFER_CONCURRENCY = 4;
 
-/** 上传缺的文件（并发 4）再建版本；onProgress(已传, 需传)。 */
+/** 每批最多 4 个文件，累计在途请求体不超过单个大文件的上限。 */
 export async function uploadCloudBundle(
   api: CloudApi,
   bundle: CloudBundle,
@@ -136,20 +145,31 @@ export async function uploadCloudBundle(
   const missing = await api.missingBlobs(shas);
   let done = 0;
   onProgress?.(0, missing.length);
-  const queue = [...missing];
-  const worker = async () => {
-    for (let sha = queue.shift(); sha !== undefined; sha = queue.shift()) {
-      await api.putBlob(sha, bundle.blobs.get(sha)!);
-      done++;
-      onProgress?.(done, missing.length);
+  for (let i = 0; i < missing.length;) {
+    const batch: { sha: string; blob: Blob }[] = [];
+    let bytes = 0;
+    while (i < missing.length && batch.length < CLOUD_TRANSFER_CONCURRENCY) {
+      const sha = missing[i];
+      const blob = bundle.blobs.get(sha);
+      if (!blob || blob.size > CLOUD_MAX_BLOB_BYTES) throw new Error('云端请求的文件不在上传范围内');
+      if (bytes + blob.size > CLOUD_MAX_BLOB_BYTES) break;
+      batch.push({ sha, blob });
+      bytes += blob.size;
+      i++;
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(CLOUD_TRANSFER_CONCURRENCY, missing.length) }, worker));
+    const results = await Promise.allSettled(batch.map(async ({ sha, blob }) => {
+      await api.putBlob(sha, blob);
+      onProgress?.(++done, missing.length);
+    }));
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
   return api.createSave({ fileKey: meta.fileKey, name: meta.name, manifest: bundle.manifestSha, blobs: shas });
 }
 
 export interface RestoredFile {
   record: StoredProject;
+  midi?: RestoredMidi;
   audio: { filename: string; blob: Blob } | null;
   background: { filename: string; blob: Blob } | null;
   backgroundFiles: { filename: string; blob: Blob }[];
@@ -217,6 +237,12 @@ export async function downloadCloudSave(api: Pick<CloudApi, 'getSave' | 'getBlob
   const jsonBudget = new CloudJsonBudget();
   jsonBudget.consume(manifest);
   const fetchNamed = (r: NamedRef) => ({ filename: r.filename, blob: blobs.get(r.sha)! });
+  const midi = manifest.midi ? await unpackCloudMidi(manifest.midi, blobs, async blob => {
+    signal?.throwIfAborted();
+    const value = parseCloudJson(await blob.text());
+    jsonBudget.consume(value);
+    return value;
+  }) : undefined;
   const now = Date.now();
   const record: StoredProject = { ...cloudProject(manifest.project), updatedAt: now, cloudSyncedAt: now };
   const difficulties: RestoredFile['difficulties'] = [];
@@ -230,6 +256,7 @@ export async function downloadCloudSave(api: Pick<CloudApi, 'getSave' | 'getBlob
   signal?.throwIfAborted();
   return {
     record,
+    ...(midi ? { midi } : {}),
     audio: manifest.audio ? fetchNamed(manifest.audio) : null,
     background: manifest.background ? fetchNamed(manifest.background) : null,
     backgroundFiles: manifest.backgroundFiles.map(fetchNamed),
@@ -239,7 +266,12 @@ export async function downloadCloudSave(api: Pick<CloudApi, 'getSave' | 'getBlob
   };
 }
 
-/** 同一 IndexedDB 事务替换记录、快照与全部资产；失败不损坏同 id 的原文件。 */
-export async function writeRestoredFile(store: EditorProjectStore, _assets: ProjectAssetStore, r: RestoredFile): Promise<void> {
-  await store.replaceWithAssets(r.record, r);
+/** MIDI 独立存储。已有本机轨道或当前正在编辑同名轨道时，保留本机文件，另开一份云端副本。 */
+export async function writeRestoredFile(store: EditorProjectStore, _assets: ProjectAssetStore, r: RestoredFile, activeId?: string | null): Promise<void> {
+  const { midi, record, ...assets } = r;
+  const conflict = (midi && activeId === record.id) || (await listMidiTrackKeys()).some(key => key.startsWith(record.id + ':'));
+  const target = conflict ? { ...record, id: 'p_' + crypto.randomUUID() } : record;
+  if (conflict) delete target.cloudSyncedAt;
+  await publishWithCloudMidi(target.id, midi, () => store.replaceWithAssets(target, assets));
+  r.record = target;
 }

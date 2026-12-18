@@ -183,7 +183,7 @@ async function cleanLocked(env: Env, s: ScanLease): Promise<boolean> {
 export async function finishScanUse(env: Env, s: ScanLease): Promise<void> {
   await invalidateUserStorage(env, s.userId);
   const row = await env.DB.prepare(`UPDATE scan_upload_sessions SET state='cleanup',reserved_bytes=reserved_bytes-promotion_bytes,promotion_bytes=0
-    WHERE upload_id=? AND user_id=? AND lock_token=? AND state='consuming' RETURNING upload_id`).bind(s.uploadId,s.userId,s.token).first();
+    WHERE upload_id=? AND user_id=? AND lock_token=? AND state IN ('consuming','cleanup') RETURNING upload_id`).bind(s.uploadId,s.userId,s.token).first();
   if (!row) throw fail(409, '上传任务已被清理');
   await cleanLocked(env, s);
 }

@@ -5,16 +5,25 @@ export async function readBoundedBody(request: Request, max: number, message = '
   if (declared && (!/^\d+$/.test(declared) || Number(declared) > max)) { await request.body?.cancel(); throw fail(); }
   const reader = request.body?.getReader();
   if (!reader) return new Uint8Array();
-  const chunks: Uint8Array[] = []; let size = 0;
+  // Content-Length is only a sizing hint. Copy each chunk directly into the
+  // output instead of retaining the entire stream while allocating a second copy.
+  let result = new Uint8Array();
+  let size = 0;
   try {
     while (true) {
-      const next = await reader.read(); if (next.done) break;
-      size += next.value.byteLength;
-      if (size > max) { await reader.cancel(); throw fail(); }
-      chunks.push(next.value);
+      const next = await reader.read();
+      if (next.done) break;
+      const end = size + next.value.byteLength;
+      if (end > max) { await reader.cancel(); throw fail(); }
+      if (end > result.byteLength) {
+        const hint = result.byteLength ? result.byteLength * 2 : Number(declared) || 64 * 1024;
+        const grown = new Uint8Array(Math.min(max, Math.max(hint, end)));
+        grown.set(result);
+        result = grown;
+      }
+      result.set(next.value, size);
+      size = end;
     }
   } finally { reader.releaseLock(); }
-  const result = new Uint8Array(size); let offset = 0;
-  for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength; }
-  return result;
+  return result.subarray(0, size);
 }

@@ -22,7 +22,7 @@
 //   两条各自独立）。
 // - 播放层 SlideLoopPlayer：每帧 update() 按前瞻窗口 [now, now+250ms×rate) 重算计划集合 →
 //   diff → 按起点 / 终点的精确 context 时刻排程启动 / 停止（2026-10-08，与 hitsound 排程器同模型；
-//   换规格时预取全部循环样本）——启动（loop=true source 走 sampleCache 共享 context 与预增益总线）/
+//   换规格时预取播放头附近的循环样本）——启动（loop=true source 走 sampleCache 共享 context 与预增益总线）/
 //   停止（复用 sampleCache 既有淡出路径，防爆音成果不动）/参数变更（bank 变 →
 //   重启，volume 变 → 就地调增益）。
 //
@@ -319,7 +319,8 @@ export class SlideLoopIndex {
 }
 
 interface LoopEntry {
-  handle: LoopHandle;
+  handles: LoopHandle[];
+  urls: string[];
   spec: SlideLoopSpec;
   /** 终点停止已预排（stopAt）。 */
   stopScheduled: boolean;
@@ -346,8 +347,8 @@ export class SlideLoopPlayer {
   private readonly tracker = new SlideLoopTracker();
   /** 键 = loopKey（objectId|name）。 */
   private readonly entries = new Map<string, LoopEntry>();
-  /** 每条循环的启动代际（停止/换规格使未完成的 decode 失效）。 */
-  private readonly generations = new Map<string, number>();
+  /** 唯一启动序号，避免 reset 后旧解码命中新循环。 */
+  private nextGeneration = 0;
   private readonly pending = new Map<string, number>();
   /** 启动失败（解析 null / decode 失败）的 loopKey：换规格或 reset 前不重试。 */
   private readonly failed = new Set<string>();
@@ -355,6 +356,7 @@ export class SlideLoopPlayer {
   private readonly retired = new Set<string>();
 
   private index = new SlideLoopIndex();
+  private lastPrefetchAt = -Infinity;
   private disposed = false;
 
   constructor(options: SlideLoopPlayerOptions) {
@@ -371,23 +373,32 @@ export class SlideLoopPlayer {
     return this.entries.size;
   }
 
-  /** 换规格（事件表重建后调用）：代际失效未完成启动，失败清单清零重判；立即预取全部循环样本。 */
+  /** 换规格（事件表重建后调用）：代际失效未完成启动，失败清单清零重判；立即预取附近循环样本。 */
   setSliders(specs: readonly SlideLoopSpec[]): void {
     this.index = new SlideLoopIndex(specs);
     this.failed.clear();
     this.retired.clear();
-    for (const id of [...this.generations.keys()]) {
-      if (this.pending.has(id) || this.entries.has(id)) this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
-      else this.generations.delete(id);
-    }
     this.pending.clear();
-    // 预取（2026-10-08）：首个滑条 / 转盘到来前已解码，不再临场下载（初次加载谱面的「滑条身子音晚到」根因）。
-    const urls = new Set<string>();
     for (const s of specs) {
-      const url = this.resolver.resolve(s.bank, s.name, s.customIndex ?? 0);
-      if (url) urls.add(url);
+      const entry = this.entries.get(loopKey(s));
+      if (!entry) continue;
+      const resolved = this.resolver.resolveAll(s.bank, s.name, s.customIndex ?? 0);
+      if (entry.urls.length !== resolved.length || entry.urls.some((url, i) => url !== resolved[i])) {
+        this.stop(loopKey(s));
+      }
     }
-    for (const url of urls) this.cache.prefetch(url);
+    this.prefetchWindow(this.clock.currentTime, true);
+  }
+
+  private prefetchWindow(now: number, restart = false): void {
+    if (this.disposed) return;
+    const rate = Math.max(this.playbackRate(), 0.0001);
+    if (!restart && now >= this.lastPrefetchAt && now - this.lastPrefetchAt < 2500 * rate) return;
+    if (restart) this.cache.cancelPrefetch?.(this);
+    this.lastPrefetchAt = now;
+    for (const s of this.index.intersecting(now, now + 5000 * rate)) {
+      for (const url of this.resolver.resolveAll(s.bank, s.name, s.customIndex ?? 0)) this.cache.prefetch(url, this);
+    }
   }
 
   /** 每帧调用：前瞻窗口内的循环按精确 context 时刻排程开始 / 停止；参数变更就地处理。 */
@@ -397,7 +408,7 @@ export class SlideLoopPlayer {
     // tracker 不变（不自动重启，避免淘汰-重启震荡；区间重进/reset 后恢复）。
     let changed = false;
     for (const [id, entry] of this.entries) {
-      if (entry.handle.ended) {
+      if (entry.handles.every(handle => handle.ended)) {
         this.entries.delete(id);
         this.retired.add(id);
         audioDebug.slideLoopStopped();
@@ -407,6 +418,7 @@ export class SlideLoopPlayer {
     const now = this.clock.currentTime;
     const rate = Math.max(this.playbackRate(), 0.0001);
     const ctxNow = this.cache.audioContext.currentTime;
+    this.prefetchWindow(now);
     const horizon = now + LOOP_LOOKAHEAD_MS * rate;
     /** 谱面时间 → context 时刻（已过 → 现在）。 */
     const ctxAt = (t: number) => ctxNow + Math.max(0, t - now) / rate / 1000;
@@ -439,26 +451,25 @@ export class SlideLoopPlayer {
     // 终点进入窗口 → 预排停止于终点的精确时刻。
     for (const entry of this.entries.values()) {
       if (entry.stopScheduled || entry.spec.endTime > horizon) continue;
-      entry.handle.stopAt(ctxAt(entry.spec.endTime), endFade(entry.spec));
+      for (const handle of entry.handles) handle.stopAt(ctxAt(entry.spec.endTime), endFade(entry.spec));
       entry.stopScheduled = true;
     }
     // spinnerspin 逐帧变频（lazer DrawableSpinner.Update 每帧写 Frequency）。
     for (const entry of this.entries.values()) {
-      if (entry.spec.name === 'spinnerspin' && now >= entry.spec.startTime) entry.handle.setRate(spinnerSpinRate(entry.spec, now));
+      if (entry.spec.name === 'spinnerspin' && now >= entry.spec.startTime) {
+        for (const handle of entry.handles) handle.setRate(spinnerSpinRate(entry.spec, now));
+      }
     }
     if (changed) this.notify();
   }
 
   /** clock 事件（seek/pause/play/rate）：停全部循环 + 清 tracker（淡出路径；覆盖预排）。 */
   reset(): void {
+    this.prefetchWindow(this.clock.currentTime, true);
     this.tracker.reset();
     this.failed.clear();
     this.retired.clear();
     for (const id of [...this.entries.keys()]) this.stop(id);
-    for (const id of [...this.generations.keys()]) {
-      if (this.pending.has(id) || this.entries.has(id)) this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
-      else this.generations.delete(id);
-    }
     this.pending.clear();
     this.notify();
   }
@@ -467,6 +478,7 @@ export class SlideLoopPlayer {
     if (this.disposed) return;
     this.disposed = true;
     this.reset();
+    this.cache.cancelPrefetch?.(this);
     this.unsubscribeClock();
   }
 
@@ -474,34 +486,37 @@ export class SlideLoopPlayer {
   private start(spec: SlideLoopSpec, when: number, stopWhen: number | null): boolean {
     const key = loopKey(spec);
     if (this.failed.has(key) || this.retired.has(key) || this.entries.has(key) || this.pending.has(key)) return false;
-    const url = this.resolver.resolve(spec.bank, spec.name, spec.customIndex ?? 0);
-    if (!url) {
+    const urls = this.resolver.resolveAll(spec.bank, spec.name, spec.customIndex ?? 0);
+    if (!urls.length) {
       // 缺失：已计入 resolver.missing；换规格前不重试。
       this.failed.add(key);
       return false;
     }
-    const gen = (this.generations.get(key) ?? 0) + 1;
-    this.generations.set(key, gen);
+    const gen = ++this.nextGeneration;
     this.pending.set(key, gen);
-    void this.cache
-      .get(url)
-      .then((buffer) => {
-        if (this.disposed || this.generations.get(key) !== gen) return;
+    void Promise.allSettled(urls.map(url => this.cache.get(url)))
+      .then(results => {
+        if (this.disposed || this.pending.get(key) !== gen) return;
+        const buffers = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+        if (!buffers.length) {
+          this.failed.add(key);
+          return;
+        }
         if (!this.clock.isPlaying || this.clock.currentTime >= spec.endTime) return;
         const spin = spec.name === 'spinnerspin';
         // 解码晚于起点 → 立即开始（不丢）。
         const startAt = Math.max(when, this.cache.audioContext.currentTime);
-        const handle = this.cache.playLoop(buffer, {
+        const handles = buffers.map(buffer => this.cache.playLoop(buffer, {
           volume: loopVolumeAt(spec, Math.max(spec.startTime, this.clock.currentTime)),
           // 起播速率按当前播放头进度（中途 seek 进转盘不从 base 重来；起点前 = base）。
           rate: spinnerSpinRate(spec, this.clock.currentTime),
           fadeInMs: spin ? SPINNER_SPIN_FADE_IN_MS : 0,
           when: startAt,
-        });
-        const entry: LoopEntry = { handle, spec, stopScheduled: false };
+        }));
+        const entry: LoopEntry = { handles, urls, spec, stopScheduled: false };
         this.scheduleVolume(entry, this.clock.currentTime, this.cache.audioContext.currentTime, Math.max(this.playbackRate(), 0.0001));
         if (stopWhen !== null) {
-          handle.stopAt(Math.max(stopWhen, startAt), spin ? SPINNER_SPIN_FADE_OUT_MS : 0);
+          for (const handle of handles) handle.stopAt(Math.max(stopWhen, startAt), spin ? SPINNER_SPIN_FADE_OUT_MS : 0);
           entry.stopScheduled = true;
         }
         this.entries.set(key, entry);
@@ -510,7 +525,7 @@ export class SlideLoopPlayer {
       })
       .catch(() => {
         // 取音失败：换规格前不重试（缺失清单在 resolver）。
-        if (this.generations.get(key) === gen) this.failed.add(key);
+        if (this.pending.get(key) === gen) this.failed.add(key);
       })
       .finally(() => {
         if (this.pending.get(key) === gen) this.pending.delete(key);
@@ -520,14 +535,15 @@ export class SlideLoopPlayer {
 
   /** 一次排好当前音量及后续变化，跨线精度由音频线程保证；编辑时替换旧计划。 */
   private scheduleVolume(entry: LoopEntry, now: number, ctxNow: number, rate: number): void {
-    const { spec, handle } = entry;
+    const { spec, handles } = entry;
     const from = Math.max(now, spec.startTime);
     const at = (time: number) => ctxNow + Math.max(0, time - now) / rate / 1000;
-    handle.setVolumeSchedule([
+    const schedule = [
       { volume: loopVolumeAt(spec, from), when: at(from) },
       ...(spec.volumeChanges ?? []).filter(change => change.time > from && change.time < spec.endTime)
         .map(change => ({ volume: change.volume, when: at(change.time) })),
-    ]);
+    ];
+    for (const handle of handles) handle.setVolumeSchedule(schedule);
   }
 
   /**
@@ -535,13 +551,15 @@ export class SlideLoopPlayer {
    * 已预排停止则保持（让 spinnerspin 240ms 淡出走完），否则按给定时刻 / 淡出停止。
    */
   private stop(key: string, natural?: { at: number; fadeOutMs: number }): boolean {
-    this.generations.set(key, (this.generations.get(key) ?? 0) + 1);
     this.pending.delete(key);
     const entry = this.entries.get(key);
     if (!entry) return false;
     this.entries.delete(key);
-    if (!natural) entry.handle.stop();
-    else if (!entry.stopScheduled) entry.handle.stopAt(natural.at, natural.fadeOutMs);
+    for (const handle of entry.handles) {
+      if (handle.ended) continue;
+      if (!natural) handle.stop();
+      else if (!entry.stopScheduled) handle.stopAt(natural.at, natural.fadeOutMs);
+    }
     audioDebug.slideLoopStopped();
     return true;
   }

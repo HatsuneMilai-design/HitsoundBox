@@ -371,19 +371,23 @@ export async function cleanupOrphanEventMedia(env: Env, { graceMs = 86_400_000, 
   await ensureEventMediaGc(env.DB);
   const url = "('/api/events/media/' || m.id)";
   const batchSize = Math.max(0, Math.min(200, Math.floor(limit)));
-  await env.DB.prepare(`INSERT OR IGNORE INTO event_media_gc(id,r2_key)
-    SELECT id,r2_key FROM event_media m WHERE created_at <= ?
-    AND NOT EXISTS (SELECT 1 FROM event_media_gc g WHERE g.id=m.id)
-    AND NOT EXISTS (SELECT 1 FROM event_posts WHERE deleting=0 AND (cover_image=${url} OR instr(body,${url})>0))
+  const unreferenced = `NOT EXISTS (SELECT 1 FROM event_posts WHERE deleting=0 AND (cover_image=${url} OR instr(body,${url})>0))
     AND NOT EXISTS (SELECT 1 FROM event_post_comments WHERE instr(body,${url})>0)
     AND NOT EXISTS (SELECT 1 FROM event_review_submissions WHERE instr(review_note,${url})>0)
     AND NOT EXISTS (SELECT 1 FROM event_review_submission_notes WHERE instr(note,${url})>0)
-    AND NOT EXISTS (SELECT 1 FROM mod_queue_submissions WHERE instr(owner_note,${url})>0)
+    AND NOT EXISTS (SELECT 1 FROM mod_queue_submissions WHERE instr(owner_note,${url})>0)`;
+  await env.DB.prepare(`INSERT OR IGNORE INTO event_media_gc(id,r2_key)
+    SELECT id,r2_key FROM event_media m WHERE created_at <= ?
+    AND NOT EXISTS (SELECT 1 FROM event_media_gc g WHERE g.id=m.id)
+    AND ${unreferenced}
     ORDER BY created_at,id LIMIT ?`).bind(Date.now() - graceMs, batchSize).run();
   // Move the selected batch to the tail before doing I/O, in one statement. If a worker
   // stops or an entire batch fails, the next run still reaches older unattempted work.
+  // Recheck even old queued tasks. An earlier metadata restore could have revived a reference.
   const rows = await env.DB.prepare(`WITH picked AS MATERIALIZED (
-      SELECT rowid AS old_id FROM event_media_gc ORDER BY rowid LIMIT ?
+      SELECT m.rowid AS old_id FROM event_media_gc m WHERE ${unreferenced}
+      AND NOT EXISTS (SELECT 1 FROM event_media e WHERE e.r2_key=m.r2_key AND e.id<>m.id)
+      ORDER BY m.rowid LIMIT ?
     ), positions AS MATERIALIZED (
       SELECT old_id,ROW_NUMBER() OVER (ORDER BY old_id) AS n FROM picked
     ), tail AS MATERIALIZED (SELECT MAX(rowid) AS last_id FROM event_media_gc)

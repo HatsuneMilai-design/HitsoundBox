@@ -7,7 +7,7 @@
 // 4. 集成：objectRenderer.drawDerivedObject / objectRowRender.drawTimelineObjectRow
 //    在 numberFont 存在时走 sprite（不再 fillText），缺失时 Trebuchet 回退不变。
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
 import { createEmptyBeatmapData, type TimingPointRow } from '@/editor/beatmap/types';
@@ -205,6 +205,125 @@ describe('BitmapNumberFont.drawNumber', () => {
     font.drawNumber(ctx, 2, 0, 0, 100, '#0b0b11');
     font.drawNumber(ctx, 1, 0, 0, 100, '#ffffff');
     expect(counter.n).toBe(2);
+  });
+});
+
+describe('BitmapNumberFont 图集与染色缓存', () => {
+  const metrics = parseBmFontBin(buildTestFontBin());
+  const image = { width: 64, height: 64 } as HTMLImageElement;
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each(['#ffffff', ' #FFF ', 'rgb(255, 255, 255)', 'white', 'RGBA(255, 255, 255, 1)', ' rgba( 255 , 255 , 255 , 1.00 ) '])(
+    'defaultTint：纯白 %s 直接绘制原图，不创建 canvas',
+    (colour) => {
+      const createElement = vi.fn(() => ({ getContext: () => null }));
+      vi.stubGlobal('document', { createElement });
+      const { ctx, calls } = recordingCtx();
+      new BitmapNumberFont(metrics, image).drawNumber(ctx, 1, 0, 0, 100, colour);
+      expect(createElement).not.toHaveBeenCalled();
+      expect(calls[0].args[0]).toBe(image);
+    },
+  );
+
+  it.each(['wh ite', '#f ff'])('defaultTint：内部空白不能让 %s 匹配纯白', (colour) => {
+    const createElement = vi.fn(() => ({ getContext: () => null }));
+    vi.stubGlobal('document', { createElement });
+    new BitmapNumberFont(metrics, image).drawNumber(recordingCtx().ctx, 1, 0, 0, 100, colour);
+    expect(createElement).toHaveBeenCalledWith('canvas');
+  });
+
+  it('纯白原图不注册 contextlost 监听器', () => {
+    const addEventListener = vi.fn();
+    const original = { width: 64, height: 64, addEventListener } as unknown as HTMLImageElement;
+    new BitmapNumberFont(metrics, original).drawNumber(recordingCtx().ctx, 1, 0, 0, 100, '#fff');
+    expect(addEventListener).not.toHaveBeenCalled();
+  });
+
+  it('非 canvas 图源即使宽高为零也继续复用缓存', () => {
+    const tint = vi.fn(() => ({ width: 0, height: 0 }) as HTMLImageElement);
+    const font = new BitmapNumberFont(metrics, image, tint);
+    const { ctx } = recordingCtx();
+    font.drawNumber(ctx, 1, 0, 0, 100, '#16161e');
+    font.drawNumber(ctx, 2, 0, 0, 100, '#16161e');
+    expect(tint).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('defaultTint：非白色优先请求 willReadFrequently，首次返回 null = %s', (fallback) => {
+    const offscreen = { drawImage: vi.fn(), fillRect: vi.fn() };
+    const getContext = vi.fn((): typeof offscreen | null => offscreen);
+    if (fallback) getContext.mockReturnValueOnce(null);
+    const canvas = { getContext };
+    const createElement = vi.fn(() => canvas);
+    vi.stubGlobal('document', { createElement });
+    const { ctx, calls } = recordingCtx();
+    new BitmapNumberFont(metrics, image).drawNumber(ctx, 1, 0, 0, 100, '#16161e');
+    expect(createElement).toHaveBeenCalledWith('canvas');
+    expect(getContext).toHaveBeenNthCalledWith(1, '2d', { willReadFrequently: true });
+    expect(getContext).toHaveBeenCalledTimes(fallback ? 2 : 1);
+    if (fallback) expect(getContext).toHaveBeenNthCalledWith(2, '2d');
+    expect(calls[0].args[0]).toBe(canvas);
+  });
+
+  it.each(['isContextLost', 'width', 'height', 'contextlost'])('缓存失效后重新染色：%s', (reason) => {
+    const isContextLost = vi.fn(() => false);
+    const first = Object.assign(new EventTarget(), {
+      width: 64, height: 64, getContext: () => ({ isContextLost }),
+    });
+    const replacement = { width: 64, height: 64 } as HTMLCanvasElement;
+    const tint = vi.fn(() => replacement).mockReturnValueOnce(first as unknown as HTMLCanvasElement);
+    const font = new BitmapNumberFont(metrics, image, tint);
+    const { ctx, calls } = recordingCtx();
+    const draw = () => font.drawNumber(ctx, 1, 0, 0, 100, '#16161e');
+    draw();
+    draw();
+    expect(tint).toHaveBeenCalledTimes(1);
+    if (reason === 'isContextLost') isContextLost.mockReturnValue(true);
+    if (reason === 'width') first.width = 0;
+    if (reason === 'height') first.height = 0;
+    if (reason === 'contextlost') first.dispatchEvent(new Event('contextlost'));
+    draw();
+    expect(tint).toHaveBeenCalledTimes(2);
+    expect(calls[2].args[0]).toBe(replacement);
+    // 旧画布的延迟事件不能清掉新缓存。
+    first.dispatchEvent(new Event('contextlost'));
+    draw();
+    expect(tint).toHaveBeenCalledTimes(2);
+  });
+
+  it('decode 同步抛错时 onload 正常结束且字体加载完成', async () => {
+    const img = {
+      onload: vi.fn(),
+      decode: vi.fn(() => { throw new Error('decode failed'); }),
+    };
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('Image', function () { return img; });
+    vi.stubGlobal('fetch', async () => ({ ok: true, arrayBuffer: () => buildTestFontBin().buffer }));
+    const loading = BitmapNumberFont.load('f.bin', 'f_0.png');
+    await img.onload();
+    expect(img.decode).toHaveBeenCalledOnce();
+    await expect(loading).resolves.toBeInstanceOf(BitmapNumberFont);
+  });
+
+  it('load 等待图集解码，decode 拒绝时仍可使用已加载的图片', async () => {
+    let rejectDecode!: () => void;
+    const pending = new Promise<void>((_, reject) => { rejectDecode = reject; });
+    const decode = vi.fn(() => pending);
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('Image', class {
+      onload!: () => void;
+      decode = decode;
+      constructor() { queueMicrotask(() => this.onload()); }
+    });
+    vi.stubGlobal('fetch', async () => ({ ok: true, arrayBuffer: () => buildTestFontBin().buffer }));
+    const loaded = vi.fn();
+    const loading = BitmapNumberFont.load('f.bin', 'f_0.png').then(loaded);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(decode).toHaveBeenCalledOnce();
+    expect(loaded).not.toHaveBeenCalled();
+    rejectDecode();
+    await loading;
+    expect(loaded).toHaveBeenCalledWith(expect.any(BitmapNumberFont));
   });
 });
 

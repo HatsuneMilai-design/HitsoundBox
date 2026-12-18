@@ -2,9 +2,108 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 309,
+  "publicEntries": 315,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-my-favorites-my-sounds-and-folder-organizer",
+      "sources": [
+        "desktop/src/editor/SoundLibraryPanel.tsx",
+        "web/src/editor/SoundLibraryPanel.tsx",
+        "desktop/src/components/LibraryFilesDialog.tsx",
+        "web/src/components/LibraryFilesDialog.tsx",
+        "packages/shared/src/lib/libraryFolderOrganizer.ts",
+        "web/cloud/src/ownerFiles.ts",
+        "web/cloud/src/adminFileCow.ts"
+      ],
+      "basis": "Added conditional top-level '我的收藏' and '我的音效' folders in the editor sound library sidebar with self-deduplication, plus two-pane multi-level folder management and drag-and-drop batch file organization in ProfilePage LibraryFilesDialog.",
+      "evidence": "编辑器侧边栏新增「我的收藏」「我的音效」，个人主页支持音效目录拖拽整理",
+      "sourceTimestamp": "2026-12-18T13:15:00.000Z"
+    },
+    {
+      "id": "cloud-midi-recovery-and-audio-performance",
+      "sources": [
+        "packages/shared/src/editor/midi/cloudMidi.ts",
+        "desktop/src/editor/cloud/cloudBundle.ts",
+        "web/src/editor/cloud/cloudBundle.ts",
+        "web/src/editor/hitsound/scheduler.ts",
+        "desktop/src/editor/midi/midiExport.ts",
+        "web/cloud/src/search.ts",
+        "web/cloud/src/uploads.ts",
+        "desktop/src-tauri/src/local_save.rs",
+        "desktop/src-tauri/src/user_sound_download.rs",
+        "desktop/src-tauri/src/local_sound_cache.rs",
+        "desktop/src-tauri/src/beatmap_index/catalog.rs"
+      ],
+      "basis": "Cloud MIDI round-trip and local retention, bounded audio prefetch, indexed MIDI export, long literal search, publication receipts and desktop recovery.",
+      "evidence": "云存档支持 MIDI 轨道和自定义音色，优化长谱面回放与导出",
+      "sourceTimestamp": "2026-12-17T17:57:33.000Z"
+    },
+    {
+      "id": "beatmap-samples-composite-layer-and-right-click-remove",
+      "sources": [
+        "packages/shared/src/editor/hitsound/compositeSamples.ts",
+        "packages/shared/src/editor/export/compositeAudioMerge.ts",
+        "desktop/src/editor/BeatmapSamplesPanel.tsx",
+        "web/src/editor/BeatmapSamplesPanel.tsx",
+        "desktop/src/editor/BeatmapSamplesPanel.css",
+        "web/src/editor/BeatmapSamplesPanel.css",
+        "desktop/src/editor/hitsound/beatmapSampleTransfer.ts",
+        "web/src/editor/hitsound/beatmapSampleTransfer.ts",
+        "desktop/src/editor/export/oszExport.ts",
+        "web/src/editor/export/oszExport.ts",
+        "desktop/src/editor/midi/midiExport.ts",
+        "web/src/editor/midi/midiExport.ts",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx",
+        "web/cloud/src/liveRoom.ts"
+      ],
+      "basis": "Added 3x7 beatmap composite hitsounds (drag replace/copy + 420ms dwell combine up to 8 layers across custom, composite, uncustomized default, and library items), pink-dot capsule with single-click full preview, double-click pin, progressive hover layer expansion with per-layer preview/removal, right-click capsule removal, live sync support, MIDI base mixing, and single-WAV export audio mixing",
+      "evidence": "3×7 谱面音效支持拖拽替换/悬停 420ms 叠加为粉色圆点组合音效、单击整组预览与双击锁定展开、避让屏幕边界、单层自由拖出、上方卸下保留未挂载列表以及导出混音合并",
+      "sourceTimestamp": "2026-12-17T15:55:00.000Z"
+    },
+    {
+      "id": "timeline-green-line-drag-and-volume-step-wheel",
+      "sources": [
+        "desktop/src/editor/timeline/greenLineDrag.ts",
+        "web/src/editor/timeline/greenLineDrag.ts",
+        "desktop/src/editor/timeline/timingMarks.ts",
+        "web/src/editor/timeline/timingMarks.ts",
+        "desktop/src/editor/timeline/TimelineCanvas.ts",
+        "web/src/editor/timeline/TimelineCanvas.ts",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx",
+        "packages/shared/src/editor/timeline/volumeLaneModel.ts",
+        "packages/shared/src/editor/layout/TimelineVolumeLane.tsx"
+      ],
+      "basis": "Added horizontal green timing-line dragging on TimelineCanvas with beat-grid snapping, existing-green collision blocking, auto-closing edit popover, live time preview pill, and synchronized marked-group shifting with single-transaction undo; added Alt+wheel 5%-50% (±5%) step adjustment with localStorage persistence in TimelineVolumeLane",
+      "evidence": "时间轴绿线支持左右拖动吸附细分线（含碰撞避让与已标记整组平移），音量条支持 Alt + 滚轮调节 5%–50% 步进",
+      "sourceTimestamp": "2026-12-17T12:45:00.000Z"
+    },
+    {
+      "id": "midi-object-timeline-snap-and-direct-add",
+      "sources": [
+        "packages/shared/src/editor/midi/pianoRollGeometry.ts",
+        "packages/shared/src/editor/midi/MidiPianoRoll.tsx",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx"
+      ],
+      "basis": "Added a persisted object-timeline snap toggle with subtle accent preview guide for hit-object nodes (circle start, slider head/repeats/tail, spinner start/end) across note creation, move, and resize, and enabled direct note creation when clicking empty grid space with active selection",
+      "evidence": "MIDI 钢琴卷帘新增物件时间轴吸附按钮与主题色预览竖条，并支持选中音符时点击空白直接新建音符",
+      "sourceTimestamp": "2026-12-17T12:20:00.000Z"
+    },
+    {
+      "id": "desktop-startup-splash-animation",
+      "sources": [
+        "desktop/src-tauri/src/startup_splash.rs",
+        "desktop/src-tauri/src/lib.rs",
+        "desktop/src-tauri/src/commands.rs",
+        "desktop/src-tauri/Cargo.toml"
+      ],
+      "basis": "Added a native Win32 layered startup splash window that renders the rounded icon and staggered collapsing pink waveform bars, smoothly expands to the remembered Windowed/Maximized/BorderlessFullscreen geometry, and honors performanceMode and system animation preferences without altering frontend styles",
+      "evidence": "新增桌面客户端启动动画，先显示圆角图标并在粉色波形渐隐后平滑展开至上次记忆窗口大小",
+      "sourceTimestamp": "2026-12-17T10:20:00.000Z"
+    },
     {
       "id": "editor-lag-timeline-offset-sync-fix",
       "sources": [

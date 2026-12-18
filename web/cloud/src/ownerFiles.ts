@@ -1,5 +1,5 @@
 /**
- * 库主单文件维护：替换 / 删除 / 重命名 / 追加一个音效。
+ * 库主文件维护：单文件替换 / 删除 / 重命名 / 追加，以及批量目录整理。
  *
  * 复用后台的 adminFileCow：复制当前完整清单到新的不可变 revision 目录，
  * 再 CAS 切换 active_prefix，批准的旧快照保持原样。只允许原库主操作
@@ -130,6 +130,55 @@ export async function apiOwnerFileRename(request: Request, env: Env, id: string)
     return json({ ok: true });
   } catch (error) {
     return errorResponse(error, 'owner file rename');
+  }
+}
+
+export async function apiOwnerFilesOrganize(request: Request, env: Env, id: string): Promise<Response> {
+  try {
+    const own = await ownerLibrary(request, env, id);
+    if ('res' in own) return own.res;
+    const bytes = await readBoundedBody(request, 256 * 1024, '请求内容过大');
+    let body;
+    try {
+      body = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      throw fail(400, '请求内容不合法');
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail(422, '整理参数不合法');
+    const { moves = [], deletes = [], expectedManifestSha256 } = body;
+    if (expectedManifestSha256 !== undefined &&
+        (typeof expectedManifestSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(expectedManifestSha256))) {
+      throw fail(422, 'expectedManifestSha256 必须为 64 位十六进制字符串');
+    }
+    if (!Array.isArray(moves) || !Array.isArray(deletes)) throw fail(422, 'moves 和 deletes 必须为数组');
+    if (moves.length + deletes.length > 2000) throw fail(422, '一次最多整理 2000 个文件');
+
+    const sources = new Set<string>();
+    const claimSource = (raw: unknown) => {
+      const path = safeRel(raw);
+      if (!path) throw fail(422, '文件路径不合法');
+      if (sources.has(path)) throw fail(422, '同一文件不能重复整理');
+      sources.add(path);
+      return path;
+    };
+    const checkedMoves = moves.map(item => {
+      const from = claimSource(item?.from);
+      const to = safeRel(item?.to);
+      if (!to) throw fail(422, '文件路径不合法');
+      if (extOf(from) !== extOf(to)) throw fail(422, '重命名请保持原扩展名');
+      return { from, to };
+    });
+    const checkedDeletes = deletes.map(claimSource);
+    // 恒等移动仍需核实来源，空操作带摘要时也要检查当前清单。
+    if (sources.size || expectedManifestSha256 !== undefined) {
+      await maintainLibraryFile(env, own.library, own.user.id, {
+        kind: 'organize', moves: checkedMoves, deletes: checkedDeletes,
+        expectedManifestSha256: expectedManifestSha256?.toLowerCase(),
+      });
+    }
+    return json({ ok: true, moved: checkedMoves.filter(m => m.from !== m.to).length, deleted: checkedDeletes.length });
+  } catch (error) {
+    return errorResponse(error, 'owner files organize');
   }
 }
 

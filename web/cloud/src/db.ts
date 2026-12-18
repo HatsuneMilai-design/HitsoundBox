@@ -16,6 +16,7 @@
  */
 
 import { fileCountSql } from './fileCounts';
+import { ensureSchemaOnce } from './schemaOnce';
 import { SQL_SESSION_LOOKUP } from './hotQueries';
 import { publicLibrarySql } from './publicLibraryPolicy';
 import { normalizeBoardMapping } from './boardMapping';
@@ -269,6 +270,27 @@ export async function listAdminActions(db: D1Database, limit = 200) {
 
 // ── libraries ────────────────────────────────────────────────────────────────
 
+// A community ID also names durable favorites and R2 keys. Keep the allocation
+// high-water mark outside metadata backups, even when the last library is removed.
+export const LIBRARY_ID_SCHEMA = [
+    'CREATE TABLE IF NOT EXISTS library_id_counter(singleton INTEGER PRIMARY KEY CHECK(singleton=1), highest INTEGER NOT NULL)',
+    `INSERT OR IGNORE INTO library_id_counter(singleton,highest)
+     SELECT 1,MAX(0,COALESCE((SELECT MAX(id) FROM libraries),0),
+       COALESCE((SELECT MAX(library_id) FROM library_stats),0),
+       COALESCE((SELECT MAX(library_id) FROM file_stats),0),
+       COALESCE((SELECT MAX(CAST(target_id AS INTEGER)) FROM favorites
+                 WHERE target_type IN ('library','file') AND CAST(target_id AS INTEGER) BETWEEN 1 AND 9007199254740990),0))
+     WHERE NOT EXISTS (SELECT 1 FROM library_id_counter WHERE singleton=1)`,
+    `CREATE TRIGGER IF NOT EXISTS track_library_id AFTER INSERT ON libraries BEGIN
+       UPDATE library_id_counter SET highest=NEW.id WHERE singleton=1 AND highest<NEW.id;
+     END`,
+    `CREATE TABLE IF NOT EXISTS library_creation_receipts(
+       upload_id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, library_id INTEGER NOT NULL UNIQUE, request_hash TEXT NOT NULL)`,
+] as const;
+export function ensureLibraryIds(db: D1Database) {
+  return ensureSchemaOnce(db, 'library-identities', 1, LIBRARY_ID_SCHEMA);
+}
+
 export async function insertLibrary(
   db: D1Database,
   {
@@ -302,28 +324,25 @@ export async function insertLibrary(
       version,
       initializing,
     ];
-    const r = await run(
+    await ensureLibraryIds(db);
+    const r = await one<{id:number}>(
       db,
-      maxLibraries == null
-        ? `INSERT INTO libraries (owner_id, library_name, visibility, tags,
-             source_type, original_creator, original_creator_id, source_url,
-             license_info, verification_status, version, initializing)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        : `INSERT INTO libraries (owner_id, library_name, visibility, tags,
-             source_type, original_creator, original_creator_id, source_url,
-             license_info, verification_status, version, initializing)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-           WHERE (SELECT COUNT(*) FROM libraries WHERE owner_id = ? AND is_system = 0) < ?`,
+      `INSERT INTO libraries (id, owner_id, library_name, visibility, tags,
+         source_type, original_creator, original_creator_id, source_url,
+         license_info, verification_status, version, initializing)
+       SELECT highest+1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       FROM library_id_counter WHERE singleton=1 AND highest<9007199254740991
+       ${maxLibraries == null ? '' : 'AND (SELECT COUNT(*) FROM libraries WHERE owner_id = ? AND is_system = 0) < ?'}
+       RETURNING id`,
       maxLibraries == null ? params : [...params, owner_id, maxLibraries],
     );
-    const newId = Number(r.meta.last_row_id);
-    // 条件 INSERT 插入 0 行时 last_row_id 仍可能是旧值，必须用 changes 判定是否真的插入。
-    if (Number(r.meta.changes) !== 1 || !newId) {
+    // D1 changes 可包含触发器更新，条件插入未命中时 last_row_id 仍可能是旧值。
+    if (!r) {
       throw Object.assign(new Error('音效库数量已达上限，请删除不用的音效库后再新建'), { status: 422 });
     }
     // Phase H1: keep the library_tags table in sync with the tags text
-    await syncLibraryTags(db, newId, tags);
-    return newId;
+    await syncLibraryTags(db, r.id, tags);
+    return r.id;
   } catch (err) {
     // 配额冲突自带 422，保留给路由层；其它 SQL 失败仍包成创建失败。
     if ((err as { status?: number })?.status) throw err;
@@ -485,9 +504,9 @@ function libraryFilter({ query = '', ownerId, publicOnly = true, viewerId }: Lib
   const q = query.trim().toLowerCase();
   if (q) {
     where.push(
-      `(lower(l.library_name) LIKE ? OR lower(u.username) LIKE ? OR lower(l.tags) LIKE ?)`,
+      `(instr(lower(l.library_name), ?) > 0 OR instr(lower(u.username), ?) > 0 OR instr(lower(l.tags), ?) > 0)`,
     );
-    args.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    args.push(q, q, q);
   }
   return { clause: where.length ? ' WHERE ' + where.join(' AND ') : '', args };
 }
@@ -584,10 +603,11 @@ export async function insertFiles(db: D1Database, libraryId: number, rows: any[]
  */
 export async function deleteLibrary(db: D1Database, id: number, cleanupToken: string) {
   try {
+    await ensureLibraryIds(db);
     const guard=' AND EXISTS(SELECT 1 FROM library_cleanup_leases j JOIN libraries l ON l.id=j.library_id WHERE j.library_id=? AND token=? AND expires_at>? AND l.initializing=2)';
     const bindings=[id,id,cleanupToken,Date.now()];
     const sql=['DELETE FROM library_revision_files WHERE revision_id IN (SELECT id FROM library_revisions WHERE library_id=?)',
-      ...['library_revisions','library_files','library_versions','ratings','comments','library_tags','file_tags'].map(t=>'DELETE FROM '+t+' WHERE library_id=?'),
+      ...['library_revisions','library_files','library_versions','ratings','comments','library_tags','file_tags','library_creation_receipts'].map(t=>'DELETE FROM '+t+' WHERE library_id=?'),
       'DELETE FROM libraries WHERE id=?'];
     const results=await db.batch(sql.map(q=>db.prepare(q+guard).bind(...bindings)));
     if(!results[results.length-1].meta.changes) throw new Error('音效库清理所有权已变化');

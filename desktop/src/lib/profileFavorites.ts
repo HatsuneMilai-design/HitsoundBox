@@ -1,11 +1,31 @@
 import type { BeatmapRecommendation, FavoriteGroups, SoundEntry } from '@/types';
 import { OFFICIAL_STABLE_SOUNDS, STABLE_INDEX_PREFIX } from '@/lib/officialStable';
+import {
+  DRUM_LIBRARY_BASE_URL,
+  DRUM_LIBRARY_ROOT,
+  INSTRUMENT_LIBRARY_BASE_URL,
+} from '@/lib/builtinDrums';
 
 export type FavoriteFile = NonNullable<FavoriteGroups['file']>[number];
 export type FavoriteBeatmap = NonNullable<FavoriteGroups['beatmap']>[number];
 
 export function favoriteSoundEntry(file: FavoriteFile): SoundEntry | null {
-  if (!file.available || file.libraryId === null) return null;
+  if (!file.available) return null;
+  if (file.target_id.startsWith('drums:') || file.target_id.startsWith('instruments:')) {
+    const isDrum = file.target_id.startsWith('drums:');
+    return {
+      name: file.filename,
+      path: file.path,
+      category: file.category ?? DRUM_LIBRARY_ROOT,
+      format: file.format ?? 'wav',
+      size: file.size ?? 0,
+      duration: file.duration ?? null,
+      baseUrl: isDrum ? DRUM_LIBRARY_BASE_URL : INSTRUMENT_LIBRARY_BASE_URL,
+      ...(file.sha256 ? { sha256: file.sha256 } : {}),
+      ...(file.source ? { source: file.source } : {}),
+    };
+  }
+  if (file.libraryId === null) return null;
   const path = file.path.startsWith(STABLE_INDEX_PREFIX) ? file.path.slice(STABLE_INDEX_PREFIX.length) : file.path;
   const stable = file.is_system ? OFFICIAL_STABLE_SOUNDS.find((sound) => sound.path === path) : undefined;
   if (stable) return stable;

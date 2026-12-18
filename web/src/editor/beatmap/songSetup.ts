@@ -331,7 +331,7 @@ export function buildBeatmapFromSongSetup(
   }
   const safeSampleFiles = Object.create(null) as EditorBeatmapData['sampleFiles'];
   for (const [k, v] of Object.entries(source.sampleFiles)) {
-    if (!FORBIDDEN_RECORD_KEYS.has(k.toLowerCase())) safeSampleFiles[k] = { ...v };
+    if (!FORBIDDEN_RECORD_KEYS.has(k.toLowerCase())) safeSampleFiles[k] = structuredClone(v);
   }
   const bg = sanitizeOsuSingleLine(draft.backgroundFilename, 260);
   return {

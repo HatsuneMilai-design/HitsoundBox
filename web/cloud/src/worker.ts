@@ -184,6 +184,7 @@ import {
   apiOwnerFileDelete,
   apiOwnerFileRename,
   apiOwnerFileReplace,
+  apiOwnerFilesOrganize,
 } from './ownerFiles';
 import {
   apiAdminSettingsGet,
@@ -845,6 +846,7 @@ const CONTENT_ROUTES = [
   /^\/api\/libraries$/,
   /^\/api\/libraries\/[^/]+\/(?:comments|rating|versions)$/,
   /^\/api\/libraries\/[^/]+\/file\/(?:add|replace|rename)$/,
+  /^\/api\/libraries\/[^/]+\/files\/organize$/,
   /^\/api\/events\/posts\/[a-z0-9_-]+\/(?:comments|review\/submissions)$/,
   /^\/api\/events\/newcomer\/submissions$/,
   /^\/api\/mod-queues\/by-user\/[^/]+\/submissions$/,
@@ -1129,7 +1131,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (path === '/api/editor/transfers') return apiEditorTransferCreate(request,env);
     if ((m = /^\/api\/editor\/transfers\/([^/]+)\/accept$/.exec(path))) return apiEditorTransferAccept(request,env,m[1]);
     if ((m = /^\/api\/editor\/transfers\/([^/]+)\/(complete|reject)$/.exec(path))) return apiEditorTransferRespond(request,env,m[1],m[2] as 'complete'|'reject');
-    if (path === '/api/editor/saves') return apiEditorSaveCreate(request, env);
+    if (path === '/api/editor/saves') return apiEditorSaveCreate(request, env, ctx);
     if (path === '/api/editor/skins') return apiEditorSkinCreate(request, env);
     if (path === '/api/editor/skins/blobs/check') return apiSkinBlobsCheck(request, env);
     if ((m = /^\/api\/libraries\/([^/]+)\/rating$/.exec(path))) return apiRating(request, env, m[1]);
@@ -1142,6 +1144,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if ((m = /^\/api\/libraries\/([^/]+)\/file\/replace$/.exec(path))) return apiOwnerFileReplace(request, env, m[1]);
     if ((m = /^\/api\/libraries\/([^/]+)\/file\/rename$/.exec(path))) return apiOwnerFileRename(request, env, m[1]);
     if ((m = /^\/api\/libraries\/([^/]+)\/file\/add$/.exec(path))) return apiOwnerFileAdd(request, env, m[1]);
+    if ((m = /^\/api\/libraries\/([^/]+)\/files\/organize$/.exec(path))) return apiOwnerFilesOrganize(request, env, m[1]);
     if ((m = /^\/api\/libraries\/([^/]+)\/versions\/([^/]+)\/restore$/.exec(path))) {
       return apiRestoreVersion(request, env, m[1], m[2]);
     }
@@ -1243,7 +1246,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return apiModQueueSubmissionDelete(request, env, m[1]);
     }
     if ((m = /^\/api\/libraries\/([^/]+)$/.exec(path))) return apiDeleteLibrary(request, env, m[1]);
-    if ((m = /^\/api\/editor\/saves\/([^/]+)$/.exec(path))) return apiEditorSaveDelete(request, env, m[1]);
+    if ((m = /^\/api\/editor\/saves\/([^/]+)$/.exec(path))) return apiEditorSaveDelete(request, env, m[1], ctx);
     if ((m = /^\/api\/workshop\/projects\/([^/]+)$/.exec(path))) return apiWorkshopProjectDelete(request, env, m[1]);
     if ((m = /^\/api\/editor\/skins\/([^/]+)$/.exec(path))) return apiEditorSkinDelete(request, env, m[1]);
     // 管理后台删除端点

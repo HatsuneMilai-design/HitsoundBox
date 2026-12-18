@@ -1,3 +1,4 @@
+import { collectEmbeddedFilenames } from './hitsound/compositeSamples';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 // 导入/导出 hook（2026-10-06 从 EditorView 拆出，纯搬运行为不变）：
 // .osu/.osz 导入（含多难度弹窗与回配确认）、.osu/.osz 导出、DEV fixture 导入、
@@ -13,7 +14,7 @@ import { getAudioBlob } from '../lib/audioCache';
 import { entryKeyUrl } from '../lib/api';
 import type { EditorHistory } from './history/history';
 import { collectReferencedEntryKeys } from './hitsound/libraryBinding';
-import { buildOsz, oszExportFilename, type OszExportReport, type OszOtherDifficulty } from './export/oszExport';
+import { buildOsz, mergeExportAudio, type OszExportInput, oszExportFilename, type OszExportReport, type OszOtherDifficulty } from './export/oszExport';
 import {
   bakeMultiDifficultyMidi,
   createMidiBaseSampleLoader,
@@ -98,6 +99,7 @@ export interface ImportExportDeps {
   /** 当前难度的 MIDI 音轨与采样器（导出 .osz 时按策略写入谱面包）。 */
   getMidiTrack?: () => MidiTrack | null;
   getMidiSampler?: () => MidiSampler | null;
+  resolveDefaultSampleUrl?: OszExportInput['resolveDefaultSampleUrl'];
   /** 读取当前谱面的 .osu 格式版本号（用于 .hsb 归档保留真实版本）。 */
   getFormatVersion?: () => number;
   /** 导出/切换前立即刷盘当前 MIDI 轨，并感知未落盘脏状态。 */
@@ -756,6 +758,7 @@ export function useImportExport(deps: ImportExportDeps) {
               context: midiSampler.audioContext,
               sampleFiles: bm.sampleFiles,
               loadEmbeddedSample: loadExistingEmbedded,
+              resolveDefaultSampleUrl: deps.resolveDefaultSampleUrl,
             }),
           loadExistingEmbedded,
         });
@@ -848,6 +851,12 @@ export function useImportExport(deps: ImportExportDeps) {
           loadEmbeddedSample: async (filename) => {
             operation.check();
             return midiFiles.get(filename) ?? loadExistingEmbedded(filename);
+          },
+          resolveDefaultSampleUrl: deps.resolveDefaultSampleUrl,
+          mergeCompositeAudio: async (layers, opts) => {
+            operation.check();
+            if (!midiSampler) throw new Error('音频上下文不可用');
+            return mergeExportAudio(midiSampler.audioContext, layers, opts);
           },
           fetchSample: async (url) => { operation.check(); return toBytes(await getAudioBlob(url)); },
           otherDifficulties,
@@ -992,14 +1001,13 @@ export function useImportExport(deps: ImportExportDeps) {
       const fallbackByKey = new Map(fallbackSamples.map(({ filename }) => [samplePathKey(filename), filename]));
       const embeddedByKey = new Map<string, string>();
       const includeReferences = (files: typeof snapshot.sampleFiles) => {
-        for (const src of Object.values(files ?? {})) {
-          if (src.kind !== 'embedded') continue;
-          const key = samplePathKey(src.filename);
+        for (const filename of Object.values(files ?? {}).flatMap(collectEmbeddedFilenames)) {
+          const key = samplePathKey(filename);
           if (embeddedByKey.has(key)) continue;
           const fallbackName = fallbackByKey.get(key);
-          const exact = storedSet.has(src.filename) || fallbackName === src.filename ||
-            (!fallbackName && fallbackAssets?.getExactEmbeddedSample?.(src.filename));
-          embeddedByKey.set(key, exact ? src.filename : (storedByKey.get(key) ?? fallbackName ?? src.filename));
+          const exact = storedSet.has(filename) || fallbackName === filename ||
+            (!fallbackName && fallbackAssets?.getExactEmbeddedSample?.(filename));
+          embeddedByKey.set(key, exact ? filename : (storedByKey.get(key) ?? fallbackName ?? filename));
         }
       };
       includeReferences(snapshot.sampleFiles);

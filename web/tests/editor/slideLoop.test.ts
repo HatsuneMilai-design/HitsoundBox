@@ -638,7 +638,7 @@ describe('SlideLoopPlayer：循环声道', () => {
 
   it('样本解析失败（resolver null）→ 不启动不抛错', async () => {
     const { ctx, clock, resolver, player } = setup();
-    resolver.resolve = () => null;
+    resolver.resolveAll = () => [];
     player.setSliders([spec({ objectId: 'a', startTime: 1000, endTime: 2000 })]);
     clock.seek(1000);
     clock.play();
@@ -1270,12 +1270,13 @@ describe('SlideLoopPlayer：spinnerspin 变频 / 淡入 / 自然结束淡出（l
 // ---------------------------------------------------------------------------
 
 describe('SlideLoopPlayer：预取 + 前瞻精确排程', () => {
-  it('setSliders 立即预取全部循环样本（首个滑条到来前已解码，不再临场下载）', async () => {
+  it('setSliders 立即预取附近循环样本（首个滑条到来前已解码，不再临场下载）', async () => {
     const { player, fetched, resolver } = setup();
     player.setSliders([
       spec({ objectId: 'a' }),
       spec({ objectId: 'a', name: 'sliderwhistle', bank: 'soft' }),
       spec({ objectId: 'b', bank: 'drum', startTime: 3000, endTime: 4000 }),
+      spec({ objectId: 'later', bank: 'soft', startTime: 60000, endTime: 61000 }),
     ]);
     await flush();
     expect(new Set(fetched)).toEqual(

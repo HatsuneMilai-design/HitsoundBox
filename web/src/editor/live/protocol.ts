@@ -1,3 +1,4 @@
+import { collectLibraryEntryKeys, MAX_COMPOSITE_SAMPLE_LAYERS } from '../hitsound/compositeSamples';
 // 协同直播房间共享协议（前端编辑器 + Cloudflare Worker / LiveRoomDO 共用，零 DOM 与环境依赖）。
 
 import type { DifficultyEntry, DifficultySet } from '../beatmap/difficultySet';
@@ -220,7 +221,7 @@ export function liveOpsConflict(a: LiveAtomicOp, b: LiveAtomicOp): boolean {
 }
 
 function usesPipeLibraryKey(source: BeatmapSampleSource | null | undefined): boolean {
-  return source?.kind === 'library' && source.entryKey.includes('|');
+  return !!source && collectLibraryEntryKeys(source).some(key => key.includes('|'));
 }
 
 export function liveOpUsesPipeLibraryKey(op: LiveAtomicOp): boolean {
@@ -536,12 +537,36 @@ function isSafeControlFreeString(raw: unknown, maxLen: number): raw is string {
 
 export function isValidLiveSampleSource(raw: unknown): boolean {
   if (!isPlainRecord(raw)) return false;
+  if (raw.kind !== 'composite') return isValidLiveSampleLayer(raw);
+  return Array.isArray(raw.layers) && raw.layers.length >= 2 && raw.layers.length <= MAX_COMPOSITE_SAMPLE_LAYERS &&
+    Array.from(raw.layers).every(isValidLiveSampleLayer);
+}
+
+const WINDOWS_RESERVED_SEGMENT_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]) *(\.|$)/i;
+
+export function isSafeLiveAssetPath(filename: unknown): filename is string {
+  if (!isSafeControlFreeString(filename, 260) || !isSafeLiveRecordKey(filename)) return false;
+  if (filename.includes('\\') || filename.includes(':') || /[<>:"|?*]/.test(filename)) return false;
+  const parts = filename.split('/');
+  if (!parts.length) return false;
+  return parts.every(
+    (part) =>
+      part.length > 0 &&
+      part !== '.' &&
+      part !== '..' &&
+      !/[. ]$/.test(part) &&
+      !WINDOWS_RESERVED_SEGMENT_RE.test(part),
+  );
+}
+
+function isValidLiveSampleLayer(raw: unknown): boolean {
+  if (isPlainRecord(raw) && raw.kind === 'default') {
+    return isBank(raw.bank) && isSafeControlFreeString(raw.name, 260) &&
+      /^[a-z0-9_-]+$/i.test(raw.name) && isSafeLiveRecordKey(raw.name);
+  }
+  if (!isPlainRecord(raw)) return false;
   if (raw.kind === 'embedded') {
-    if (!isSafeControlFreeString(raw.filename, 260)) return false;
-    if (raw.filename.includes('/') || raw.filename.includes('\\') || raw.filename.includes(':') || raw.filename.includes('..')) {
-      return false;
-    }
-    return isSafeLiveRecordKey(raw.filename);
+    return isSafeLiveAssetPath(raw.filename);
   }
   if (raw.kind === 'library') {
     if (!isSafeControlFreeString(raw.entryKey, 260)) return false;
@@ -560,10 +585,7 @@ export function isValidLiveSampleSource(raw: unknown): boolean {
 
 export function isValidLiveAssetRefInput(ref: unknown, maxSize = LIVE_MAX_BLOB_BYTES): ref is LiveAssetRef {
   if (!isPlainRecord(ref)) return false;
-  if (!isSafeControlFreeString(ref.filename, 260) || !isSafeLiveRecordKey(ref.filename)) return false;
-  if (ref.filename.includes('/') || ref.filename.includes('\\') || ref.filename.includes(':') || ref.filename.includes('..')) {
-    return false;
-  }
+  if (!isSafeLiveAssetPath(ref.filename)) return false;
   if (typeof ref.sha256 !== 'string' || !LIVE_SHA256_RE.test(ref.sha256)) return false;
   if (typeof ref.size !== 'number' || !Number.isFinite(ref.size) || ref.size < 0 || ref.size > maxSize) return false;
   if (ref.contentType !== undefined && (typeof ref.contentType !== 'string' || ref.contentType.length > 128)) {
@@ -581,7 +603,7 @@ export function isValidSnapshotBeatmap(raw: unknown): raw is EditorBeatmapData {
   if (!isPlainRecord(raw.metadata) || !isPlainRecord(raw.difficulty) || !isPlainRecord(raw.editor)) return false;
   if (!isPlainRecord(raw.sampleFiles)) return false;
   for (const k of Object.keys(raw.sampleFiles)) {
-    if (!isSafeLiveRecordKey(k)) return false;
+    if (!isSafeLiveRecordKey(k) || !isValidLiveSampleSource(raw.sampleFiles[k])) return false;
   }
   if (!Array.isArray(raw.hitObjects) || raw.hitObjects.length > LIVE_MAX_HIT_OBJECTS) return false;
   for (const obj of raw.hitObjects) {
@@ -622,7 +644,8 @@ export function isValidLiveHitObject(raw: unknown): boolean {
     if (!validBanks(h) || !isPlainRecord(h)) return false;
     if (['index', 'customIndex', 'volume'].some(k => h[k] !== undefined && (typeof h[k] !== 'number' || !Number.isFinite(h[k])))) return false;
     if (h.rawFilename !== undefined && (typeof h.rawFilename !== 'string' || h.rawFilename.length > 260 || hasControlChars(h.rawFilename) || /[/\\:]/.test(h.rawFilename) || h.rawFilename.includes('..'))) return false;
-    if (h.sampleRef !== undefined && !isValidLiveSampleSource(h.sampleRef)) return false;
+    if (h.sampleRef !== undefined && (!isPlainRecord(h.sampleRef) || h.sampleRef.kind !== 'library' ||
+        !isValidLiveSampleLayer(h.sampleRef))) return false;
   }
   if (raw.kind === 'spinner') {
     if (typeof raw.endTime !== 'number' || !Number.isFinite(raw.endTime)) return false;

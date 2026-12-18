@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SoundEntry } from '@/types';
 import { useStore } from '@/store';
-import { communityFileDownloadUrl, entryDownloadUrl, entryKey, entryUrl, soundLibraryId } from '@/lib/api';
+import { communityFileDownloadUrl, entryDownloadUrl, entryKey, entryUrl, soundFavoriteTargetId, soundLibraryId } from '@/lib/api';
 import { recordPlay } from '@/lib/playStats';
 import { startSoundCardPlayback, type SoundCardPlaybackHandle } from '@/lib/audio/audition';
 import { claimAudition } from '@/lib/audio/auditionGate';
@@ -44,10 +44,11 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
   const myKey = favorite ? `favorite:${favorite.targetId}` : sourceKey;
   const isPlaying = playingPath === myKey;
   const loading = isPlaying && loadingReqTs !== null && playRequest?.path === myKey && playRequest.ts === loadingReqTs;
-  const libraryId = soundLibraryId(sound, libraries.find((l) => l.is_system)?.id ?? null);
+  const officialLibraryId = libraries.find((l) => l.is_system)?.id ?? null;
+  const libraryId = soundLibraryId(sound, officialLibraryId);
   const library = libraryId !== null ? libraries.find((l) => l.id === libraryId) : undefined;
   const canTag = !!user && !!library && (user.id === library.owner_id || user.role !== 'user');
-  const favoritePath = sound.baseUrl === STABLE_BASE_URL ? STABLE_INDEX_PREFIX + sound.path : sound.path;
+  const favoriteTargetId = favorite?.targetId ?? soundFavoriteTargetId(sound, officialLibraryId);
 
   const applyTags = (next: string[]) => {
     setTagsOverride({ source: sound.tags, value: next });
@@ -261,9 +262,9 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
           </button>
         )}
         <button type="button" className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90" title="在音效工坊编辑副本" aria-label={`在工坊编辑 ${sound.name}`} onClick={event => { event.stopPropagation(); setSelectedSound(sound); requestWorkshopEdit(sound); useStore.getState().setView('workshop'); }}><SlidersHorizontal size={15} /></button>
-        {(libraryId !== null || favorite) && (
+        {favoriteTargetId !== null && (
           <span onClick={(event) => event.stopPropagation()} className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-[#FF66AB]/12 hover:text-[#FF66AB]" title="收藏此音效">
-            <FavoriteButton targetType="file" targetId={favorite?.targetId ?? `${libraryId}:${favoritePath}`} showCount={false} initialFavorited={!!favorite} onToggleConfirmed={favorite?.onChange} />
+            <FavoriteButton targetType="file" targetId={favoriteTargetId} showCount={false} initialFavorited={!!favorite} onToggleConfirmed={favorite?.onChange} />
           </span>
         )}
         <a

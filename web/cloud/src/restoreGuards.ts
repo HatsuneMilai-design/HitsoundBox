@@ -1,3 +1,6 @@
+import { libraryFileKey, type LibraryStorage } from './libraryStorage';
+import { readSharedSoundRefMetadata, sha256 } from './sharedSoundStorage';
+
 /** Metadata replacement must not cascade into tables the operator did not supply. */
 const missingChild = `WITH restored(t) AS (SELECT value FROM json_each(?)), edge(parent,child) AS (
   SELECT f."table",m.name FROM sqlite_schema m,pragma_foreign_key_list(m.name) f
@@ -17,6 +20,7 @@ const assertSql = (condition:string,marker:string) =>
 export function restoreGuardError(error:unknown): {error:string;status:number}|null {
   const message = String(error) + ' ' + String((error as {cause?:unknown})?.cause);
   return message.includes(dependencyMarker) ? {error:dependency,status:422} :
+    message.includes('event_media_available') ? {error:'备份中的活动图片已失效或正在回收，未恢复',status:409} :
     message.includes(storageMarker) ? {error:conflict,status:409} : null;
 }
 
@@ -45,11 +49,70 @@ export async function restoreGuards(db:D1Database,tables:Set<string>) {
     ...(!libraryCols.some(c=>c.name==='initializing') ? ["EXISTS(SELECT 1 FROM pragma_table_info('libraries') WHERE name='initializing')"] : []),
     ...(!revCols.some(c=>c.name==='state') ? ["EXISTS(SELECT 1 FROM pragma_table_info('library_revisions') WHERE name='state')"] : []),
   ].join(' OR ');
-  // Compare the ID set as well: a fast delete can finish and remove its busy marker between the reads.
-  const ids=libraryCols.length ? "(SELECT group_concat(id,',') FROM (SELECT id FROM libraries ORDER BY id LIMIT 20001))" : "NULL";
+  // Metadata backups contain no audio. Both the preflight snapshot and the final rows
+  // must name the same libraries, owners and physical storage, even on pre-counter DBs.
+  const identity=['id','owner_id','created_at','is_system','sound_storage','version','active_prefix'].filter(k=>libraryCols.some(c=>c.name===k));
+  const ids=identity.length ? `(SELECT json_group_array(json_array(${identity.join(',')}))
+    FROM (SELECT ${identity.join(',')} FROM libraries ORDER BY id LIMIT 20001))` : 'NULL';
   const current=await db.prepare(`SELECT ${busy} AS busy,${ids} AS ids`).first<{busy:number;ids:string|null}>();
   if (!current || current.busy) throw Object.assign(new Error(conflict),{status:409});
-  if (current.ids && current.ids.split(',').length>20000) throw Object.assign(new Error('目标库数量超过网页恢复预算，请使用离线迁移'),{status:413});
+  if (current.ids && (new TextEncoder().encode(current.ids).length>1024*1024 || JSON.parse(current.ids).length>20000))
+    throw Object.assign(new Error('目标库数量超过网页恢复预算，请使用离线迁移'),{status:413});
   guards.push(db.prepare(assertSql(`${busy} OR ${ids} IS NOT ?`,storageMarker)).bind(current.ids));
+  if (tables.has('libraries') && identity.includes('owner_id'))
+    after.push(db.prepare(assertSql(`${ids} IS NOT ?`,storageMarker)).bind(current.ids));
   return {before:guards,after};
+}
+
+const audioConflict = () => Object.assign(new Error('备份对应的社区库音频已缺失、被替换或版本不一致，未恢复'),{status:409});
+
+/** Bind the ZIP to live community audio without fetching each object. R2 LIST
+ * supplies the shared-content SHA or the ETag for an older, non-pointer object.
+ * Static assets and the legacy global sounds/ namespace are not community IDs.
+ */
+export async function libraryAudioSnapshot(bucket:R2Bucket,libraries:LibraryStorage[],
+  files:{library_id:number;path:string;size:number}[],restore:boolean) {
+  const byId=new Map(libraries.map(lib=>[lib.id,lib]));
+  const pending=new Map<string,number>();
+  let missing=0;
+  for (const file of files) {
+    const lib=byId.get(file.library_id);
+    if (!lib || typeof file.path!=='string') { missing++; continue; }
+    if (lib.is_system) continue;
+    const key=libraryFileKey(lib,file.path);
+    if (key.startsWith('community/')) pending.set(key,file.size);
+  }
+  if (!pending.size && !missing) return undefined;
+  const fingerprints:string[]=[];
+  let cursor:string|undefined;
+  for(let page=0;pending.size;page++) {
+    if (page>=100) {
+      if (restore) throw Object.assign(new Error('社区库音频超过网页核验预算，请使用离线迁移，未恢复'),{status:413});
+      return {incomplete:true};
+    }
+    const listing=await bucket.list({prefix:'community/',cursor,limit:1000,include:['customMetadata']});
+    for (const object of listing.objects) {
+      if (!pending.has(object.key)) continue;
+      const size=pending.get(object.key);
+      pending.delete(object.key);
+      if (size && size!==object.size) {missing++; continue;}
+      const ref=readSharedSoundRefMetadata(object.customMetadata);
+      fingerprints.push(JSON.stringify([object.key,object.size,ref?.sha256 ?? object.etag]));
+    }
+    if (!listing.truncated) break;
+    cursor=listing.cursor;
+  }
+  missing+=pending.size;
+  if (restore && missing) throw audioConflict();
+  return {missing,digest:await sha256(new TextEncoder().encode(JSON.stringify(fingerprints.sort())))};
+}
+
+export async function checkLibraryAudio(bucket:R2Bucket,plan:{table:string;rows:any[]}[],snapshot:unknown) {
+  const files=plan.find(item=>item.table==='library_files')?.rows;
+  if (!files && !snapshot) return;
+  const libraries=plan.find(item=>item.table==='libraries')?.rows ?? [];
+  const current=await libraryAudioSnapshot(bucket,libraries,files??[],true);
+  if (snapshot===undefined) return; // Older archives still require matching identities, versions and sizes.
+  if (!snapshot || typeof snapshot!=='object' || !('digest' in snapshot) || !current?.digest ||
+      snapshot.digest!==current.digest || !('missing' in snapshot) || snapshot.missing!==0) throw audioConflict();
 }

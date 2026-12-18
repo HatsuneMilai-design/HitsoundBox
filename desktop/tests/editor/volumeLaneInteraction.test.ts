@@ -255,6 +255,69 @@ it.each(['external', 'lostpointercapture', 'hide', 'unmount', 'pointerup'])('set
   expect(onDragEnd).toHaveBeenCalledTimes(reason === 'pointerup' ? 1 : 0);
 });
 
+it('captures only Alt wheel on the controls, accumulates small deltas and persists the live step', () => {
+  const storage = new JSDOM('', { url: 'https://test.local' }).window.localStorage;
+  const key = 'hsb.editor.volumeLaneStepPct';
+  const previous = Object.getOwnPropertyDescriptor(window, 'localStorage')!;
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  const host = document.createElement('div');
+  const bubbled = vi.fn();
+  host.addEventListener('wheel', bubbled);
+  const root = createRoot(host);
+  const onSetVolumes = vi.fn();
+  const mount = (id: number) => flushSync(() => root.render(createElement(TimelineVolumeLane, {
+    key: id, visible: true, onSetVolumes, onDragBegin: () => true, onDragEnd: vi.fn(), onDragCancel: vi.fn(),
+    subscribeViewport: () => () => {}, subscribeClock: () => () => {},
+    getObjects: () => [{ id: 'a', time: 500, selected: false, volume: 0 }],
+    getVisibleRange: () => ({ start: 0, end: 1000 }), getTimelineRect: () => null, getCenterTime: () => 500,
+  } as unknown as TimelineVolumeLaneProps)));
+  const step = () => host.querySelector<HTMLElement>('[data-testid="timeline-volume-step"]')!;
+  const wheel = (deltaY: number, overrides: WheelEventInit = {}) => {
+    const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, altKey: true, deltaY, ...overrides });
+    flushSync(() => { step().dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  try {
+    storage.setItem(key, 'broken');
+    mount(1);
+    expect(step().textContent).toBe('5% 步进');
+    expect(step().title).toContain('Alt + 滚轮');
+    expect(wheel(-40)).toBe(true);
+    expect(step().textContent).toBe('5% 步进');
+    expect(wheel(-60)).toBe(true);
+    expect(step().textContent).toBe('10% 步进');
+    for (let i = 0; i < 12; i++) expect(wheel(-120)).toBe(true);
+    expect(step().textContent).toBe('50% 步进');
+    expect(wheel(100)).toBe(true);
+    expect(wheel(3, { deltaMode: 1 })).toBe(true);
+    expect(wheel(1, { deltaMode: 2 })).toBe(true);
+    expect(storage.getItem(key)).toBe('35');
+    mount(2);
+    expect(step().textContent).toBe('35% 步进');
+    const canvas = host.querySelector('canvas')!;
+    canvas.setPointerCapture = vi.fn();
+    canvas.getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 200, 116);
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 3, clientX: 100, clientY: 44 }));
+    expect(onSetVolumes).toHaveBeenCalledWith([expect.objectContaining({ id: 'a' })], 70);
+    canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 3 }));
+    for (let i = 0; i < 10; i++) wheel(120);
+    expect(step().textContent).toBe('5% 步进');
+    expect(bubbled).not.toHaveBeenCalled();
+    for (const mods of [{ altKey: false }, { ctrlKey: true }, { metaKey: true }, { deltaY: 0 }]) {
+      expect(wheel(-100, mods)).toBe(false);
+    }
+    expect(bubbled).toHaveBeenCalledTimes(4);
+    expect(storage.getItem(key)).toBe('5');
+    Object.defineProperty(window, 'localStorage', previous);
+    mount(3); // opaque origin throws on access
+    wheel(-100);
+    expect(step().textContent).toBe('10% 步进');
+  } finally {
+    root.unmount();
+    Object.defineProperty(window, 'localStorage', previous);
+  }
+});
+
 it('passes plain wheel seeks through and leaves modified wheel events to the root', () => {
   const host = document.createElement('div');
   const root = createRoot(host);

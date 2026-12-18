@@ -1,3 +1,5 @@
+import { collectEmbeddedFilenames } from '../hitsound/compositeSamples';
+import { samplePathKey } from '../import/fileNames';
 import type { DifficultySet } from '../beatmap/difficultySet';
 import type { EditorBeatmapData } from '../beatmap/types';
 import { osuExportFilename, serializeOsu } from '../export/osuWriter';
@@ -324,13 +326,14 @@ export async function collectBeatmapFileItems(input: CollectBeatmapFilesInput): 
   }
 
   // 4. 内嵌音效（含未登记/已登记进 sampleFiles 的）
+  const referencedPaths = new Set(Object.values(beatmap.sampleFiles).flatMap(collectEmbeddedFilenames).map(samplePathKey));
   for (const filename of [...embeddedNames].sort((a, b) => a.localeCompare(b))) {
     const sampleKey = embeddedSampleSlotKey(filename);
     const blob =
       (projectId && !isViewer ? await assetStore.loadEmbeddedSample(projectId, filename).catch(() => null) : null) ??
       input.getLiveEmbeddedBlob?.(filename) ??
       null;
-    const isReferenced = Object.prototype.hasOwnProperty.call(beatmap.sampleFiles, sampleKey);
+    const isReferenced = referencedPaths.has(samplePathKey(filename));
     items.push({
       id: `sample:${filename.toLowerCase()}`,
       filename,

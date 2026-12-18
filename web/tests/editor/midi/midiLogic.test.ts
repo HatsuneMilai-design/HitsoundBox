@@ -32,11 +32,16 @@ import {
 } from '@/editor/midi/customTimbre';
 import {
   DEFAULT_ROW_HEIGHT,
+  OBJECT_SNAP_THRESHOLD_PX,
   RESIZE_EDGE_PX,
+  collectObjectSnapTimes,
+  findNearestObjectSnapTime,
   hitTestNote,
   hitTestNotesInRect,
   pitchToY,
   resolveAlignedTimeRange,
+  resolveSnappedNoteLength,
+  resolveSnappedNoteTime,
   snapNoteLength,
   snapNoteTime,
   timeToX,
@@ -217,6 +222,48 @@ describe('pianoRollGeometry', () => {
       start: 3000,
       end: 7000,
     });
+  });
+
+  it('collects sorted, deduplicated object snap times for circles, slider nodes, and spinners', () => {
+    const objects = [
+      { time: 900, endTime: 900, object: { kind: 'circle' as const } },
+      { time: 1000, endTime: 1000, object: { kind: 'circle' as const } },
+      // Multi-span slider: head 1200, repeat 1500, tail 1800
+      { time: 1200, endTime: 1800, object: { kind: 'slider' as const, spanCount: 2 } },
+      // Near-duplicate within 0.5ms should collapse
+      { time: 1800.3, endTime: 1800.3, object: { kind: 'circle' as const } },
+      // Spinner: start 2100, end 2600
+      { time: 2100, endTime: 2600, object: { kind: 'spinner' as const } },
+      { time: 3500, endTime: 3500, object: { kind: 'circle' as const } },
+    ];
+
+    const times = collectObjectSnapTimes(objects, 1000, 2700, 50);
+    expect(times).toEqual([1000, 1200, 1500, 1800, 2100, 2600]);
+  });
+
+  it('finds nearest object snap time within pixel threshold and falls back to grid outside threshold', () => {
+    // start=0, end=2000, width=1000 => 0.5 px/ms (threshold 11px = 22ms)
+    expect(OBJECT_SNAP_THRESHOLD_PX).toBe(11);
+    const candidates = [500, 1000, 1012];
+
+    // Cursor at 994ms => 6ms * 0.5 = 3px from 1000, 9px from 1012 => picks 1000
+    expect(findNearestObjectSnapTime(994, candidates, 0, 2000, 1000)).toBe(1000);
+    // Cursor at 1009ms => 4.5px from 1000, 1.5px from 1012 => picks 1012
+    expect(findNearestObjectSnapTime(1009, candidates, 0, 2000, 1000)).toBe(1012);
+    // Cursor at 700ms => 200ms * 0.5 = 100px away => null
+    expect(findNearestObjectSnapTime(700, candidates, 0, 2000, 1000)).toBeNull();
+
+    // Exact 11px boundary with IEEE-754 rounding (55ms across 6000ms @ 1200px = 11.000000000000004px)
+    expect(findNearestObjectSnapTime(50, [105], 0, 6000, 1200)).toBe(105);
+
+    const gridSnap = (t: number) => Math.round(t / 125) * 125;
+    expect(resolveSnappedNoteTime(994, gridSnap, 1012)).toBe(1012);
+    expect(resolveSnappedNoteTime(994, gridSnap, null)).toBe(1000);
+    expect(resolveSnappedNoteTime(10, gridSnap, -5)).toBe(0);
+
+    expect(resolveSnappedNoteLength(500, 990, gridSnap, 40, 1012)).toBe(512);
+    expect(resolveSnappedNoteLength(500, 510, gridSnap, 80, 520)).toBe(80);
+    expect(resolveSnappedNoteLength(500, 620, gridSnap, 80, null)).toBe(125);
   });
 });
 

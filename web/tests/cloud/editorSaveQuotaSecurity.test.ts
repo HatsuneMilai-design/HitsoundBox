@@ -256,19 +256,73 @@ describe('编辑器保存／引用与R2回收真实接口',()=>{
   });
   it('R2删除失败保持真实用量及删除标记，新增引用被拒绝，回收成功后释放',async()=>{
     const f=fixture();const{sha,bytes}=await blob(f);const saved=await(await save(f,sha)).json();
+    vi.spyOn(console,'error').mockImplementation(()=>{});
     f.failDelete(true);
-    await expect(apiEditorSaveDelete(new Request('https://local.test',{method:'DELETE'}),f.env,saved.save.id)).rejects.toThrow('R2 delete unavailable');
+    const response=await apiEditorSaveDelete(new Request('https://local.test',{method:'DELETE'}),f.env,saved.save.id);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ok:true,cleanupPending:true});
+    expect(f.sqlite.prepare('SELECT 1 FROM editor_saves').get()).toBeUndefined();
+    expect(f.sqlite.prepare('SELECT sha256 FROM editor_blob_deletions').get()).toEqual({sha256:sha});
     expect(f.sqlite.prepare('SELECT bytes FROM editor_usage WHERE user_id=1').get()).toMatchObject({bytes:bytes.length});
     expect((await save(f,sha)).status).toBe(400);expect(f.objects.size).toBe(1);
     f.failDelete(false);await cleanupExpiredEditorBlobs(f.env);
     expect(f.sqlite.prepare('SELECT bytes FROM editor_usage WHERE user_id=1').get()).toMatchObject({bytes:0});expect(f.objects.size).toBe(0);
   });
-  it('删除R2期间悬停GC，新增保存不能越过引用检查和删除之间的窗口',async()=>{
-    const f=fixture();const{sha}=await blob(f);const saved=await(await save(f,sha)).json();
+  it('第21版提交后R2失败保留原子待办，重试不新增版本',async()=>{
+    const f=fixture();const firstId=await legacySave(f);
+    for(let i=0;i<19;i++)await legacySave(f,editorManifestFixture(String(i)));
+    const last=await blob(f);
+    vi.spyOn(console,'error').mockImplementation(()=>{});
+    f.failDelete(true);
+    const result=await save(f,last.sha);
+    expect(result.status).toBe(201);
+    expect(await result.json()).toMatchObject({cleanupPending:true});
+    expect(f.sqlite.prepare('SELECT id FROM editor_saves WHERE id=?').get(firstId)).toBeUndefined();
+    expect(f.sqlite.prepare('SELECT COUNT(*) n FROM editor_blob_deletions').get()).toEqual({n:1});
+    expect(await (await save(f,last.sha)).json()).toMatchObject({unchanged:true});
+    f.failDelete(false);
+    await cleanupExpiredEditorBlobs(f.env);
+    expect(f.objects.size).toBe(20);
+    expect(f.sqlite.prepare('SELECT COUNT(*) n FROM editor_saves').get()).toEqual({n:20});
+  });
+  it('R2慢删除不占账号锁，旧请求迟到不能删除同SHA重新上传的新对象',async()=>{
+    const f=fixture();const{sha,bytes}=await blob(f);const saved=await(await save(f,sha)).json();
+    const other=await blob(f,editorManifestBytes('other'));
     let resume!:()=>void;let entered!:()=>void;const gate=new Promise<void>(r=>{resume=r;});const started=new Promise<void>(r=>{entered=r;});
     const deletion=f.bucket.delete.getMockImplementation()!;f.bucket.delete.mockImplementationOnce(async keys=>{entered();await gate;return deletion(keys);});
-    const deleting=apiEditorSaveDelete(new Request('https://local.test',{method:'DELETE'}),f.env,saved.save.id);await started;
-    await expect(save(f,sha)).rejects.toMatchObject({status:409});
-    resume();expect((await deleting).status).toBe(200);expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM editor_saves').get()).toMatchObject({n:0});
+    const work:Promise<unknown>[]=[];
+    const deleting=apiEditorSaveDelete(new Request('https://local.test',{method:'DELETE'}),f.env,saved.save.id,{waitUntil(p){work.push(p);}});await started;
+    expect(await (await deleting).json()).toEqual({ok:true,cleanupPending:true});
+    expect((await save(f,sha)).status).toBe(400);
+    expect((await save(f,other.sha)).status).toBe(201);
+    await cleanupExpiredEditorBlobs(f.env);
+    await blob(f,bytes);
+    expect((await save(f,sha)).status).toBe(201);
+    resume();await Promise.all(work);
+    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM editor_saves').get()).toEqual({n:2});
+    expect(f.objects.size).toBe(2);
+    expect((await apiEditorBlobGet(new Request('https://local.test'),f.env,sha)).status).toBe(200);
+  });
+  it('孤儿回收按账号一次展开存档引用，保留传图、工坊、皮肤与跨账号对象',async()=>{
+    const f=fixture();const victim=await legacySave(f);
+    const hashes=Array.from({length:6},(_,i)=>String(i).repeat(64));
+    for (const sha of hashes) {
+      f.sqlite.prepare('INSERT INTO editor_blobs VALUES(1,?,1,0)').run(sha);
+      f.objects.set('editor/1/'+sha,new Uint8Array([1]));
+    }
+    f.sqlite.prepare('INSERT INTO editor_blobs VALUES(2,?,1,0)').run(hashes[0]);
+    f.sqlite.prepare("INSERT INTO editor_saves VALUES('kept',1,'a','b',?,?,1,0)").run(hashes[1],JSON.stringify([hashes[1]]));
+    f.sqlite.prepare("INSERT INTO editor_saves VALUES('foreign',2,'a','b',?,?,1,0)").run(hashes[0],JSON.stringify([hashes[0]]));
+    f.sqlite.prepare("INSERT INTO editor_transfer_blobs VALUES('t',1,?)").run(hashes[2]);
+    f.sqlite.prepare("INSERT INTO workshop_project_blobs VALUES('w',1,?)").run(hashes[3]);
+    f.sqlite.prepare("INSERT INTO editor_skin_blobs VALUES('s',1,?)").run(hashes[4]);
+    const spy=vi.spyOn(f.db,'prepare');
+    expect((await apiEditorSaveDelete(new Request('https://local.test',{method:'DELETE'}),f.env,victim)).status).toBe(200);
+    const query=spy.mock.calls.find(([sql])=>sql.startsWith('SELECT b.sha256 FROM editor_blobs'))![0];
+    const plan=f.sqlite.prepare('EXPLAIN QUERY PLAN '+query).all(1,Date.now(),1);
+    expect(plan.some(row=>/^LIST SUBQUERY/.test(String(row.detail)))).toBe(true);
+    expect(f.sqlite.prepare('SELECT sha256 FROM editor_blobs WHERE user_id=1 ORDER BY sha256').all().map(r=>r.sha256)).toEqual(hashes.slice(1,5));
+    expect(f.sqlite.prepare('SELECT sha256 FROM editor_blobs WHERE user_id=2').get()).toEqual({sha256:hashes[0]});
+    expect(f.bucket.delete).toHaveBeenCalledOnce();
   });
 });

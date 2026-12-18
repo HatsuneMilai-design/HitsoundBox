@@ -99,6 +99,27 @@ function references(value: unknown): Ref[] {
     storedIds.add(d.id);
     add(d, true);
   }
+  if (value.midi !== undefined) {
+    const midi = value.midi;
+    if (!object(midi) || !Array.isArray(midi.tracks) || !midi.tracks.length || !Array.isArray(midi.samples)) invalid();
+    const tracks = new Set<string>(), samples = new Set<string>();
+    const clean = (v: unknown, max: number): v is string =>
+      typeof v === 'string' && !!v.trim() && v.length <= max && !/[\r\n]/.test(v);
+    if (!clean(value.project.id, 256) || value.project.id.includes(':')) invalid();
+    for (const track of midi.tracks) {
+      if (!object(track) || !clean(track.id, 256) || track.id.includes(':') || tracks.has(track.id) ||
+        (ids.size ? !ids.has(track.id) : track.id !== 'main')) invalid();
+      tracks.add(track.id);
+      add(track, true);
+    }
+    if (midi.samples.length > tracks.size * 16) invalid();
+    for (const sample of midi.samples) {
+      if (!object(sample) || typeof sample.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(sample.id) ||
+        samples.has(sample.id) || !clean(sample.name, 64) || !clean(sample.mime, 128)) invalid();
+      samples.add(sample.id);
+      add(sample, false, 20 * 1024 * 1024);
+    }
+  }
   return refs;
 }
 
@@ -146,7 +167,9 @@ export function extractCloudSaveMeta(manifest: unknown): CloudSaveMeta {
   }
   const titleUnicode = trimmed('titleUnicode');
   const artistUnicode = trimmed('artistUnicode');
-  const fileCount = difficultyCount + (value.audio ? 1 : 0) + backgrounds.size
+  const midi = object(value.midi) ? value.midi : {};
+  const fileCount = difficultyCount + (Array.isArray(midi.tracks) ? midi.tracks.length : 0)
+    + (Array.isArray(midi.samples) ? midi.samples.length : 0) + (value.audio ? 1 : 0) + backgrounds.size
     + (Array.isArray(value.embeddedSamples) ? value.embeddedSamples.length : 0)
     + (Array.isArray(value.extraFiles) ? value.extraFiles.length : 0);
   return {

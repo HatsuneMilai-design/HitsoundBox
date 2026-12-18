@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use percent_encoding::percent_decode_str;
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
@@ -19,7 +18,6 @@ use crate::beatmap_download::{
 use crate::beatmap_index::catalog::{BeatmapCatalog, IndexedBeatmapSet, SortKey};
 use crate::beatmap_index::db::{load_display_rows, open_readonly_validated, same_songs_root};
 use crate::beatmap_index::parser::DifficultyRow;
-use crate::beatmap_index::query::execute_query;
 use crate::beatmap_index::scanner::scan_local_beatmaps_smart;
 use crate::files::{pack_local_osu_with_audio, read_bounded_local_file};
 use crate::local_save::{
@@ -68,6 +66,8 @@ pub struct ApprovedBeatmapSource {
 }
 
 pub struct AppState {
+    pub save_recovery_failed: bool,
+    pub startup_splash: Arc<crate::startup_splash::StartupSplashController>,
     pub frontend_ota: Arc<crate::frontend_ota::FrontendOtaManager>,
     pub data_root: PathBuf,
     pub default_saved_songs_root: PathBuf,
@@ -81,7 +81,6 @@ pub struct AppState {
     pub settings: RwLock<ClientSettings>,
     pub index_io: Mutex<()>,
     pub scan_cancel: Mutex<Option<Arc<AtomicBool>>>,
-    pub beatmap_readers: Mutex<[Option<(String, Connection)>; 2]>,
     pub beatmap_catalogs: RwLock<[Option<Arc<BeatmapCatalog>>; 2]>,
     pub beatmap_revision: AtomicU64,
     pub pending_launch: Arc<Mutex<Vec<LaunchAction>>>,
@@ -131,9 +130,9 @@ impl AppState {
     }
 
     pub fn close_beatmap_reader_for(&self, idx: usize) {
-        if let Ok(mut guard) = self.beatmap_readers.lock() {
-            if let Some(slot) = guard.get_mut(idx) {
-                *slot = None;
+        if let Ok(guard) = self.beatmap_catalogs.read() {
+            if let Some(catalog) = &guard[idx] {
+                catalog.invalidate_reader();
             }
         }
     }
@@ -197,9 +196,7 @@ impl AppState {
             rows,
         ));
 
-        if let Ok(mut readers) = self.beatmap_readers.lock() {
-            readers[idx] = Some((root_clean.to_string(), conn));
-        }
+        catalog.attach_reader(conn);
 
         if let Ok(mut guard) = self.beatmap_catalogs.write() {
             if let Some(existing) = guard[idx].as_ref() {
@@ -217,6 +214,7 @@ impl AppState {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapInfo {
+    pub save_recovery_failed: bool,
     pub catalog_difficulty_paging: bool,
     pub port: u16,
     pub origin: String,
@@ -622,6 +620,7 @@ fn is_safe_saved_songs_root(candidate: &Path, data_root: &Path) -> bool {
 pub fn get_bootstrap_info(state: State<'_, Arc<AppState>>) -> BootstrapInfo {
     let settings = state.settings.read().map(|g| g.clone()).unwrap_or_default();
     BootstrapInfo {
+        save_recovery_failed: state.save_recovery_failed,
         catalog_difficulty_paging: true,
         port: state.server.port,
         origin: state.server.origin(),
@@ -1272,58 +1271,30 @@ pub async fn scan_local_beatmaps_cmd(
         });
     }
 
-    let db_ready = {
+    // A no-op scan compares disk with SQLite, not with the existing catalog.
+    // Reuse only if the catalog kept its exact reader through the scan.
+    if !scan_output.rows_changed {
         let _kind = state.resolve_configured_beatmap_root(&root_clean)?;
         let _scan = state.scan_cancel.lock().map_err(|_| "扫描状态锁异常")?;
         if cancel_flag.load(Ordering::Acquire) {
             return Ok(BeatmapScanResponse::cancelled(scan_output.skipped));
         }
-        // Ensure SQLite read-only FTS5 reader is open for this folder.
-        let mut db_ready = false;
-        if allow_db {
-            let already_open = state
-                .beatmap_readers
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g[idx]
-                        .as_ref()
-                        .map(|(r, _)| same_songs_root(r, &root_clean))
-                })
-                .unwrap_or(false);
-            if already_open {
-                db_ready = true;
-            } else if let Ok(conn) = open_readonly_validated(&db_path, &root_clean) {
-                if let Ok(mut guard) = state.beatmap_readers.lock() {
-                    guard[idx] = Some((root_clean.clone(), conn));
-                    db_ready = true;
-                }
+        if let Ok(guard) = state.beatmap_catalogs.read() {
+            if let Some(existing) = guard[idx].as_ref().filter(|c| c.can_reuse(&root_clean)) {
+                return Ok(BeatmapScanResponse {
+                    total_sets: existing.total_sets(),
+                    total_diffs: existing.total_diffs(),
+                    skipped: scan_output.skipped,
+                    cancelled: false,
+                    error: String::new(),
+                    db_ready: true,
+                    changed: false,
+                    revision: existing.revision,
+                });
             }
         }
-
-        // Fast path: if warm scan confirmed zero row changes and we already hold a non-preview
-        // catalog for this exact folder, reuse it with zero rebuild and tell UI `changed = false`.
-        if !scan_output.rows_changed {
-            if let Ok(guard) = state.beatmap_catalogs.read() {
-                if let Some(existing) = guard[idx].as_ref() {
-                    if same_songs_root(&existing.root, &root_clean) && !existing.is_preview {
-                        return Ok(BeatmapScanResponse {
-                            total_sets: existing.total_sets(),
-                            total_diffs: existing.total_diffs(),
-                            skipped: scan_output.skipped,
-                            cancelled: false,
-                            error: String::new(),
-                            db_ready,
-                            changed: false,
-                            revision: existing.revision,
-                        });
-                    }
-                }
-            }
-        }
-
-        db_ready
-    };
+    }
+    let may_attach_reader = allow_db && (scan_output.db_updated || !scan_output.rows_changed);
 
     let root_for_cat = root_clean.clone();
     let rev = state.next_beatmap_revision();
@@ -1343,6 +1314,12 @@ pub async fn scan_local_beatmaps_cmd(
     if cancel_flag.load(Ordering::Acquire) {
         return Ok(BeatmapScanResponse::cancelled(scan_output.skipped));
     }
+    if may_attach_reader {
+        if let Ok(conn) = open_readonly_validated(&db_path, &root_clean) {
+            catalog.attach_reader(conn);
+        }
+    }
+    let db_ready = catalog.db_ready();
     let total_sets = catalog.total_sets();
     let total_diffs = catalog.total_diffs();
     if let Ok(mut guard) = state.beatmap_catalogs.write() {
@@ -1426,7 +1403,7 @@ async fn query_local_beatmap_page<G: From<Arc<IndexedBeatmapSet>> + Send + 'stat
     publish: bool,
 ) -> Result<BeatmapPageResponse<G>, String> {
     let root_clean = songs_folder.trim().replace('\\', "/");
-    let Ok(kind) = state.resolve_configured_beatmap_root(&root_clean) else {
+    if state.resolve_configured_beatmap_root(&root_clean).is_err() {
         return Ok(BeatmapPageResponse {
             sets: Vec::new(),
             total_sets: 0,
@@ -1439,9 +1416,6 @@ async fn query_local_beatmap_page<G: From<Arc<IndexedBeatmapSet>> + Send + 'stat
             used_fts: false,
         });
     };
-    let idx = kind as usize;
-    let is_saved = kind == BeatmapRootKind::Saved;
-
     let state_arc = state.inner().clone();
     let sort_key = SortKey::parse(&sort_by);
     tokio::task::spawn_blocking(move || {
@@ -1460,65 +1434,23 @@ async fn query_local_beatmap_page<G: From<Arc<IndexedBeatmapSet>> + Send + 'stat
         };
 
         let _kind = state_arc.resolve_configured_beatmap_root(&root_clean)?;
-        let need_fts_conn = !expression.trim().is_empty() && !catalog.is_preview;
-        let out = if need_fts_conn {
-            let mut reader_guard = state_arc
-                .beatmap_readers
-                .lock()
-                .map_err(|_| "索引查询锁异常".to_string())?;
-            let needs_open = match reader_guard[idx].as_ref() {
-                Some((opened_root, _)) => !same_songs_root(opened_root, &root_clean),
-                None => true,
-            };
-            let _io = state_arc.index_io.try_lock().ok();
-            if needs_open
-                && _io.is_some()
-                && (!is_path_inside(Path::new(&root_clean), &state_arc.data_root) || is_saved)
-            {
-                let db_path = state_arc.beatmap_db_path_for(is_saved);
-                if let Ok(conn) = open_readonly_validated(&db_path, &root_clean) {
-                    reader_guard[idx] = Some((root_clean.clone(), conn));
-                }
-            }
-            let conn_opt = reader_guard[idx].as_ref().and_then(|(opened_root, conn)| {
-                if same_songs_root(opened_root, &root_clean) {
-                    Some(conn)
-                } else {
-                    None
-                }
-            });
+        let query = |conn: Option<&rusqlite::Connection>| {
             catalog.query_page(
-                conn_opt,
+                conn,
                 &expression,
                 mode_filter,
                 status_filter,
                 sort_key,
                 offset,
                 limit,
-            )?
-        } else {
-            catalog.query_page(
-                None,
-                &expression,
-                mode_filter,
-                status_filter,
-                sort_key,
-                offset,
-                limit,
-            )?
+            )
         };
-
-        let db_ready = !catalog.is_preview
-            && state_arc
-                .beatmap_readers
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g[idx]
-                        .as_ref()
-                        .map(|(r, _)| same_songs_root(r, &root_clean))
-                })
-                .unwrap_or(false);
+        let out = if expression.trim().is_empty() {
+            query(None)
+        } else {
+            catalog.with_reader(query)
+        }?;
+        let db_ready = catalog.db_ready();
 
         if publish {
             catalog.publish_groups(&expression, mode_filter, status_filter, sort_key, &out.sets)?;
@@ -1654,38 +1586,14 @@ pub async fn query_local_beatmaps_cmd(
     status_filter: u8,
 ) -> Result<BeatmapQueryResponse, String> {
     let root_clean = songs_folder.trim().replace('\\', "/");
-    let kind = state.resolve_configured_beatmap_root(&root_clean)?;
-    let idx = kind as usize;
-    let is_saved = kind == BeatmapRootKind::Saved;
     let state_arc = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        let _kind = state_arc.resolve_configured_beatmap_root(&root_clean)?;
-        let _io = state_arc
-            .index_io
-            .try_lock()
-            .map_err(|_| "本地谱面索引正在更新")?;
-        let mut guard = state_arc
-            .beatmap_readers
-            .lock()
-            .map_err(|_| "索引查询锁异常".to_string())?;
-
-        let needs_open = match guard[idx].as_ref() {
-            Some((opened_root, _)) => !same_songs_root(opened_root, &root_clean),
-            None => true,
-        };
-        if needs_open {
-            let db_path = state_arc.beatmap_db_path_for(is_saved);
-            if let Ok(conn) = open_readonly_validated(&db_path, &root_clean) {
-                guard[idx] = Some((root_clean, conn));
-            } else {
-                return Err("本地谱面索引尚未就绪，请先扫描".to_string());
-            }
-        }
-
-        let (_, conn) = guard[idx]
-            .as_ref()
-            .ok_or_else(|| "本地谱面索引尚未就绪".to_string())?;
-        let out = execute_query(conn, &expression, mode_filter, status_filter)?;
+        let catalog = state_arc
+            .warm_load_beatmap_catalog(&root_clean)
+            .ok_or_else(|| "本地谱面索引尚未就绪，请先扫描".to_string())?;
+        let out = catalog.with_reader(|conn| {
+            catalog.query_paths(conn, &expression, mode_filter, status_filter)
+        })?;
         Ok(BeatmapQueryResponse {
             paths: out.paths,
             error: out.error,
@@ -2105,8 +2013,16 @@ pub async fn save_local_beatmap_folder_cmd(
             .and_then(|s| s.to_str())
             .ok_or_else(|| "源路径目录名无效".to_string())?
             .to_string();
+        let data_root = state.data_root.clone();
         let saved = tokio::task::spawn_blocking(move || {
-            save_beatmap_zip_to_source(&parent, &target_dir, &requested, &folder_name, &zip_bytes)
+            save_beatmap_zip_to_source(
+                &data_root,
+                &parent,
+                &target_dir,
+                &requested,
+                &folder_name,
+                &zip_bytes,
+            )
         })
         .await
         .map_err(|e| format!("本地保存任务失败：{e}"))??;
@@ -2845,6 +2761,7 @@ pub fn apply_pending_frontend_ota(
 pub fn confirm_frontend_boot_ok(
     state: State<'_, Arc<AppState>>,
 ) -> Result<crate::frontend_ota::FrontendOtaStatus, String> {
+    state.startup_splash.notify_frontend_ready();
     state.frontend_ota.confirm_boot_ok()
 }
 

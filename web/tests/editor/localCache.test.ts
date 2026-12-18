@@ -235,7 +235,7 @@ it('startup reads one full project and only keys for drafts, snapshots and clean
   expect(assetKeys.mock.calls.every(([, id]) => id === 'old')).toBe(true);
 });
 
-it('cleans up orphaned MIDI tracks on startup purge, blank-draft drop, and no-snapshot discard', async () => {
+it('keeps MIDI projects during automatic cleanup and removes them only on explicit discard', async () => {
   clearMidiMemoryStore();
   const { store, assets } = stores();
   const trackWithNote = addNote(DEFAULT_MIDI_TRACK, {
@@ -246,19 +246,20 @@ it('cleans up orphaned MIDI tracks on startup purge, blank-draft drop, and no-sn
     velocity: 0.8,
   });
 
-  // 1. Startup purge of older synced project removes its MIDI tracks while preserving active project
+  // 1. Even a synced project may have newer local MIDI edits.
   await store.save(project('old-synced', 100, 100));
   await store.save(project('keep-me', 200));
   await saveMidiTrack(midiTrackKey('old-synced', 'main')!, trackWithNote);
   await saveMidiTrack(midiTrackKey('keep-me', 'main')!, trackWithNote);
   await startupLocalCache(store, assets);
-  expect(await loadMidiTrack(midiTrackKey('old-synced', 'main')!)).toBeNull();
+  expect(await store.load('old-synced')).not.toBeNull();
+  expect(await loadMidiTrack(midiTrackKey('old-synced', 'main')!)).not.toBeNull();
   expect(await loadMidiTrack(midiTrackKey('keep-me', 'main')!)).not.toBeNull();
 
-  // 2. Dropping a blank draft with no snapshot removes its MIDI tracks
+  // 2. MIDI-only drafts are not blank.
   await saveMidiTrack(midiTrackKey('blank-p', 'd1')!, trackWithNote);
-  expect(await writeLocalCache(store, assets, project('blank-p', 300))).toBe('dropped');
-  expect(await loadMidiTrack(midiTrackKey('blank-p', 'd1')!)).toBeNull();
+  expect(await writeLocalCache(store, assets, project('blank-p', 300))).toBe('saved');
+  expect(await loadMidiTrack(midiTrackKey('blank-p', 'd1')!)).not.toBeNull();
 
   // 3. Discarding a project without snapshot removes its MIDI tracks
   await store.save(project('no-snap', 400));

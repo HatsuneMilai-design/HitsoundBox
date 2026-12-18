@@ -165,7 +165,7 @@ export function editorBlobDeletionStatement(env:Env,userId:number,shas:string[],
     LEFT JOIN editor_blob_deletions d ON d.user_id=? AND d.sha256=j.value
     LEFT JOIN editor_blob_objects o ON o.user_id=? AND o.sha256=j.value
     WHERE (b.sha256 IS NOT NULL OR d.sha256 IS NOT NULL)
-      AND j.value NOT IN (SELECT ref.value FROM editor_saves s,json_each(s.blobs) ref WHERE s.user_id=?)
+      AND j.value NOT IN (SELECT ref.value FROM editor_saves s,json_each(s.blobs) ref WHERE s.user_id=? AND ref.value IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM editor_transfer_blobs r WHERE r.user_id=? AND r.sha256=j.value)
       AND NOT EXISTS(SELECT 1 FROM workshop_project_blobs p WHERE p.user_id=? AND p.sha256=j.value)
       AND NOT EXISTS(SELECT 1 FROM editor_skin_blobs s WHERE s.user_id=? AND s.sha256=j.value)
@@ -174,21 +174,28 @@ export function editorBlobDeletionStatement(env:Env,userId:number,shas:string[],
     .bind(userId,userId,accountToken,now,JSON.stringify([...new Set(shas)]),userId,userId,userId,userId,userId,userId,userId,userId,accountToken,now);
 }
 
+export type EditorBlobDeletion = {sha256:string;object_key:string};
+
+/** 只处理登记时的不可复用对象键。待办会阻止新引用，释放账号锁后仍按原 token 结算。 */
+export async function finishEditorBlobDeletions(env:Env,userId:number,marked:EditorBlobDeletion[],accountToken:string){
+  const owned = 'SELECT sha256 FROM editor_blob_deletions WHERE user_id=? AND token=? AND sha256 IN (SELECT value FROM json_each(?))';
+  for (let i=0;i<marked.length;i+=500) {
+    const page=marked.slice(i,i+500);
+    const hashes=JSON.stringify(page.map(row=>row.sha256));
+    await env.SOUNDS.delete(page.map(row=>row.object_key));
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM editor_blob_objects WHERE user_id=? AND sha256 IN (${owned})`).bind(userId,userId,accountToken,hashes),
+      env.DB.prepare(`DELETE FROM editor_blobs WHERE user_id=? AND sha256 IN (${owned})`).bind(userId,userId,accountToken,hashes),
+      env.DB.prepare('DELETE FROM editor_blob_deletions WHERE user_id=? AND token=? AND sha256 IN (SELECT value FROM json_each(?))').bind(userId,accountToken,hashes),
+    ]);
+  }
+}
+
 /** 调用者必须持有账号锁；任何R2删除前先为整组登记待办，失败不释放editor_usage。 */
 export async function deleteRegisteredEditorBlobs(env:Env,userId:number,shas:string[],checkLease:()=>Promise<void>,accountToken:string):Promise<void>{
   await checkLease();
-  const marked=await editorBlobDeletionStatement(env,userId,shas,accountToken).all<{sha256:string;object_key:string}>();
-  // 新引用必须排除deletions；R2悬停到租约过期，也不能创建引用或复用物理对象。
-  for(const {sha256:sha,object_key:key} of marked.results){
-    await checkLease();
-    await env.SOUNDS.delete(key);
-    await checkLease();
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM editor_blob_objects WHERE user_id=? AND sha256=? AND EXISTS(SELECT 1 FROM editor_blob_deletions WHERE user_id=? AND sha256=? AND token=?)').bind(userId,sha,userId,sha,accountToken),
-      env.DB.prepare('DELETE FROM editor_blobs WHERE user_id=? AND sha256=? AND EXISTS(SELECT 1 FROM editor_blob_deletions WHERE user_id=? AND sha256=? AND token=?)').bind(userId,sha,userId,sha,accountToken),
-      env.DB.prepare('DELETE FROM editor_blob_deletions WHERE user_id=? AND sha256=? AND token=?').bind(userId,sha,accountToken),
-    ]);
-  }
+  const marked=await editorBlobDeletionStatement(env,userId,shas,accountToken).all<EditorBlobDeletion>();
+  await finishEditorBlobDeletions(env,userId,marked.results,accountToken);
 }
 
 export async function cleanupExpiredEditorBlobs(env:Env,now=Date.now()):Promise<void>{
@@ -210,8 +217,23 @@ export async function cleanupExpiredEditorBlobs(env:Env,now=Date.now()):Promise<
     handled++;
   }
   if(handled>=20)return;
-  const deletions=await env.DB.prepare('SELECT user_id,sha256 FROM editor_blob_deletions ORDER BY created_at LIMIT ?').bind(20-handled).all<{user_id:number;sha256:string}>();
-  for(const row of deletions.results)await withEditorAccountLock(env,row.user_id,(check,token)=>deleteRegisteredEditorBlobs(env,row.user_id,[row.sha256],check,token)).catch(()=>{});
+  // Never re-register a bare SHA from an earlier page. The original deletion may have
+  // finished in the meantime and the same SHA may already refer to a new upload.
+  const deletions=await env.DB.prepare('SELECT DISTINCT user_id FROM (SELECT user_id FROM editor_blob_deletions ORDER BY created_at LIMIT ?)')
+    .bind(20-handled).all<{user_id:number}>();
+  for(const {user_id:userId} of deletions.results) {
+    if (handled>=20) break;
+    try {
+      const {marked,token}=await withEditorAccountLock(env,userId,async(_,token)=>{
+        const current=await env.DB.prepare('SELECT sha256 FROM editor_blob_deletions WHERE user_id=? ORDER BY created_at LIMIT ?')
+          .bind(userId,20-handled).all<{sha256:string}>();
+        handled+=current.results.length;
+        const marked=await editorBlobDeletionStatement(env,userId,current.results.map(row=>row.sha256),token,Date.now()).all<EditorBlobDeletion>();
+        return {marked,token};
+      });
+      await finishEditorBlobDeletions(env,userId,marked.results,token);
+    } catch { /* The next sweep retries the durable deletion. */ }
+  }
 }
 
 /** 按主键轮询，每轮最多检查 20 个物件，不扫描整个账本，也不依赖用户再次登录。 */

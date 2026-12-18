@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LocalSoundCacheState, ReconcileLocalUserSoundsResult } from '@/desktop/tauriApi';
 import {
   getLocalCachedUserInfo,
+  getOfflineFallbackLibraries,
   getLocalSoundCacheSnapshot,
   hydrateAllowedCatalogs,
   initLocalSoundCache,
@@ -26,6 +27,8 @@ const makeLib = (id: number, ownerId: number, name: string, visibility: 'public'
   cover_image: '',
   tags: '',
   visibility,
+  verification_status: 'approved',
+  status: 'visible',
   file_count: 1,
   version: '1.0',
   is_system: 0,
@@ -65,6 +68,23 @@ describe('localSoundCache', () => {
   };
   const disk = { existingFolders: ['Alice'], totalIndexedUrls: 1, cachedUsers: { 'user:42': catalog } };
   const empty = { existingFolders: ['Alice'], totalIndexedUrls: 0, cachedUsers: {} };
+
+  it.each([
+    { status: 'hidden' as const }, { verification_status: 'pending' as const },
+    { verification_status: 'rejected' as const }, { verification_status: undefined },
+    { status: undefined },
+  ])('does not hydrate restricted catalog data after logout %o', async restriction => {
+    const restricted = { ...lib, ...restriction };
+    registerLocalSoundCacheBridge({
+      getState: async () => ({ ...disk, cachedUsers: { 'user:42': { ...catalog, libraries: [restricted] } } }),
+      reconcileUserSounds: vi.fn(),
+    });
+    await initLocalSoundCache();
+    expect(getOfflineFallbackLibraries(42)).toEqual([restricted]);
+    expect(getOfflineFallbackLibraries(null)).toEqual([]);
+    expect(getOfflineFallbackLibraries(9)).toEqual([]);
+    expect(useStore.getState().communityFiles[7]).toBeUndefined();
+  });
   const result = { userKey: 'user:42', folderName: 'Alice', matchedFiles: 1, totalItems: 2, catalog };
   function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -102,6 +122,45 @@ describe('localSoundCache', () => {
     expect(reconcile).toHaveBeenCalledTimes(2);
     await reconcileUserFolderIfPresent(group, { force: true });
     expect(reconcile).toHaveBeenCalledTimes(3);
+  });
+
+  it('rechecks repeated visibility changes and removed libraries with unchanged counts', async () => {
+    useStore.setState({ user: { id: 42 } as User, communityFiles: { 7: [entry] } });
+    const hidden = { ...lib, status: 'hidden' as const };
+    const reconcile = vi.fn(async params => ({
+      ...result, catalog: { ...catalog, libraries: params.libraries },
+    }));
+    const extra = makeLib(8, 42, 'Other');
+    registerLocalSoundCacheBridge({
+      getState: async () => ({ ...disk, cachedUsers: { 'user:42': { ...catalog, libraries: [lib, extra] } } }),
+      reconcileUserSounds: reconcile,
+    });
+    await initLocalSoundCache();
+    for (const current of [lib, hidden, lib, hidden]) {
+      await reconcileUserFolderIfPresent({ ...group, libraries: [current], count: 1 });
+      expect(getOfflineFallbackLibraries(null)).toEqual(current === lib ? [lib] : []);
+    }
+    expect(reconcile).toHaveBeenCalledTimes(4);
+    expect(reconcile.mock.calls[3][0].items[0].visibility).toBe('private');
+  });
+
+  it('keeps old metadata until a changed version has a fresh manifest', async () => {
+    const store = useStore.getState();
+    const refresh = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([makeSound('two.wav', 7)]);
+    const reconcile = vi.fn().mockResolvedValue(result);
+    registerLocalSoundCacheBridge({ getState: async () => disk, reconcileUserSounds: reconcile });
+    await initLocalSoundCache();
+    useStore.setState({ refreshCommunityFiles: refresh });
+    const next = { ...group, count: 1, libraries: [{ ...lib, version: '2.0' }] };
+    try {
+      await reconcileUserFolderIfPresent(next);
+      await expect(reconcileUserFolderIfPresent(next, { fetchMissingMetadata: true })).rejects.toThrow('offline');
+      expect(reconcile).not.toHaveBeenCalled();
+      await reconcileUserFolderIfPresent(next, { fetchMissingMetadata: true });
+      expect(reconcile.mock.calls[0][0].items[0].url).toContain('two.wav');
+    } finally {
+      useStore.setState({ refreshCommunityFiles: store.refreshCommunityFiles });
+    }
   });
 
   it('publishes a pending key once across duplicate callers, including zero disk hits', async () => {

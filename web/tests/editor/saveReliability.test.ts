@@ -41,6 +41,29 @@ function setup() {
 }
 
 describe('保存与自动缓存可靠性', () => {
+  it('MIDI 写入失败时不能确认本机或云端保存成功，也不丢掉临时文件的轨道关联', async () => {
+    const s = setup();
+    s.deps.flushMidiTrack = async () => false;
+    s.deps.getUser = () => ({ id: 7, osu_id: 77 }) as never;
+    s.deps.history.markUnsaved();
+    expect(await s.ops.saveNowRef.current()).toBe(false);
+    expect(await s.ops.saveCloudNowRef.current()).toBe(false);
+    expect(s.deps.history.dirty).toBe(true);
+    expect(await s.deps.projectStore.loadSnapshot('p1')).toBeNull();
+    s.deps.projectIdRef.current = null;
+    expect(await s.ops.cacheNowRef.current()).toBeNull();
+    expect(s.deps.projectIdRef.current).toBeNull();
+  });
+
+  it('等待其他资源期间出现 MIDI 编辑，需再次确认轨道已写入才允许保存', async () => {
+    const s = setup();
+    const flush = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    s.deps.flushMidiTrack = flush;
+    s.deps.persistFallbackAssets = async () => { s.deps.history.markUnsaved(); };
+    expect(await s.ops.saveNowRef.current()).toBe(false);
+    expect(flush).toHaveBeenCalledTimes(2);
+    expect(s.deps.history.dirty).toBe(true);
+  });
   it('干净状态下首次放置／删除／撤销都在落定后调度缓存，清理后不再写入', () => {
     vi.useFakeTimers();
     const s = setup(), save = vi.fn();

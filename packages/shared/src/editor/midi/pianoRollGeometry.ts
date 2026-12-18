@@ -9,6 +9,16 @@ import {
 export const MIDI_ROW_COUNT = MAX_MIDI_PITCH - MIN_MIDI_PITCH + 1;
 export const DEFAULT_ROW_HEIGHT = 20;
 export const RESIZE_EDGE_PX = 9;
+export const OBJECT_SNAP_THRESHOLD_PX = 11;
+
+export interface ObjectSnapSource {
+  time: number;
+  endTime: number;
+  object: {
+    kind: 'circle' | 'slider' | 'spinner';
+    spanCount?: number;
+  };
+}
 
 const BLACK_KEY_CLASSES = new Set([1, 3, 6, 8, 10]);
 
@@ -136,6 +146,127 @@ export function snapNoteLength(
   const snappedEnd = snap(endTime);
   const raw = (Number.isFinite(snappedEnd) ? snappedEnd : endTime) - startTime;
   return clampMidiLength(Math.max(Math.max(1, minLengthMs), raw));
+}
+
+/**
+ * Collect sorted, deduplicated hit-object playable node timestamps (circle starts,
+ * slider heads/repeats/tails, and spinner starts/ends) within [t0 - padMs, t1 + padMs].
+ */
+export function collectObjectSnapTimes(
+  objects: readonly ObjectSnapSource[],
+  t0: number,
+  t1: number,
+  padMs = 80,
+): number[] {
+  if (!Number.isFinite(t0) || !Number.isFinite(t1) || objects.length === 0) return [];
+  const pad = Math.max(0, Number.isFinite(padMs) ? padMs : 0);
+  const minT = Math.min(t0, t1) - pad;
+  const maxT = Math.max(t0, t1) + pad;
+  const raw: number[] = [];
+
+  const pushIfInRange = (t: number) => {
+    if (Number.isFinite(t) && t >= minT && t <= maxT) {
+      raw.push(t);
+    }
+  };
+
+  for (const d of objects) {
+    if (!Number.isFinite(d.time)) continue;
+    const endTime = Number.isFinite(d.endTime) ? Math.max(d.time, d.endTime) : d.time;
+    if (endTime < minT || d.time > maxT) continue;
+
+    if (d.object.kind === 'slider') {
+      const spanCount = Math.max(1, Math.round(d.object.spanCount ?? 1));
+      const duration = Math.max(0, endTime - d.time);
+      pushIfInRange(d.time);
+      for (let i = 0; i < spanCount; i++) {
+        pushIfInRange(d.time + (duration * (i + 1)) / spanCount);
+      }
+    } else if (d.object.kind === 'spinner') {
+      pushIfInRange(d.time);
+      if (endTime > d.time) {
+        pushIfInRange(endTime);
+      }
+    } else {
+      pushIfInRange(d.time);
+    }
+  }
+
+  if (raw.length === 0) return [];
+  raw.sort((a, b) => a - b);
+
+  const deduped: number[] = [raw[0]];
+  for (let i = 1; i < raw.length; i++) {
+    if (raw[i] - deduped[deduped.length - 1] > 0.5) {
+      deduped.push(raw[i]);
+    }
+  }
+  return deduped;
+}
+
+/**
+ * Find the closest candidate timestamp within `thresholdPx` horizontal pixels of `rawTime`.
+ * Returns `null` when no candidate is close enough or viewport parameters are invalid.
+ */
+export function findNearestObjectSnapTime(
+  rawTime: number,
+  candidates: readonly number[],
+  start: number,
+  end: number,
+  width: number,
+  thresholdPx = OBJECT_SNAP_THRESHOLD_PX,
+): number | null {
+  if (
+    !Number.isFinite(rawTime) ||
+    !(end > start) ||
+    !(width > 0) ||
+    !Number.isFinite(thresholdPx) ||
+    thresholdPx < 0 ||
+    candidates.length === 0
+  ) {
+    return null;
+  }
+
+  const cursorX = timeToX(rawTime, start, end, width);
+  const pixelEps = 1e-6;
+  let bestTime: number | null = null;
+  let bestDist = Infinity;
+
+  for (const cand of candidates) {
+    if (!Number.isFinite(cand)) continue;
+    const dist = Math.abs(timeToX(cand, start, end, width) - cursorX);
+    if (dist <= thresholdPx + pixelEps && dist < bestDist) {
+      bestDist = dist;
+      bestTime = cand;
+    }
+  }
+  return bestTime;
+}
+
+/** Resolve a note start time, preferring an active object-timeline snap over grid snapping. */
+export function resolveSnappedNoteTime(
+  rawTime: number,
+  gridSnap: (t: number) => number,
+  objectSnapTime: number | null,
+): number {
+  if (objectSnapTime !== null && Number.isFinite(objectSnapTime)) {
+    return Math.max(0, objectSnapTime);
+  }
+  return snapNoteTime(rawTime, gridSnap);
+}
+
+/** Resolve a note duration from an end time, preferring an active object-timeline snap over grid snapping. */
+export function resolveSnappedNoteLength(
+  startTime: number,
+  rawEndTime: number,
+  gridSnap: (t: number) => number,
+  minLengthMs: number,
+  objectSnapTime: number | null,
+): number {
+  if (objectSnapTime !== null && Number.isFinite(objectSnapTime)) {
+    return clampMidiLength(Math.max(Math.max(1, minLengthMs), objectSnapTime - startTime));
+  }
+  return snapNoteLength(startTime, rawEndTime, gridSnap, minLengthMs);
 }
 
 export interface TimelineAlignmentRect {

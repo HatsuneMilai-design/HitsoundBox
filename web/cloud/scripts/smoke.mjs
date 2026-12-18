@@ -707,6 +707,14 @@ await check('GET /api/libraries/<id>/versions → file_count 从 file_changes �
   eq((await fetchJson('/api/libraries/4/versions')).status, 404, '待审库版本匿名 404');
 });
 
+await check('D1 搜索长词和通配字符不超过 LIKE 模式限制', async () => {
+  for (const term of ['鼓'.repeat(17), 'a'.repeat(49), '_%'.repeat(20)]) {
+    const response = await fetchJson('/api/search?q=' + encodeURIComponent(term));
+    eq(response.status, 200);
+    eq(response.body.files.length, 0);
+  }
+});
+
 await check('GET /api/search?q=cursor → 命中官方文件（official:true）', async () => {
   const r = await fetchJson('/api/search?q=cursor');
   eq(r.status, 200);
@@ -2723,9 +2731,9 @@ for (const [id, f] of [[secPriv, 'p.wav'], [secPend, 'q.wav'], [secHidden, 'h.wa
   await d1
     .prepare(
       `INSERT INTO library_files (library_id, filename, path, category, format, size, duration)
-       VALUES (?, ?, ?, '', 'wav', 12, 0.1)`,
+       VALUES (?, ?, ?, '', 'wav', ?, 0.1)`,
     )
-    .bind(id, f, f)
+    .bind(id, f, f, fakeWav(`sec-${f}`).length)
     .run();
 }
 const statusOf = async (p, init) => (await mf.dispatchFetch(BASE + p, init)).status;
@@ -3992,6 +4000,9 @@ await check('补测：搜索文件筛选（格式 / 大小 / 时长）与排序�
   eq((await libs('tag=nope')).length, 0, '标签不符');
   eq((await libs('minDownloads=5')).join(','), 'ZzSearchLib', '下载数达标');
   eq((await libs('minDownloads=8')).length, 0, '下载数不足');
+  // Search fixtures declare metadata only. Remove them before the real R2 restore round trip.
+  await d1.prepare('DELETE FROM libraries WHERE id=?').bind(sid).run();
+  await d1.prepare('DELETE FROM library_stats WHERE library_id=?').bind(sid).run();
 });
 
 await check('补测：整库 zip 下载计数 +1；超过 300MB → 413', async () => {
@@ -4011,6 +4022,7 @@ await check('补测：整库 zip 下载计数 +1；超过 300MB → 413', async 
     .bind(hid, 301 * 1024 * 1024)
     .run();
   eq((await fetchJson(`/api/libraries/${hid}/download.zip`)).status, 413, '超 300MB 413');
+  await d1.prepare('DELETE FROM libraries WHERE id=?').bind(hid).run();
 });
 
 await check('额度：单文件下载HEAD保持响应头，不增加统计', async () => {

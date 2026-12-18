@@ -29,3 +29,27 @@ export async function liveRoomAccess(db: Env['DB'], code: string, generation: nu
   if (!row.account_status || row.account_status === 'banned') return 'revoked';
   return row.account_status === 'suspended' ? 'read' : 'write';
 }
+
+// One room lease check and one indexed lookup per signed-in socket in a single
+// D1 round trip. Never treat a malformed signed-in attachment as a guest.
+export async function liveRoomAccesses(db: Env['DB'], code: string, generation: number | undefined,
+  peers: readonly { userId: number | null; sessionHash?: string | null; isHost: boolean; isGuest: boolean }[]) {
+  const ids = peers.map(p => p.isGuest && p.userId === null && !p.isHost ? null : [p.userId, p.sessionHash]);
+  const { results } = await db.prepare(`SELECT p.key AS idx,
+    CASE WHEN p.type='null' THEN 'normal' ELSE (
+      SELECT COALESCE(u.status,'normal') FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.user_id=json_extract(p.value,'$[0]') AND s.token=json_extract(p.value,'$[1]')
+        AND s.expires_at>datetime('now')
+    ) END AS account_status
+    FROM live_rooms CROSS JOIN json_each(?) p
+    WHERE code=? AND status='active' AND expires_at>? AND (? IS NULL OR created_at=?)`)
+    .bind(JSON.stringify(ids), code, Date.now(), generation ?? null, generation ?? null)
+    .all<{ idx: number; account_status: string | null }>();
+  if (!results.length) return null;
+  const statuses = new Map(results.map(row => [row.idx, row.account_status]));
+  return peers.map((peer, i) => {
+    const status = statuses.get(i);
+    if (!status || status === 'banned' || (peer.isHost && status === 'suspended')) return 'revoked';
+    return status === 'suspended' ? 'read' : 'write';
+  });
+}

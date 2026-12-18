@@ -39,7 +39,7 @@ const INITIAL_SNAPSHOT: LocalSoundCacheSnapshot = {
 let snapshot: LocalSoundCacheSnapshot = INITIAL_SNAPSHOT;
 let bridge: LocalSoundCacheBridge | null = null;
 const listeners = new Set<() => void>();
-const reconciledKeys = new Set<string>();
+const reconciledKeys = new Map<string, string>();
 let generation = 0;
 const inflightReconciles = new Map<string, {
   coverageKey: string;
@@ -103,8 +103,14 @@ export function useLocalSoundCache(): LocalSoundCacheSnapshot {
   );
 }
 
+// Cache entries without review evidence are owner-only, including pre-upgrade catalogs.
+export function isOfflinePublicLibrary(lib: CommunityLibrary): boolean {
+  return lib.visibility === 'public' && lib.status === 'visible' &&
+    (lib.is_system === 1 || lib.verification_status === 'approved' || lib.verification_status === 'verified');
+}
+
 export function isLibraryAllowedForUser(lib: CommunityLibrary, currentUserId: number | null): boolean {
-  return lib.visibility === 'public' || (currentUserId !== null && lib.owner_id === currentUserId);
+  return isOfflinePublicLibrary(lib) || (currentUserId !== null && lib.owner_id === currentUserId);
 }
 
 export function hydrateAllowedCatalogs(currentUserId: number | null): void {
@@ -214,13 +220,17 @@ function publishReconcileResult(res: ReconcileLocalUserSoundsResult): void {
   emit(addFolder ? { cachedUsers, existingFolders: [...snapshot.existingFolders, res.folderName] } : { cachedUsers });
 }
 
+function librarySignature(lib: CommunityLibrary) {
+  return JSON.stringify([lib.id, lib.owner_id, lib.visibility, lib.status, lib.verification_status, lib.is_system, lib.version]);
+}
+
 export async function reconcileUserFolderIfPresent(
   userGroup: UserLibraryGroup,
   options: { fetchMissingMetadata?: boolean; force?: boolean } = {},
 ): Promise<void> {
   if (!bridge) return;
   const userKey = `user:${userGroup.id}`;
-  const libraryIds = userGroup.libraries.map((lib) => lib.id).sort((a, b) => a - b);
+  const libraryIds = userGroup.libraries.map(librarySignature).sort();
   const coverageKey = `${userKey}:${libraryIds.join(',')}:${userGroup.count}`;
   const run = generation;
   const fetchMissing = options.fetchMissingMetadata === true;
@@ -234,11 +244,11 @@ export async function reconcileUserFolderIfPresent(
     return;
   }
   if (!options.force) {
-    if (!getLocalCachedUserInfo(userGroup.id, userGroup.username).folderExists || reconciledKeys.has(coverageKey)) return;
+    if (!getLocalCachedUserInfo(userGroup.id, userGroup.username).folderExists || reconciledKeys.get(userKey) === coverageKey) return;
     const catalog = snapshot.cachedUsers[userKey];
     if (catalog?.matchedFiles > 0 && (userGroup.count <= 0 || catalog.matchedFiles >= userGroup.count)) {
-      const covered = new Set(catalog.libraries.map((lib) => lib.id));
-      if (libraryIds.every((id) => covered.has(id))) return;
+      const covered = new Set(catalog.libraries.map(librarySignature));
+      if (libraryIds.length === covered.size && libraryIds.every((id) => covered.has(id))) return;
     }
   }
 
@@ -249,7 +259,12 @@ export async function reconcileUserFolderIfPresent(
     for (const lib of userGroup.libraries) {
       if (run !== generation) return;
       let entries = store.communityFiles[lib.id];
-      if (fetchMissing && !entries) {
+      const cachedLibrary = snapshot.cachedUsers[userKey]?.libraries.find(old => old.id === lib.id);
+      if (cachedLibrary && cachedLibrary.version !== lib.version) {
+        // Only a successful fetch may attach a new version to a cached manifest.
+        if (!fetchMissing) return;
+        entries = await store.refreshCommunityFiles(lib.id);
+      } else if (fetchMissing && !entries) {
         entries = await store.fetchCommunityFiles(lib.id);
       } else if (fetchMissing && entries.length < (lib.file_count ?? 0)) {
         entries = await store.silentRefreshCommunityFiles(lib.id);
@@ -275,7 +290,7 @@ export async function reconcileUserFolderIfPresent(
       items,
     }, run);
     if (!res || run !== generation) return;
-    reconciledKeys.add(coverageKey);
+    reconciledKeys.set(userKey, coverageKey);
     publishReconcileResult(res);
     hydrateAllowedCatalogs(useStore.getState().user?.id ?? null);
   }).finally(() => {
@@ -315,7 +330,10 @@ export async function reconcileAfterDownload(
       filesByLibrary: serializedFiles,
       items,
     }, run);
-    if (res && run === generation) publishReconcileResult(res);
+    if (res && run === generation) {
+      reconciledKeys.delete(userKey);
+      publishReconcileResult(res);
+    }
   } catch {
     /* ignore post-download catalog save failure */
   }

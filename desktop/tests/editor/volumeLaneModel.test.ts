@@ -7,9 +7,33 @@ import {
   effectiveObjectVolume,
   pickVolumeLaneTargetIds,
   snapVolumePercent,
+  normalizeVolumeStepPct,
+  stepVolumeStepPct,
+  VOLUME_STEP_MIN_PCT, VOLUME_STEP_MAX_PCT, VOLUME_STEP_DELTA_PCT,
   velocityFromLaneYStepped,
   volumePercentFromLaneY,
 } from '@/editor/timeline/volumeLaneModel';
+
+it('normalizes invalid and fractional steps and saturates both directions', () => {
+  expect([VOLUME_STEP_MIN_PCT, VOLUME_STEP_MAX_PCT, VOLUME_STEP_DELTA_PCT]).toEqual([5, 50, 5]);
+  expect([NaN, Infinity, -Infinity, -7, 7.49, 7.5, 33, 51].map(normalizeVolumeStepPct))
+    .toEqual([5, 5, 5, 5, 5, 10, 35, 50]);
+  expect(stepVolumeStepPct(13, 1)).toBe(20);
+  expect(stepVolumeStepPct(13, -1)).toBe(10);
+  expect(stepVolumeStepPct(50, 1)).toBe(50);
+  expect(stepVolumeStepPct(0, -1)).toBe(5);
+});
+
+it('quantizes with normalized custom steps while retaining lane limits and MIDI defaults', () => {
+  expect(snapVolumePercent(64, 20)).toBe(60);
+  expect(snapVolumePercent(65, 9)).toBe(70);
+  expect(snapVolumePercent(63, NaN)).toBe(65);
+  expect(snapVolumePercent(0, 50)).toBe(5);
+  expect(snapVolumePercent(100, 30)).toBe(100);
+  expect(volumePercentFromLaneY(44, 116, 8, 25)).toBe(75);
+  expect(volumePercentFromLaneY(8, 116, 8, 45)).toBe(100);
+  expect(velocityFromLaneYStepped(44, 116)).toBe(0.65);
+});
 
 describe('volumeLaneModel（5% 步进音量映射与物件命中）', () => {
   it('snapVolumePercent 按 5% 步进夹紧在 5–100', () => {

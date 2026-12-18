@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 const MAX_SOUND_BYTES: u64 = 64 * 1024 * 1024;
 const DOWNLOAD_CONCURRENCY: usize = 6;
@@ -97,7 +98,7 @@ pub struct UserSoundDownloadResult {
 }
 
 pub struct UserSoundDownloadManager {
-    active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    active: Mutex<HashMap<String, Arc<CancellationToken>>>,
     client: ProxyAwareClientPool,
     pre_cancelled: Mutex<HashSet<String>>,
 }
@@ -126,7 +127,7 @@ impl UserSoundDownloadManager {
         self.client.clone()
     }
 
-    pub fn register(&self, download_id: &str) -> Result<Arc<AtomicBool>, String> {
+    pub fn register(&self, download_id: &str) -> Result<Arc<CancellationToken>, String> {
         let mut guard = self
             .active
             .lock()
@@ -139,7 +140,10 @@ impl UserSoundDownloadManager {
             .lock()
             .map_err(|_| "下载预取消记录锁异常".to_string())?
             .remove(download_id);
-        let flag = Arc::new(AtomicBool::new(pre_cancelled));
+        let flag = Arc::new(CancellationToken::new());
+        if pre_cancelled {
+            flag.cancel();
+        }
         guard.insert(download_id.to_string(), Arc::clone(&flag));
         Ok(flag)
     }
@@ -147,7 +151,7 @@ impl UserSoundDownloadManager {
     pub fn cancel(&self, download_id: &str) {
         if let Ok(guard) = self.active.lock() {
             if let Some(flag) = guard.get(download_id) {
-                flag.store(true, Ordering::Relaxed);
+                flag.cancel();
             } else if let Ok(mut pending) = self.pre_cancelled.lock() {
                 if pending.len() < 128 {
                     pending.insert(download_id.to_string());
@@ -156,7 +160,7 @@ impl UserSoundDownloadManager {
         }
     }
 
-    pub fn finish(&self, download_id: &str, token: &Arc<AtomicBool>) {
+    pub fn finish(&self, download_id: &str, token: &Arc<CancellationToken>) {
         if let Ok(mut guard) = self.active.lock() {
             if guard
                 .get(download_id)
@@ -463,9 +467,9 @@ async fn download_one_item(
     session: &DownloadSession,
     user_root: &Path,
     item: &UserSoundDownloadItem,
-    cancel: &AtomicBool,
+    cancel: &CancellationToken,
 ) -> Result<ItemOutcome, String> {
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.is_cancelled() {
         return Ok(ItemOutcome::Cancelled);
     }
     let url_path = validate_local_sound_url(&item.url)?;
@@ -505,29 +509,31 @@ async fn download_one_item(
         if !session.current() {
             return Err("账号状态已变更".into());
         }
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.is_cancelled() {
             return Ok(ItemOutcome::Cancelled);
         }
         if attempt > 0 {
             let delay_ms = if attempt == 1 { 300 } else { 800 };
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            if cancel.load(Ordering::Relaxed) {
-                return Ok(ItemOutcome::Cancelled);
+            tokio::select! {
+                _ = cancel.cancelled() => return Ok(ItemOutcome::Cancelled),
+                _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
             }
         }
 
-        let mut resp = match client
-            .send(|c| {
-                c.get(&full_url)
-                    .header(
-                        reqwest::header::COOKIE,
-                        format!("hsb_local_token={}", session.token),
-                    )
-                    .header(BYPASS_LOCAL_SOUND_HEADER, "1")
-                    .header(EXPECTED_SESSION_HEADER, session.generation.to_string())
-            })
-            .await
-        {
+        let send = client.send(|c| {
+            c.get(&full_url)
+                .header(
+                    reqwest::header::COOKIE,
+                    format!("hsb_local_token={}", session.token),
+                )
+                .header(BYPASS_LOCAL_SOUND_HEADER, "1")
+                .header(EXPECTED_SESSION_HEADER, session.generation.to_string())
+        });
+        let mut resp = match tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(ItemOutcome::Cancelled),
+            result = send => result,
+        } {
             Ok(r) => r,
             Err(e) => {
                 last_err = format!("网络错误：{e}");
@@ -568,10 +574,11 @@ async fn download_one_item(
         let mut hasher = digest.map(|_| Sha256::new());
         let stream_result: Result<bool, String> = async {
             loop {
-                if cancel.load(Ordering::Relaxed) {
-                    return Ok(false);
-                }
-                match resp.chunk().await {
+                match tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Ok(false),
+                    chunk = resp.chunk() => chunk,
+                } {
                     Ok(Some(chunk)) => {
                         bytes_len = bytes_len.saturating_add(chunk.len() as u64);
                         if bytes_len > MAX_SOUND_BYTES {
@@ -596,7 +603,7 @@ async fn download_one_item(
             file.flush()
                 .await
                 .map_err(|e| format!("刷新下载临时文件失败：{e}"))?;
-            Ok(!cancel.load(Ordering::Relaxed))
+            Ok(!cancel.is_cancelled())
         }
         .await;
         drop(file);
@@ -615,6 +622,7 @@ async fn download_one_item(
         let dest_clone = dest.clone();
         let tmp_clone = tmp.clone();
         let session = session.clone();
+        let commit_token = cancel.clone();
         let result = tokio::task::spawn_blocking(move || {
             verify_parent(&root_clone, &dest_clone)?;
             if is_reparse_point(&tmp_clone) {
@@ -626,13 +634,20 @@ async fn download_one_item(
                 return Err("下载临时文件超出目标目录，已取消写入".into());
             }
             session.auth.while_current(session.generation, || {
-                atomic_replace_file(&tmp_clone, &dest_clone)
+                if commit_token.is_cancelled() {
+                    return Ok(false);
+                }
+                atomic_replace_file(&tmp_clone, &dest_clone).map(|_| true)
             })?
         })
         .await
         .map_err(|e| format!("提交下载文件失败：{e}"));
         match result {
-            Ok(Ok(())) => {}
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Ok(ItemOutcome::Cancelled);
+            }
             Ok(Err(e)) | Err(e) => {
                 let _ = tokio::fs::remove_file(&tmp).await;
                 return Err(e);
@@ -656,7 +671,7 @@ pub(crate) async fn download_user_sounds<F>(
     username: &str,
     download_id: String,
     items: Vec<UserSoundDownloadItem>,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<CancellationToken>,
     mut on_progress: F,
 ) -> Result<UserSoundDownloadResult, String>
 where
@@ -694,9 +709,9 @@ where
 
     loop {
         if !session.current() {
-            cancel.store(true, Ordering::Relaxed);
+            cancel.cancel();
         }
-        while join_set.len() < DOWNLOAD_CONCURRENCY && !cancel.load(Ordering::Relaxed) {
+        while join_set.len() < DOWNLOAD_CONCURRENCY && !cancel.is_cancelled() {
             let Some(item) = items.next() else {
                 break;
             };
@@ -792,7 +807,7 @@ where
         }
     }
 
-    let cancelled = cancel.load(Ordering::Relaxed);
+    let cancelled = cancel.is_cancelled();
     Ok(UserSoundDownloadResult {
         folder_path,
         total,
@@ -872,9 +887,9 @@ mod tests {
         let mgr = UserSoundDownloadManager::new();
         mgr.cancel("early");
         let flag = mgr.register("early").unwrap();
-        assert!(flag.load(Ordering::Relaxed));
+        assert!(flag.is_cancelled());
         mgr.finish("early", &flag);
-        assert!(!mgr.register("early").unwrap().load(Ordering::Relaxed));
+        assert!(!mgr.register("early").unwrap().is_cancelled());
         for i in 0..200 {
             mgr.cancel(&format!("id-{i}"));
         }
@@ -962,7 +977,7 @@ mod tests {
             },
         ];
 
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(CancellationToken::new());
         let mut events = Vec::new();
         let res = download_user_sounds(
             client.clone(),
@@ -988,7 +1003,7 @@ mod tests {
         assert!(!events.is_empty());
 
         let user_root = hitsound_root.join("Player1");
-        let go = AtomicBool::new(false);
+        let go = CancellationToken::new();
         assert!(matches!(
             download_one_item(
                 &client,
@@ -1031,7 +1046,8 @@ mod tests {
         assert_eq!(fs::read(existing_dir.join("b.wav")).unwrap(), b"BBBBBB");
 
         // Cancelled run stops without downloading
-        let cancel2 = Arc::new(AtomicBool::new(true));
+        let cancel2 = Arc::new(CancellationToken::new());
+        cancel2.cancel();
         let res2 = download_user_sounds(
             client,
             port,
@@ -1084,7 +1100,7 @@ mod tests {
                 visibility: None,
                 owner_id: None,
             }],
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(CancellationToken::new()),
             |_| {},
         )
         .await
@@ -1094,6 +1110,67 @@ mod tests {
         assert!(!folder.join("large.wav").exists());
         assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn cancellation_wakes_stalled_headers_and_body_and_removes_partial_file() {
+        use tokio::io::AsyncReadExt;
+        for partial_body in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().to_path_buf();
+            let folder = root.join("Player/Pack");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("clip.wav"), b"original").unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let manager = UserSoundDownloadManager::new();
+            let token = manager.register("stalled").unwrap();
+            let client = manager.client();
+            let handle = tokio::spawn(async move {
+                download_user_sounds(
+                    client,
+                    port,
+                    test_session("t"),
+                    &root,
+                    "Player",
+                    "stalled".into(),
+                    vec![UserSoundDownloadItem {
+                        url: "/sounds/clip.wav".into(),
+                        relative_path: "Pack/clip.wav".into(),
+                        size: 10,
+                        sha256: None,
+                        visibility: None,
+                        owner_id: None,
+                    }],
+                    token,
+                    |_| {},
+                )
+                .await
+                .unwrap()
+            });
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 1024];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                if partial_body {
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nx")
+                        .await
+                        .unwrap();
+                    while fs::read_dir(&folder).unwrap().count() == 1 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
+                manager.cancel("stalled");
+                let result = handle.await.unwrap();
+                assert!(result.cancelled);
+                assert_eq!((result.downloaded, result.failed), (0, 0));
+                assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+                assert_eq!(fs::read(folder.join("clip.wav")).unwrap(), b"original");
+            })
+            .await
+            .expect("cancellation must not wait for the HTTP timeout");
+        }
     }
 
     #[tokio::test]
@@ -1135,7 +1212,7 @@ mod tests {
                 visibility: None,
                 owner_id: None,
             }],
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(CancellationToken::new()),
             |_| {},
         )
         .await

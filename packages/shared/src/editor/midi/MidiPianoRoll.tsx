@@ -4,6 +4,7 @@ import {
   Activity,
   AudioWaveform,
   Download,
+  Magnet,
   Music2,
   Plus,
   SlidersHorizontal,
@@ -63,15 +64,17 @@ import {
 import {
   DEFAULT_ROW_HEIGHT,
   MIDI_ROW_COUNT,
+  OBJECT_SNAP_THRESHOLD_PX,
   type MarqueeRect,
   type TimelineAlignmentRect,
+  findNearestObjectSnapTime,
   hitTestNote,
   hitTestNotesInRect,
   isBlackKey,
   pitchToY,
   resolveAlignedTimeRange,
-  snapNoteLength,
-  snapNoteTime,
+  resolveSnappedNoteLength,
+  resolveSnappedNoteTime,
   timeToX,
   xToTime,
   yToPitch,
@@ -120,6 +123,7 @@ export interface MidiPianoRollProps {
   subscribeClock: (listener: () => void) => () => void;
   viewRev: number;
   getGridTicks: (t0: number, t1: number) => readonly MidiRollGridTick[];
+  getObjectSnapTimes?: (t0: number, t1: number) => readonly number[];
   snapTime: (t: number) => number;
   getDefaultNoteLength: (t: number) => number;
   timbreStates?: Partial<Record<BuiltinMidiTimbreId, MidiTimbreDownloadState>>;
@@ -143,6 +147,25 @@ const ROOT_NOTE_OPTIONS = Array.from(
 );
 const EDITOR_ARCHIVE_FILE_RE = /\.(hsb|osz|osu|osk)$/i;
 const CUSTOM_AUDIO_FILE_RE = /\.(wav|ogg|mp3)$/i;
+const OBJECT_SNAP_STORAGE_KEY = 'hsb.midi.objectSnapEnabled';
+
+function readObjectSnapPref(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(OBJECT_SNAP_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeObjectSnapPref(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(OBJECT_SNAP_STORAGE_KEY, enabled ? '1' : '0');
+    }
+  } catch {
+    // Ignore storage quota or private mode restrictions
+  }
+}
 
 type RollDragState =
   | {
@@ -150,7 +173,6 @@ type RollDragState =
       startX: number;
       startY: number;
       shiftKey: boolean;
-      hadSelection: boolean;
       baseSelection: ReadonlySet<string>;
       longPressTimer: number | null;
     }
@@ -238,6 +260,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
   subscribeClock,
   viewRev,
   getGridTicks,
+  getObjectSnapTimes,
   snapTime,
   getDefaultNoteLength,
   timbreStates,
@@ -258,6 +281,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
   const [entered, setEntered] = React.useState(false);
   const [exportOpen, setExportOpen] = React.useState(false);
   const [mixerOpen, setMixerOpen] = React.useState(false);
+  const [objectSnapEnabled, setObjectSnapEnabled] = React.useState<boolean>(() => readObjectSnapPref());
   const [dropTarget, setDropTarget] = React.useState<'none' | 'add' | { replaceId: string; name: string }>('none');
 
   React.useEffect(() => {
@@ -314,6 +338,8 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
   const lastVelocityRef = React.useRef<number>(0.8);
   const rollDragRef = React.useRef<RollDragState | null>(null);
   const marqueeRectRef = React.useRef<MarqueeRect | null>(null);
+  const objectSnapPreviewTimeRef = React.useRef<number | null>(null);
+  const lastGridPointerClientRef = React.useRef<{ x: number; y: number } | null>(null);
   const keyAuditionRef = React.useRef<{ pitch: number; release(): void } | null>(null);
   const laneDraggingRef = React.useRef(false);
   const lanePreDragTrackRef = React.useRef<MidiTrack | null>(null);
@@ -339,6 +365,8 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     getCurrentTime,
     isPlaying,
     getGridTicks,
+    getObjectSnapTimes,
+    objectSnapEnabled,
     snapTime,
     getDefaultNoteLength,
     selectedIds,
@@ -358,12 +386,23 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       getCurrentTime,
       isPlaying,
       getGridTicks,
+      getObjectSnapTimes,
+      objectSnapEnabled,
       snapTime,
       getDefaultNoteLength,
       selectedIds,
       hoverInfo,
     };
   });
+
+  const findObjectSnapAt = React.useCallback((rawTime: number, start: number, end: number, width: number): number | null => {
+    const cur = latestPropsRef.current;
+    if (!cur.objectSnapEnabled || !cur.getObjectSnapTimes || !(end > start) || !(width > 0)) return null;
+    const padMs = Math.max(80, Math.ceil(((end - start) / width) * OBJECT_SNAP_THRESHOLD_PX) + 2);
+    const candidates = cur.getObjectSnapTimes(start - padMs, end + padMs);
+    const snapped = findNearestObjectSnapTime(rawTime, candidates, start, end, width);
+    return snapped === null ? null : Math.max(0, snapped);
+  }, []);
 
   const getRangeForCanvas = React.useCallback((canvas: HTMLCanvasElement, nowTime: number) => {
     const cur = latestPropsRef.current;
@@ -409,6 +448,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       cur.hoverInfo ? `${cur.hoverInfo.pitch}:${cur.hoverInfo.noteId ?? ''}:${cur.hoverInfo.part ?? ''}:${cur.hoverInfo.noteLengthMs ?? ''}:${cur.hoverInfo.selectedCount ?? ''}` : '',
       selSig,
       marquee ? `${marquee.x0.toFixed(1)},${marquee.y0.toFixed(1)},${marquee.x1.toFixed(1)},${marquee.y1.toFixed(1)}` : '',
+      cur.objectSnapEnabled ? (objectSnapPreviewTimeRef.current?.toFixed(2) ?? 'none') : 'off',
       activeMidi,
     ].join('|');
   }, []);
@@ -598,6 +638,22 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
           }
         }
 
+        // Object-timeline snap preview guide
+        const objSnapTime = cur.objectSnapEnabled ? objectSnapPreviewTimeRef.current : null;
+        if (objSnapTime !== null) {
+          const snapX = timeToX(objSnapTime, start, end, size.w);
+          if (snapX >= -4 && snapX <= size.w + 4) {
+            ctx.fillStyle = 'rgba(255, 102, 171, 0.14)';
+            ctx.fillRect(snapX - 3, 0, 6, size.h);
+            ctx.strokeStyle = 'rgba(255, 102, 171, 0.72)';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(snapX + 0.5, 0);
+            ctx.lineTo(snapX + 0.5, size.h);
+            ctx.stroke();
+          }
+        }
+
         // Playhead line
         const playX = timeToX(nowTime, start, end, size.w);
         if (playX >= 0 && playX <= size.w) {
@@ -667,6 +723,19 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
           ctx.beginPath();
           ctx.arc(x, stemTop, 3.5, 0, Math.PI * 2);
           ctx.fill();
+        }
+
+        const objSnapTime = cur.objectSnapEnabled ? objectSnapPreviewTimeRef.current : null;
+        if (objSnapTime !== null) {
+          const snapX = timeToX(objSnapTime, start, end, size.w);
+          if (snapX >= -2 && snapX <= size.w + 2) {
+            ctx.strokeStyle = 'rgba(255, 102, 171, 0.48)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(snapX + 0.5, 0);
+            ctx.lineTo(snapX + 0.5, size.h);
+            ctx.stroke();
+          }
         }
 
         const playX = timeToX(nowTime, start, end, size.w);
@@ -749,6 +818,38 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     [ensureAnimLoop],
   );
 
+  const refreshObjectSnapPreview = React.useCallback(() => {
+    const cur = latestPropsRef.current;
+    const ptr = lastGridPointerClientRef.current;
+    const canvas = gridCanvasRef.current;
+    let nextSnap: number | null = null;
+    if (cur.open && cur.active && cur.objectSnapEnabled && !rollDragRef.current && !cur.isPlaying?.() && ptr && canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const width = Math.max(1, rect.width);
+      const x = ptr.x - rect.left;
+      const y = ptr.y - rect.top;
+      if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
+        const { start, end } = getRangeForCanvas(canvas, cur.getCurrentTime());
+        const ch = getActiveMidiChannel(cur.track);
+        const notes = ch?.notes ?? [];
+        const hit = hitTestNote(notes, x, y, {
+          start,
+          end,
+          width,
+          scrollTop: scrollTopRef.current,
+          rowHeight: DEFAULT_ROW_HEIGHT,
+        });
+        if (!hit) {
+          nextSnap = findObjectSnapAt(xToTime(x, start, end, width), start, end, width);
+        }
+      }
+    }
+    if (objectSnapPreviewTimeRef.current !== nextSnap) {
+      objectSnapPreviewTimeRef.current = nextSnap;
+      scheduleDraw();
+    }
+  }, [findObjectSnapAt, getRangeForCanvas, scheduleDraw]);
+
   // Draw on state / view updates
   React.useEffect(() => {
     if (!open || !active) {
@@ -759,9 +860,18 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       }
       return;
     }
+    refreshObjectSnapPreview();
     scheduleDraw();
     if (isPlaying?.()) ensureAnimLoop();
-  }, [scheduleDraw, ensureAnimLoop, stopAnimLoop, track, hoverInfo, selectedIds, viewRev, open, active, isPlaying]);
+  }, [scheduleDraw, ensureAnimLoop, stopAnimLoop, refreshObjectSnapPreview, track, hoverInfo, selectedIds, objectSnapEnabled, viewRev, open, active, isPlaying]);
+
+  React.useEffect(() => {
+    writeObjectSnapPref(objectSnapEnabled);
+    if (!objectSnapEnabled && objectSnapPreviewTimeRef.current !== null) {
+      objectSnapPreviewTimeRef.current = null;
+      scheduleDraw();
+    }
+  }, [objectSnapEnabled, scheduleDraw]);
 
   // On-demand animation loop driven by clock events, playback, drag, and visibility/active gating
   React.useEffect(() => {
@@ -770,6 +880,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       return;
     }
     const onClockEvent = () => {
+      refreshObjectSnapPreview();
       forceDrawRef.current = true;
       scheduleDraw();
       bumpSettleLoop(400);
@@ -795,7 +906,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       }
       stopAnimLoop();
     };
-  }, [open, active, subscribeClock, scheduleDraw, ensureAnimLoop, bumpSettleLoop, stopAnimLoop, isPlaying]);
+  }, [open, active, subscribeClock, scheduleDraw, ensureAnimLoop, bumpSettleLoop, refreshObjectSnapPreview, stopAnimLoop, isPlaying]);
 
   // Native wheel routing: Ctrl/Cmd -> divisor (bubbles), Alt (+Shift) -> timeline seek, roll area -> vertical pitch scroll
   React.useEffect(() => {
@@ -1175,13 +1286,13 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       return;
     }
 
-    // Empty grid press: click adds a note (or clears existing selection); drag >= 5px or long-press >= 180ms starts marquee selection
+    // Empty grid press: click adds a note; drag >= 5px or long-press >= 180ms starts marquee selection
     const baseSelection = new Set(selectedIds);
-    const hadSelection = baseSelection.size > 0;
     const shiftKey = e.shiftKey;
     const longPressTimer = window.setTimeout(() => {
       const curDrag = rollDragRef.current;
       if (!curDrag || curDrag.kind !== 'pending-empty') return;
+      objectSnapPreviewTimeRef.current = null;
       const mode: 'replace' | 'toggle' = curDrag.shiftKey ? 'toggle' : 'replace';
       rollDragRef.current = {
         kind: 'marquee',
@@ -1210,7 +1321,6 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       startX: x,
       startY: y,
       shiftKey,
-      hadSelection,
       baseSelection,
       longPressTimer,
     };
@@ -1220,6 +1330,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
   const handleGridPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = gridCanvasRef.current;
     if (!canvas) return;
+    lastGridPointerClientRef.current = { x: e.clientX, y: e.clientY };
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
@@ -1234,6 +1345,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
           if (drag.longPressTimer !== null) {
             window.clearTimeout(drag.longPressTimer);
           }
+          objectSnapPreviewTimeRef.current = null;
           const mode: 'replace' | 'toggle' = drag.shiftKey ? 'toggle' : 'replace';
           const box: MarqueeRect = { x0: drag.startX, y0: drag.startY, x1: x, y1: y };
           rollDragRef.current = {
@@ -1261,6 +1373,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       }
 
       if (drag.kind === 'marquee') {
+        objectSnapPreviewTimeRef.current = null;
         drag.curX = x;
         drag.curY = y;
         const box: MarqueeRect = { x0: drag.startX, y0: drag.startY, x1: x, y1: y };
@@ -1279,6 +1392,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       }
 
       if (drag.kind === 'erase') {
+        objectSnapPreviewTimeRef.current = null;
         const hit = hitTestNote(activeNotes, x, y, {
           start,
           end,
@@ -1302,11 +1416,20 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       if (drag.kind === 'resize') {
         const rawEnd = xToTime(x, start, end, width);
         const minLen = Math.max(20, Math.round(getDefaultNoteLength(drag.anchorStartTime) * 0.5));
-        const nextAnchorLen = snapNoteLength(
+        const effMinLen = Math.min(minLen, 40);
+        const rawObjSnap = findObjectSnapAt(rawEnd, start, end, width);
+        const objSnap =
+          rawObjSnap !== null && rawObjSnap >= drag.anchorStartTime + effMinLen ? rawObjSnap : null;
+        if (objectSnapPreviewTimeRef.current !== objSnap) {
+          objectSnapPreviewTimeRef.current = objSnap;
+          scheduleDraw();
+        }
+        const nextAnchorLen = resolveSnappedNoteLength(
           drag.anchorStartTime,
           rawEnd,
           snapTime,
-          Math.min(minLen, 40),
+          effMinLen,
+          objSnap,
         );
         const deltaLengthMs = nextAnchorLen - drag.anchorStartLength;
         setCursorStyle('ew-resize');
@@ -1324,7 +1447,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
             kind: 'resize',
             snapshots: drag.snapshots,
             deltaLengthMs,
-            minLengthMs: Math.min(minLen, 40),
+            minLengthMs: effMinLen,
           }),
         );
         return;
@@ -1333,7 +1456,18 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       if (drag.kind === 'move') {
         setCursorStyle('grabbing');
         const rawStart = xToTime(x, start, end, width) - drag.timeOffsetMs;
-        const nextAnchorTime = snapNoteTime(rawStart, snapTime);
+        const minSnapTime = drag.snapshots.reduce(
+          (minT, s) => Math.min(minT, s.time),
+          drag.anchorStartTime,
+        );
+        const minAnchorTime = Math.max(0, drag.anchorStartTime - minSnapTime);
+        const rawObjSnap = findObjectSnapAt(rawStart, start, end, width);
+        const objSnap = rawObjSnap !== null && rawObjSnap >= minAnchorTime ? rawObjSnap : null;
+        if (objectSnapPreviewTimeRef.current !== objSnap) {
+          objectSnapPreviewTimeRef.current = objSnap;
+          scheduleDraw();
+        }
+        const nextAnchorTime = resolveSnappedNoteTime(rawStart, snapTime, objSnap);
         const deltaTimeMs = nextAnchorTime - drag.anchorStartTime;
         const deltaPitch = pitch - drag.anchorStartPitch;
         if (deltaTimeMs !== drag.lastDeltaTime || deltaPitch !== drag.lastDeltaPitch) {
@@ -1366,6 +1500,12 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       scrollTop: scrollTopRef.current,
       rowHeight: DEFAULT_ROW_HEIGHT,
     });
+    const rawTime = xToTime(x, start, end, width);
+    const nextSnapPreview = hit ? null : findObjectSnapAt(rawTime, start, end, width);
+    if (objectSnapPreviewTimeRef.current !== nextSnapPreview) {
+      objectSnapPreviewTimeRef.current = nextSnapPreview;
+      scheduleDraw();
+    }
     const hitNote = hit?.part === 'resize' ? activeNotes.find((n) => n.id === hit.id) : undefined;
     setHoverInfo({
       pitch,
@@ -1386,9 +1526,9 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       if (drag.longPressTimer !== null) {
         window.clearTimeout(drag.longPressTimer);
       }
-      if (!commitClick) return;
-      if (drag.hadSelection) {
-        setSelectedIds(new Set());
+      if (!commitClick) {
+        objectSnapPreviewTimeRef.current = null;
+        scheduleDraw();
         return;
       }
       const canvas = gridCanvasRef.current;
@@ -1397,21 +1537,37 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       const width = Math.max(1, rect.width);
       const { start, end } = getRangeForCanvas(canvas, getCurrentTime());
       const rawTime = xToTime(drag.startX, start, end, width);
-      const snappedT = snapNoteTime(rawTime, snapTime);
+      const objSnap = findObjectSnapAt(rawTime, start, end, width);
+      const snappedT = resolveSnappedNoteTime(rawTime, snapTime, objSnap);
       const pitch = yToPitch(drag.startY, scrollTopRef.current, DEFAULT_ROW_HEIGHT);
+      const existing = activeNotes.find((n) => n.pitch === pitch && Math.abs(n.time - snappedT) < 1);
+      if (existing) {
+        objectSnapPreviewTimeRef.current = null;
+        setSelectedIds(new Set([existing.id]));
+        const voice = onAudition(existing.pitch, existing.velocity);
+        window.setTimeout(() => voice.release(), 180);
+        setCursorStyle('crosshair');
+        scheduleDraw();
+        return;
+      }
       const defaultLen = Math.max(40, Math.round(getDefaultNoteLength(snappedT)));
       const vel = lastVelocityRef.current;
 
       let createdNote: MidiNote | null = null;
       onTrackChange((prev) => {
-        const prevIds = new Set(prev.notes.map((old) => old.id));
+        const curNotes = getActiveMidiChannel(prev)?.notes ?? prev.notes;
+        if (curNotes.some((n) => n.pitch === pitch && Math.abs(n.time - snappedT) < 1)) {
+          return prev;
+        }
+        const prevIds = new Set(curNotes.map((old) => old.id));
         const next = addNote(prev, {
           time: snappedT,
           length: defaultLen,
           pitch,
           velocity: vel,
         });
-        createdNote = next.notes.find((n) => !prevIds.has(n.id)) ?? null;
+        const nextNotes = getActiveMidiChannel(next)?.notes ?? next.notes;
+        createdNote = nextNotes.find((n) => !prevIds.has(n.id)) ?? null;
         return next;
       });
 
@@ -1421,11 +1577,14 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
         const voice = onAudition(added.pitch, added.velocity);
         window.setTimeout(() => voice.release(), 180);
       }
+      objectSnapPreviewTimeRef.current = null;
       setCursorStyle('crosshair');
+      scheduleDraw();
       return;
     }
 
     if (drag.kind === 'marquee') {
+      objectSnapPreviewTimeRef.current = null;
       marqueeRectRef.current = null;
       if (!commitClick) {
         setSelectedIds(new Set(drag.baseSelection));
@@ -1435,6 +1594,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       return;
     }
 
+    objectSnapPreviewTimeRef.current = null;
     if (drag.kind === 'move') {
       drag.voice?.release();
       if (!commitClick) {
@@ -1449,6 +1609,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       setSelectedIds(new Set(drag.preDragSelection));
     }
 
+    scheduleDraw();
     setCursorStyle(drag.kind === 'resize' ? 'ew-resize' : drag.kind === 'move' ? 'grab' : 'crosshair');
   };
   React.useLayoutEffect(() => {
@@ -1776,6 +1937,22 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
               />
             )}
           </div>
+
+          <button
+            type="button"
+            className={`editor-midi-btn is-icon ${objectSnapEnabled ? 'is-active' : ''}`}
+            data-testid="midi-object-snap-btn"
+            aria-pressed={objectSnapEnabled}
+            aria-label={objectSnapEnabled ? '关闭物件时间轴吸附' : '开启物件时间轴吸附'}
+            title={
+              objectSnapEnabled
+                ? '关闭物件时间轴吸附（已开启：靠近物件头/折返/尾自动对齐）'
+                : '开启物件时间轴吸附（靠近物件头/折返/尾时自动对齐）'
+            }
+            onClick={() => setObjectSnapEnabled((v) => !v)}
+          >
+            <Magnet size={14} />
+          </button>
 
           <button
             type="button"
@@ -2118,8 +2295,11 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
                 onPointerUp={() => finishGridPointer(true)}
                 onPointerCancel={() => finishGridPointer(false)}
                 onPointerLeave={() => {
+                  lastGridPointerClientRef.current = null;
+                  objectSnapPreviewTimeRef.current = null;
                   setHoverInfo(null);
                   setCursorStyle('default');
+                  scheduleDraw();
                 }}
               />
               {!activeChannel && (

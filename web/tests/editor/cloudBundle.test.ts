@@ -1,7 +1,10 @@
 // 编辑器云端保存的打包 / 上传 / 读回（2026-10-08）：从本机缓存取当前文件的全部内容（谱面 + 音频 + 背景 +
 // 内嵌音效 + 谱面集其余难度），按内容哈希上传缺的文件，再建版本；读回时写进本机缓存并标记为已同步。
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CLOUD_MAX_BLOB_BYTES, validateCloudBudget, validateCloudManifest } from '@/editor/cloud/cloudManifestPolicy';
+import { addCustomSynthChannel, addNote, collectReferencedCustomSampleIds, DEFAULT_MIDI_TRACK } from '@/editor/midi/midiTrack';
+import { clearMidiMemoryStore, loadCustomMidiSample, loadMidiTrack, saveCustomMidiSample, saveMidiTrack } from '@/editor/midi/midiStore';
 import { createEmptyBeatmapData } from '@/editor/beatmap/types';
 import type { CloudApi, CloudSaveDetail, CloudSaveSummary } from '@/editor/cloud/cloudApi';
 import { buildCloudBundle, downloadCloudSave, sha256Hex, uploadCloudBundle, writeRestoredFile } from '@/editor/cloud/cloudBundle';
@@ -224,7 +227,104 @@ describe('buildCloudBundle', () => {
   });
 });
 
+describe('云端 MIDI', () => {
+  afterEach(clearMidiMemoryStore);
+  const sample = { id: 'sample1', name: 'Bell', bytes: Uint8Array.of(10, 20), mime: 'audio/wav' };
+  const note = addNote(DEFAULT_MIDI_TRACK, { time: 100, pitch: 61, length: 200, velocity: 0.7 });
+  const custom = addCustomSynthChannel(note, { id: sample.id, name: sample.name, source: 'local', rootNote: 60 });
+  const meta = { fileKey: 'p_abc', name: 'song' };
+
+  it('仅编辑 MIDI 也新建云端版本，保留多难度和同名不同内容的本机音色', async () => {
+    const { store, assets } = await seeded();
+    const srv = fakeServer();
+    const old = await buildCloudBundle(record(), assets);
+    expect(old.manifest.midi).toBeUndefined();
+    await uploadCloudBundle(srv.api, old, meta);
+    await saveMidiTrack('p_abc:d1', note);
+    const edited = await buildCloudBundle(record(), assets);
+    expect((await uploadCloudBundle(srv.api, edited, meta)).unchanged).toBe(false);
+    await saveMidiTrack('p_abc:d2', custom);
+    await expect(buildCloudBundle(record(), assets)).rejects.toThrow('缺少 MIDI');
+    await saveCustomMidiSample(sample);
+    const bundle = await buildCloudBundle(record(), assets);
+    expect(bundle.manifest.midi?.tracks.map(t => t.id)).toEqual(['d1', 'd2']);
+    expect(bundle.manifest.midi?.samples).toHaveLength(1);
+    const { save } = await uploadCloudBundle(srv.api, bundle, meta);
+    clearMidiMemoryStore();
+    await saveCustomMidiSample({ ...sample, bytes: Uint8Array.of(77) });
+    const file = await downloadCloudSave(srv.api, save.id);
+    await writeRestoredFile(store, assets, file);
+    expect(await loadMidiTrack('p_abc:d1')).toEqual(note);
+    const restored = await loadMidiTrack('p_abc:d2');
+    const [newId] = collectReferencedCustomSampleIds(restored!);
+    expect(newId).not.toBe(sample.id);
+    expect((await loadCustomMidiSample(newId))?.bytes).toEqual(sample.bytes);
+    expect((await loadCustomMidiSample(sample.id))?.bytes).toEqual(Uint8Array.of(77));
+    const legacy = await downloadCloudSave(srv.api, srv.saves[0].id);
+    await writeRestoredFile(store, assets, legacy);
+    expect(legacy.record.id).not.toBe('p_abc');
+    expect(await loadMidiTrack('p_abc:d1')).toEqual(note);
+  });
+
+  it('清单拒绝错配和重复难度、超限音色，恢复拒绝缺少的音色引用', async () => {
+    const { assets } = await seeded();
+    await saveCustomMidiSample(sample);
+    await saveMidiTrack('p_abc:d1', custom);
+    const bundle = await buildCloudBundle(record(), assets);
+    const midi = bundle.manifest.midi!;
+    const [track] = midi.tracks;
+    for (const tracks of [[track, track], [{ ...track, id: 'unknown' }]]) {
+      expect(() => validateCloudManifest({ ...bundle.manifest, midi: { ...midi, tracks } })).toThrow();
+    }
+    const sizes = new Map([...bundle.blobs].map(([sha, blob]) => [sha, blob.size]));
+    sizes.set(midi.samples[0].sha, 20 * 1024 * 1024 + 1);
+    expect(() => validateCloudBudget(bundle.manifest, bundle.manifestSha, sizes)).toThrow('安全加载限制');
+    midi.samples = [];
+    const blob = new Blob([JSON.stringify(bundle.manifest)]);
+    const manifest = await sha256Hex(blob);
+    const srv = fakeServer();
+    srv.blobs.set(manifest, blob);
+    for (const [sha, source] of bundle.blobs) srv.blobs.set(sha, source);
+    const { save } = await srv.api.createSave({ ...meta, manifest, blobs: [...srv.blobs.keys()] });
+    await expect(downloadCloudSave(srv.api, save.id)).rejects.toThrow('音色清单');
+  });
+
+  it('主工程落盘失败时回滚新音轨和音色', async () => {
+    const { store, assets } = await seeded();
+    const srv = fakeServer();
+    await saveCustomMidiSample(sample);
+    await saveMidiTrack('p_abc:d2', custom);
+    const { save } = await uploadCloudBundle(srv.api, await buildCloudBundle(record(), assets), meta);
+    clearMidiMemoryStore();
+    const restored = await downloadCloudSave(srv.api, save.id);
+    vi.spyOn(store, 'replaceWithAssets').mockRejectedValueOnce(new Error('quota'));
+    await expect(writeRestoredFile(store, assets, restored)).rejects.toThrow('quota');
+    expect(await loadMidiTrack('p_abc:d2')).toBeNull();
+    expect(await loadCustomMidiSample(sample.id)).toBeNull();
+  });
+});
+
 describe('uploadCloudBundle', () => {
+  it('限制在途上传总量，同时允许小文件并发', async () => {
+    const { assets } = await seeded();
+    const srv = fakeServer();
+    const bundle = await buildCloudBundle(record(), assets);
+    const [first, second] = [...bundle.blobs.values()];
+    Object.defineProperty(first, 'size', { value: CLOUD_MAX_BLOB_BYTES });
+    Object.defineProperty(second, 'size', { value: CLOUD_MAX_BLOB_BYTES });
+    let bytes = 0, active = 0, peak = 0, peakBytes = 0;
+    srv.api.putBlob = async (_sha, blob) => {
+      peakBytes = Math.max(peakBytes, bytes += blob.size);
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      bytes -= blob.size;
+      --active;
+    };
+    await uploadCloudBundle(srv.api, bundle, { fileKey: 'p_abc', name: 'song' });
+    expect(peakBytes).toBe(CLOUD_MAX_BLOB_BYTES);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
   it('只上传缺的文件，再建版本；同样内容再存 → 不上传任何文件、unchanged', async () => {
     const { assets } = await seeded();
     const srv = fakeServer();

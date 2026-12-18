@@ -97,8 +97,12 @@ export class EditorAuditioner {
 
   /** 单文件试听互斥：新点击立即停止上一段，加载乱序时只播放最后一次请求。 */
   auditionUrl(url: string, volume = 80): void {
+    this.auditionUrls([url], volume);
+  }
+
+  auditionUrls(urls: readonly string[], volume = 80): void {
     this.stopUrl();
-    this.playPreview([{ url, volume }], this.urlGeneration, true);
+    this.playPreview(urls.map(url => ({ url, volume })), this.urlGeneration, true);
   }
 
   /**
@@ -108,12 +112,12 @@ export class EditorAuditioner {
   auditionPreviewSpecs(specs: readonly AuditionPreviewSpec[]): void {
     this.stopUrl();
     const urls = specs.flatMap((spec) => {
-      const url = this.resolver.resolve(spec.bank, spec.name, spec.customIndex, spec.sampleRef, spec.rawFilename);
-      if (!url) {
+      const layers = this.resolver.resolveAll(spec.bank, spec.name, spec.customIndex, spec.sampleRef, spec.rawFilename);
+      if (!layers.length) {
         this.onNotice?.(`样本缺失：${spec.bank}-${spec.name}`);
         return [];
       }
-      return [{ url, volume: spec.volume }];
+      return layers.map(url => ({ url, volume: spec.volume }));
     });
     this.playPreview(urls, this.urlGeneration);
   }
@@ -183,24 +187,25 @@ export class EditorAuditioner {
   }
 
   private playSpec(spec: HitSoundSampleSpec): void {
-    const url = this.resolver.resolveSpec(spec);
-    if (!url) {
+    const urls = this.resolver.resolveSpecAll(spec);
+    if (!urls.length) {
       this.onNotice?.(`样本缺失：${spec.bank}-${spec.name}`);
       return;
     }
-    this.playUrl(url, spec.volume, () => this.onNotice?.(`样本加载失败：${url}`));
-  }
-
-  private playUrl(url: string, volume: number, onError: () => void): void {
     const ctx = this.cache.audioContext;
     if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
-    void this.cache
-      .get(url)
-      .then((buf) => {
-        this.cache.playSample(buf, { volume });
+    void Promise.allSettled(urls.map(url => this.cache.get(url))).then(results => {
+      const when = ctx.currentTime;
+      results.forEach((result, i) => {
+        const url = urls[i];
+        if (result.status === 'rejected') {
+          this.onNotice?.(`样本加载失败：${url}`);
+          return;
+        }
+        this.cache.playSample(result.value, { volume: spec.volume, when });
         this.played++;
         this.onPlayed?.(url, this.played);
-      })
-      .catch(onError);
+      });
+    });
   }
 }

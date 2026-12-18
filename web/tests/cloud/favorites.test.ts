@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createSession, deleteRecommendation } from '../../cloud/src/db';
+import { resetBuiltinFavoritesCacheForTest } from '../../cloud/src/builtinFavorites';
 import { apiFavoritesMine, apiFavoriteToggle } from '../../cloud/src/social';
 import { soundLibraryObjectKey } from '../../cloud/src/soundContents';
 import { ensureFavoriteBeatmaps } from '../../cloud/src/favoriteBeatmaps';
@@ -339,4 +340,107 @@ it('resolves the displayed multi-library file page without per-row library or fi
   expect(result.file[0]).toMatchObject({ libraryName: 'Lib124', filename: 'hit.wav', size: 42, available: true });
   expect(result.counts.file).toBe(25);
   expect(prepare.mock.calls.filter(([sql]) => /FROM (libraries WHERE id = |library_files WHERE library_id = )\?/i.test(sql))).toHaveLength(0);
+});
+
+describe('站内内置鼓组与乐器云端收藏', () => {
+  beforeEach(() => {
+    resetBuiltinFavoritesCacheForTest();
+    const drumsCatalog = readFileSync(new URL('../../public/samples/drums/catalog.json', import.meta.url), 'utf8');
+    const instrumentsCatalog = readFileSync(new URL('../../public/samples/instruments/catalog.json', import.meta.url), 'utf8');
+    fixture.env.ASSETS = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/samples/drums/catalog.json')) {
+          return new Response(drumsCatalog, { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (url.endsWith('/samples/instruments/catalog.json')) {
+          return new Response(instrumentsCatalog, { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    } as unknown as Fetcher;
+  });
+
+  afterEach(() => {
+    resetBuiltinFavoritesCacheForTest();
+  });
+
+  it('支持站内鼓组与乐器样本的收藏、元数据解析、计数与取消，拦截不存在或非法路径', async () => {
+    expect((await toggle('file', 'drums:../secret.wav')).status).toBe(422);
+    expect((await toggle('file', 'drums:single')).status).toBe(422);
+    expect((await toggle('file', 'instruments:/abs.wav')).status).toBe(422);
+    expect((await toggle('file', 'drums:black-pearl/not-exist.wav')).status).toBe(404);
+    expect((await toggle('file', 'instruments:upright-kw/not-exist.wav')).status).toBe(404);
+
+    const drumTarget = 'drums:black-pearl/36-Pearl-22-Kick-1.wav';
+    const instTarget = 'instruments:upright-kw/A0vH.wav';
+    expect(await (await toggle('file', drumTarget)).json()).toEqual({ favorited: true, count: 1 });
+    expect(await (await toggle('file', instTarget)).json()).toEqual({ favorited: true, count: 1 });
+
+    const mineRes = await (await mine('file', token, '1')).json();
+    expect(mineRes.counts.file).toBe(2);
+    expect(mineRes.file).toHaveLength(2);
+    const drumRow = mineRes.file.find((f: { target_id: string }) => f.target_id === drumTarget);
+    const instRow = mineRes.file.find((f: { target_id: string }) => f.target_id === instTarget);
+    expect(drumRow).toMatchObject({
+      target_id: drumTarget,
+      libraryId: null,
+      libraryName: '站内音效库',
+      is_system: true,
+      available: true,
+      format: 'wav',
+      category: '__drums__/真实鼓组/黑珍珠/底鼓',
+    });
+    expect(instRow).toMatchObject({
+      target_id: instTarget,
+      libraryId: null,
+      libraryName: '站内音效库',
+      is_system: true,
+      available: true,
+      format: 'wav',
+      category: '__drums__/KW 立式钢琴/强奏',
+    });
+
+    expect(await (await toggle('file', drumTarget)).json()).toEqual({ favorited: false, count: 0 });
+    expect(await (await toggle('file', instTarget)).json()).toEqual({ favorited: false, count: 0 });
+  });
+
+  it('keys_only=1 返回超过 25 条的全部收藏键并保留规范化映射', async () => {
+    const drumsCatalog = JSON.parse(readFileSync(new URL('../../public/samples/drums/catalog.json', import.meta.url), 'utf8')) as {
+      packs: { id: string; samples: { file: string }[] }[];
+    };
+    const drumTargets = drumsCatalog.packs.flatMap((p) => p.samples.map((s) => `drums:${p.id}/${s.file}`)).slice(0, 26);
+    for (const target of drumTargets) {
+      expect((await toggle('file', target)).status).toBe(200);
+    }
+    fixture.sqlite.exec("INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,'file','2:normal.wav'),(1,'library','1'),(1,'beatmap','123')");
+
+    const url = new URL('https://example.test/api/favorites/mine?keys_only=1');
+    const keysRes = await (await apiFavoritesMine(new Request(url, { headers: { Cookie: `osl_session=${token}` } }), fixture.env, url)).json();
+    expect(Array.isArray(keysRes.keys)).toBe(true);
+    expect(keysRes.keys).toContain(`file:${drumTargets[0]}`);
+    expect(keysRes.keys).toContain(`file:${drumTargets[25]}`);
+    expect(keysRes.keys).toContain('file:2:__stable__/normal.wav');
+    expect(keysRes.keys).toContain('library:1');
+    expect(keysRes.keys).toContain('beatmap:123');
+    expect(keysRes.keys.filter((k: string) => k.startsWith('file:drums:'))).toHaveLength(26);
+  });
+
+  it('不完整的内置目录不会被缓存，下次有效响应可恢复识别', async () => {
+    const validCatalog = readFileSync(new URL('../../public/samples/drums/catalog.json', import.meta.url), 'utf8');
+    let attempts = 0;
+    fixture.env.ASSETS = {
+      fetch: async () => {
+        attempts++;
+        if (attempts === 1) {
+          return new Response(JSON.stringify({ version: 1, packs: [] }), { status: 200 });
+        }
+        return new Response(validCatalog, { status: 200 });
+      },
+    } as unknown as Fetcher;
+
+    expect((await toggle('file', 'drums:black-pearl/36-Pearl-22-Kick-1.wav')).status).toBe(404);
+    expect(await (await toggle('file', 'drums:black-pearl/36-Pearl-22-Kick-1.wav')).json()).toEqual({ favorited: true, count: 1 });
+    expect(attempts).toBe(2);
+  });
 });

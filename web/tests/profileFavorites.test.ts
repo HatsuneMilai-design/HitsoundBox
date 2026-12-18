@@ -33,6 +33,32 @@ describe('收藏素材映射', () => {
     expect(favoriteSoundEntry({ ...file, available: false })).toBeNull();
     expect(favoriteSoundEntry({ ...file, libraryId: null })).toBeNull();
   });
+  it('站内内置鼓组与乐器收藏映射为 /samples/drums 与 /samples/instruments 音源', () => {
+    const drum = favoriteSoundEntry({
+      ...file,
+      libraryId: null,
+      is_system: true,
+      target_id: 'drums:black-pearl/36-Pearl-22-Kick-1.wav',
+      path: 'black-pearl/36-Pearl-22-Kick-1.wav',
+      filename: 'Pearl-22-底鼓 力度1.wav',
+      category: '__drums__/真实鼓组/黑珍珠/底鼓',
+    })!;
+    expect(drum.baseUrl).toBe('/samples/drums');
+    expect(entryUrl(drum)).toBe('/samples/drums/black-pearl/36-Pearl-22-Kick-1.wav');
+
+    const inst = favoriteSoundEntry({
+      ...file,
+      libraryId: null,
+      is_system: true,
+      target_id: 'instruments:upright-kw/A0vH.wav',
+      path: 'upright-kw/A0vH.wav',
+      filename: '钢琴强奏 A0.wav',
+      category: '__drums__/KW 立式钢琴/强奏',
+    })!;
+    expect(inst.baseUrl).toBe('/samples/instruments');
+    expect(entryUrl(inst)).toBe('/samples/instruments/upright-kw/A0vH.wav');
+    expect(favoriteSoundEntry({ ...file, libraryId: null, available: false, target_id: 'drums:black-pearl/36-Pearl-22-Kick-1.wav' })).toBeNull();
+  });
   it('收藏卡保留当时难度与谱面元数据，并隔离推荐卡预览归属', () => {
     expect(favoriteBeatmapCard(beatmap)).toMatchObject({ id: -1, beatmapset_id: 39804, beatmap_id: 131052, difficulty: 'Extreme', preview_url: 'preview', comment: null });
   });

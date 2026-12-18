@@ -62,9 +62,12 @@ export async function apiEditorRecipients(request: Request, env: Env): Promise<R
     rows = await env.DB.prepare(`SELECT osu_id,username,avatar FROM users WHERE osu_id=? AND ${eligible} LIMIT 1`).bind(osuId,a.user.id).all<{osu_id:number;username:string;avatar:string|null}>();
   } else {
     const prefix = q.replace(/[\\%_]/g, '\\$&') + '%';
-    rows = await env.DB.prepare(`SELECT osu_id,username,avatar FROM users WHERE username LIKE ? ESCAPE '\\' COLLATE NOCASE AND ${eligible}
+    // Keep the indexed prefix plan where possible. D1 limits LIKE patterns to 50 bytes.
+    const short = new TextEncoder().encode(prefix).length <= 50;
+    const match = short ? "username LIKE ? ESCAPE '\\' COLLATE NOCASE" : 'instr(lower(username), lower(?)) = 1';
+    rows = await env.DB.prepare(`SELECT osu_id,username,avatar FROM users WHERE ${match} AND ${eligible}
       ORDER BY CASE WHEN username=? COLLATE NOCASE THEN 0 ELSE 1 END,username COLLATE NOCASE,osu_id LIMIT 10`)
-      .bind(prefix,a.user.id,q).all<{osu_id:number;username:string;avatar:string|null}>();
+      .bind(short ? prefix : q,a.user.id,q).all<{osu_id:number;username:string;avatar:string|null}>();
   }
   return privateJson({ users: rows.results.map(r => ({ osuId:r.osu_id,username:r.username,avatar:r.avatar ?? '' })) });
 }

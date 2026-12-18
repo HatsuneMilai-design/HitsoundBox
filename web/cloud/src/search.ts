@@ -10,10 +10,8 @@ import { publicLibrarySql } from './publicLibraryPolicy';
 import { ensureBeatmapMetadataSchema } from './beatmapMetadata';
 import { ensureFavoriteBeatmaps } from './favoriteBeatmaps';
 
-/** Escape LIKE metacharacters (with ESCAPE '\'). */
-export function escapeLike(q: string) {
-  return q.replace(/[\\%_]/g, (c) => '\\' + c);
-}
+// D1 caps LIKE patterns at 50 UTF-8 bytes including wildcards and escaping.
+// instr preserves literal substring matching for long and multibyte queries.
 
 const EMPTY = { files: [], libraries: [], users: [] };
 
@@ -79,15 +77,14 @@ export function buildBeatmapSearchQuery(q: unknown, requesterId: number | null, 
   const tokens = String(q ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 5);
   const args: (string | number)[] = [requesterId ?? -1, requesterId ?? -1];
   const where = tokens.map(token => {
-    const like = `%${escapeLike(token)}%`;
-    args.push(like, like, like, like, like, like);
+    args.push(token, token, token, token, token, token);
     const aliasKey = token.toLowerCase();
     const alias = Object.hasOwn(BEATMAP_ALIASES, aliasKey) ? BEATMAP_ALIASES[aliasKey] : undefined;
     if (alias) args.push(alias.value);
-    return `(lower(c.title) LIKE lower(?) ESCAPE '\\'
-      OR lower(c.artist) LIKE lower(?) ESCAPE '\\' OR lower(c.mapper) LIKE lower(?) ESCAPE '\\'
-      OR lower(m.tags) LIKE lower(?) ESCAPE '\\' OR lower(m.genre) LIKE lower(?) ESCAPE '\\'
-      OR lower(m.language) LIKE lower(?) ESCAPE '\\'${alias ? ` OR lower(m.${alias.field}) = lower(?)` : ''})`;
+    return `(instr(lower(c.title), lower(?)) > 0
+      OR instr(lower(c.artist), lower(?)) > 0 OR instr(lower(c.mapper), lower(?)) > 0
+      OR instr(lower(m.tags), lower(?)) > 0 OR instr(lower(m.genre), lower(?)) > 0
+      OR instr(lower(m.language), lower(?)) > 0${alias ? ` OR lower(m.${alias.field}) = lower(?)` : ''})`;
   });
   const value = Number(offsetValue);
   const offset = Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -163,8 +160,7 @@ export function buildSearchQueries(
 ): { files: SqlPair; libraries: SqlPair; users: SqlPair } | null {
   const query = String(q ?? '').trim();
   if (!query) return null;
-  const like = `%${escapeLike(query)}%`;
-  const num = /^\d+$/.test(query) ? Number(query) : null;
+  const num = /^\d+$/.test(query) && Number.isSafeInteger(Number(query)) ? Number(query) : null;
   const vis = `((l.visibility = 'public' AND (l.is_system = 1 OR l.verification_status IN ('verified','approved')) AND (l.status IS NULL OR l.status != 'hidden')) OR l.owner_id = ?)`;
   const rid = requesterId ?? -1;
 
@@ -178,7 +174,7 @@ export function buildSearchQueries(
   const fileWhere = [vis];
   const fileArgs: (string | number)[] = [rid];
   // One literal trigram phrase narrows the candidate set. The original predicate below
-  // still checks all tokens, including short words and literal LIKE metacharacters.
+  // still checks all tokens, including short words and literal punctuation.
   const indexedToken = typeof indexedFiles === 'string' ? indexedFiles : indexedFiles && searchIndexTokens(query)[0];
   if (indexedToken) {
     const phrase = quotedPhrase(indexedToken);
@@ -192,13 +188,12 @@ export function buildSearchQueries(
     fileArgs.push(phrase, phrase);
   }
   for (const token of tokens) {
-    const tokenLike = `%${escapeLike(token)}%`;
-    fileWhere.push(`(lower(f.filename) LIKE lower(?) ESCAPE '\\'
-      OR lower(f.path) LIKE lower(?) ESCAPE '\\'
+    fileWhere.push(`(instr(lower(f.filename), lower(?)) > 0
+      OR instr(lower(f.path), lower(?)) > 0
       OR EXISTS (SELECT 1 FROM file_tags ft
                  WHERE ft.library_id = f.library_id AND ft.path = f.path
-                   AND ft.tag LIKE lower(?) ESCAPE '\\'))`);
-    fileArgs.push(tokenLike, tokenLike, tokenLike);
+                   AND instr(lower(ft.tag), lower(?)) > 0))`);
+    fileArgs.push(token, token, token);
   }
   const format = typeof filters.format === 'string' ? filters.format.toLowerCase() : null;
   if (format && ['wav', 'ogg', 'mp3'].includes(format)) {
@@ -255,13 +250,13 @@ export function buildSearchQueries(
   // ── libraries ──
   const libWhere = [
     vis,
-    `(lower(l.library_name) LIKE lower(?) ESCAPE '\\' OR lower(u.username) LIKE lower(?) ESCAPE '\\'
+    `(instr(lower(l.library_name), lower(?)) > 0 OR instr(lower(u.username), lower(?)) > 0
       OR EXISTS (SELECT 1 FROM library_tags lt
-                 WHERE lt.library_id = l.id AND lt.tag LIKE lower(?) ESCAPE '\\')
+                 WHERE lt.library_id = l.id AND instr(lower(lt.tag), lower(?)) > 0)
       ${num != null ? 'OR u.osu_id = ?' : ''})`,
   ];
   const libArgs: (string | number)[] =
-    num != null ? [rid, like, like, like, num] : [rid, like, like, like];
+    num != null ? [rid, query, query, query, num] : [rid, query, query, query];
   const minRating = numOrNull(filters.minRating);
   if (minRating != null) {
     libWhere.push(`(SELECT AVG(r.score) FROM ratings r WHERE r.library_id = l.id) >= ?`);
@@ -307,10 +302,10 @@ export function buildSearchQueries(
                    WHERE l.owner_id = u.id AND ((${publicLibrarySql('l')}) OR u.id = ?))
                    AS library_count
           FROM users u
-          WHERE u.osu_id IS NOT NULL AND (lower(u.username) LIKE lower(?) ESCAPE '\\'
+          WHERE u.osu_id IS NOT NULL AND (instr(lower(u.username), lower(?)) > 0
           ${num != null ? 'OR u.osu_id = ?' : ''})
           ORDER BY u.is_system_user DESC, lower(u.username) LIMIT 10`,
-    args: num != null ? [rid, like, num] : [rid, like],
+    args: num != null ? [rid, query, num] : [rid, query],
   };
 
   return { files, libraries, users };

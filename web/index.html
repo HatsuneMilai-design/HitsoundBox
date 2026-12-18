@@ -11,10 +11,10 @@
     <title>HitsoundBox</title>
     <style>
       /*
-       * 页面跳转加载动画（2026-10-09 用户要求「贴合项目主题、要炫酷、扁平化、整个过程要丝滑」）。
+       * 页面跳转加载动画（2026-12-17 改版：贴合 BrandLogo 与 favicon 配色及设计）。
        * 扁平化：纯色 + 硬边几何，不用渐变 / 阴影 / 发光 / 模糊（tests/pageLoaderAssets.test.ts 守着）。
-       * osu! 打击圆：白色缩圈收拢 → 打中时圆弹一下、白片一闪、两圈声波环炸开（粉 = hitsound、青 = finish）；
-       * 外圈慢转的点线环（spinner）、反转的双色弧、圆里跳动的音频柱、下方随节拍流动的三色频谱、来回滑动的进度条。
+       * 深色圆角方块底（#19191f）+ 粉色（#ff66ab）6 根呼吸音频波纹条（还原 favicon / AudioLines 几何比例）、
+       * 同形圆角方框节拍扩散波纹、纯白粗体 HitsoundBox 字标、极简细进度条。
        * 纯 CSS（CSP 不允许内联脚本）；src/lib/pageTransition.ts 切 data-phase：
        * entering / holding = 淡入盖住，leaving = 中心放大淡出 + 整层淡出，idle = 隐藏且动画暂停。
        * 第一帧 data-phase="holding" 盖住首次加载；脚本没接管（没打 data-js）时 20s 后自己隐藏。
@@ -27,8 +27,6 @@
         --pl-enter:220ms;
         --pl-leave:360ms;
         --pk: #ff66ab;
-        --cy: #66ccff;
-        --vi: #a78bfa;
         --beat: 1.2s;
         position: fixed;
         inset: 0;
@@ -75,7 +73,7 @@
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 28px;
+        gap: 22px;
         transform: scale(0.92);
         opacity: 0;
         transition:
@@ -95,128 +93,66 @@
         opacity: 0;
       }
 
-      /* 打击圆舞台 */
+      /* Logo 舞台 */
       #page-loader .pl-stage {
         position: relative;
-        width: 200px;
-        height: 200px;
+        width: 168px;
+        height: 168px;
         display: grid;
         place-items: center;
       }
       #page-loader .pl-stage > * {
         position: absolute;
         box-sizing: border-box;
-        border-radius: 50%;
       }
-      #page-loader .pl-pulse {
-        width: 148px;
-        height: 148px;
-        background: #17121f;
-        animation: pl-pulse var(--beat) cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
-        animation-delay: calc(var(--beat) * -0.15);
-      }
-      #page-loader .pl-ticks {
-        width: 190px;
-        height: 190px;
-        border: 3px dotted var(--pk);
-        opacity: 0.5;
-        animation: pl-spin 10s linear infinite;
-      }
-      #page-loader .pl-ring {
-        width: 168px;
-        height: 168px;
-        border: 3px solid transparent;
-        border-top-color: var(--cy);
-        border-bottom-color: var(--pk);
-        animation: pl-spin 1.8s linear infinite reverse;
-      }
+      /* 同形圆角方块节拍波纹 */
       #page-loader .pl-ripple {
-        width: 92px;
-        height: 92px;
-        border: 3px solid var(--pk);
+        width: 96px;
+        height: 96px;
+        border-radius: 26px;
+        border: 2px solid var(--pk);
         opacity: 0;
-        animation: pl-ripple var(--beat) cubic-bezier(0.1, 0.7, 0.3, 1) infinite;
-        animation-delay: calc(var(--beat) * -0.15);
+        animation: pl-ripple var(--beat) cubic-bezier(0.15, 0.6, 0.3, 1) infinite;
       }
       #page-loader .pl-ripple.pl-b {
-        border: 2px solid var(--cy);
-        animation-name: pl-ripple-b;
-        animation-delay: calc(var(--beat) * -0.15 + 90ms);
+        animation-delay: calc(var(--beat) / 2);
+        border-width: 1.5px;
       }
-      #page-loader .pl-approach {
-        width: 92px;
-        height: 92px;
-        border: 3px solid #fff;
-        animation: pl-approach var(--beat) linear infinite;
-      }
-      #page-loader .pl-circle {
-        width: 92px;
-        height: 92px;
+      /* Logo 圆角方块底 */
+      #page-loader .pl-tile {
+        width: 96px;
+        height: 96px;
+        border-radius: 26px;
+        background: #19191f;
+        border: 1px solid #2a2433;
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 4px;
-        border: 5px solid #fff;
-        background: var(--pk);
-        animation: pl-hit var(--beat) cubic-bezier(0.3, 0, 0.2, 1) infinite;
+        gap: 6px;
+        animation: pl-beat var(--beat) cubic-bezier(0.3, 0, 0.2, 1) infinite;
       }
-      #page-loader .pl-circle i {
-        width: 5px;
-        height: 34px;
+      /* AudioLines 音频条（按 favicon 几何比例放大 3 倍）：15/39/60/27/45/15px */
+      #page-loader .pl-tile i {
+        width: 6px;
+        height: var(--h);
         border-radius: 3px;
-        background: #fff;
-        animation: pl-bar 0.6s ease-in-out infinite alternate;
-        animation-delay: calc(var(--i) * -110ms);
-      }
-      #page-loader .pl-flash {
-        width: 92px;
-        height: 92px;
-        background: #fff;
-        opacity: 0;
-        animation: pl-flash var(--beat) ease-out infinite;
-      }
-
-      /* 三色频谱 */
-      #page-loader .pl-eq {
-        display: flex;
-        align-items: flex-end;
-        gap: 4px;
-        height: 30px;
-      }
-      #page-loader .pl-eq i {
-        width: 4px;
-        height: 100%;
-        border-radius: 2px;
         background: var(--pk);
-        transform-origin: 50% 100%;
-        transform: scaleY(0.25);
-        animation: pl-eq var(--beat) ease-in-out infinite;
-        animation-delay: calc(var(--i) * -75ms);
-      }
-      #page-loader .pl-eq i:nth-child(3n + 2) {
-        background: var(--vi);
-      }
-      #page-loader .pl-eq i:nth-child(3n) {
-        background: var(--cy);
+        animation: pl-wave 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+        animation-delay: calc(var(--i) * -140ms);
       }
       #page-loader .pl-title {
-        margin-top: -12px;
-        font-size: 12px;
+        font-size: 18px;
         font-weight: 700;
-        letter-spacing: 0.32em;
-        text-transform: uppercase;
-        color: #938cbe;
-      }
-      #page-loader .pl-title b {
-        color: var(--pk);
+        letter-spacing: -0.015em;
+        color: #f5f3f7;
       }
       #page-loader .pl-progress {
         position: relative;
-        margin-top: -16px;
-        width: 128px;
-        height: 3px;
-        border-radius: 2px;
-        background: #1f1f2a;
+        margin-top: -8px;
+        width: 112px;
+        height: 2px;
+        border-radius: 1px;
+        background: #1f1c27;
         overflow: hidden;
       }
       #page-loader .pl-progress::after {
@@ -225,10 +161,10 @@
         top: 0;
         bottom: 0;
         left: 0;
-        width: 40px;
-        border-radius: 2px;
+        width: 36px;
+        border-radius: 1px;
         background: var(--pk);
-        animation: pl-slide 0.9s ease-in-out infinite alternate;
+        animation: pl-slide 1.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
       }
       #page-loader .pl-sr {
         position: absolute;
@@ -239,126 +175,58 @@
         white-space: nowrap;
       }
 
-      @keyframes pl-approach {
-        0% {
-          transform: scale(2.6);
-          opacity: 0;
-        }
-        18% {
-          opacity: 1;
-        }
-        85% {
-          transform: scale(1);
-          opacity: 1;
-        }
-        86%,
+      @keyframes pl-wave {
+        0%,
         100% {
-          transform: scale(1);
-          opacity: 0;
+          transform: scaleY(1);
+        }
+        50% {
+          transform: scaleY(0.38);
         }
       }
-      @keyframes pl-hit {
+      @keyframes pl-beat {
         0%,
-        84% {
-          transform: scale(1);
-        }
-        90% {
-          transform: scale(1.1);
-        }
         100% {
           transform: scale(1);
         }
-      }
-      @keyframes pl-flash {
-        0%,
-        84% {
-          opacity: 0;
+        12% {
+          transform: scale(1.045);
         }
-        87% {
-          opacity: 0.6;
-        }
-        100% {
-          opacity: 0;
+        40% {
+          transform: scale(0.995);
         }
       }
       @keyframes pl-ripple {
         0% {
           transform: scale(1);
-          opacity: 1;
+          opacity: 0.7;
         }
         100% {
-          transform: scale(2.1);
+          transform: scale(1.7);
           opacity: 0;
-        }
-      }
-      @keyframes pl-ripple-b {
-        0% {
-          transform: scale(1);
-          opacity: 1;
-        }
-        100% {
-          transform: scale(2.7);
-          opacity: 0;
-        }
-      }
-      @keyframes pl-pulse {
-        0% {
-          transform: scale(1.08);
-        }
-        100% {
-          transform: scale(0.92);
-        }
-      }
-      @keyframes pl-spin {
-        to {
-          transform: rotate(360deg);
-        }
-      }
-      @keyframes pl-bar {
-        from {
-          transform: scaleY(0.3);
-        }
-        to {
-          transform: scaleY(1);
-        }
-      }
-      @keyframes pl-eq {
-        0%,
-        100% {
-          transform: scaleY(0.22);
-        }
-        18% {
-          transform: scaleY(1);
-        }
-        42% {
-          transform: scaleY(0.45);
-        }
-        66% {
-          transform: scaleY(0.78);
         }
       }
       @keyframes pl-slide {
-        to {
-          transform: translateX(88px);
+        0% {
+          transform: translateX(-36px);
+        }
+        100% {
+          transform: translateX(112px);
         }
       }
       @media (prefers-reduced-motion: reduce) {
-        #page-loader .pl-approach,
-        #page-loader .pl-ripple,
-        #page-loader .pl-flash {
+        #page-loader .pl-ripple {
           animation: none;
           opacity: 0;
         }
-        #page-loader .pl-ticks,
-        #page-loader .pl-ring,
-        #page-loader .pl-pulse,
-        #page-loader .pl-circle {
+        #page-loader .pl-tile {
           animation: none;
         }
-        #page-loader .pl-circle i,
-        #page-loader .pl-eq i,
+        #page-loader .pl-tile i {
+          animation: none;
+        }
         #page-loader .pl-progress::after {
-          animation-duration: 2.4s;
+          animation-duration: 2.8s;
         }
       }
     </style>
@@ -367,21 +235,13 @@
     <div id="page-loader" data-phase="holding" role="status" aria-live="polite">
       <div class="pl-core" aria-hidden="true">
         <div class="pl-stage">
-          <div class="pl-pulse"></div>
-          <div class="pl-ticks"></div>
-          <div class="pl-ring"></div>
           <div class="pl-ripple"></div>
           <div class="pl-ripple pl-b"></div>
-          <div class="pl-approach"></div>
-          <div class="pl-circle">
-            <i style="--i: 0"></i><i style="--i: 2"></i><i style="--i: 4"></i><i style="--i: 1"></i><i style="--i: 3"></i>
+          <div class="pl-tile">
+            <i style="--i: 0; --h: 15px"></i><i style="--i: 1; --h: 39px"></i><i style="--i: 2; --h: 60px"></i><i style="--i: 3; --h: 27px"></i><i style="--i: 4; --h: 45px"></i><i style="--i: 5; --h: 15px"></i>
           </div>
-          <div class="pl-flash"></div>
         </div>
-        <div class="pl-eq">
-          <i style="--i: 0"></i><i style="--i: 1"></i><i style="--i: 2"></i><i style="--i: 3"></i><i style="--i: 4"></i><i style="--i: 5"></i><i style="--i: 6"></i><i style="--i: 7"></i><i style="--i: 8"></i><i style="--i: 9"></i><i style="--i: 10"></i><i style="--i: 11"></i><i style="--i: 12"></i><i style="--i: 13"></i><i style="--i: 14"></i><i style="--i: 15"></i>
-        </div>
-        <div class="pl-title"><b>Hitsound</b>Box</div>
+        <div class="pl-title">HitsoundBox</div>
         <div class="pl-progress"></div>
       </div>
       <span class="pl-sr">加载中…</span>

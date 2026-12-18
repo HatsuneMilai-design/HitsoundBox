@@ -671,3 +671,27 @@ it('clears the live background during switches and only caches the active filena
   sync('final.jpg');
   expect(liveViewerAssets.getBackground()).toBeNull();
 });
+
+it('keeps the exact moved composite layer bytes when packing .hsb', async () => {
+  const { assetStore, data, deps, liveViewerAssets } = liveExport();
+  liveViewerAssets.deleteEmbeddedSample('kick.wav');
+  await assetStore.saveEmbeddedSample('host', 'kick.wav', new Blob(['old']));
+  await assetStore.saveEmbeddedSample('host', 'Kick.wav', new Blob([sample]));
+  data.sampleFiles = { 'soft-hitclap2': { kind: 'composite', layers: [
+    { kind: 'embedded', filename: 'Kick.wav' }, { kind: 'default', bank: 'soft', name: 'hitclap' },
+  ] } };
+  await renderExportHook(deps).doExportHsb();
+  const archive = await unpackHsbProject(new Uint8Array(await save.mock.calls[0][0].arrayBuffer()));
+  expect(archive.embeddedSamples).toMatchObject([{ filename: 'Kick.wav', bytes: sample }]);
+});
+
+it('includes viewer bytes referenced only inside a moved composite', async () => {
+  const { data, deps } = liveExport();
+  deps.isLiveViewerMap = () => true;
+  data.sampleFiles = { 'soft-hitclap2': { kind: 'composite', layers: [
+    { kind: 'embedded', filename: 'kick.wav' }, { kind: 'default', bank: 'soft', name: 'hitclap' },
+  ] } };
+  await renderExportHook(deps).doExportHsb();
+  const archive = await unpackHsbProject(new Uint8Array(await save.mock.calls[0][0].arrayBuffer()));
+  expect(archive.embeddedSamples).toMatchObject([{ filename: 'kick.wav', bytes: sample }]);
+});

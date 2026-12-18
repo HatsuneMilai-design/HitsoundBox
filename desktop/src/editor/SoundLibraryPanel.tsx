@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Folder,
   FolderOpen,
+  Heart,
   Library,
   Link2,
   Loader2,
@@ -21,7 +22,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { entryKey } from '@/lib/api';
+import { entryKey, soundFavoriteTargetId } from '@/lib/api';
 import { getLocalCachedUserInfo, localSoundCacheBadge, reconcileUserFolderIfPresent, useLocalSoundCache } from '@/lib/localSoundCache';
 import { SOUND_ENTRY_DRAG_TYPE, encodeSoundEntryDrag } from './hitsound/addSample';
 import { OFFICIAL_STABLE_SOUNDS, OFFICIAL_STABLE_TREE, STABLE_LIBRARY_NAME } from '@/lib/officialStable';
@@ -34,8 +35,11 @@ import {
 import { groupUserLibraries, userLibraryFiles, type UserLibraryGroup } from '@/lib/sounds/userLibraryTree';
 import { useStore } from '@/store';
 import { useSiteEvents } from '@/lib/siteEvents';
-import type { SoundEntry, TreeNode } from '@/types';
+import { useMyFavorites } from '@/lib/useMyFavorites';
+import { favoriteSoundEntry } from '@/lib/profileFavorites';
+import type { CommunityLibrary, SoundEntry, TreeNode } from '@/types';
 import { VirtualList } from './VirtualList';
+import { FavoriteButton } from '@/components/social/widgets';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { UserHoverCard } from '@/components/CategoryTree';
 import './SoundLibraryPanel.css';
@@ -99,7 +103,9 @@ type FlatTreeItem =
       testid: string;
       isRoot?: boolean;
       isOfficial?: boolean;
+      isMySounds?: boolean;
       hasTopDivider?: boolean;
+      favLibId?: number;
       user?: UserLibraryGroup;
       onToggle?: () => void;
     }
@@ -108,6 +114,7 @@ type FlatTreeItem =
       key: string;
       depth: number;
       entry: SoundEntry;
+      favoriteTargetId?: string;
     }
   | {
       kind: 'status';
@@ -115,6 +122,7 @@ type FlatTreeItem =
       depth: number;
       error?: string;
       testid?: string;
+      favLibId?: number;
       user?: UserLibraryGroup;
       onRetry?: () => void;
     };
@@ -125,9 +133,11 @@ function EntryRow(props: {
   entry: SoundEntry;
   boundCount: number;
   rebind: boolean;
+  favoriteTargetId: string | null;
   subtitle?: string;
   onAudition: () => void;
   onBind: () => void;
+  onFavoriteConfirmed?: (favorited: boolean) => void;
   onEdit?: () => void;
   onAdd?: () => void;
 }) {
@@ -162,6 +172,17 @@ function EntryRow(props: {
         <span className="sls-entry-bound" title={'已绑定 ' + props.boundCount + ' 个物件'} data-testid="sls-bound">
           绑{props.boundCount}
         </span>
+      )}
+      {props.favoriteTargetId !== null && (
+        <FavoriteButton
+          targetType="file"
+          targetId={props.favoriteTargetId}
+          showCount={false}
+          iconSize={13}
+          testId="sls-fav"
+          className="sls-entry-fav"
+          onToggleConfirmed={props.onFavoriteConfirmed}
+        />
       )}
       {props.onAdd && (
         <button
@@ -210,14 +231,15 @@ function TreeEntryRow(props: {
   entry: SoundEntry;
   boundCount: number;
   rebind: boolean;
+  favoriteTargetId: string | null;
   onAudition: () => void;
   onBind: () => void;
+  onFavoriteConfirmed?: (favorited: boolean) => void;
   onEdit?: () => void;
   onAdd?: () => void;
 }) {
   const { entry } = props;
   const label = entry.name.replace(/\.[^/.]+$/, '') || entry.name;
-  const durationLabel = formatCompactDuration(entry.duration);
   return (
     <div
       className="sls-tree-entry"
@@ -249,10 +271,16 @@ function TreeEntryRow(props: {
       <span className="sls-tree-entry-name">
         {label}
       </span>
-      {durationLabel && (
-        <span className="sls-tree-entry-meta">
-          {durationLabel}
-        </span>
+      {props.favoriteTargetId !== null && (
+        <FavoriteButton
+          targetType="file"
+          targetId={props.favoriteTargetId}
+          showCount={false}
+          iconSize={12}
+          testId="sls-fav"
+          className="sls-tree-entry-fav"
+          onToggleConfirmed={props.onFavoriteConfirmed}
+        />
       )}
       {props.boundCount > 0 && (
         <span className="sls-entry-bound" title={'已绑定 ' + props.boundCount + ' 个物件'} data-testid="sls-bound">
@@ -315,8 +343,13 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
   const currentUser = useStore((s) => s.user);
   const communityLibraries = useStore((s) => s.communityLibraries);
   const communityFiles = useStore((s) => s.communityFiles);
+  const myLibraries = useStore((s) => s.myLibraries);
+  const fetchMine = useStore((s) => s.fetchMine);
   const fetchLibraries = useStore((s) => s.fetchLibraries);
   const silentRefreshCommunityFiles = useStore((s) => s.silentRefreshCommunityFiles);
+  const fetchMyFavoriteKeys = useStore((s) => s.fetchMyFavoriteKeys);
+  const favorites = useMyFavorites();
+  const officialLibraryId = useMemo(() => communityLibraries.find((l) => l.is_system)?.id ?? null, [communityLibraries]);
   const localCacheState = useLocalSoundCache();
   const userGroups = useMemo(() => groupUserLibraries(communityLibraries), [communityLibraries]);
   const userViews = useMemo(() => userGroups.map((user) => {
@@ -328,6 +361,64 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
       loaded: user.libraries.every((library) => communityFiles[library.id] !== undefined),
     };
   }), [userGroups, communityFiles]);
+  const mySoundLibraries = useMemo<CommunityLibrary[]>(() => {
+    if (!currentUser) return [];
+    const byId = new Map<number, CommunityLibrary>();
+    for (const lib of myLibraries ?? []) {
+      if (!lib.is_system) byId.set(lib.id, lib);
+    }
+    for (const lib of communityLibraries) {
+      if (!lib.is_system && lib.owner_id === currentUser.id && !byId.has(lib.id)) {
+        byId.set(lib.id, lib);
+      }
+    }
+    return [...byId.values()];
+  }, [currentUser, myLibraries, communityLibraries]);
+  const mySoundGroup = useMemo<UserLibraryGroup | null>(() => {
+    if (!currentUser || mySoundLibraries.length === 0) return null;
+    return {
+      id: currentUser.id,
+      username: currentUser.username,
+      avatar: currentUser.avatar,
+      osuId: currentUser.osu_id,
+      libraries: mySoundLibraries,
+      count: mySoundLibraries.reduce((sum, lib) => sum + (lib.file_count ?? 0), 0),
+    };
+  }, [currentUser, mySoundLibraries]);
+  const mySoundView = useMemo(() => {
+    if (!mySoundGroup) return null;
+    const files = userLibraryFiles(mySoundGroup, communityFiles);
+    return {
+      user: mySoundGroup,
+      files,
+      tree: buildCategoryTree(files, mySoundGroup.username),
+      loaded: mySoundGroup.libraries.every((library) => communityFiles[library.id] !== undefined),
+    };
+  }, [mySoundGroup, communityFiles]);
+  const favSoundEntries = useMemo<Array<{ entry: SoundEntry; targetId: string }>>(() => {
+    if (!currentUser || !favorites.groups) return [];
+    const entries: Array<{ entry: SoundEntry; targetId: string }> = [];
+    for (const fav of favorites.groups.file ?? []) {
+      const entry = favoriteSoundEntry(fav);
+      if (entry) entries.push({ entry, targetId: fav.target_id });
+    }
+    return entries;
+  }, [currentUser, favorites.groups]);
+  const favLibraries = useMemo(() => {
+    if (!currentUser || !favorites.groups) return [];
+    const libs: Array<{ id: number; name: string }> = [];
+    for (const fav of favorites.groups.library ?? []) {
+      const id = Number(fav.target_id);
+      if (!fav.available || fav.is_system || !Number.isSafeInteger(id) || id <= 0) continue;
+      libs.push({ id, name: fav.name ?? `音效库 #${id}` });
+    }
+    return libs;
+  }, [currentUser, favorites.groups]);
+  const showMyFavorites = Boolean(currentUser && (favSoundEntries.length > 0 || favLibraries.length > 0));
+  const hasMySoundFiles = useMemo(() => mySoundLibraries.some((lib) => (
+    communityFiles[lib.id] !== undefined ? communityFiles[lib.id].length > 0 : (lib.file_count ?? 0) > 0
+  )), [mySoundLibraries, communityFiles]);
+  const showMySounds = Boolean(currentUser && mySoundView !== null && hasMySoundFiles);
 
   const [query, setQuery] = useState('');
   const [searchHits, setSearchHits] = useState<LibrarySearchHit[] | null>(null);
@@ -343,6 +434,12 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
   }
   const [openNodes, setOpenNodes] = useState<Record<string, boolean>>({ stable: true });
   useEffect(() => {
+    if (mySoundView && openNodes['my-sounds'] && mySoundView.loaded) {
+      const info = getLocalCachedUserInfo(mySoundView.user.id, mySoundView.user.username, undefined, mySoundView.user.count);
+      if (info.folderExists && (!info.cached || info.partial) && !info.reconciling) {
+        void reconcileUserFolderIfPresent(mySoundView.user).catch(() => {});
+      }
+    }
     for (const { user, loaded } of userViews) {
       if (!openNodes[`user${user.id}`] || !loaded) continue;
       const info = getLocalCachedUserInfo(user.id, user.username, undefined, user.count);
@@ -350,8 +447,8 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
         void reconcileUserFolderIfPresent(user).catch(() => {});
       }
     }
-  }, [userViews, openNodes, localCacheState.existingFolderSet]);
-  const [loadErrors, setLoadErrors] = useState<Record<number, { identity: string; message: string }>>({});
+  }, [userViews, mySoundView, openNodes, localCacheState.existingFolderSet]);
+  const [libErrors, setLibErrors] = useState<Record<number, { identity: string; message: string }>>({});
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [listError, setListError] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -359,6 +456,7 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
   const failedLibraryIds = useRef(new Set<number>());
   const loadGeneration = useRef(0);
 
+  const currentUserId = currentUser?.id ?? null;
   useEffect(() => {
     loadingLibraryIds.current = new Set();
     failedLibraryIds.current = new Set();
@@ -367,20 +465,34 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
       () => { if (generation === loadGeneration.current) setListError(''); },
       (error) => { if (generation === loadGeneration.current) setListError(error instanceof Error ? error.message : '音效库目录加载失败'); },
     );
+    if (currentUserId !== null && fetchMine) {
+      void fetchMine();
+    }
     return () => { loadGeneration.current = generation + 1; };
-  }, [currentUser?.id, currentUser?.role, currentUser?.status]);
+  }, [currentUserId, currentUser?.role, currentUser?.status, fetchMine]);
 
   useSiteEvents(['libraries', 'library_files', 'official_sounds'], () => {
     void fetchLibraries('', { force: true, silent: true });
-    const openLibIds: number[] = [];
-    for (const u of userGroups) {
-      if (!openNodes[`user${u.id}`]) continue;
-      for (const lib of u.libraries) {
-        if (communityFiles[lib.id] !== undefined) openLibIds.push(lib.id);
-      }
+    if (currentUser && fetchMine) {
+      void fetchMine();
     }
-    if (openLibIds.length > 0) {
-      void Promise.all(openLibIds.map((id) => silentRefreshCommunityFiles(id)));
+    if (currentUser) {
+      void favorites.refresh({ silent: true });
+      void fetchMyFavoriteKeys?.();
+    }
+    const cachedLibIds = new Set<number>();
+    for (const key of Object.keys(communityFiles)) {
+      const id = Number(key);
+      if (Number.isSafeInteger(id) && id > 0) cachedLibIds.add(id);
+    }
+    if (cachedLibIds.size > 0) {
+      void Promise.all([...cachedLibIds].map((id) => silentRefreshCommunityFiles(id)));
+    }
+  });
+  useSiteEvents(['favorites'], () => {
+    if (currentUser) {
+      void favorites.refresh({ silent: true });
+      void fetchMyFavoriteKeys?.();
     }
   });
 
@@ -388,25 +500,49 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
     const pendingIds = loadingLibraryIds.current;
     const failedIds = failedLibraryIds.current;
     const generation = loadGeneration.current;
-    for (const user of userGroups) {
-      if (!openNodes[`user${user.id}`]) continue;
-      const missing = user.libraries.filter((library) =>
+    const loadMissingGroup = (group: UserLibraryGroup) => {
+      const missing = group.libraries.filter((library) =>
         communityFiles[library.id] === undefined && !pendingIds.has(library.id) && !failedIds.has(library.id));
-      if (missing.length === 0) continue;
+      if (missing.length === 0) return;
       void Promise.all(missing.map((library) => {
         pendingIds.add(library.id);
         return soundLibraryService.getLibraryFiles(library.id)
           .catch((error: unknown) => {
             if (generation !== loadGeneration.current) return;
             failedIds.add(library.id);
-            setLoadErrors((previous) => ({ ...previous, [user.id]: {
-              identity, message: error instanceof Error ? error.message : String(error),
-            } }));
+            setLibErrors((previous) => ({
+              ...previous,
+              [library.id]: { identity, message: error instanceof Error ? error.message : String(error) },
+            }));
           })
           .finally(() => pendingIds.delete(library.id));
       }));
+    };
+    if (mySoundGroup && openNodes['my-sounds']) {
+      loadMissingGroup(mySoundGroup);
     }
-  }, [userGroups, communityFiles, openNodes, identity, loadAttempt]);
+    if (openNodes['my-favorites']) {
+      for (const favLib of favLibraries) {
+        if (!openNodes[`my-favorites:lib-${favLib.id}`]) continue;
+        if (communityFiles[favLib.id] !== undefined || pendingIds.has(favLib.id) || failedIds.has(favLib.id)) continue;
+        pendingIds.add(favLib.id);
+        void soundLibraryService.getLibraryFiles(favLib.id)
+          .catch((error: unknown) => {
+            if (generation !== loadGeneration.current) return;
+            failedIds.add(favLib.id);
+            setLibErrors((previous) => ({
+              ...previous,
+              [favLib.id]: { identity, message: error instanceof Error ? error.message : String(error) },
+            }));
+          })
+          .finally(() => pendingIds.delete(favLib.id));
+      }
+    }
+    for (const user of userGroups) {
+      if (!openNodes[`user${user.id}`]) continue;
+      loadMissingGroup(user);
+    }
+  }, [userGroups, mySoundGroup, favLibraries, communityFiles, openNodes, identity, loadAttempt]);
 
   const [lastFocusTs, setLastFocusTs] = useState(0);
   if (props.focusRequest && props.focusRequest.ts !== lastFocusTs) {
@@ -459,20 +595,32 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
   const toggleNode = (key: string) => setOpenNodes((previous) => {
     const next = { ...previous, [key]: !previous[key] };
     if (previous[key]) {
-      const prefix = key.includes(':') ? `${key}/` : `${key}:`;
+      const prefix = key.startsWith('my-favorites:lib-') && !key.includes(':', 17)
+        ? `${key}:`
+        : key.includes(':')
+          ? `${key}/`
+          : `${key}:`;
       for (const child of Object.keys(next)) if (child.startsWith(prefix)) delete next[child];
     }
     return next;
   });
 
-  const retryUser = (user: UserLibraryGroup) => {
-    for (const library of user.libraries) failedLibraryIds.current.delete(library.id);
-    setLoadErrors((previous) => {
+  const retryLibraries = (ids: number[]) => {
+    for (const id of ids) failedLibraryIds.current.delete(id);
+    setLibErrors((previous) => {
       const next = { ...previous };
-      delete next[user.id];
+      for (const id of ids) delete next[id];
       return next;
     });
     setLoadAttempt((attempt) => attempt + 1);
+  };
+
+  const retryUser = (user: UserLibraryGroup) => {
+    retryLibraries(user.libraries.map((library) => library.id));
+  };
+
+  const retryFavLib = (libraryId: number) => {
+    retryLibraries([libraryId]);
   };
 
   const toggleUser = (user: UserLibraryGroup) => {
@@ -480,13 +628,38 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
     toggleNode(`user${user.id}`);
   };
 
+  const toggleMySounds = (user: UserLibraryGroup) => {
+    if (!openNodes['my-sounds']) retryUser(user);
+    toggleNode('my-sounds');
+  };
+
+  const toggleFavLib = (libraryId: number, key: string) => {
+    if (!openNodes[key]) retryFavLib(libraryId);
+    toggleNode(key);
+  };
+
   const doRefresh = () => {
     void soundLibraryService.listLibraries(true).then(() => setListError('')).catch(() => setListError('音效库目录加载失败，可点击刷新重试'));
+    if (currentUser && fetchMine) void fetchMine();
+    if (currentUser) {
+      void favorites.refresh({ silent: true });
+      void fetchMyFavoriteKeys?.();
+    }
+    const refreshIds = new Set<number>();
     for (const user of userGroups) {
       if (!openNodes[`user${user.id}`]) continue;
-      for (const library of user.libraries) {
-        void soundLibraryService.refreshLibraryFiles(library.id).catch(() => {});
+      for (const library of user.libraries) refreshIds.add(library.id);
+    }
+    if (mySoundGroup && openNodes['my-sounds']) {
+      for (const library of mySoundGroup.libraries) refreshIds.add(library.id);
+    }
+    if (openNodes['my-favorites']) {
+      for (const library of favLibraries) {
+        if (openNodes[`my-favorites:lib-${library.id}`]) refreshIds.add(library.id);
       }
+    }
+    for (const id of refreshIds) {
+      void soundLibraryService.refreshLibraryFiles(id).catch(() => {});
     }
   };
 
@@ -554,6 +727,13 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
   const flatTreeItems = useMemo<FlatTreeItem[]>(() => {
     const items: FlatTreeItem[] = [];
 
+    const groupError = (group: UserLibraryGroup): string | null => {
+      for (const library of group.libraries) {
+        const entry = libErrors[library.id];
+        if (entry?.identity === identity) return entry.message;
+      }
+      return null;
+    };
     const appendBranch = (
       nodes: readonly TreeNode[],
       depth: number,
@@ -599,6 +779,152 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
       </span>
     );
 
+    // 0. 【我的收藏】&【我的音效】（仅在登录且存在对应内容时显示于最顶部）
+    if (showMyFavorites) {
+      const favOpen = openNodes['my-favorites'] ?? false;
+      items.push({
+        kind: 'folder',
+        key: 'my-favorites',
+        depth: 0,
+        label: '我的收藏',
+        open: favOpen,
+        leading: (
+          <span className="sls-tree-personal-badge" aria-hidden="true">
+            <Heart size={12} />
+          </span>
+        ),
+        testid: 'sls-cat-my-favorites',
+        isRoot: true,
+        isOfficial: true,
+        onToggle: () => toggleNode('my-favorites'),
+      });
+      if (favOpen) {
+        for (const favLib of favLibraries) {
+          const libKey = `my-favorites:lib-${favLib.id}`;
+          const libOpen = openNodes[libKey] ?? false;
+          items.push({
+            kind: 'folder',
+            key: libKey,
+            depth: 1,
+            label: favLib.name,
+            open: libOpen,
+            favLibId: favLib.id,
+            testid: `sls-cat-${libKey}`,
+          });
+          if (libOpen) {
+            const rawFiles = communityFiles[favLib.id];
+            if (rawFiles === undefined) {
+              const err = libErrors[favLib.id]?.identity === identity ? libErrors[favLib.id]?.message : undefined;
+              items.push({
+                kind: 'status',
+                key: `${libKey}:status`,
+                depth: 2,
+                error: err,
+                testid: err ? `sls-retry-fav-${favLib.id}` : undefined,
+                favLibId: favLib.id,
+              });
+            } else {
+              const scopedFiles = rawFiles.map((file) => ({ ...file, baseUrl: `/community/${favLib.id}` }));
+              const libTree = buildCategoryTree(scopedFiles, favLib.name);
+              const byCat = new Map<string, SoundEntry[]>();
+              for (const file of scopedFiles) {
+                const list = byCat.get(file.category) ?? [];
+                list.push(file);
+                byCat.set(file.category, list);
+              }
+              appendBranch(libTree.children, 2, libKey, byCat);
+              for (const entry of byCat.get('') ?? []) {
+                items.push({
+                  kind: 'entry',
+                  key: `${libKey}|${entryKey(entry)}`,
+                  depth: 2,
+                  entry,
+                });
+              }
+            }
+          }
+        }
+        for (const item of favSoundEntries) {
+          items.push({
+            kind: 'entry',
+            key: `my-favorites|${item.targetId}|${entryKey(item.entry)}`,
+            depth: 1,
+            entry: item.entry,
+            favoriteTargetId: item.targetId,
+          });
+        }
+      }
+    }
+
+    if (showMySounds && mySoundView) {
+      const myOpen = openNodes['my-sounds'] ?? false;
+      const myUser = mySoundView.user;
+      const myError = groupError(myUser);
+      const localInfo = getLocalCachedUserInfo(myUser.id, myUser.username, localCacheState, myUser.count);
+      const badge = localSoundCacheBadge(localInfo, myUser.count);
+      const myLocalBadge = (localInfo.cached || localInfo.folderExists) ? (
+        <span
+          className={`shrink-0 inline-flex items-center ${badge.color}`}
+          title={badge.title}
+          aria-label="已本地缓存"
+        >
+          {badge.icon === 'check' ? (
+            <Check size={12} strokeWidth={2.5} />
+          ) : badge.icon === 'loading' ? (
+            <Loader2 size={11} className="animate-spin" />
+          ) : (
+            <AlertCircle size={11} />
+          )}
+        </span>
+      ) : undefined;
+      items.push({
+        kind: 'folder',
+        key: 'my-sounds',
+        depth: 0,
+        label: '我的音效',
+        open: myOpen,
+        leading: (
+          <span className="sls-tree-personal-badge" aria-hidden="true">
+            <Folder size={12} />
+          </span>
+        ),
+        trailing: myLocalBadge,
+        testid: 'sls-cat-my-sounds',
+        isRoot: true,
+        isOfficial: true,
+        isMySounds: true,
+        user: myUser,
+      });
+      if (myOpen) {
+        if (!mySoundView.loaded) {
+          items.push({
+            kind: 'status',
+            key: 'my-sounds:status',
+            depth: 1,
+            error: myError ?? undefined,
+            testid: myError ? 'sls-retry-my-sounds' : undefined,
+            user: myError ? myUser : undefined,
+          });
+        } else {
+          const byCat = new Map<string, SoundEntry[]>();
+          for (const f of mySoundView.files) {
+            const list = byCat.get(f.category) ?? [];
+            list.push(f);
+            byCat.set(f.category, list);
+          }
+          appendBranch(mySoundView.tree.children, 1, 'my-sounds', byCat);
+          for (const entry of byCat.get('') ?? []) {
+            items.push({
+              kind: 'entry',
+              key: `my-sounds|${entryKey(entry)}`,
+              depth: 1,
+              entry,
+            });
+          }
+        }
+      }
+    }
+
     // 1. osu!音效库
     const stableOpen = openNodes['stable'] ?? false;
     items.push({
@@ -612,6 +938,7 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
       testid: 'sls-cat-stable',
       isRoot: true,
       isOfficial: true,
+      hasTopDivider: showMyFavorites || showMySounds,
       onToggle: () => toggleNode('stable'),
     });
     if (stableOpen) {
@@ -647,12 +974,15 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
       }
     }
 
-    // 2. 用户音效库
-    for (let ui = 0; ui < userViews.length; ui++) {
-      const { user, files, tree, loaded } = userViews[ui];
+    // 2. 用户音效库（已展示在【我的音效】中的本人库去重）
+    const otherUserViews = showMySounds && currentUser
+      ? userViews.filter((view) => view.user.id !== currentUser.id)
+      : userViews;
+    for (let ui = 0; ui < otherUserViews.length; ui++) {
+      const { user, files, tree, loaded } = otherUserViews[ui];
       const userKey = `user${user.id}`;
       const open = openNodes[userKey] ?? false;
-      const error = loadErrors[user.id]?.identity === identity ? loadErrors[user.id]?.message : null;
+      const error = groupError(user);
       const localInfo = getLocalCachedUserInfo(user.id, user.username, localCacheState, user.count);
       const badge = localSoundCacheBadge(localInfo, user.count);
       const avatar = <Avatar className="sls-tree-avatar"><AvatarImage src={user.avatar || undefined} alt={user.username} /><AvatarFallback>{user.username.slice(0, 1).toUpperCase()}</AvatarFallback></Avatar>;
@@ -719,7 +1049,7 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
     }
 
     return items;
-  }, [openNodes, officialByCategory, drumsOpen, builtinDrums.loaded, builtinDrums.error, builtinDrums.tree, builtinDrums.reload, drumsByCategory, userViews, loadErrors, identity, localCacheState]);
+  }, [openNodes, officialByCategory, drumsOpen, builtinDrums.loaded, builtinDrums.error, builtinDrums.tree, builtinDrums.reload, drumsByCategory, userViews, showMyFavorites, favLibraries, favSoundEntries, showMySounds, mySoundView, communityFiles, libErrors, identity, localCacheState, currentUser]);
 
   const treeRowHeight = useCallback((item: FlatTreeItem) => {
     if (item.kind === 'folder') {
@@ -791,18 +1121,23 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
             items={displayedSearchHits}
             rowHeight={ENTRY_ROW_HEIGHT}
             getKey={(h) => h.entryKey}
-            renderRow={(h) => (
-              <EntryRow
-                entry={h.entry}
-                subtitle={h.libraryName}
-                boundCount={props.boundCounts.get(h.entryKey) ?? 0}
-                rebind={props.rebindTarget !== null}
-                onAudition={() => props.onAudition(h.entry)}
-                onBind={() => props.onBind(h.entry)}
-                onEdit={props.onEdit ? () => props.onEdit!(h.entry) : undefined}
-                onAdd={props.onAdd ? () => props.onAdd!(h.entry) : undefined}
-              />
-            )}
+            renderRow={(h) => {
+              const favId = soundFavoriteTargetId(h.entry, officialLibraryId);
+              return (
+                <EntryRow
+                  entry={h.entry}
+                  subtitle={h.libraryName}
+                  boundCount={props.boundCounts.get(h.entryKey) ?? 0}
+                  rebind={props.rebindTarget !== null}
+                  favoriteTargetId={favId}
+                  onAudition={() => props.onAudition(h.entry)}
+                  onBind={() => props.onBind(h.entry)}
+                  onFavoriteConfirmed={favId ? (favorited) => favorites.changed('file', favId, favorited) : undefined}
+                  onEdit={props.onEdit ? () => props.onEdit!(h.entry) : undefined}
+                  onAdd={props.onAdd ? () => props.onAdd!(h.entry) : undefined}
+                />
+              );
+            }}
           />
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2" data-testid="sls-results">
@@ -839,13 +1174,18 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
                       role="button"
                       tabIndex={0}
                       aria-expanded={item.open}
-                      onClick={() => (item.user ? toggleUser(item.user) : item.onToggle?.())}
+                      onClick={() => {
+                        if (item.isMySounds && item.user) toggleMySounds(item.user);
+                        else if (item.user) toggleUser(item.user);
+                        else item.onToggle?.();
+                      }}
                       onKeyDown={(e) => {
                         if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
                         e.preventDefault();
                         e.stopPropagation();
                         if (!e.repeat) {
-                          if (item.user) toggleUser(item.user);
+                          if (item.isMySounds && item.user) toggleMySounds(item.user);
+                          else if (item.user) toggleUser(item.user);
                           else item.onToggle?.();
                         }
                       }}
@@ -874,12 +1214,18 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
                   role="button"
                   tabIndex={0}
                   aria-expanded={item.open}
-                  onClick={() => item.onToggle?.()}
+                  onClick={() => {
+                    if (item.favLibId !== undefined) toggleFavLib(item.favLibId, item.key);
+                    else item.onToggle?.();
+                  }}
                   onKeyDown={(e) => {
                     if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
                     e.preventDefault();
                     e.stopPropagation();
-                    if (!e.repeat) item.onToggle?.();
+                    if (!e.repeat) {
+                      if (item.favLibId !== undefined) toggleFavLib(item.favLibId, item.key);
+                      else item.onToggle?.();
+                    }
                   }}
                 >
                   <IndentGuides depth={item.depth} />
@@ -901,7 +1247,11 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
                       className="sls-tree-retry"
                       data-testid={item.testid}
                       title={item.error}
-                      onClick={() => { if (item.onRetry) item.onRetry(); else if (item.user) retryUser(item.user); }}
+                      onClick={() => {
+                        if (item.onRetry) item.onRetry();
+                        else if (item.favLibId !== undefined) retryFavLib(item.favLibId);
+                        else if (item.user) retryUser(item.user);
+                      }}
                     >
                       加载失败，点击重试
                     </button>
@@ -913,14 +1263,17 @@ export function SoundLibraryPanel(props: SoundLibraryPanelProps) {
                 </div>
               );
             }
+            const favId = item.favoriteTargetId ?? soundFavoriteTargetId(item.entry, officialLibraryId);
             return (
               <TreeEntryRow
                 depth={item.depth}
                 entry={item.entry}
                 boundCount={props.boundCounts.get(entryKey(item.entry)) ?? 0}
                 rebind={props.rebindTarget !== null}
+                favoriteTargetId={favId}
                 onAudition={() => props.onAudition(item.entry)}
                 onBind={() => props.onBind(item.entry)}
+                onFavoriteConfirmed={favId ? (favorited) => favorites.changed('file', favId, favorited) : undefined}
                 onEdit={props.onEdit ? () => props.onEdit!(item.entry) : undefined}
                 onAdd={props.onAdd ? () => props.onAdd!(item.entry) : undefined}
               />

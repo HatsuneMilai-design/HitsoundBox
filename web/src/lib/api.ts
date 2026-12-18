@@ -162,7 +162,7 @@ export function invalidateLibraryMutation(url: string): void {
 }
 const libraryDetailsInFlight = new Map<number, Promise<LibraryDetail>>();
 const libraryDetailRevisions = new Map<number, number>();
-const favoritesInFlight = new Map<string, Promise<FavoriteGroups>>();
+const favoritesInFlight = new Map<string, Promise<FavoriteGroups & { keys?: string[] }>>();
 const favoriteTogglesInFlight = new Map<string, Promise<{ favorited: boolean; count: number }>>();
 let favoritesRevision = 0;
 let sessionVersion = 0;
@@ -394,19 +394,22 @@ export const toggleFavoriteApi = (targetType: string, targetId: string, recommen
 };
 
 /** 同一身份、同一类型只合并在途请求；结果和失败都不长期缓存。 */
-export const fetchMyFavoritesApi = (type?: string, options?: { includeCounts?: boolean }) => {
+export const fetchMyFavoritesApi = (type?: string, options?: { includeCounts?: boolean; keysOnly?: boolean }) => {
   const params = new URLSearchParams();
   if (type) params.set('type', type);
   if (options?.includeCounts) params.set('include_counts', '1');
+  if (options?.keysOnly) params.set('keys_only', '1');
   const query = params.toString();
   const key = `${sessionVersion}:${favoritesRevision}:${query}`;
   const pending = favoritesInFlight.get(key);
   if (pending) return pending;
-  const request = fetchJson<FavoriteGroups>(`/api/favorites/mine${query ? `?${query}` : ''}`)
+  const request = fetchJson<FavoriteGroups & { keys?: string[] }>(`/api/favorites/mine${query ? `?${query}` : ''}`)
     .finally(() => { if (favoritesInFlight.get(key) === request) favoritesInFlight.delete(key); });
   favoritesInFlight.set(key, request);
   return request;
 };
+
+export const fetchMyFavoriteKeysApi = () => fetchMyFavoritesApi(undefined, { keysOnly: true });
 
 export const rateLibraryApi = (id: number, score: number) =>
   post<{ avg: number | null; count: number }>(`/api/libraries/${id}/rating`, { score });
@@ -449,6 +452,20 @@ export const ownerFileAddApi = (libraryId: number, file: File, folder = '') => {
   if (folder.trim()) form.set('folder', folder.trim());
   return fetchJson<{ ok: true }>(`/api/libraries/${libraryId}/file/add`, { method: 'POST', body: form });
 };
+
+export const ownerFilesOrganizeApi = (
+  libraryId: number,
+  payload: {
+    moves?: Array<{ from: string; to: string }>;
+    deletes?: string[];
+    expectedManifestSha256?: string;
+  },
+) =>
+  fetchJson<{ ok: true; moved: number; deleted: number }>(`/api/libraries/${libraryId}/files/organize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 
 export const addFileTagApi = (libraryId: number, path: string, tag: string) =>
   post<{ ok: true; tags: string[] }>('/api/files/tag', { libraryId, path, tag });
@@ -518,6 +535,19 @@ export function soundLibraryId(
     return m ? Number(m[1]) : null;
   }
   return officialId;
+}
+
+/** Resolve a SoundEntry to its cloud favorite targetId for targetType="file". */
+export function soundFavoriteTargetId(
+  s: { baseUrl?: string; path: string },
+  officialId: number | null,
+): string | null {
+  if (s.baseUrl === '/samples/drums') return `drums:${s.path}`;
+  if (s.baseUrl === '/samples/instruments') return `instruments:${s.path}`;
+  const libraryId = soundLibraryId(s, officialId);
+  if (libraryId === null) return null;
+  const favoritePath = s.baseUrl === STABLE_BASE_URL ? STABLE_INDEX_PREFIX + s.path : s.path;
+  return `${libraryId}:${favoritePath}`;
 }
 
 // ── Phase I1: admin API ──────────────────────────────────────────────────────

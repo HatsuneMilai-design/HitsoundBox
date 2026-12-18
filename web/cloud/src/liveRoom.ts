@@ -11,6 +11,7 @@ import type { Env } from './env';
 import {
   applyLiveOpToData,
   isBoundedLiveCoord,
+  isSafeLiveAssetPath,
   isSafeLiveRecordKey,
   isValidLiveHitObject,
   isValidLiveOp,
@@ -51,7 +52,7 @@ import {
 } from '../../src/editor/live/protocol';
 import type { EditorBeatmapData } from '../../src/editor/beatmap/types';
 
-import { liveRoomAccess, type LiveWriter } from './liveAuthorization';
+import { liveRoomAccess, liveRoomAccesses, type LiveWriter } from './liveAuthorization';
 
 interface RoomMeta {
   code: string;
@@ -189,9 +190,7 @@ function isValidAssetRef(ref: unknown): boolean {
   if (!ref || typeof ref !== 'object') return false;
   const r = ref as Record<string, unknown>;
   return (
-    typeof r.filename === 'string' &&
-    r.filename.length > 0 &&
-    r.filename.length <= 260 &&
+    isSafeLiveAssetPath(r.filename) &&
     typeof r.sha256 === 'string' &&
     LIVE_SHA256_RE.test(r.sha256) &&
     typeof r.size === 'number' &&
@@ -620,6 +619,39 @@ export class LiveRoomDO {
     if (identity.isGuest && identity.userId === null && !identity.isHost) return liveRoomAccess(this.env.DB, meta.code, meta.generation, null);
     if (!identity.userId || !identity.sessionHash) return 'revoked';
     return liveRoomAccess(this.env.DB, meta.code, meta.generation, { userId: identity.userId, sessionHash: identity.sessionHash });
+  }
+
+  // Validate passive receivers as well as the sender before relaying anything.
+  // Mark every invalid attachment first, so even leave events skip those sockets.
+  private async checkParticipants(meta: RoomMeta, joining?: PendingTicket) {
+    const peers = this.getSockets();
+    const identities = peers.map(peer => peer.att);
+    const access = new Map<string, 'read' | 'write'>();
+    if (!joining && !peers.length) return access;
+    const roles = await liveRoomAccesses(this.env.DB, meta.code, meta.generation, joining ? [...identities, joining] : identities);
+    if (!roles) return null;
+    const removed: typeof peers = [];
+    for (const [i, { ws }] of peers.entries()) {
+      const att = ws.deserializeAttachment() as ClientAttachment | null;
+      if (!att || att.replaced) continue;
+      const role = roles[i];
+      if (role !== 'revoked') {
+        access.set(att.clientId, role);
+        continue;
+      }
+      att.replaced = true;
+      ws.serializeAttachment(att);
+      this.send(ws, { type: 'room-closed', reason: 'session-revoked' });
+      ws.close(1008, 'session-revoked');
+      removed.push({ ws, att });
+    }
+    for (const { ws, att } of removed) {
+      if (att.isHost) await this.revokeEditTokensForClient(att.clientId);
+      await this.participantLeft(ws, att, meta);
+    }
+    const joinRole = roles[peers.length];
+    if (joining && joinRole !== 'revoked') access.set(joining.clientId, joinRole);
+    return access;
   }
 
   private async loadTokens(): Promise<Map<string, string>> {
@@ -1089,7 +1121,8 @@ export class LiveRoomDO {
       delete tickets[ticket];
       await this.state.storage.put(KEY_TICKETS, tickets);
 
-      const access = await this.accountAccess(meta, pending);
+      const participantsAccess = await this.checkParticipants(meta, pending);
+      const access = participantsAccess ? participantsAccess.get(pending.clientId) ?? 'revoked' : 'closed';
       if (access === 'closed') return doJson({ error: '直播间已结束' }, 404);
       if (access === 'revoked' || (access === 'read' && pending.isHost)) {
         await this.revokeEditTokensForClient(pending.clientId);
@@ -1263,22 +1296,16 @@ export class LiveRoomDO {
     // A connected host may edit or simply keep the session open without uploading a new map.
     const now=Date.now();
     const renew=att.isHost && meta.hostClientId===att.clientId && now+LIVE_ROOM_TTL_MS-meta.expiresAt >= 5*60_000;
-    if (renew || msg.type !== 'ping') {
-      const access = await this.accountAccess(meta, att);
-      if (access === 'closed') { await this.closeRoom('closed'); return; }
-      if (access === 'revoked' || (att.isHost && access === 'read')) {
-        await this.revokeEditTokensForClient(att.clientId);
-        this.send(ws, { type: 'room-closed', reason: 'session-revoked' });
-        ws.close(1008, 'session-revoked');
-        return;
-      }
-      if (access === 'read' && msg.type !== 'rtc-signal' && !(msg.type === 'ephemeral' && msg.payload?.kind === 'presence')) {
-        this.send(ws, { type: 'error', message: '账号当前仅可观看',
-          ...(msg.type === 'map-snapshot' ? { snapshotMapId: snapshotId(msg.snapshot) } : {}),
-          ...(msg.type === 'op' ? { opId: msg.opId, authoritativeMap: await this.loadMap() ?? undefined } : {}),
-        });
-        return;
-      }
+    const roles = await this.checkParticipants(meta);
+    if (!roles) { await this.closeRoom('closed'); return; }
+    const access = roles.get(att.clientId);
+    if (!access || (ws.deserializeAttachment() as ClientAttachment | null)?.replaced) return;
+    if (access === 'read' && msg.type !== 'ping' && msg.type !== 'rtc-signal' && !(msg.type === 'ephemeral' && msg.payload?.kind === 'presence')) {
+      this.send(ws, { type: 'error', message: '账号当前仅可观看',
+        ...(msg.type === 'map-snapshot' ? { snapshotMapId: snapshotId(msg.snapshot) } : {}),
+        ...(msg.type === 'op' ? { opId: msg.opId, authoritativeMap: await this.loadMap() ?? undefined } : {}),
+      });
+      return;
     }
     if ((renew || now>=meta.expiresAt) && !(await this.syncLease(meta,renew))) {
       await this.closeRoom('expired');
@@ -1520,7 +1547,10 @@ export class LiveRoomDO {
         for (const entry of this.getSockets()) {
           if (entry.att.isHost) continue;
           const granted = meta.allowAllEdit || this.isIdentityEditor(editors, entry.att);
-          const nextCanEdit = granted && await this.accountAccess(meta, entry.att) === 'write';
+          const current = entry.ws.deserializeAttachment() as ClientAttachment | null;
+          if (!current || current.replaced || !roles.has(current.clientId)) continue;
+          entry.att = current;
+          const nextCanEdit = granted && roles.get(entry.att.clientId) === 'write';
           if (nextCanEdit !== entry.att.canEdit) {
             entry.att.canEdit = nextCanEdit;
             entry.ws.serializeAttachment(entry.att);
@@ -1653,6 +1683,13 @@ export class LiveRoomDO {
     const meta = await this.loadMeta();
     if (!meta || meta.closed) return;
 
+    att.replaced = true;
+    ws.serializeAttachment(att);
+    if (!(await this.checkParticipants(meta))) return;
+    await this.participantLeft(ws, att, meta);
+  }
+
+  private async participantLeft(ws: WebSocket, att: ClientAttachment, meta: RoomMeta): Promise<void> {
     this.lastChatByClient.delete(att.clientId);
     this.ephemeralRateByClient.delete(att.clientId);
     if (!att.isHost) {

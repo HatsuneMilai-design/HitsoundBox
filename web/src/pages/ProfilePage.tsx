@@ -313,34 +313,6 @@ export default function ProfilePage() {
             </aside>
 
             <div className="profile-main">
-              <FavoriteBeatmaps favorites={favorites} />
-              <section className="profile-recommendations" data-tour="profile-recs" aria-labelledby="profile-recs-title">
-                <div className="profile-section-heading">
-                  <h2 id="profile-recs-title">推荐谱面</h2>
-                  <span className="profile-section-count">{String(recommendationsTotal ?? recommendations.length).padStart(2, '0')}</span>
-                </div>
-                <div className="profile-recommendation-form">
-                  <AddRecommendationRow disabled={false} onAdd={addRec} />
-                </div>
-                {recommendations.length === 0 ? (
-                  <div className="profile-empty profile-empty-recommendations">
-                    <span className="profile-empty-icon"><Music2 size={24} /></span>
-                    <div>
-                      <h3>分享一张好谱面</h3>
-                      <p>还没有推荐过谱面，粘贴一个 osu! 链接试试。</p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="profile-recommendation-list">
-                    {recommendations.map((r) => (
-                      <BeatmapCard key={r.id} variant="profile" rec={r} canDelete onDelete={(id) => void removeRec(id)} onEditComment={editRecComment} onFavoriteChange={(value) => favorites.changed('beatmap', String(r.beatmapset_id), value)} />
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              <ProfileBeatmaps osuId={user.osu_id} onFavoriteChange={(id, value) => favorites.changed('beatmap', String(id), value)} />
-
               <section className="profile-libraries" data-tour="profile-content" aria-labelledby="profile-libraries-title">
                 <div className="profile-section-heading">
                   <h2 id="profile-libraries-title">我的音效库</h2>
@@ -431,6 +403,34 @@ export default function ProfilePage() {
                   </div>
                 )}
               </section>
+
+              <FavoriteBeatmaps favorites={favorites} />
+              <section className="profile-recommendations" data-tour="profile-recs" aria-labelledby="profile-recs-title">
+                <div className="profile-section-heading">
+                  <h2 id="profile-recs-title">推荐谱面</h2>
+                  <span className="profile-section-count">{String(recommendationsTotal ?? recommendations.length).padStart(2, '0')}</span>
+                </div>
+                <div className="profile-recommendation-form">
+                  <AddRecommendationRow disabled={false} onAdd={addRec} />
+                </div>
+                {recommendations.length === 0 ? (
+                  <div className="profile-empty profile-empty-recommendations">
+                    <span className="profile-empty-icon"><Music2 size={24} /></span>
+                    <div>
+                      <h3>分享一张好谱面</h3>
+                      <p>还没有推荐过谱面，粘贴一个 osu! 链接试试。</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="profile-recommendation-list">
+                    {recommendations.map((r) => (
+                      <BeatmapCard key={r.id} variant="profile" rec={r} canDelete onDelete={(id) => void removeRec(id)} onEditComment={editRecComment} onFavoriteChange={(value) => favorites.changed('beatmap', String(r.beatmapset_id), value)} />
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <ProfileBeatmaps osuId={user.osu_id} onFavoriteChange={(id, value) => favorites.changed('beatmap', String(id), value)} />
             </div>
           </div>
         </main>

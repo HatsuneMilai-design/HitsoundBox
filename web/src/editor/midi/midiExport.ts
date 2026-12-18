@@ -1,4 +1,5 @@
 import type {
+  BeatmapSampleLayer,
   BeatmapSampleSource,
   EditorBeatmapData,
   HitObject,
@@ -26,6 +27,7 @@ import { entryKeyUrl } from '@/lib/api';
 import { getAudioBlob } from '@/lib/audioCache';
 import { decodeAudioDataWithFallback, encodePcmWavBlob } from '@/lib/audio/wavFallback';
 import { OFFICIAL_STABLE_SOUNDS, STABLE_BASE_URL } from '@/lib/officialStable';
+import { COMPOSITE_EXPORT_SAMPLE_RATE, mixPcmTracks, resamplePcmChannels } from '../export/compositeAudioMerge';
 import { chordStartTime, type PcmAudio } from './midiRender';
 import { midiMixSignature, type MidiSynthMix } from './midiMixer';
 import {
@@ -121,6 +123,25 @@ interface ExportAnchor {
   hasCustom: boolean;
 }
 
+// Entries are sorted by time and contain only the first original anchor at
+// each timestamp. Just the neighbors of the insertion point can be nearest.
+function nearestAnchor(index: readonly ExportAnchor[], time: number): ExportAnchor | undefined {
+  let lo = 0, hi = index.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (index[mid].time < time) lo = mid + 1;
+    else hi = mid;
+  }
+  const left = index[lo - 1], right = index[lo];
+  const before = left ? time - left.time : Infinity;
+  const after = right ? right.time - time : Infinity;
+  if (!(Math.min(before, after) <= MATCH_TOLERANCE_MS)) return undefined;
+  if (before !== after) return before < after ? left : right;
+  // Equal distances must keep the original object / slider node order.
+  if (left.objectIndex !== right.objectIndex) return left.objectIndex < right.objectIndex ? left : right;
+  return (left.nodeIndex ?? -1) < (right.nodeIndex ?? -1) ? left : right;
+}
+
 function emptyReport(totalNotes = 0): MidiExportReport {
   return {
     totalNotes,
@@ -207,7 +228,8 @@ function buildChordSignature(
   anchorTime: number,
 ): string {
   const start = chordStartTime(notes, anchorTime);
-  // Compression depends on which notes share a strip, independent of the channel names.
+  // Nonlinear strip processing (compression, tape saturation, soft limiter) depends on which notes
+  // share a channel strip, independent of the channel names.
   const strips = new Map<string, number>();
   const timbreKeyOf = (n: { timbre?: string; customSample?: MidiCustomSample }): string =>
     n.timbre === 'custom' && n.customSample
@@ -218,9 +240,9 @@ function buildChordSignature(
     .map((n) => {
       const mix = midiMixSignature(n.mix);
       const id = n.channelId ?? '';
-      const compressed = mix !== 'raw' && (n.mix?.glueComp ?? 0) > 0.002;
-      if (compressed && !strips.has(id)) strips.set(id, strips.size);
-      const group = compressed ? strips.get(id) : '';
+      const nonlinear = mix !== 'raw';
+      if (nonlinear && !strips.has(id)) strips.set(id, strips.size);
+      const group = nonlinear ? strips.get(id) : '';
       const relOffset = Math.round(n.time - start);
       const quantizedLen = Math.round(Math.max(0, n.length) / 10) * 10;
       return `${timbreKeyOf(n)}:${mix}:${group}:${relOffset}:${n.pitch}:${Math.round(n.velocity * 100)}:${quantizedLen}`;
@@ -332,26 +354,14 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
   const skippedCustomObjects = new Set<number>();
 
   // Phase 1a: match each MIDI note to nearest playable anchor (circle or slider head/repeat/tail) within 10ms.
+  const all: ExportAnchor[] = [], playable: ExportAnchor[] = [];
+  for (const anchor of anchors.sort((a, b) => a.time - b.time)) {
+    if (!Number.isFinite(anchor.time)) continue;
+    if (all.at(-1)?.time !== anchor.time) all.push(anchor);
+    if (!anchor.isSpinner && !anchor.hasCustom && playable.at(-1)?.time !== anchor.time) playable.push(anchor);
+  }
   for (const note of enabledNotes) {
-    let bestPlayable: ExportAnchor | null = null;
-    let bestPlayableDist = Infinity;
-    let bestAny: ExportAnchor | null = null;
-    let bestAnyDist = Infinity;
-
-    for (const anchor of anchors) {
-      const dist = Math.abs(note.time - anchor.time);
-      if (dist > MATCH_TOLERANCE_MS) continue;
-      if (dist < bestAnyDist) {
-        bestAnyDist = dist;
-        bestAny = anchor;
-      }
-      if (!anchor.isSpinner && !anchor.hasCustom && dist < bestPlayableDist) {
-        bestPlayableDist = dist;
-        bestPlayable = anchor;
-      }
-    }
-
-    const chosen = bestPlayable ?? bestAny;
+    const chosen = nearestAnchor(playable, note.time) ?? nearestAnchor(all, note.time);
     if (!chosen) {
       report.unmatchedNotes += 1;
       continue;
@@ -535,9 +545,16 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
       for (const key of sampleLookupKeys(bank, name, plan.origCustomIndex)) {
         const entry = originals[key];
         if (!entry) continue;
-        const source = entry.kind === 'library' ? await loadLibrary(entry.entryKey) : {
-          bytes: await input.loadExistingEmbedded?.(entry.filename), ext: sampleExtension(entry.filename),
-        };
+        if (entry.kind === 'default' || entry.kind === 'composite') {
+          sampleFiles[dstKey] = structuredClone(entry);
+          break;
+        }
+        const source = entry.kind === 'library'
+          ? await loadLibrary(entry.entryKey)
+          : {
+              bytes: await input.loadExistingEmbedded?.(entry.filename),
+              ext: sampleExtension(entry.filename),
+            };
         if (!source?.bytes) continue;
         const filename = dstKey + sampleExtension('.' + source.ext.replace(/^\./, ''));
         files.set(filename, source.bytes);
@@ -791,6 +808,7 @@ export function createMidiBaseSampleLoader(opts: {
   context: AudioContextLike;
   sampleFiles: Readonly<Record<string, BeatmapSampleSource>>;
   loadEmbeddedSample?: (filename: string) => Promise<Uint8Array | null>;
+  resolveDefaultSampleUrl?: (bank: SampleSetName, name: string) => string | null;
 }): MidiExportInput['loadBase'] {
   const pcmCache = new Map<string, Promise<PcmAudio | null>>();
 
@@ -812,6 +830,43 @@ export function createMidiBaseSampleLoader(opts: {
     }
   };
 
+  const loadLayerPcm = async (layer: BeatmapSampleLayer): Promise<PcmAudio | null> => {
+    if (layer.kind === 'embedded' && opts.loadEmbeddedSample) {
+      const bytes = await opts.loadEmbeddedSample(layer.filename);
+      if (!bytes) return null;
+      try {
+        const ab = bytes.slice().buffer;
+        const decoded = await decodeAudioDataWithFallback(opts.context, ab, {
+          allowSilentEmpty: false,
+        });
+        if (decoded.numberOfChannels <= 0) return null;
+        const ch0 = new Float32Array(decoded.getChannelData(0));
+        const ch1 = new Float32Array(
+          decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : ch0,
+        );
+        return { sampleRate: decoded.sampleRate, channels: [ch0, ch1] };
+      } catch {
+        return null;
+      }
+    }
+    if (layer.kind === 'library') {
+      const url = entryKeyUrl(layer.entryKey);
+      return url ? loadFromUrl(url) : null;
+    }
+    if (layer.kind === 'default') {
+      const skinOrResolved = opts.resolveDefaultSampleUrl?.(layer.bank, layer.name);
+      if (skinOrResolved) {
+        const res = await loadFromUrl(skinOrResolved);
+        if (res) return res;
+      }
+      const rel = `${layer.bank}/${layer.name}.wav`;
+      if (OFFICIAL_STABLE_SOUNDS.some((s) => s.path === rel)) {
+        return loadFromUrl(`${STABLE_BASE_URL}/${rel}`);
+      }
+    }
+    return null;
+  };
+
   return (bank, name, customIndex) => {
     const cacheKey = `${bank}|${name}|${customIndex}`;
     const cached = pcmCache.get(cacheKey);
@@ -822,31 +877,20 @@ export function createMidiBaseSampleLoader(opts: {
         for (const lookup of sampleLookupKeys(bank, name, customIndex)) {
           const entry = opts.sampleFiles[lookup];
           if (!entry) continue;
-          if (entry.kind === 'embedded' && opts.loadEmbeddedSample) {
-            const bytes = await opts.loadEmbeddedSample(entry.filename);
-            if (!bytes) continue;
-            try {
-              const ab = bytes.slice().buffer;
-              const decoded = await decodeAudioDataWithFallback(opts.context, ab, {
-                allowSilentEmpty: false,
-              });
-              if (decoded.numberOfChannels <= 0) continue;
-              const ch0 = new Float32Array(decoded.getChannelData(0));
-              const ch1 = new Float32Array(
-                decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : ch0,
-              );
-              return { sampleRate: decoded.sampleRate, channels: [ch0, ch1] };
-            } catch {
-              continue;
-            }
+          if (entry.kind === 'composite') {
+            const pcms = (await Promise.all(entry.layers.map(loadLayerPcm))).filter(
+              (p): p is PcmAudio => p !== null,
+            );
+            if (!pcms.length) continue;
+            if (pcms.length === 1) return pcms[0];
+            const tracks = pcms.map((p) => resamplePcmChannels(p.channels, p.sampleRate, COMPOSITE_EXPORT_SAMPLE_RATE));
+            const mixed = mixPcmTracks(tracks);
+            const ch0 = new Float32Array(mixed[0] ?? 0);
+            const ch1 = mixed[1] ? new Float32Array(mixed[1]) : ch0;
+            return { sampleRate: COMPOSITE_EXPORT_SAMPLE_RATE, channels: [ch0, ch1] };
           }
-          if (entry.kind === 'library') {
-            const url = entryKeyUrl(entry.entryKey);
-            if (url) {
-              const res = await loadFromUrl(url);
-              if (res) return res;
-            }
-          }
+          const single = await loadLayerPcm(entry);
+          if (single) return single;
         }
       }
 

@@ -12,6 +12,7 @@ pub mod osu_db;
 pub mod server;
 pub mod settings;
 pub mod skins;
+pub mod startup_splash;
 pub mod timing_anlyz;
 pub mod user_sound_download;
 
@@ -33,6 +34,7 @@ use crate::midi_timbres::{
 };
 use crate::server::{start_local_server, AssetLookupFn, DEFAULT_PREFERRED_PORT};
 use crate::settings::{load_or_migrate_settings, DisplayMode};
+use crate::startup_splash::StartupSplashController;
 use crate::user_sound_download::{resolve_hitsound_root, UserSoundDownloadManager};
 
 struct CliOptions {
@@ -256,6 +258,26 @@ fn init_frontend_ota(
         })
 }
 
+// A second launch can arrive inside WebView creation's nested message loop.
+// Never enter Tauri with this mutex held or show a half-built window.
+#[derive(Default)]
+struct StartupSlot {
+    controller: Option<Arc<StartupSplashController>>,
+    wake_pending: bool,
+}
+
+impl StartupSlot {
+    fn wake(&mut self) -> Option<Arc<StartupSplashController>> {
+        self.wake_pending = self.controller.is_none();
+        self.controller.clone()
+    }
+
+    fn publish(&mut self, controller: Arc<StartupSplashController>) -> bool {
+        self.controller = Some(controller);
+        std::mem::take(&mut self.wake_pending)
+    }
+}
+
 pub fn run() {
     #[cfg(windows)]
     hold_installer_mutex();
@@ -291,8 +313,10 @@ pub fn run() {
     let pending_launch = Arc::new(Mutex::new(initial_actions));
 
     let mut builder = tauri::Builder::default();
+    let startup_slot = Arc::new(Mutex::new(StartupSlot::default()));
 
     if !has_custom_data_dir {
+        let slot = startup_slot.clone();
         let pending = Arc::clone(&pending_launch);
         let approved_files = Arc::clone(&approved_launch_files);
         builder = builder.plugin(tauri_plugin_single_instance::init(move |app, argv, cwd| {
@@ -316,6 +340,13 @@ pub fn run() {
                     .unwrap_or_else(|e| e.into_inner())
                     .extend(batch);
                 let _ = app.emit("hsb://launch-action", ());
+            }
+            let controller = slot.lock().unwrap_or_else(|e| e.into_inner()).wake();
+            let Some(controller) = controller else { return };
+            let starting = controller.active();
+            controller.abort_and_reveal(app);
+            if starting {
+                return;
             }
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.unminimize();
@@ -352,6 +383,12 @@ pub fn run() {
             .and_then(|root| {
                 local_save::recover_pending_saves(&root).map_err(|error| error.to_string())
             });
+            let source_recovery = local_save::recover_source_saves(&data_root);
+            let save_recovery_failed = recovery.is_err() || source_recovery.is_err();
+            if let Err(error) = source_recovery {
+                let _ = record_startup_event(&data_root, "source_save_recovery_failed");
+                eprintln!("恢复原始谱面保存失败：{error}");
+            }
             if let Err(error) = recovery {
                 let _ = record_startup_event(&data_root, "save_recovery_failed");
                 eprintln!("恢复上次保存失败：{error}");
@@ -486,7 +523,15 @@ pub fn run() {
                 }
             }
 
+            let use_splash = startup_splash::should_play_for_settings(&settings);
+            let splash = if use_splash {
+                StartupSplashController::pending(settings.display_mode)
+            } else {
+                StartupSplashController::disabled()
+            };
             let state = Arc::new(AppState {
+                save_recovery_failed,
+                startup_splash: splash.clone(),
                 frontend_ota,
                 data_root: data_root.clone(),
                 default_saved_songs_root,
@@ -500,7 +545,6 @@ pub fn run() {
                 settings: RwLock::new(settings.clone()),
                 index_io: Mutex::new(()),
                 scan_cancel: Mutex::new(None),
-                beatmap_readers: Mutex::new([None, None]),
                 beatmap_catalogs: RwLock::new([None, None]),
                 beatmap_revision: AtomicU64::new(0),
                 pending_launch,
@@ -570,6 +614,7 @@ pub fn run() {
             let allowed_port = server.port;
             let win_builder = WebviewWindowBuilder::new(app, "main", start_url)
                 .title("HitsoundBox")
+                .visible(!use_splash)
                 .inner_size(settings.width as f64, settings.height as f64)
                 .min_inner_size(900.0, 600.0)
                 .decorations(false)
@@ -617,17 +662,20 @@ pub fn run() {
             }
             let _ = record_startup_event(&data_root, "webview_window_created");
 
-            match settings.display_mode {
-                DisplayMode::Maximized => {
-                    let _ = window.maximize();
+            let wake = startup_slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .publish(splash.clone());
+            if !use_splash {
+                startup_splash::apply_display_mode(&window, settings.display_mode);
+                if wake {
+                    let _ = window.set_focus();
                 }
-                DisplayMode::BorderlessFullscreen => {
-                    // Clear tao's undecorated shadow insets so WebView2 covers 100% of the monitor
-                    // edges in fullscreen instead of leaving a non-client border that shows the OS cursor.
-                    let _ = window.set_shadow(false);
-                    let _ = window.set_fullscreen(true);
-                }
-                DisplayMode::Windowed => {}
+            } else if wake {
+                splash.abort_and_reveal(app.handle());
+            } else {
+                let target = startup_splash::resolve_target(&window, settings.display_mode);
+                splash.launch(app.handle().clone(), target);
             }
 
             Ok(())
@@ -742,6 +790,19 @@ fn is_app_document_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_instance_wake_during_window_creation_is_replayed_once() {
+        let mut slot = StartupSlot::default();
+        assert!(slot.wake().is_none());
+        assert!(slot.wake().is_none());
+        let c = StartupSplashController::pending(DisplayMode::Maximized);
+        assert!(slot.publish(c.clone()));
+        assert!(!slot.wake_pending);
+        assert!(Arc::ptr_eq(&slot.wake().unwrap(), &c));
+        assert!(!slot.wake_pending);
+        assert!(!StartupSplashController::disabled().active());
+    }
 
     #[tokio::test]
     async fn frontend_ota_init_failure_serves_embedded_and_records_startup_event() {

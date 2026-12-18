@@ -165,7 +165,8 @@ export function classifyMutationEvents(method: string, path: string): SiteEventI
     if ((match = /^\/api\/libraries\/([^/]+)\/comments$/.exec(path))) {
       return [{ scope: 'comments', libraryId: match[1] }, { scope: 'notifications', loggedInOnly: true }];
     }
-    if ((match = /^\/api\/libraries\/([^/]+)\/file\/(replace|rename|add)$/.exec(path))) {
+    if ((match = /^\/api\/libraries\/([^/]+)\/file\/(replace|rename|add)$/.exec(path)) ||
+        (match = /^\/api\/libraries\/([^/]+)\/files\/organize$/.exec(path))) {
       return [
         { scope: 'libraries', libraryId: match[1] },
         { scope: 'library_files', libraryId: match[1] },

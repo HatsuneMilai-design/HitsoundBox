@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AudioContextLike, GainNodeLike } from '@/editor/audio/trackPlayer';
 import {
   DEFAULT_NEW_SYNTH_MIX,
+  MIDI_MIX_PARAM_BOUNDS,
   MIDI_MIX_PRESETS,
   MIDI_MIX_PRESET_LIST,
   RAW_MIDI_MIX,
@@ -51,9 +52,16 @@ describe('midiMixer model & presets', () => {
       brightnessHz: 99999,
       highPassHz: 1,
       warmthDb: -20,
+      mudCutDb: 5,
+      presenceDb: 15,
+      airDb: -12,
+      saturation: 3,
       reverbMix: 5,
       reverbDecay: 0.01,
+      reverbPreDelayMs: 500,
+      reverbDampHz: 200,
       glueComp: -1,
+      compAttackMs: 1,
       stereoWidth: 4,
       pan: -3,
       gainDb: 30,
@@ -66,13 +74,56 @@ describe('midiMixer model & presets', () => {
       brightnessHz: 20000,
       highPassHz: 20,
       warmthDb: -6,
+      mudCutDb: 0,
+      presenceDb: 6,
+      airDb: -6,
+      saturation: 1,
       reverbMix: 1,
       reverbDecay: 0.4,
+      reverbPreDelayMs: 80,
+      reverbDampHz: 1200,
       glueComp: 0,
+      compAttackMs: 3,
       stereoWidth: 1.5,
       pan: -1,
       gainDb: 6,
     });
+
+    const legacySanitized = sanitizeMidiMix({
+      preset: 'natural-blend',
+      bypass: false,
+      attackMs: 6,
+      releaseMs: 220,
+      brightnessHz: 11500,
+      highPassHz: 90,
+      warmthDb: 0.8,
+      reverbMix: 0.14,
+      reverbDecay: 1.0,
+      glueComp: 0.28,
+      stereoWidth: 1.02,
+      pan: 0,
+      gainDb: 0,
+    });
+    expect(legacySanitized.mudCutDb).toBe(RAW_MIDI_MIX.mudCutDb);
+    expect(legacySanitized.presenceDb).toBe(RAW_MIDI_MIX.presenceDb);
+    expect(legacySanitized.airDb).toBe(RAW_MIDI_MIX.airDb);
+    expect(legacySanitized.saturation).toBe(RAW_MIDI_MIX.saturation);
+    expect(legacySanitized.compAttackMs).toBe(RAW_MIDI_MIX.compAttackMs);
+    expect(legacySanitized.reverbPreDelayMs).toBe(RAW_MIDI_MIX.reverbPreDelayMs);
+    expect(legacySanitized.reverbDampHz).toBe(RAW_MIDI_MIX.reverbDampHz);
+  });
+
+  it('treats new EQ and saturation controls as non-raw while preserving legacy partial raw compatibility', () => {
+    expect(isEffectiveRawMix({ ...RAW_MIDI_MIX, mudCutDb: -1.8 })).toBe(false);
+    expect(isEffectiveRawMix({ ...RAW_MIDI_MIX, presenceDb: -1.2 })).toBe(false);
+    expect(isEffectiveRawMix({ ...RAW_MIDI_MIX, airDb: 1.4 })).toBe(false);
+    expect(isEffectiveRawMix({ ...RAW_MIDI_MIX, saturation: 0.2 })).toBe(false);
+    const legacyPartialRaw = { ...RAW_MIDI_MIX } as Record<string, unknown>;
+    delete legacyPartialRaw.mudCutDb;
+    delete legacyPartialRaw.presenceDb;
+    delete legacyPartialRaw.airDb;
+    delete legacyPartialRaw.saturation;
+    expect(isEffectiveRawMix(legacyPartialRaw as unknown as typeof RAW_MIDI_MIX)).toBe(true);
   });
 
   it('handles A/B bypass, signature changes, and tail duration estimation', () => {
@@ -199,7 +250,7 @@ describe('midiMixerDsp', () => {
         gains.push(node);
         return node as unknown as GainNodeLike;
       }),
-      createWaveShaper: vi.fn(() => ({ curve: null, oversample: 'none', connect: vi.fn() })),
+      createWaveShaper: vi.fn(() => ({ curve: null, oversample: 'none', connect: vi.fn(), disconnect: vi.fn() })),
       createBufferSource: vi.fn(),
       decodeAudioData: vi.fn(),
       createBiquadFilter: vi.fn(() => {
@@ -291,9 +342,71 @@ describe('midiMixerDsp', () => {
       0.2,
       createMidiMixFromPreset('felt-piano'),
     );
-    expect(fadeEnd).toBeCloseTo(1.2 + 0.42);
+    expect(fadeEnd).toBeCloseTo(1.2 + 0.36);
     expect(envParam.setValueAtTime).toHaveBeenCalledWith(0.0001, 1.0);
-    expect(envParam.linearRampToValueAtTime).toHaveBeenCalledWith(0.8, expect.closeTo(1.024, 4));
+    expect(envParam.linearRampToValueAtTime).toHaveBeenCalledWith(0.8, expect.closeTo(1.014, 4));
+  });
+
+  it('applies professional EQ bands, tape saturation, comp attack, reverb pre-delay, and reverb damping', () => {
+    const { ctx, filters } = makeContext(48000);
+    const lofi = createMidiMixFromPreset('lofi-tape');
+    const strip = createMidiChannelStrip(ctx, ctx.destination, lofi);
+    // filters: [0]=hpf, [1]=lpf, [2]=warmthLow, [3]=mudCut, [4]=presenceEq, [5]=airShelf, [6]=reverbPreHpf, [7]=reverbPostLpf
+    expect(filters[2].frequency.value).toBe(190);
+    expect(filters[3].frequency.value).toBe(320);
+    expect(filters[4].frequency.value).toBe(3200);
+    expect(filters[5].frequency.value).toBe(10000);
+    expect(filters[3].gain.value).toBeCloseTo(lofi.mudCutDb, 5);
+    expect(filters[4].gain.value).toBeCloseTo(lofi.presenceDb, 5);
+    expect(filters[5].gain.value).toBeCloseTo(lofi.airDb, 5);
+    expect(filters[7].frequency.value).toBe(lofi.reverbDampHz);
+
+    const waveShapers = (ctx as unknown as { createWaveShaper: ReturnType<typeof vi.fn> }).createWaveShaper.mock.results;
+    expect(waveShapers).toHaveLength(2);
+    const saturatorNode = waveShapers[0].value as { curve: Float32Array | null; oversample: string };
+    const softLimiterNode = waveShapers[1].value as { curve: Float32Array | null };
+    expect(saturatorNode.curve).toBeInstanceOf(Float32Array);
+    expect(saturatorNode.oversample).toBe('2x');
+    expect(softLimiterNode.curve).toBeInstanceOf(Float32Array);
+
+    const compMock = (ctx as unknown as { createDynamicsCompressor: ReturnType<typeof vi.fn> }).createDynamicsCompressor.mock.results[0].value;
+    expect(compMock.attack.value).toBeCloseTo(lofi.compAttackMs / 1000, 5);
+
+    strip.update(RAW_MIDI_MIX, 0);
+    expect(saturatorNode.curve).toBeNull();
+    expect(saturatorNode.oversample).toBe('none');
+
+    const irZeroPre = createReverbImpulseBuffer(ctx, 1.2, 0);
+    const irDelayed = createReverbImpulseBuffer(ctx, 1.2, 30);
+    expect(irDelayed.getChannelData(0).length).toBeGreaterThan(irZeroPre.getChannelData(0).length);
+    const silentPrefixMax = Math.max(...Array.from(irDelayed.getChannelData(0).subarray(0, Math.round(0.025 * 48000)), Math.abs));
+    expect(silentPrefixMax).toBe(0);
+
+    // Preset mudCutDb values must align cleanly with slider step grid
+    const mudStep = MIDI_MIX_PARAM_BOUNDS.mudCutDb.step;
+    for (const preset of MIDI_MIX_PRESET_LIST) {
+      const steps = (preset.mix.mudCutDb - MIDI_MIX_PARAM_BOUNDS.mudCutDb.min) / mudStep;
+      expect(steps).toBeCloseTo(Math.round(steps), 6);
+    }
+
+    // Fractional reverbDecay / preDelayMs must yield identical cached impulse buffers across live updates
+    const irLive = createMidiChannelStrip(ctx, ctx.destination, {
+      ...RAW_MIDI_MIX,
+      preset: 'custom',
+      reverbMix: 0.25,
+      reverbDecay: 1.16,
+      reverbPreDelayMs: 24.4,
+    });
+    const convolverMock = (ctx as unknown as { createConvolver: ReturnType<typeof vi.fn> }).createConvolver;
+    const irSetterSpy = vi.spyOn(Object.getOwnPropertyDescriptor(convolverMock.mock.results[1].value, 'buffer')!, 'set');
+    irLive.update({
+      ...RAW_MIDI_MIX,
+      preset: 'custom',
+      reverbMix: 0.25,
+      reverbDecay: 1.24,
+      reverbPreDelayMs: 24.49,
+    });
+    expect(irSetterSpy).not.toHaveBeenCalled();
   });
 
   it('maintains equal-loudness defaults across presets, reverb IRs, compression, dry/wet, and stereo width', () => {

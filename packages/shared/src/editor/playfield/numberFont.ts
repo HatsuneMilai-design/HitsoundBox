@@ -165,12 +165,24 @@ function imageSize(image: CanvasImageSource): { w: number; h: number } {
   return { w, h };
 }
 
+function isPureWhiteColour(colour: string): boolean {
+  const value = colour.trim().toLowerCase();
+  return value === '#ffffff' || value === '#fff' || value === 'white'
+    || /^rgba?\(\s*255\s*,\s*255\s*,\s*255(?:\s*,\s*1(?:\.0+)?)?\s*\)$/.test(value);
+}
+
+function isCanvas(t: CanvasImageSource): t is HTMLCanvasElement | OffscreenCanvas {
+  return 'getContext' in t && typeof t.getContext === 'function';
+}
+
 const defaultTint: TintFn = (image, colour) => {
+  // 图集本身是白色，直接绘制原图可避免 WebView2 丢失离屏纹理后数字消失。
+  if (isPureWhiteColour(colour)) return image;
   const { w, h } = imageSize(image);
   const c = document.createElement('canvas');
   c.width = Math.max(1, w);
   c.height = Math.max(1, h);
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: true }) ?? c.getContext('2d');
   if (!ctx) return image;
   ctx.drawImage(image, 0, 0);
   ctx.globalCompositeOperation = 'source-in';
@@ -182,7 +194,15 @@ const defaultTint: TintFn = (image, colour) => {
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.onload = () => resolve(img);
+    img.onload = async () => {
+      try {
+        await img.decode?.();
+      } catch {
+        // onload 已成功，解码异常时仍可使用原图。
+      } finally {
+        resolve(img);
+      }
+    };
     img.onerror = () => reject(new Error(`image load failed: ${url}`));
     img.src = url;
   });
@@ -221,10 +241,21 @@ export class BitmapNumberFont {
   }
 
   private tintedOf(colour: string): CanvasImageSource {
-    let t = this.tinted.get(colour);
-    if (!t) {
-      t = this.tint(this.image, colour);
-      this.tinted.set(colour, t);
+    const cached = this.tinted.get(colour);
+    if (cached) {
+      if (!isCanvas(cached)) return cached;
+      const ctx2d = cached.getContext('2d') as { isContextLost?: () => boolean } | null;
+      const lost = cached.width === 0 || cached.height === 0 || ctx2d?.isContextLost?.() === true;
+      if (!lost) return cached;
+      this.tinted.delete(colour);
+    }
+
+    const t = this.tint(this.image, colour);
+    this.tinted.set(colour, t);
+    if (isCanvas(t) && typeof t.addEventListener === 'function') {
+      t.addEventListener('contextlost', () => {
+        if (this.tinted.get(colour) === t) this.tinted.delete(colour);
+      }, { once: true });
     }
     return t;
   }

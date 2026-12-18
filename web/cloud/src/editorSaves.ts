@@ -27,6 +27,7 @@ import { ensureSchemaOnce } from './schemaOnce';
 import { maxEditorStorageBytesPerUser } from './settings';
 import { readBoundedBody } from './bodyLimit';
 import { ensureEditorReservations, reserveEditorBlob, putReservedEditorBlob, withEditorAccountLock,
+  finishEditorBlobDeletions, type EditorBlobDeletion,
   editorBlobObjectKey, editorBlobDeletionStatement, deleteRegisteredEditorBlobs, cleanupExpiredEditorBlobs, EDITOR_ORPHAN_TTL_MS } from './editorBlobReservations';
 import { readStoredEditorManifest, registeredEditorBlobSizes as existingBlobs, validateStoredEditorManifest } from './editorManifestValidation';
 
@@ -133,30 +134,47 @@ async function usedBytes(db: D1Database, userId: number): Promise<number> {
   return row?.bytes ?? 0;
 }
 
-async function deleteBlobs(env: Env, userId: number, shas: string[], checkLease: () => Promise<void>, token: string): Promise<void> {
-  await deleteRegisteredEditorBlobs(env, userId, shas, checkLease, token);
-}
-
-/**
- * 回收：candidates 里不再被该账号任何版本引用的文件；sweepOrphans = 另外回收超过一天、
- * 从未被任何版本引用的文件（中途失败的上传）。
- */
-export async function collectEditorGarbage(env: Env, userId: number, candidates: string[], sweepOrphans: boolean, checkLease: () => Promise<void>, token: string): Promise<void> {
-  // candidates 最终由 deleteRegisteredEditorBlobs 的 SQL 再次排除 saves/transfers/workshop 引用；
-  // 这里不在 Worker 内展开全部 saves.blobs（最多 100×20 版 × 1000 引用），避免内存放大。
-  const doomed = new Set(candidates);
-  if (sweepOrphans) {
-    const old = await env.DB.prepare(`SELECT b.sha256 FROM editor_blobs b WHERE b.user_id = ? AND b.created_at < ?
-      AND NOT EXISTS(SELECT 1 FROM editor_saves s, json_each(s.blobs) j WHERE s.user_id=b.user_id AND j.value=b.sha256)
+/** 存档引用按账号展开一次，避免每个候选对象都遍历该账号的全部清单。 */
+async function oldEditorOrphans(env:Env,userId:number) {
+  const old = await env.DB.prepare(`SELECT b.sha256 FROM editor_blobs b WHERE b.user_id = ? AND b.created_at < ?
+      AND b.sha256 NOT IN (SELECT j.value FROM editor_saves s, json_each(s.blobs) j WHERE s.user_id=? AND j.value IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM editor_transfer_blobs t WHERE t.user_id=b.user_id AND t.sha256=b.sha256)
       AND NOT EXISTS(SELECT 1 FROM workshop_project_blobs p WHERE p.user_id=b.user_id AND p.sha256=b.sha256)
       AND NOT EXISTS(SELECT 1 FROM editor_skin_blobs s WHERE s.user_id=b.user_id AND s.sha256=b.sha256)
       LIMIT 2000`)
-      .bind(userId, Date.now() - EDITOR_ORPHAN_TTL_MS)
+      .bind(userId, Date.now() - EDITOR_ORPHAN_TTL_MS, userId)
       .all<{ sha256: string }>();
-    for (const r of old.results) doomed.add(r.sha256);
+  return old.results.map(r=>r.sha256);
+}
+
+export async function collectEditorGarbage(env: Env, userId: number, candidates: string[], sweepOrphans: boolean, checkLease: () => Promise<void>, token: string): Promise<void> {
+  const doomed = sweepOrphans ? candidates.concat(await oldEditorOrphans(env,userId)) : candidates;
+  if (doomed.length) await deleteRegisteredEditorBlobs(env, userId, doomed, checkLease, token);
+}
+
+/** 版本变更和删除待办已同时提交。回收失败不撤销用户操作，用量由后台确认删除后再释放。 */
+type CommittedSave = {body:Record<string,unknown>;status:number;marked:EditorBlobDeletion[];token:string};
+type SaveContext = Pick<ExecutionContext,'waitUntil'>;
+async function finishSaveCleanup(env:Env,userId:number,result:CommittedSave|Response,ctx?:SaveContext) {
+  if (result instanceof Response) return result;
+  const {body,status,marked,token} = result;
+  if (!marked.length) return json(body,status);
+  const cleanup = finishEditorBlobDeletions(env,userId,marked,token).then(()=>true,error=>{
+    console.error('[editor] save cleanup deferred',error);
+    return false;
+  });
+  // Fast deletes keep the original response. Slow R2 work continues without holding
+  // the account lock, and the cron can pick up any unfinished pages after eviction.
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try {
+    if (ctx) ctx.waitUntil(cleanup);
+    const complete = ctx ? await Promise.race([cleanup,new Promise<boolean>(resolve=>{
+      timer=setTimeout(()=>resolve(false),75);
+    })]) : await cleanup;
+    return json(complete ? body : {...body,cleanupPending:true},status);
+  } finally {
+    if (timer!==undefined) clearTimeout(timer);
   }
-  if (doomed.size > 0) await deleteBlobs(env, userId, [...doomed], checkLease, token);
 }
 
 const tooBig = () => json({ error: `单个文件不能超过 ${EDITOR_BLOB_MAX_BYTES / 1024 / 1024}MB` }, 413);
@@ -287,7 +305,7 @@ export async function apiEditorBlobGet(request: Request, env: Env, sha: string):
 // ── 版本 ─────────────────────────────────────────────────────────────────────
 
 /** POST /api/editor/saves {fileKey, name, manifest, blobs}：引用的文件必须都已上传；同清单不新增；超 20 版淘汰。 */
-export async function apiEditorSaveCreate(request: Request, env: Env): Promise<Response> {
+export async function apiEditorSaveCreate(request: Request, env: Env,ctx?:SaveContext): Promise<Response> {
   const a = await requireWriter(request, env);
   if ('res' in a) return a.res;
   let body: Record<string, unknown> | null = null;
@@ -307,7 +325,7 @@ export async function apiEditorSaveCreate(request: Request, env: Env): Promise<R
   }
   await ensureEditorSchema(env.DB);
   const userId: number = a.user.id;
-  return withEditorAccountLock(env,userId,async(checkLease,token)=>{
+  const result = await withEditorAccountLock(env,userId,async(checkLease,token)=>{
   const have = await existingBlobs(env.DB, userId, blobs);
   if (have.size !== blobs.length) return json({ error: '有文件还没上传完成，请重新保存' }, 400);
   const latest = await env.DB.prepare(SQL_EDITOR_SAVE_LATEST).bind(userId, fileKey).first<SaveRow>();
@@ -333,13 +351,18 @@ export async function apiEditorSaveCreate(request: Request, env: Env): Promise<R
     file_key: fileKey,
     name,
     size: [...have.values()].reduce((s, n) => s + n, 0),
-    created_at: Date.now(),
+    created_at: Math.max(Date.now(),latest?.created_at ?? 0),
   };
   const oldVersions = `SELECT id FROM editor_saves WHERE user_id = ? AND file_key = ?
     ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?`;
   const insertedSave = 'EXISTS (SELECT 1 FROM editor_saves WHERE id = ? AND user_id = ?)';
   const pruneArgs = [userId, userId, fileKey, EDITOR_VERSIONS_PER_FILE, row.id, userId];
-  const [inserted, , , pruned] = await env.DB.batch<{ blobs: string }>([
+  // 账号锁固定候选集，新版本排第一（同时间按 rowid），实际登记时再检查所有剩余引用。
+  const retiring = latest ? await env.DB.prepare(`SELECT blobs FROM editor_saves WHERE user_id=? AND file_key=?
+    ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?`)
+    .bind(userId,fileKey,EDITOR_VERSIONS_PER_FILE-1).all<{blobs:string}>() : null;
+  const candidates = retiring?.results.flatMap(r=>JSON.parse(r.blobs) as string[]) ?? [];
+  const [inserted, , , , marked] = await env.DB.batch<EditorBlobDeletion>([
     env.DB.prepare(`INSERT INTO editor_saves (id, user_id, file_key, name, manifest, blobs, size, created_at)
     SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM editor_account_locks WHERE user_id=? AND token=? AND lease_until>?)
       AND NOT EXISTS(SELECT 1 FROM json_each(?) j LEFT JOIN editor_blobs b ON b.user_id=? AND b.sha256=j.value
@@ -351,16 +374,15 @@ export async function apiEditorSaveCreate(request: Request, env: Env): Promise<R
       .bind(JSON.stringify(meta), row.id, userId),
     env.DB.prepare(`DELETE FROM editor_save_meta WHERE user_id = ? AND save_id IN (${oldVersions}) AND ${insertedSave}`)
       .bind(...pruneArgs),
-    env.DB.prepare(`DELETE FROM editor_saves WHERE user_id = ? AND id IN (${oldVersions}) AND ${insertedSave} RETURNING blobs`)
+    env.DB.prepare(`DELETE FROM editor_saves WHERE user_id = ? AND id IN (${oldVersions}) AND ${insertedSave}`)
       .bind(...pruneArgs),
+    ...(candidates.length ? [editorBlobDeletionStatement(env,userId,candidates,token)] : []),
   ]);
   if (!inserted.meta.changes) throw Object.assign(new Error('云端文件正在更新，请重试'), { status: 409 });
 
-  if (pruned.results.length > 0) {
-    await collectEditorGarbage(env, userId, pruned.results.flatMap((r) => JSON.parse(r.blobs) as string[]), false, checkLease, token);
-  }
-  return json({ save: { ...publicSave(row), meta } }, 201);
+  return {body:{save:{...publicSave(row),meta}},status:201,marked:marked?.results ?? [],token};
   });
+  return finishSaveCleanup(env,userId,result,ctx);
 }
 
 /** 文件页（25）与单文件历史（10）独立分页；旧客户端的全局版本页（200）保持兼容。 */
@@ -452,28 +474,29 @@ export async function apiEditorSaveGet(request: Request, env: Env, id: string): 
 }
 
 /** DELETE /api/editor/saves/:id：删版本并回收只属于它的文件 + 无主旧文件；别人的 → 404。 */
-export async function apiEditorSaveDelete(request: Request, env: Env, id: string): Promise<Response> {
+export async function apiEditorSaveDelete(request: Request, env: Env, id: string,ctx?:SaveContext): Promise<Response> {
   const a = await requireWriter(request, env);
   if ('res' in a) return a.res;
   if (!SAVE_ID_RE.test(id)) return notFound();
   await ensureEditorSchema(env.DB);
   const userId: number = a.user.id;
-  return withEditorAccountLock(env,userId,async(checkLease,token)=>{
+  const result = await withEditorAccountLock(env,userId,async(_checkLease,token)=>{
   const row = await env.DB.prepare('SELECT blobs FROM editor_saves WHERE id = ? AND user_id = ?')
     .bind(id, userId)
     .first<{ blobs: string }>();
   if (!row) return notFound();
-  const [deleted] = await env.DB.batch([
+  const candidates = (JSON.parse(row.blobs) as string[]).concat(await oldEditorOrphans(env,userId));
+  const [deleted, , marked] = await env.DB.batch<EditorBlobDeletion>([
     env.DB.prepare(`DELETE FROM editor_saves WHERE id = ? AND user_id = ?
       AND EXISTS (SELECT 1 FROM editor_account_locks WHERE user_id = ? AND token = ? AND lease_until > ?)`)
       .bind(id, userId, userId, token, Date.now()),
     env.DB.prepare(`DELETE FROM editor_save_meta WHERE save_id = ? AND user_id = ?
       AND NOT EXISTS (SELECT 1 FROM editor_saves s WHERE s.id = editor_save_meta.save_id AND s.user_id = editor_save_meta.user_id)`)
       .bind(id, userId),
-    editorBlobDeletionStatement(env,userId,JSON.parse(row.blobs) as string[],token),
+    editorBlobDeletionStatement(env,userId,candidates,token),
   ]);
   if (!deleted.meta.changes) throw Object.assign(new Error('云端文件正在更新，请重试'), { status: 409 });
-  await collectEditorGarbage(env, userId, JSON.parse(row.blobs) as string[], true,checkLease,token);
-  return json({ ok: true });
+  return {body:{ok:true},status:200,marked:marked.results,token};
   });
+  return finishSaveCleanup(env,userId,result,ctx);
 }

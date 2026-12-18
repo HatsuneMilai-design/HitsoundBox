@@ -86,6 +86,50 @@ function created(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('建库提交点后的通知/回读失败不回滚正式数据', () => {
+  it('发布事务已提交但回执丢失时按账号、上传和原请求重放，不重建库或重复通知', async () => {
+    const f = await fixture(), id = await f.scan();
+    const batch = f.db.batch.bind(f.db);
+    let lost = false;
+    f.db.batch = async statements => {
+      const result = await batch(statements);
+      if (!lost && f.sqlite.prepare('SELECT 1 FROM libraries WHERE initializing=0').get()) {
+        lost = true;
+        throw new Error('D1 reply lost after commit');
+      }
+      return result;
+    };
+    const first = await apiCreateLibrary(await f.request(id),f.env);
+    expect(lost).toBe(true);
+    expect(first.status).toBe(200);
+    const retry = await apiCreateLibrary(await f.request(id),f.env);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({...await first.json(),replayed:true});
+    const req = await f.request(id);
+    const changed = new Request(req.url, {method:'POST',headers:req.headers,body:JSON.stringify({...await req.json(),name:'other'})});
+    expect((await apiCreateLibrary(changed,f.env)).status).toBe(422);
+    f.sqlite.exec("INSERT INTO users(id,username) VALUES(3,'different owner')");
+    const foreign = await f.request(id);
+    foreign.headers.set('Cookie', 'osl_session='+await createSession(f.db,3));
+    expect((await apiCreateLibrary(foreign,f.env)).status).toBe(422);
+    expect(deps.notifyUsers).toHaveBeenCalledOnce();
+    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM libraries').get()).toEqual({n:1});
+    expect(f.sqlite.prepare('SELECT state FROM scan_upload_sessions').all()).toEqual([]);
+    expect(created(f)).toMatchObject({hasLive:true,hasSnapshot:true});
+  });
+
+  it('发布事务执行中断时回滚回执，原上传可安全重试',async()=>{
+    const f = await fixture(), id = await f.scan();
+    vi.spyOn(console,'error').mockImplementation(()=>{});
+    f.sqlite.exec(`CREATE TRIGGER fail_publish BEFORE UPDATE OF initializing ON libraries
+      WHEN NEW.initializing=0 BEGIN SELECT RAISE(ABORT,'publish failed'); END`);
+    expect((await apiCreateLibrary(await f.request(id),f.env)).status).toBe(500);
+    expect(f.sqlite.prepare('SELECT * FROM library_creation_receipts').all()).toEqual([]);
+    expect(f.sqlite.prepare('SELECT state FROM scan_upload_sessions').get()).toEqual({state:'ready'});
+    f.sqlite.exec('DROP TRIGGER fail_publish');
+    expect((await apiCreateLibrary(await f.request(id),f.env)).status).toBe(200);
+    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM libraries').get()).toEqual({n:1});
+  });
+
   it('notifyUsers 抛错时响应仍成功，库行和 live/快照文件都保留', async () => {
     const f = await fixture();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});

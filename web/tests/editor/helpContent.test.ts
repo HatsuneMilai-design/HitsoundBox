@@ -12,6 +12,13 @@ const sectionText = (id: string) => {
 };
 
 describe('编辑器帮助内容', () => {
+  it('Ctrl+S 只保存到本机，云端需要另按 Ctrl+Alt+S', () => {
+    const files = EDITOR_HELP.find(section => section.id === 'files')!;
+    const save = files.items.find(item => item.keys?.includes('Ctrl+S'))!;
+    expect(save.desc).toContain('只保存到本机');
+    expect(save.desc).toContain('Ctrl+Alt+S');
+    expect(save.desc).not.toContain('同时存到云端');
+  });
   it('皮肤音效开关说明入口、默认、回退顺序及本机偏好与谱面分离', () => {
     const item = section('panels').items.find(value => value.term === '使用皮肤音效');
     expect(item).toBeDefined();

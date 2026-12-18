@@ -6,6 +6,7 @@
 // stop(fadeOutMs) 线性淡出；AudioParam 无 ramp 方法时回退（旧假实现兼容）。
 
 import { describe, expect, it } from 'vitest';
+import { invalidateAudioCache } from '@/lib/audioCache';
 import { getMasterBus } from '@/editor/audio/outputBus';
 import type {
   AudioBufferLike,
@@ -726,5 +727,43 @@ describe('循环音量分段自动化与独立淡入淡出', () => {
     expect(silent.getChannelData(0).every((v) => v === 0)).toBe(true);
     await cache.get('blob:silent');
     expect(fetches).toEqual(['blob:ima', 'blob:silent']);
+  });
+});
+
+describe('音效库换号、替换与预取', () => {
+  it('精确失效，阻止晚到的旧解码与正在排程的旧样本，保留工程和静态音效', async () => {
+    const { cache } = setup();
+    const old = await cache.get('/community/1/a.wav');
+    const other = await cache.get('/community/11/b.wav');
+    const local = await cache.get('blob:project');
+    const stable = await cache.get('/samples/public.wav');
+    const voice = cache.playSample(old, { when: 12 }) as FakeSource;
+    const pending = cache.get('/community/1/pending.wav');
+    invalidateAudioCache('/community/1/');
+    await expect(pending).rejects.toThrow('失效');
+    expect(voice.stopped).toBe(true);
+    expect(await cache.get('/community/1/a.wav')).not.toBe(old);
+    expect(await cache.get('/community/11/b.wav')).toBe(other);
+    invalidateAudioCache();
+    expect(await cache.get('/community/11/b.wav')).not.toBe(other);
+    expect(await cache.get('blob:project')).toBe(local);
+    expect(await cache.get('/samples/public.wav')).toBe(stable);
+    cache.disconnectBus();
+  });
+  it('最多四个后台请求，播放可优先获取，取消后不再补取旧队列', async () => {
+    let release!: (bytes: ArrayBuffer) => void;
+    const gate = new Promise<ArrayBuffer>(r => { release = r; });
+    const cache = new SampleCache({ context: new FakeContext(), fetcher: () => gate });
+    for (let i = 0; i < 256; i++) cache.prefetch('/community/1/' + i);
+    expect(cache.fetchedCount).toBe(4);
+    const playing = cache.get('/community/1/8');
+    expect(cache.fetchedCount).toBe(5);
+    invalidateAudioCache();
+    release(new ArrayBuffer(8));
+    await expect(playing).rejects.toThrow('失效');
+    await new Promise(r => setTimeout(r, 0));
+    expect(cache.fetchedCount).toBe(5);
+    expect(cache.cachedCount).toBe(0);
+    cache.disconnectBus();
   });
 });

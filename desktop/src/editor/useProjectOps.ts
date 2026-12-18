@@ -256,18 +256,22 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   const cacheWithRevision = async () => {
     const revision = history.revision, generation = modelGeneration.current;
     const hadProjectId = projectIdRef.current !== null;
+    let scratchPending = !hadProjectId;
     const record = buildRecord(Date.now());
     if (!record) return null;
     const current = () => aliveRef.current && projectIdRef.current === record.id && generation === modelGeneration.current && revision === history.revision;
     try {
       if (!hadProjectId) {
-        if (pendingScratchIdRef.current?.id !== record.id) await deps.flushMidiTrack?.().catch(() => false);
+        if (pendingScratchIdRef.current?.id !== record.id && await deps.flushMidiTrack?.() === false) {
+          throw new Error('MIDI 轨道未保存');
+        }
         const diffId = difficultySetRef.current?.currentId ?? 'main';
         const fromKey = midiTrackKey('scratch', diffId);
         const toKey = midiTrackKey(record.id, diffId);
         if (fromKey && toKey) {
-          await migrateMidiTrackKey(fromKey, toKey).catch(() => false);
+          await migrateMidiTrackKey(fromKey, toKey);
         }
+        scratchPending = false;
       }
       const writeResult = await enqueueLocalWrite(() => writeLocalCache(projectStore, assetStore, record));
       if (!aliveRef.current) return null;
@@ -284,6 +288,10 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       if (current()) statusCallback.current?.({ local: { projectId: record.id, revision, at: record.updatedAt } });
     } catch (err) {
       if (current()) statusCallback.current?.({ local: { projectId: record.id, revision, at: record.updatedAt, error: errMsg(err) } });
+      if (scratchPending && projectIdRef.current === record.id && generation === modelGeneration.current) {
+        projectIdRef.current = null;
+        createdAtRef.current = null;
+      }
       if (aliveRef.current) toast.error(`本机缓存失败：${errMsg(err)}`);
       return null;
     }
@@ -314,9 +322,23 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   const snapshotNow = async () => (await snapshotWithRevision())?.record ?? null;
 
   const snapshotForSave = async (generation: number) => {
-    await deps.flushMidiTrack?.().catch(() => false);
+    const beforeFlush = history.revision;
+    if (await deps.flushMidiTrack?.().catch(() => false) === false) {
+      toast.error('MIDI 轨道未能保存，请检查本机存储后重试');
+      return null;
+    }
+    const snapshotAfterFlush = async () => {
+      if (deps.flushMidiTrack && history.revision !== beforeFlush) {
+        const revision = history.revision;
+        if (!await deps.flushMidiTrack().catch(() => false) || revision !== history.revision) {
+          toast.error('MIDI 轨道仍有未保存的修改，请重试');
+          return null;
+        }
+      }
+      return generation === modelGeneration.current ? snapshotWithRevision() : null;
+    };
     if (generation !== modelGeneration.current) return null;
-    if (!deps.persistFallbackAssets) return snapshotWithRevision();
+    if (!deps.persistFallbackAssets) return snapshotAfterFlush();
 
     const targetId = projectIdRef.current ?? `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     // Whichever cacheNow builds the first record also owns scratch MIDI migration.
@@ -331,7 +353,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       }
       if (generation !== modelGeneration.current ||
           (projectIdRef.current ?? pendingScratchIdRef.current?.id) !== targetId) return null;
-      const saved = await snapshotWithRevision();
+      const saved = await snapshotAfterFlush();
       if (saved?.record.id !== targetId || generation !== modelGeneration.current) return null;
       const { commit, revision } = typeof persisted === 'function' ? { commit: persisted } : persisted ?? {};
       commit?.();
@@ -571,14 +593,14 @@ export function useProjectOps(deps: ProjectOpsDeps) {
             toast.loading(`正在保存到云端（${label}）…`, { id: toastId });
           }
         });
-        await enqueueLocalWrite(() => projectStore.markCloudSynced(record.id, record.updatedAt)).catch(() => {});
+        if (current() && sameUser()) await enqueueLocalWrite(() => projectStore.markCloudSynced(record.id, record.updatedAt)).catch(() => {});
         if (!sameUser()) {
           toast.dismiss(toastId);
           return false;
         }
         if (sameModel()) statusCallback.current?.({ cloud: { projectId: record.id, revision, userId, at: Date.now() } });
         setNotice(`已保存到云端：${record.name}`);
-        toast.success(r.unchanged ? '云端已是最新' : '已保存到云端', { id: toastId });
+        toast.success(current() ? (r.unchanged ? '云端已是最新' : '已保存到云端') : '云端已保存快照，仍有后续修改', { id: toastId });
         void refreshCloudSaves();
       } catch (err) {
         if (sameModel() && sameUser()) statusCallback.current?.({ cloud: { projectId: record.id, revision, userId, at: Date.now(), error: errMsg(err) } });
@@ -762,11 +784,15 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       if (!current() || isImporting?.()) return;
       committing = true;
       deps.setProjectBusy?.(true);
-      await writeRestoredFile(projectStore, assetStore, restored);
+      await writeRestoredFile(projectStore, assetStore, restored, previousPid);
       if (!current()) return;
       apply();
-      if (userId !== null) statusCallback.current?.({ cloud: { projectId: restored.record.id, revision: history.revision, userId, at: Date.now() } });
-      toast.success(`已读取：${restored.record.name}`);
+      if (restored.record.cloudSyncedAt === undefined) {
+        toast.success('已打开独立副本，原文件的本机 MIDI 已保留');
+      } else {
+        if (userId !== null) statusCallback.current?.({ cloud: { projectId: restored.record.id, revision: history.revision, userId, at: Date.now() } });
+        toast.success(`已读取：${restored.record.name}`);
+      }
     } catch (err) {
       if (!controller.signal.aborted) toast.error(`读取失败：${errMsg(err)}`);
     } finally {
@@ -802,7 +828,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     if (!set || !pid || switchingRef.current || isImporting?.()) return;
     switchingRef.current = true;
     try {
-      await deps.flushMidiTrack?.().catch(() => false);
+      if (await deps.flushMidiTrack?.() === false) throw new Error('MIDI 轨道未保存');
       const time = player.clock.currentTime;
       const wasDirty = history.dirty;
       const revision = history.revision;
@@ -927,7 +953,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     if (!check.ok) return check;
 
     try {
-      await deps.flushMidiTrack?.().catch(() => false);
+      if (await deps.flushMidiTrack?.() === false) throw new Error('MIDI 轨道未保存');
       const time = player.clock.currentTime;
       const prevBg = beatmap.data.events.background ?? '';
       player.clock.pause();
@@ -959,7 +985,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       const oldMidiKey = midiTrackKey(hadProjectId ? pid : 'scratch', prevDiffId);
       const ensuredMidiKey = midiTrackKey(pid, ensuredSet.currentId);
       if (oldMidiKey && ensuredMidiKey && oldMidiKey !== ensuredMidiKey) {
-        await migrateMidiTrackKey(oldMidiKey, ensuredMidiKey).catch(() => false);
+        await migrateMidiTrackKey(oldMidiKey, ensuredMidiKey);
       }
       if (!hadProjectId) {
         setCurrentProjectId(pid);
@@ -1005,7 +1031,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         const srcMidiKey = midiTrackKey(pid, ensuredSet.currentId);
         const dstMidiKey = midiTrackKey(pid, newId);
         if (srcMidiKey && dstMidiKey) {
-          await copyMidiTrack(srcMidiKey, dstMidiKey).catch(() => false);
+          await copyMidiTrack(srcMidiKey, dstMidiKey);
         }
       }
 

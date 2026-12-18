@@ -1,6 +1,7 @@
 /** Lasse 是普通库主；stable 静态默认皮肤才是官方库。旧 R2 音频不搬迁。 */
 import { OFFICIAL_STABLE_SOUNDS, STABLE_INDEX_PREFIX, STABLE_LIBRARY_NAME } from '../../src/lib/officialStable';
 import { ensureSchemaOnce, readSchemaVersion } from './schemaOnce';
+import { LIBRARY_ID_SCHEMA } from './db';
 
 const quote = (s: string): string => "'" + s.replace(/'/g, "''") + "'";
 const legacyIds = `(SELECT id FROM libraries WHERE sound_storage = 'sounds' AND owner_id IN (SELECT id FROM users WHERE osu_id = 896613))`;
@@ -9,15 +10,16 @@ const officialId = `(SELECT id FROM libraries WHERE is_system = 1 AND owner_id =
 
 /** 运行时与 SQL 迁移使用同一组幂等语句；公开清单来自实际打包的 stable 资源。 */
 export const CLASSIFICATION_SQL: readonly string[] = [
+  ...LIBRARY_ID_SCHEMA,
   `UPDATE libraries SET sound_storage = 'sounds', is_system = 0,
      library_name = CASE WHEN library_name IN ('Official Default Library', '官方默认音效库') THEN 'Lasse 音效库' ELSE library_name END
    WHERE is_system = 1 AND owner_id IN (SELECT id FROM users WHERE osu_id = 896613)`,
   `UPDATE users SET is_system_user = 0 WHERE osu_id = 896613`,
   `INSERT INTO users (username, avatar, is_system_user)
    SELECT 'osu!', '/official-library-badge.svg', 1 WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = ${officialOwner})`,
-  `INSERT INTO libraries (owner_id, library_name, visibility, is_system, source_type, verification_status)
-   SELECT ${officialOwner}, ${quote(STABLE_LIBRARY_NAME)}, 'public', 1, 'original', 'verified'
-   WHERE NOT EXISTS (SELECT 1 FROM libraries WHERE id = ${officialId})`,
+  `INSERT INTO libraries (id, owner_id, library_name, visibility, is_system, source_type, verification_status)
+   SELECT highest+1, ${officialOwner}, ${quote(STABLE_LIBRARY_NAME)}, 'public', 1, 'original', 'verified'
+   FROM library_id_counter WHERE singleton=1 AND NOT EXISTS (SELECT 1 FROM libraries WHERE id = ${officialId})`,
   `INSERT OR IGNORE INTO favorites (user_id, target_type, target_id, created_at)
    SELECT f.user_id, 'file', ${officialId} || ':' || substr(f.target_id, instr(f.target_id, ':') + 1), f.created_at
    FROM favorites f JOIN libraries l ON f.target_id GLOB CAST(l.id AS TEXT) || ':__extra__/*'

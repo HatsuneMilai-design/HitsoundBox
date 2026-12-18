@@ -7,7 +7,7 @@
 
 import type { EditorProjectStore, ProjectAssetStore, ProjectCacheSummary, StoredProject, AutosaveScheduler } from './localStore';
 import type { EditorHistory } from '../history/history';
-import { deleteMidiTracksByPrefix } from '../midi/midiStore';
+import { deleteMidiTracksByPrefix, listMidiTrackKeys } from '../midi/midiStore';
 
 /** 命令落定后再读 dirty：模型事件发生于 command.do 内，首次编辑时 dirty 尚未设置。 */
 export function watchHistoryCache(history: EditorHistory, autosave: AutosaveScheduler): () => void {
@@ -28,10 +28,10 @@ export interface LocalCachePlan {
   lastPurged: ProjectCacheSummary | null;
 }
 
-export function planLocalCacheStartup(all: readonly ProjectCacheSummary[], lastOpenedId?: string): LocalCachePlan {
+export function planLocalCacheStartup(all: readonly ProjectCacheSummary[], lastOpenedId?: string, midiProjects: ReadonlySet<string> = new Set()): LocalCachePlan {
   const byNewest = (a: ProjectCacheSummary, b: ProjectCacheSummary) => b.updatedAt - a.updatedAt;
   const restore = all.find(project => project.id === lastOpenedId) ?? [...all].sort(byNewest)[0] ?? null;
-  const synced = all.filter(project => isCloudSynced(project) && project.id !== restore?.id).sort(byNewest);
+  const synced = all.filter(project => isCloudSynced(project) && project.id !== restore?.id && !midiProjects.has(project.id)).sort(byNewest);
   const newestSynced = synced[0] ?? null;
   const lastPurged = newestSynced && (!restore || newestSynced.updatedAt > restore.updatedAt) ? newestSynced : null;
   return { purge: synced.map((p) => p.id), restore, lastPurged };
@@ -43,11 +43,13 @@ export async function startupLocalCache(
   assets: ProjectAssetStore,
 ): Promise<{ restored: StoredProject | null; lastPurged: ProjectCacheSummary | null; unsaved: boolean }> {
   const [all, last] = await Promise.all([store.cacheSummaries(), store.lastOpenedId()]);
-  const plan = planLocalCacheStartup(all, last);
+  // MIDI 单独写库，工程的同步时间无法证明本机音轨已上传。读库失败时也要保留本机副本。
+  const keys = all.some(isCloudSynced) ? await listMidiTrackKeys().catch(() => null) : [];
+  const midiProjects = new Set(keys ? keys.map(key => key.slice(0, key.lastIndexOf(':'))) : all.map(p => p.id));
+  const plan = planLocalCacheStartup(all, last, midiProjects);
   for (const id of plan.purge) {
-    await store.delete(id).catch(() => {});
+    try { await store.delete(id); } catch { continue; }
     await assets.deleteAllFor(id).catch(() => {});
-    await deleteMidiTracksByPrefix(id).catch(() => {});
   }
   const restored = plan.restore ? await store.load(plan.restore.id) : null;
   const unsaved = restored !== null && !isCloudSynced(restored) && restored.unsavedChanges !== false && restored.updatedAt !== await store.snapshotTime(restored.id);
@@ -76,10 +78,10 @@ export async function writeLocalCache(
   assets: ProjectAssetStore,
   record: StoredProject,
 ): Promise<'saved' | 'dropped'> {
-  if (isBlankProject(record) && !(await store.loadSnapshot(record.id))) {
+  if (isBlankProject(record) && !(await store.loadSnapshot(record.id)) &&
+      !(await listMidiTrackKeys().then(keys => keys.some(key => key.startsWith(record.id + ':')), () => true))) {
     await store.delete(record.id);
     await assets.deleteAllFor(record.id);
-    await deleteMidiTracksByPrefix(record.id).catch(() => {});
     return 'dropped';
   }
   await store.save(record);

@@ -148,6 +148,39 @@ export function loadMidiTrack(key: string): Promise<MidiTrack | null> {
   return serialize([key], () => readTrack(key));
 }
 
+/** A failed read must never look like an empty track when creating a backup. */
+async function readTrackStrict(key: string): Promise<MidiTrack | null> {
+  const raw = hasIndexedDb() && !unsynced.has(key)
+    ? await readStore(store => store.get(key)) : memoryFallback.get(key);
+  if (raw == null) return null;
+  if (raw.version !== 1 || !Array.isArray(raw.notes)) throw new Error('本机 MIDI 轨道格式不对');
+  return parseMidiTrack(raw);
+}
+
+export function loadMidiTrackForBackup(key: string): Promise<MidiTrack | null> {
+  return serialize([key], () => readTrackStrict(key));
+}
+
+/** Publish the project only after inserting all its tracks. Never overwrite a concurrent local edit. */
+export function publishWithNewMidiTracks(tracks: ReadonlyMap<string, MidiTrack>, publish: () => Promise<void>): Promise<void> {
+  const keys = [...tracks.keys()];
+  return serialize(keys, async () => {
+    if (keys.some(key => memoryFallback.has(key))) throw new Error('目标工程已有本机 MIDI 轨道');
+    if (hasIndexedDb()) await writeStore(store => {
+      for (const [key, track] of tracks) store.add(track, key);
+    });
+    referenceRevision++;
+    if (!hasIndexedDb()) for (const [key, track] of tracks) memoryFallback.set(key, track);
+    try {
+      await publish();
+    } catch (error) {
+      if (hasIndexedDb()) await writeStore(store => { for (const key of keys) store.delete(key); });
+      for (const key of keys) memoryFallback.delete(key);
+      throw error;
+    }
+  });
+}
+
 export function saveMidiTrack(key: string, track: MidiTrack): Promise<void> {
   const snapshot = parseMidiTrack(track);
   return serialize([key], () => writeTrack(key, snapshot));
@@ -346,7 +379,7 @@ export async function pruneUnreferencedCustomMidiSamples(
 
 function transferTrack(from: string, to: string, move: boolean): Promise<boolean> {
   return serialize([from, to], async () => {
-    const track = await readTrack(from);
+    const track = await readTrackStrict(from);
     if (!track) return false;
     if (from !== to) {
       await writeTrack(to, track);

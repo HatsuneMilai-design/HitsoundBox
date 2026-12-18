@@ -345,13 +345,12 @@ export async function apiModQueuesList(request: Request, env: Env): Promise<Resp
 
     if (status === 'open') where.push('q.is_open = 1');
     if (q) {
-      const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
-      if (/^\d+$/.test(q)) {
-        where.push("(u.osu_id = ? OR q.name LIKE ? ESCAPE '\\' COLLATE NOCASE OR u.username LIKE ? ESCAPE '\\' COLLATE NOCASE)");
-        args.push(Number(q), like, like);
+      if (/^\d+$/.test(q) && Number.isSafeInteger(Number(q))) {
+        where.push("(u.osu_id = ? OR instr(lower(q.name), lower(?)) > 0 OR instr(lower(u.username), lower(?)) > 0)");
+        args.push(Number(q), q, q);
       } else {
-        where.push("(q.name LIKE ? ESCAPE '\\' COLLATE NOCASE OR q.description LIKE ? ESCAPE '\\' COLLATE NOCASE OR u.username LIKE ? ESCAPE '\\' COLLATE NOCASE)");
-        args.push(like, like, like);
+        where.push("(instr(lower(q.name), lower(?)) > 0 OR instr(lower(q.description), lower(?)) > 0 OR instr(lower(u.username), lower(?)) > 0)");
+        args.push(q, q, q);
       }
     }
 

@@ -12,9 +12,14 @@ export interface SampleRef {
  * 谱面音效文件来源（2026-10-08 自定义音效重做）：osz 内嵌文件（字节在工程资产
  * store，按 filename 取）/ 音效库条目（拖入，导出时抓取入包）。
  */
-export type BeatmapSampleSource =
+export type BeatmapSampleLayer =
   | { kind: 'embedded'; filename: string }
-  | { kind: 'library'; entryKey: string };
+  | { kind: 'library'; entryKey: string }
+  | { kind: 'default'; bank: SampleSetName; name: string };
+
+export type BeatmapSampleSource =
+  | BeatmapSampleLayer
+  | { kind: 'composite'; layers: BeatmapSampleLayer[] };
 
 /** 与 .osu [TimingPoints] 行一一对应。 */
 export interface TimingPointRow {

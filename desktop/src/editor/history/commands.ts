@@ -207,8 +207,8 @@ export class SetSampleFileCommand implements EditorCommand {
   private readonly to: BeatmapSampleSource | null;
   constructor(key: string, from: BeatmapSampleSource | null, to: BeatmapSampleSource | null) {
     this.key = key;
-    this.from = from ? { ...from } : null;
-    this.to = to ? { ...to } : null;
+    this.from = structuredClone(from);
+    this.to = structuredClone(to);
   }
   do(bm: EditorBeatmap): void {
     bm.setSampleFile(this.key, this.to);
@@ -304,6 +304,49 @@ export class UpdateTimingPointCommand implements EditorCommand {
   }
   undo(bm: EditorBeatmap): void {
     bm.updateTimingPoint(this.after, this.before);
+  }
+}
+
+export class MoveGreenTimingCommand implements EditorCommand {
+  readonly label: string;
+  private readonly moves: readonly { before: TimingPointRow; after: TimingPointRow }[];
+  private slots: number[] | null = null;
+  private readonly forwardMap: ReadonlyMap<string, string>;
+  private readonly reverseMap: ReadonlyMap<string, string>;
+  private readonly onRemapMarks?: (keyMap: ReadonlyMap<string, string>) => void;
+
+  constructor(
+    moves: readonly { before: TimingPointRow; after: TimingPointRow }[],
+    forwardMap: ReadonlyMap<string, string>,
+    reverseMap: ReadonlyMap<string, string>,
+    onRemapMarks?: (keyMap: ReadonlyMap<string, string>) => void,
+  ) {
+    this.label = moves.length > 1 ? '移动已标记绿线' : '移动绿线';
+    this.moves = moves;
+    this.forwardMap = forwardMap;
+    this.reverseMap = reverseMap;
+    this.onRemapMarks = onRemapMarks;
+  }
+
+  do(bm: EditorBeatmap): void {
+    if (!this.slots) {
+      this.slots = this.moves.map(({ before }) => bm.controlPoints.slotIndexOf(before));
+    }
+    for (const { before, after } of this.moves) {
+      bm.updateTimingPoint(before, after);
+    }
+    if (this.forwardMap.size > 0) this.onRemapMarks?.(this.forwardMap);
+  }
+
+  undo(bm: EditorBeatmap): void {
+    const slots = this.slots;
+    const ordered = this.moves
+      .map((m, i) => ({ ...m, slot: slots?.[i] ?? -1 }))
+      .sort((a, b) => a.before.time - b.before.time || a.slot - b.slot);
+    for (const { before, after, slot } of ordered) {
+      bm.restoreTimingPointAtSlot(after, before, slot);
+    }
+    if (this.reverseMap.size > 0) this.onRemapMarks?.(this.reverseMap);
   }
 }
 

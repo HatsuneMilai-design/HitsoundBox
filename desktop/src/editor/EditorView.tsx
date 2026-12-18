@@ -1,3 +1,4 @@
+import { collectEmbeddedFilenames, layersOfSampleSource, removeCompositeLayer } from './hitsound/compositeSamples';
 // 编辑器视图（Phase 5：Audio 系统 + Playfield 放置工具；Phase 9：.osz 导入导出）。
 // 布局（2026-10 布局整改 v2，参考 osu!stable 顶 tab + 大按钮风格）：
 //   顶栏（白名单：← 返回 │ 菜单栏[工程 ▾ / 帮助 ▾ / 开发 ▾(DEV)]——2026-10-08 起 ppy 式下拉菜单，
@@ -78,10 +79,10 @@ import {
   type MascotEditRollbackRecord,
 } from './beatmap/mascotEditEngine';
 import type { MascotEditProposal, MascotEditRollbackToken } from './beatmap/mascotEditTypes';
-import { createEmptyBeatmapData, type HitObject, type HitSample, type HitSoundFlags, type SampleRef, type SampleSetName, type Slider, type TimingPointRow } from './beatmap/types';
+import { createEmptyBeatmapData, type BeatmapSampleSource, type HitObject, type HitSample, type HitSoundFlags, type SampleRef, type SampleSetName, type Slider, type TimingPointRow } from './beatmap/types';
 import { formatTime } from './core/formatTime';
 import { EditorSelection } from './core/selection';
-import { beatmapFolderName, buildBeatmapFiles, packStoredZip, type OszExportReport, type OszOtherDifficulty } from './export/oszExport';
+import { beatmapFolderName, buildBeatmapFiles, mergeExportAudio, packStoredZip, type OszExportReport, type OszOtherDifficulty } from './export/oszExport';
 import { buildSampleMap } from './persistence/sampleMap';
 import { getAudioBlob } from '@/lib/audioCache';
 import {
@@ -111,6 +112,7 @@ import type { LocalSaveTarget } from './useProjectOps';
 import {
   AddObjectCommand,
   AddTimingPointCommand,
+  MoveGreenTimingCommand,
   RemoveObjectsCommand,
   RemoveTimingPointCommand,
   SetBackgroundCommand,
@@ -129,6 +131,7 @@ import {
 } from './timeline/quickTiming';
 import {
   markedTimingRows,
+  remapTimingMarks,
   NO_TIMING_MARKS,
   setTimingMark,
   timingMarkStatus,
@@ -233,8 +236,13 @@ import {
 import { ArmedSampleIndexBadge, SampleIndexRadialMenu } from './SampleIndexRadialMenu';
 import {
   BEATMAP_SAMPLE_DRAG_TYPE,
-  buildSampleTransferOps,
+  buildCollisionSafeTransferredFilename,
+  buildCompositeTransferOps,
   commitEmbeddedEdit,
+  formatEmbeddedDisplayFilename,
+  resolveSampleTransferTarget,
+  type SampleDragSource,
+  type SampleTransferAction,
   type SampleTransferMode,
   type SampleTransferTarget,
 } from './hitsound/beatmapSampleTransfer';
@@ -248,8 +256,14 @@ function describeIndexApply(r: ApplySampleIndexResult): string {
   if (r.cleared > 0) parts.push(`清除物件自带序号 ${r.cleared} 个`);
   return parts.length > 0 ? `：${parts.join('、')}` : '';
 }
-import { buildSampleGroups, collectOrphanedSampleFileKeysAfterRemovingTimings } from './hitsound/sampleGroups';
-import { sampleFileKey, type BeatmapSampleName } from './hitsound/beatmapSamples';
+import {
+  buildSampleGroups,
+  createSampleStashCommands,
+  collectOrphanedSampleFileKeysAfterRemovingTimings,
+  type StashedSampleEntry,
+  type StashUpdater,
+} from './hitsound/sampleGroups';
+import { parseSampleFileKey, sampleFileKey, type BeatmapSampleName } from './hitsound/beatmapSamples';
 import { createValueStore } from './core/valueStore';
 import { BottomTimeLabel } from './BottomTimeLabel';
 import { AnchoredTimingPointPopover } from './TimingPointPopover';
@@ -320,6 +334,7 @@ import {
   type CustomTimbreDropTarget,
   type CustomTimbreImportPayload,
 } from './midi/MidiPianoRoll';
+import { collectObjectSnapTimes } from './midi/pianoRollGeometry';
 import { bakeMultiDifficultyMidi, createMidiBaseSampleLoader } from './midi/midiExport';
 import { renderChordPcm } from './midi/midiRender';
 import { MidiSampler, type MidiSamplerStatus } from './midi/midiSampler';
@@ -362,6 +377,7 @@ import {
 } from './midi/midiTimbreStore';
 import { useMidiTrack } from './midi/useMidiTrack';
 import { timingMarkerKey } from './timeline/timingMarkers';
+import type { GreenLineMove } from './timeline/greenLineDrag';
 import {
   divisorOptionsFor,
   EDITOR_MENUS,
@@ -822,7 +838,11 @@ export default function EditorView() {
     setDifficultySetState(v);
   };
   const midiKey = midiTrackKey(currentProjectId ?? 'scratch', difficultySet?.currentId ?? 'main');
-  const [midiTrack, setMidiTrack, flushMidiTrack, midiMeta] = useMidiTrack(midiKey);
+  const [midiTrack, updateMidiTrack, flushMidiTrack, midiMeta] = useMidiTrack(midiKey);
+  const setMidiTrack = useCallback((edit: Parameters<typeof updateMidiTrack>[0]) => {
+    updateMidiTrack(edit);
+    history.markUnsaved();
+  }, [history, updateMidiTrack]);
   const flushMidiTrackRef = useRef(flushMidiTrack);
   const midiDirtyRef = useRef(false);
   const midiMaxEndTimeRef = useRef(0);
@@ -1098,6 +1118,17 @@ export default function EditorView() {
   );
   /** 多难度选择弹窗（>1 个 .osu 时；null=关闭）。 */
   const [difficultyDialog, setDifficultyDialog] = useState<OszDifficultyDialog | null>(null);
+  const [stashedSamples, setStashedSamples] = useState<StashedSampleEntry[]>([]);
+  const stashedSamplesRef = useRef<StashedSampleEntry[]>([]);
+  const stashSeqRef = useRef(0);
+  const updateStashedSamples = (updater: StashUpdater) => {
+    const next = updater(stashedSamplesRef.current);
+    stashedSamplesRef.current = next;
+    setStashedSamples(next);
+  };
+  const { makeStashCommand, makeUnstashCommand, makeDismissMatchingStashCommand } =
+    createSampleStashCommands(updateStashedSamples, () => String(++stashSeqRef.current));
+
   /** 2026-10-08 拖入音效浮窗（null = 关闭）；dragOverEditor = 拖动音效经过编辑区时的提示遮罩。 */
   const [addSampleDialog, setAddSampleDialog] = useState<AddSampleDialogState | null>(null);
   const [dragOverEditor, setDragOverEditor] = useState(false);
@@ -1166,6 +1197,7 @@ export default function EditorView() {
   const objectVolumeTxnRef = useRef(false);
   const objectVolumeAbortRef = useRef<AbortController | null>(null);
   const timingClickRef = useRef<(hit: { row: TimingPointRow; anchor: TimingAnchor } | null) => void>(() => {});
+  const moveGreenTimingRef = useRef<(moves: readonly GreenLineMove[]) => void>(() => {});
   /** 导入报告弹窗（不静默；null=关闭）。 */
   const [importReport, setImportReport] = useState<OszImportReport | null>(null);
   /** 导出报告弹窗（文件清单 + 跳过清单；null=关闭）。 */
@@ -1736,6 +1768,7 @@ export default function EditorView() {
       }
       embeddedUrls.clear();
       if (addSampleLocalUrlRef.current) {
+        sampleCache.forget(addSampleLocalUrlRef.current);
         URL.revokeObjectURL(addSampleLocalUrlRef.current);
         addSampleLocalUrlRef.current = null;
       }
@@ -1890,6 +1923,7 @@ export default function EditorView() {
               context: midiSampler.audioContext,
               sampleFiles: bm.sampleFiles,
               loadEmbeddedSample: loadExistingEmbedded,
+              resolveDefaultSampleUrl: (bank, name) => resolver.resolve(bank, name, 0),
             }),
           loadExistingEmbedded,
         });
@@ -1933,6 +1967,8 @@ export default function EditorView() {
 
         const sourceOsuNames = target === 'source' ? sourceSaveNames(set, siblingStoredList) : undefined;
         const built = await buildBeatmapFiles({
+          resolveDefaultSampleUrl: (bank, name) => resolver.resolve(bank, name, 0),
+          mergeCompositeAudio: (layers, opts) => mergeExportAudio(midiSampler.audioContext, layers, opts),
           sourceOsuNames,
           beatmap: exportBeatmap,
           sampleMap,
@@ -2035,6 +2071,7 @@ export default function EditorView() {
     loadDemoTrack,
     loadLocalFile,
   } = useImportExport({
+    resolveDefaultSampleUrl: (bank, name) => resolver.resolve(bank, name, 0),
     beatmap,
     player,
     history,
@@ -2146,7 +2183,7 @@ export default function EditorView() {
     if (!isLatestCollection()) return null;
     const embeddedSamples = await collectHostEmbeddedSamples(
       assetStore, pid, liveViewerAssets, isLatestCollection,
-      Object.values(data.sampleFiles ?? {}).flatMap(src => src.kind === 'embedded' ? [src.filename] : []),
+      Object.values(data.sampleFiles ?? {}).flatMap(collectEmbeddedFilenames),
     );
     if (!isLatestCollection()) return null;
     const difficulties: Array<{ id: string; filename: string; blob: Blob }> = [];
@@ -2239,6 +2276,8 @@ export default function EditorView() {
       prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
       sampleMapRef.current = { ...result.sampleMap };
       history.clear();
+      stashedSamplesRef.current = [];
+      setStashedSamples([]);
       selection.clear();
       setDirty(false);
       setDivisor(beatmap.data.editor.beatDivisor);
@@ -2382,6 +2421,8 @@ export default function EditorView() {
         extraFilesRef.current = [];
         liveViewerAssets.resetForSnapshot(opts);
         history.clear();
+        stashedSamplesRef.current = [];
+        setStashedSamples([]);
         selection.clear();
         setDirty(false);
         setDivisor(beatmap.data.editor.beatDivisor);
@@ -3385,7 +3426,7 @@ export default function EditorView() {
     [beatmap, eventTable],
   );
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const sampleGroupsView = useMemo(() => buildSampleGroups(beatmap.data), [beatmapRev]);
+  const sampleGroupsView = useMemo(() => buildSampleGroups(beatmap.data, stashedSamples), [beatmapRev, stashedSamples]);
   const wheelSlots = useMemo(
     () => buildSampleIndexWheelSlots(sampleGroupsView.groups, beatmap.data.sampleGroupNames, beatmap.data.pinnedSampleIndices),
     [sampleGroupsView, beatmap.data.sampleGroupNames, beatmap.data.pinnedSampleIndices],
@@ -3653,6 +3694,8 @@ export default function EditorView() {
       getSkin: () => getCustomSkinRuntime()?.renderer ?? null,
       // 2026-10-08：点击红 / 绿线标签 → 浮窗（ref 取最新处理器，effect 只建一次）；打开中的线高亮 + 锚点上报。
       onTimingClick: (hit) => timingClickRef.current(hit),
+      canDragGreenTiming: () => !liveReadOnlyRef.current && !history.readOnly,
+      onGreenTimingMove: (moves) => moveGreenTimingRef.current(moves),
       getActiveTiming: () => {
         const key = activeTimingKeyRef.current;
         return key ? (derived.beatmap.controlPoints.rows.find((r) => timingMarkerKey(r) === key) ?? null) : null;
@@ -4077,25 +4120,43 @@ export default function EditorView() {
 
   // ---- 2026-10-08 谱面音效组面板 ----
 
-  /** 格子试听：该序号下该组该子音效实际会播放的声音（与播放同一 ppy 查找）。 */
+  /** 格子试听：该序号下该组该子音效实际会播放的声音（支持组合音效多层同时试听）。 */
   const doPreviewSampleCell = (bank: SampleSetName, name: BeatmapSampleName, index: number) => {
-    const url = resolver.resolve(bank, name, index);
-    if (url) auditioner.auditionUrl(url);
+    const urls = resolver.resolveAll(bank, name, index);
+    if (urls.length) auditioner.auditionUrls(urls);
     else toast.warning(`样本缺失：${bank}-${name}`);
   };
 
-  /** 谱面音效文件的播放地址（内嵌 → ObjectURL；音效库 → 条目 URL）。 */
-  const sampleFileUrl = (key: string): string | null => {
-    const source = beatmap.data.sampleFiles[key];
-    if (!source) return null;
-    if (source.kind === 'embedded') return embeddedUrlsRef.current.get(samplePathKey(source.filename)) ?? null;
-    return entryKeyUrl(source.entryKey);
+  const collectStashedEmbeddedNames = (excludeStashId?: string) =>
+    stashedSamplesRef.current.flatMap(entry => entry.id === excludeStashId ? [] : collectEmbeddedFilenames(entry.source));
+
+  const previewSampleSource = (key: string, source: BeatmapSampleSource | undefined) => {
+    if (!source) { toast.warning(`音效文件不可用：${key}`); return; }
+    const urls = layersOfSampleSource(source)
+      .map((layer) => resolver.resolveLayer(layer))
+      .filter((u): u is string => Boolean(u));
+    if (urls.length) auditioner.auditionUrls(urls);
+    else toast.warning(`音效文件不可用：${key}`);
   };
 
-  const doPreviewSampleFile = (key: string) => {
-    const url = sampleFileUrl(key);
+  const doPreviewSampleFile = (key: string) => previewSampleSource(key, beatmap.data.sampleFiles[key]);
+
+  const doPreviewStashedSample = (stashId: string) => {
+    const entry = stashedSamplesRef.current.find(item => item.id === stashId);
+    if (entry) previewSampleSource(entry.originKey, entry.source);
+  };
+
+  const doDismissStashedSample = (stashId: string) => {
+    updateStashedSamples(list => list.filter(item => item.id !== stashId));
+  };
+
+  const doPreviewCompositeLayer = (key: string, layerIndex: number) => {
+    const source = beatmap.data.sampleFiles[key];
+    if (!source) { toast.warning(`音效文件不可用：${key}`); return; }
+    const layer = layersOfSampleSource(source)[layerIndex];
+    const url = layer ? resolver.resolveLayer(layer) : null;
     if (url) auditioner.auditionUrl(url);
-    else toast.warning(`音效文件不可用：${key}`);
+    else toast.warning(`音效层不可用：${key}`);
   };
 
   /** 从谱面音效组移除文件（一步撤销；内嵌字节保留在工程资产里，撤销即恢复）。 */
@@ -4103,8 +4164,34 @@ export default function EditorView() {
     if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
     const source = beatmap.data.sampleFiles[key];
     if (!source) return;
-    applyOpsAsTransaction(history, '移除谱面音效', [new SetSampleFileCommand(key, source, null)]);
+    applyOpsAsTransaction(history, '移除谱面音效', [
+      new SetSampleFileCommand(key, source, null),
+      makeDismissMatchingStashCommand(parseSampleFileKey(key)?.index ?? null, source),
+    ]);
     toast.info(`已移除谱面音效：${key}（Ctrl+Z 撤销）`);
+  };
+
+  const doUnmountSampleCell = (key: string) => {
+    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
+    const source = beatmap.data.sampleFiles[key];
+    if (!source || history.readOnly) return;
+    applyOpsAsTransaction(history, '卸下谱面音效', [
+      new SetSampleFileCommand(key, source, null), makeStashCommand(key, source),
+    ]);
+    toast.info(`已卸下谱面音效：${key}，保留在下方列表（Ctrl+Z 撤销）`);
+  };
+
+  const doRemoveCompositeLayer = (key: string, layerIndex: number) => {
+    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
+    const source = beatmap.data.sampleFiles[key];
+    if (!source || history.readOnly) return;
+    const removedLayer = layersOfSampleSource(source)[layerIndex];
+    if (!removedLayer) return;
+    const next = removeCompositeLayer(source, layerIndex);
+    applyOpsAsTransaction(history, '移除组合音效层', [
+      new SetSampleFileCommand(key, source, next), makeStashCommand(key, removedLayer),
+    ]);
+    toast.info(next ? `已移除组合音效第 ${layerIndex + 1} 层（Ctrl+Z 撤销）` : `已移除谱面音效：${key}（Ctrl+Z 撤销）`);
   };
 
   // ---- 2026-10-08 拖入音效 → 浮窗加入谱面音效组 ----
@@ -4113,7 +4200,7 @@ export default function EditorView() {
   const embeddedEditBusy = useRef(false);
   const runEmbeddedEdit = (
     label: string, dstKey: string, requestedName: string,
-    input: { sourceKey: string } | { localFile: Blob }, commit: (bytes: EditorCommand) => void,
+    input: { sourceKey?: string; sourceFilename?: string } | { localFile: Blob }, commit: (bytes: EditorCommand) => void,
   ) => {
     if (embeddedEditBusy.current || liveReadOnlyRef.current || history.readOnly) return;
     // A failed edit must leave a scratch project (and its MIDI key) untouched.
@@ -4267,11 +4354,13 @@ export default function EditorView() {
 
   /** 替换 / 关闭加入浮窗时释放本机试听 URL。 */
   const replaceAddSampleDialog = (next: AddSampleDialogState | null) => {
+    const old = addSampleLocalUrlRef.current;
     addSampleLocalUrlRef.current = next?.localUrl ?? null;
-    setAddSampleDialog((cur) => {
-      if (cur?.localUrl && cur.localUrl !== next?.localUrl) URL.revokeObjectURL(cur.localUrl);
-      return next;
-    });
+    if (old && old !== addSampleLocalUrlRef.current) {
+      sampleCache.forget(old);
+      URL.revokeObjectURL(old);
+    }
+    setAddSampleDialog(next);
   };
 
   /** 拖入与条目上的「加入谱面音效组」共用同一浮窗；触屏／键盘不再只能依赖 HTML5 拖拽。 */
@@ -4384,34 +4473,40 @@ export default function EditorView() {
     const d = addSampleDialog;
     if (!d || embeddedEditBusy.current) return;
     if (d.localFile) {
-      const filename = previewSampleFileName(d.bank, d.name, d.index, `local|${d.localFile.name}`);
-      const { key, ops } = addEmbeddedSampleFileOps(beatmap.data, d.bank, d.name, d.index, filename);
+      const key = sampleFileKey(d.bank, d.name, d.index);
+      const rawFilename = previewSampleFileName(d.bank, d.name, d.index, `local|${d.localFile.name}`);
+      const prev = beatmap.data.sampleFiles[key] ?? null;
+      const filename = buildCollisionSafeTransferredFilename(key, rawFilename, beatmap.data, [
+        ...collectStashedEmbeddedNames(), ...(prev ? collectEmbeddedFilenames(prev) : []),
+      ]);
+      const { ops } = addEmbeddedSampleFileOps(beatmap.data, d.bank, d.name, d.index, filename);
       const targets = d.applyToSelection ? selectedObjects() : [];
       runEmbeddedEdit('导入本机音效', key, filename, { localFile: d.localFile }, bytes => {
         let applied: ReturnType<typeof applyDraggedSample> | null = null;
         history.begin('导入本机音效');
         try {
-          history.executeBatch([bytes, ...ops]);
+          history.executeBatch([bytes, ...ops, ...(prev ? [makeStashCommand(key, prev)] : [])]);
           applied = targets.length > 0 ? applyDraggedSample(history, beatmap, targets, d.bank, d.name, d.index) : null;
         } finally {
           history.end();
         }
         replaceAddSampleDialog(null);
+        const displayFilename = formatEmbeddedDisplayFilename(filename);
         toast.success(
           applied
-            ? `已导入 ${filename} 并应用到 ${targets.length} 个物件${describeIndexApply(applied)}（Ctrl+Z 撤销）`
-            : `已导入谱面音效组：${filename}（Ctrl+Z 撤销）`,
+            ? `已导入 ${displayFilename} 并应用到 ${targets.length} 个物件${describeIndexApply(applied)}（Ctrl+Z 撤销）`
+            : `已导入谱面音效组：${displayFilename}（Ctrl+Z 撤销）`,
         );
       });
       return;
     }
-    const { ops } = addSampleFileOps(beatmap.data, d.bank, d.name, d.index, d.entryKey);
+    const { key, replaces, ops } = addSampleFileOps(beatmap.data, d.bank, d.name, d.index, d.entryKey);
     const targets = d.applyToSelection ? selectedObjects() : [];
     // 加入 + 同时应用 = 一个事务（一步撤销）。
     let applied: ReturnType<typeof applyDraggedSample> | null = null;
     history.begin('加入谱面音效');
     try {
-      history.executeBatch(ops);
+      history.executeBatch([...ops, ...(replaces ? [makeStashCommand(key, replaces)] : [])]);
       applied = targets.length > 0 ? applyDraggedSample(history, beatmap, targets, d.bank, d.name, d.index) : null;
     } finally {
       history.end();
@@ -4425,23 +4520,62 @@ export default function EditorView() {
     );
   };
 
-  const doTransferSampleFile = (sourceKey: string, target: SampleTransferTarget, mode: SampleTransferMode) => {
+  const doTransferSampleFile = (sourceKey: string, target: SampleTransferTarget, mode: SampleTransferMode) =>
+    doTransferSample({ kind: 'cell-key', sourceKey }, target, mode, 'replace');
+
+  const doTransferSample = (
+    source: SampleDragSource,
+    target: SampleTransferTarget,
+    mode: SampleTransferMode,
+    action: SampleTransferAction,
+  ) => {
     if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    if (embeddedEditBusy.current) return;
-    const plan = buildSampleTransferOps(beatmap.data, sourceKey, target, mode);
+    if (embeddedEditBusy.current || history.readOnly) return;
+    const stashed = source.kind === 'stashed'
+      ? stashedSamplesRef.current.find(entry => entry.id === source.stashId)
+      : undefined;
+    if (source.kind === 'stashed' && !stashed) return;
+    const movingStash = mode === 'move' ? stashed : undefined;
+    const extraUsedFilenames = collectStashedEmbeddedNames(movingStash?.id);
+    // 替换后旧目标也会进入未挂载列表，复制字节时就要保护它的文件名。
+    if (action === 'replace') {
+      const originKey = source.kind === 'stashed' ? source.originKey : 'sourceKey' in source ? source.sourceKey : '';
+      const dstKey = resolveSampleTransferTarget(originKey, target, true);
+      const prev = dstKey && beatmap.data.sampleFiles[dstKey];
+      if (prev) extraUsedFilenames.push(...collectEmbeddedFilenames(prev));
+    }
+    const plan = buildCompositeTransferOps(beatmap.data, source, target, mode, action, extraUsedFilenames);
     if (!plan) return;
-    const txLabel = mode === 'copy' ? '复制谱面音效' : '转移谱面音效';
+    if (plan.ops.length === 0) {
+      if (plan.truncated) toast.warning('单个组合音效最多叠加 8 个音效');
+      return;
+    }
+    const txLabel = plan.combined ? '叠加组合音效' : mode === 'copy' ? '复制谱面音效' : '转移谱面音效';
     const commitPlan = (activePlan: typeof plan) => {
-      applyOpsAsTransaction(history, txLabel, activePlan.ops);
-      const targetLabel = activePlan.nextSource.kind === 'embedded' ? activePlan.nextSource.filename : activePlan.dstKey;
-      const actionLabel = mode === 'copy' ? '复制' : activePlan.replaced ? '替换' : '转移';
-      toast.success(`已${actionLabel}为 ${targetLabel}（Ctrl+Z 撤销）`);
+      const stashOps: EditorCommand[] = [];
+      if (activePlan.replacedSource) stashOps.push(makeStashCommand(activePlan.dstKey, activePlan.replacedSource));
+      if (movingStash) stashOps.push(makeUnstashCommand(movingStash));
+      applyOpsAsTransaction(history, txLabel, [...activePlan.ops, ...stashOps]);
+      if (activePlan.truncated) {
+        toast.warning('单个组合音效最多叠加 8 个音效');
+      } else if (activePlan.combined && activePlan.nextSource.kind === 'composite') {
+        toast.success(`已叠加为 ${activePlan.nextSource.layers.length} 层组合音效：${activePlan.dstKey}（Ctrl+Z 撤销）`);
+      } else {
+        const targetLabel = activePlan.nextSource.kind === 'embedded'
+          ? formatEmbeddedDisplayFilename(activePlan.nextSource.filename)
+          : activePlan.dstKey;
+        const actionLabel = mode === 'copy' ? '复制' : activePlan.replaced ? '替换' : '转移';
+        toast.success(`已${actionLabel}为 ${targetLabel}（Ctrl+Z 撤销）`);
+      }
     };
-    if (plan.srcSource.kind !== 'embedded' || plan.nextSource.kind !== 'embedded') {
+    if ((!plan.needsEmbeddedCopyFromKey && !plan.needsEmbeddedCopyFromFilename) || plan.nextSource.kind !== 'embedded') {
       commitPlan(plan);
       return;
     }
-    runEmbeddedEdit(txLabel, plan.dstKey, plan.nextSource.filename, { sourceKey }, bytes => {
+    runEmbeddedEdit(txLabel, plan.dstKey, plan.nextSource.filename, {
+      ...(plan.needsEmbeddedCopyFromKey ? { sourceKey: plan.needsEmbeddedCopyFromKey } : {}),
+      ...(plan.needsEmbeddedCopyFromFilename ? { sourceFilename: plan.needsEmbeddedCopyFromFilename } : {}),
+    }, bytes => {
       commitPlan({ ...plan, ops: [bytes, ...plan.ops] });
     });
   };
@@ -4469,6 +4603,20 @@ export default function EditorView() {
   };
   useLayoutEffect(() => {
     closeTimingPopoverRef.current = closeTimingPopover;
+  });
+  useLayoutEffect(() => {
+    moveGreenTimingRef.current = (moves) => {
+      if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
+      if (!moves.length || history.readOnly) return;
+      endVolumeDragsRef.current();
+      closeTimingPopover();
+      const forwardMap = new Map(moves.map(({ before, after }) => [timingMarkerKey(before), timingMarkerKey(after)]));
+      const reverseMap = new Map(moves.map(({ before, after }) => [timingMarkerKey(after), timingMarkerKey(before)]));
+      const cmd = new MoveGreenTimingCommand(moves, forwardMap, reverseMap, (keyMap) => {
+        setTimingMarks(state => remapTimingMarks(state, keyMap));
+      });
+      applyOpsAsTransaction(history, cmd.label, [cmd]);
+    };
   });
   useEffect(() => {
     timingClickRef.current = (hit) => {
@@ -6531,7 +6679,7 @@ export default function EditorView() {
     if (!transformPopover) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (document.querySelector('[data-hsb-select-content]')) return;
+      if (document.querySelector('[data-hsb-select-content], [data-bs-tracking="true"]')) return;
       const target = e.target;
       if (target instanceof HTMLInputElement && target.type !== 'range' && target.closest('.editor-transform-toolbar')) {
         return;
@@ -6955,7 +7103,13 @@ export default function EditorView() {
                 onPreviewCell={doPreviewSampleCell}
                 onPreviewFile={doPreviewSampleFile}
                 onRemoveFile={doRemoveSampleFile}
+                onUnmountCell={doUnmountSampleCell}
+                onPreviewStashedSample={doPreviewStashedSample}
+                onDismissStashedSample={doDismissStashedSample}
                 onTransferFile={doTransferSampleFile}
+                onTransferSample={doTransferSample}
+                onPreviewCompositeLayer={doPreviewCompositeLayer}
+                onRemoveCompositeLayer={doRemoveCompositeLayer}
               />
             </div>
           ),
@@ -7242,6 +7396,7 @@ export default function EditorView() {
             subscribeClock={(fn) => clock.subscribe(fn)}
             viewRev={zoom * 1000 + divisor}
             getGridTicks={(t0, t1) => generateGridTicks(t0, t1, beatmap.controlPoints.rows.filter((r) => r.uninherited), divisor)}
+            getObjectSnapTimes={(t0, t1) => collectObjectSnapTimes(derived.objects, t0, t1)}
             snapTime={(t) => snapTimeToGridLine(t, beatmap.controlPoints.rows.filter((r) => r.uninherited), divisor)}
             getDefaultNoteLength={(t) => {
               const tp = beatmap.controlPoints.timingPointAt(t);
@@ -7396,7 +7551,10 @@ export default function EditorView() {
           replaces={(() => {
             const cur = beatmap.data.sampleFiles[sampleFileKey(addSampleShown.bank, addSampleShown.name, addSampleShown.index)];
             if (!cur) return null;
-            return cur.kind === 'embedded' ? cur.filename : cur.entryKey.slice(cur.entryKey.indexOf('|') + 1);
+            if (cur.kind === 'embedded') return cur.filename;
+            if (cur.kind === 'library') return cur.entryKey.slice(cur.entryKey.indexOf('|') + 1);
+            if (cur.kind === 'default') return `${cur.bank}-${cur.name}`;
+            return `组合音效（${cur.layers.length} 个）`;
           })()}
           onChange={onAddSampleChange}
           onAudition={() => {

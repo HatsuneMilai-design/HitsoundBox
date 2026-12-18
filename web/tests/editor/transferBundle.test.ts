@@ -5,6 +5,8 @@ import { downloadReceivedMap, validateTransferredBeatmap, writeReceivedMap } fro
 import type { TransferApi } from '@/editor/cloud/transferApi';
 import { createMemoryBackend, EditorProjectStore, ProjectAssetStore, type StoredProject } from '@/editor/persistence/localStore';
 import { startupLocalCache } from '@/editor/persistence/localCache';
+import { clearMidiMemoryStore, loadMidiTrack, saveMidiTrack } from '@/editor/midi/midiStore';
+import { addNote, DEFAULT_MIDI_TRACK } from '@/editor/midi/midiTrack';
 
 async function fixture() {
   const backend = createMemoryBackend();
@@ -22,6 +24,23 @@ async function fixture() {
 }
 
 describe('接收固定快照并作为独立本机文件', () => {
+  it('接收单难度 MIDI 后保留发送方音轨，取消写入时回滚新音轨', async () => {
+    const track = addNote(DEFAULT_MIDI_TRACK, { time: 100, pitch: 69, length: 100, velocity: 0.8 });
+    await saveMidiTrack('sender-file:main', track);
+    try {
+      const f = await fixture();
+      const restored = await downloadReceivedMap(f.api, 't1');
+      const key = restored.record.id + ':main';
+      const controller = new AbortController();
+      vi.spyOn(f.store, 'saveSnapshot').mockImplementationOnce(async () => { controller.abort(); });
+      await expect(writeReceivedMap(f.store, f.assets, restored, controller.signal)).rejects.toThrow();
+      expect(await loadMidiTrack(key)).toBeNull();
+      await writeReceivedMap(f.store, f.assets, restored);
+      expect(await loadMidiTrack(key)).toEqual(track);
+      expect(await loadMidiTrack('sender-file:main')).toEqual(track);
+    } finally { clearMidiMemoryStore(); }
+  });
+
   it('aborts a pending sibling GET when another blob fails integrity validation', async () => {
     const f = await fixture();
     const closed = vi.fn();

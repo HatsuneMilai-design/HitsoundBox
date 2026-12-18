@@ -1,3 +1,4 @@
+import { collectEmbeddedFilenames } from '@/editor/hitsound/compositeSamples';
 import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -41,7 +42,7 @@ function setup() {
   const scope = {
     liveSessionRef: { current: session }, liveViewerMapRef: { current: false },
     history: new EditorHistory(beatmap), setDirty: vi.fn(), projectStore: new EditorProjectStore(backend),
-    collectHostEmbeddedSamples: vi.fn(collectHostEmbeddedSamples), liveViewerAssets: new LiveViewerAssetStore(),
+    collectEmbeddedFilenames, collectHostEmbeddedSamples: vi.fn(collectHostEmbeddedSamples), liveViewerAssets: new LiveViewerAssetStore(),
     toast: { info: vi.fn(), error: vi.fn() },
     projectIdRef, beatmap, sampleMapRef, assetStore, derived: { formatVersion: 14 },
     optimisticEmbeddedEditsRef: { current: new Map() },
@@ -829,4 +830,15 @@ it.each(['saveNowRef', 'saveCloudNowRef'] as const)('retains scratch samples aft
   vi.spyOn(projectStore, 'saveSnapshotWithAssets').mockRejectedValueOnce(new Error('disk'));
   expect(await ops[method].current()).toBe(false);
   expect(liveViewerAssets.getEmbeddedSample('Kick.wav')).toBe(blob);
+});
+
+it('prefers the moved composite layer spelling over stale host bytes', async () => {
+  const { collect, beatmap, assetStore } = setup();
+  await assetStore.saveEmbeddedSample('one', 'Kick.wav', new Blob(['old']));
+  await assetStore.saveEmbeddedSample('one', 'kick.wav', new Blob(['current']));
+  beatmap.data.sampleFiles['soft-hitclap2'] = { kind: 'composite', layers: [
+    { kind: 'embedded', filename: 'kick.wav' }, { kind: 'default', bank: 'soft', name: 'hitclap' },
+  ] };
+  const samples = (await collect())?.assets.embeddedSamples;
+  expect(await samples?.[0].blob.text()).toBe('current');
 });
