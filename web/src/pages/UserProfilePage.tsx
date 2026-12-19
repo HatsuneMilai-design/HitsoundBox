@@ -8,14 +8,57 @@ import { BeatmapCard } from '@/components/BeatmapCard';
 import { ProfileBeatmaps } from '@/components/ProfileBeatmaps';
 import { ModQueueProfileCard } from '@/components/ModQueueProfileCard';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
+import { safeHttpUrl } from '@/lib/safeUrl';
 import { fetchPublicUserApi } from '@/lib/api';
 import { FollowButton } from '@/components/social/widgets';
 import type { PublicUserProfile } from '@/types';
 import { Download, ExternalLink, FolderOpen, Loader2, Music2 } from 'lucide-react';
 import { usePageReady } from '@/lib/pageTransition';
-import { useActivePageRefresh } from '@/lib/siteEvents';
+import {
+  matchesSiteEventScopes,
+  subscribeSiteEvents,
+  subscribeSiteEventsReconnect,
+  useActivePageRefresh,
+} from '@/lib/siteEvents';
 import { isNativeUserSoundDownloadAvailable, startUserSoundDownload, useUserSoundDownload } from '@/lib/userSoundDownload';
 import './ProfilePage.css';
+
+const MAX_CACHED_PROFILES = 24;
+const USER_PROFILE_SCOPES = ['libraries', 'recommendations', 'follows'] as const;
+const profileCache = new Map<number, { data: PublicUserProfile; rev: number }>();
+let profileCacheRev = 0;
+let profileInvalidationBound = false;
+
+function ensureProfileInvalidationBound() {
+  if (profileInvalidationBound) return;
+  profileInvalidationBound = true;
+  subscribeSiteEvents((events) => {
+    if (matchesSiteEventScopes(events, USER_PROFILE_SCOPES)) {
+      profileCacheRev += 1;
+    }
+  });
+  subscribeSiteEventsReconnect(() => {
+    profileCacheRev += 1;
+  });
+}
+
+function getCachedProfile(id: number | null | undefined) {
+  if (id == null) return null;
+  const hit = profileCache.get(id);
+  if (!hit) return null;
+  profileCache.delete(id);
+  profileCache.set(id, hit);
+  return hit;
+}
+
+function setCachedProfile(id: number, data: PublicUserProfile) {
+  profileCache.delete(id);
+  profileCache.set(id, { data, rev: profileCacheRev });
+  if (profileCache.size > MAX_CACHED_PROFILES) {
+    const oldestKey = profileCache.keys().next().value;
+    if (oldestKey !== undefined) profileCache.delete(oldestKey);
+  }
+}
 
 /** Read-only public profile for any user (opened from search / hover cards). */
 export default function UserProfilePage({ userId }: { userId?: number | null } = {}) {
@@ -31,8 +74,17 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
     downloadState.phase === 'downloading' ||
     downloadState.phase === 'packaging';
   // 结果按用户 id 记（2026-10-09）：换人时不用在 effect 里先清空（lint），也不会把上一个人的资料当成「好了」
-  const [loaded, setLoaded] = useState<{ id: number; data: PublicUserProfile | null; error: string | null } | null>(null);
-  const current = loaded && loaded.id === viewUserId ? loaded : null;
+  ensureProfileInvalidationBound();
+  const cachedEntry = getCachedProfile(viewUserId);
+  const [loaded, setLoaded] = useState<{ id: number; data: PublicUserProfile | null; error: string | null } | null>(
+    () => (viewUserId != null && cachedEntry ? { id: viewUserId, data: cachedEntry.data, error: null } : null),
+  );
+  const current =
+    loaded && loaded.id === viewUserId
+      ? loaded
+      : viewUserId != null && cachedEntry
+        ? { id: viewUserId, data: cachedEntry.data, error: null }
+        : null;
   const data = current?.data ?? null;
   const error = current?.error ?? null;
   // 跳转加载动画：这个人的资料到了（或出错）才算好
@@ -40,22 +92,34 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
 
   useEffect(() => {
     if (viewUserId == null) return;
+    const cached = getCachedProfile(viewUserId);
+    if (cached && cached.rev === profileCacheRev) return;
     let cancelled = false;
     fetchPublicUserApi(viewUserId)
-      .then((d) => !cancelled && setLoaded({ id: viewUserId, data: d, error: null }))
-      .catch((e) => !cancelled && setLoaded({ id: viewUserId, data: null, error: e instanceof Error ? e.message : String(e) }));
+      .then((d) => {
+        setCachedProfile(viewUserId, d);
+        if (!cancelled) setLoaded({ id: viewUserId, data: d, error: null });
+      })
+      .catch((e) => {
+        if (!cancelled && !cached) {
+          setLoaded({ id: viewUserId, data: null, error: e instanceof Error ? e.message : String(e) });
+        }
+      });
     return () => {
       cancelled = true;
     };
   }, [viewUserId]);
 
   useActivePageRefresh({
+    enabled: viewUserId != null,
     active: isUserPageActive,
-    scopes: ['libraries', 'recommendations', 'follows'],
+    backgroundRefresh: false,
+    scopes: USER_PROFILE_SCOPES,
     onRefresh: async () => {
       if (viewUserId == null) return;
       try {
         const d = await fetchPublicUserApi(viewUserId);
+        setCachedProfile(viewUserId, d);
         setLoaded({ id: viewUserId, data: d, error: null });
       } catch {
         /* keep existing profile data */
@@ -100,8 +164,8 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
                     <p>osu! id · {data.user.osu_id}</p>
                   </div>
                   <div className="profile-identity-actions">
-                    {/^https?:\/\//i.test(data.user.profile_url) && (
-                      <a href={data.user.profile_url} target="_blank" rel="noreferrer" className="profile-osu-link">
+                    {safeHttpUrl(data.user.profile_url) && (
+                      <a href={safeHttpUrl(data.user.profile_url)} target="_blank" rel="noreferrer" className="profile-osu-link">
                         osu! 主页 <ExternalLink size={16} />
                       </a>
                     )}

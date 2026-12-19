@@ -13,6 +13,14 @@ const rangeAllowed = new Set([
   shared + '/hsb-slider-view.tsx',
   shared + '/slider.tsx',
 ]);
+const checkboxAllowed = new Set([
+  shared + '/hsb-checkbox.tsx',
+  shared + '/checkbox.tsx',
+]);
+const switchAllowed = new Set([
+  shared + '/hsb-switch.tsx',
+  shared + '/switch.tsx',
+]);
 const nativeDialogs = new Set(['alert', 'prompt', 'confirm']);
 const globalReceivers = new Set(['window', 'globalThis', 'self']);
 
@@ -67,6 +75,8 @@ export function scanUiSourceViolations(file, sourceText) {
     findings.push({ file, line, message });
   };
   const allowRange = rangeAllowed.has(file);
+  const allowCheckbox = checkboxAllowed.has(file);
+  const allowSwitch = switchAllowed.has(file);
 
   function visit(node, scopeChain) {
     let nextChain = scopeChain;
@@ -86,23 +96,49 @@ export function scanUiSourceViolations(file, sourceText) {
     }
     const isLocallyBound = name => nextChain.some(set => set.has(name));
 
-    if (!allowRange && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(source) === 'input') {
-      for (const attr of node.attributes.properties) {
-        if (ts.isJsxAttribute(attr) && attr.name.getText(source) === 'type' && attr.initializer) {
-          const value = ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : attr.initializer;
-          if (value && ts.isStringLiteralLike(value) && value.text === 'range') {
-            report(attr, 'Use HsbSlider or HsbSliderField');
+    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
+      const tagName = node.tagName.getText(source);
+      if (tagName === 'input') {
+        for (const attr of node.attributes.properties) {
+          if (ts.isJsxAttribute(attr) && attr.name.getText(source) === 'type' && attr.initializer) {
+            const value = ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : attr.initializer;
+            if (value && ts.isStringLiteralLike(value)) {
+              if (!allowRange && value.text === 'range') report(attr, 'Use HsbSlider or HsbSliderField');
+              if (!allowCheckbox && value.text === 'checkbox') report(attr, 'Use HsbCheckbox');
+            }
+          } else if (ts.isJsxSpreadAttribute(attr) && ts.isObjectLiteralExpression(attr.expression)) {
+            for (const prop of attr.expression.properties) {
+              if (
+                ts.isPropertyAssignment(prop) &&
+                (ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name)) &&
+                prop.name.text === 'type' &&
+                ts.isStringLiteralLike(prop.initializer)
+              ) {
+                if (!allowRange && prop.initializer.text === 'range') report(prop, 'Use HsbSlider or HsbSliderField');
+                if (!allowCheckbox && prop.initializer.text === 'checkbox') report(prop, 'Use HsbCheckbox');
+              }
+            }
           }
-        } else if (ts.isJsxSpreadAttribute(attr) && ts.isObjectLiteralExpression(attr.expression)) {
-          for (const prop of attr.expression.properties) {
-            if (
-              ts.isPropertyAssignment(prop) &&
-              (ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name)) &&
-              prop.name.text === 'type' &&
-              ts.isStringLiteralLike(prop.initializer) &&
-              prop.initializer.text === 'range'
-            ) {
-              report(prop, 'Use HsbSlider or HsbSliderField');
+        }
+      }
+      if (!allowSwitch) {
+        for (const attr of node.attributes.properties) {
+          if (ts.isJsxAttribute(attr) && attr.name.getText(source) === 'role' && attr.initializer) {
+            const value = ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : attr.initializer;
+            if (value && ts.isStringLiteralLike(value) && value.text === 'switch') {
+              report(attr, 'Use HsbSwitch');
+            }
+          } else if (ts.isJsxSpreadAttribute(attr) && ts.isObjectLiteralExpression(attr.expression)) {
+            for (const prop of attr.expression.properties) {
+              if (
+                ts.isPropertyAssignment(prop) &&
+                (ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name)) &&
+                prop.name.text === 'role' &&
+                ts.isStringLiteralLike(prop.initializer) &&
+                prop.initializer.text === 'switch'
+              ) {
+                report(prop, 'Use HsbSwitch');
+              }
             }
           }
         }

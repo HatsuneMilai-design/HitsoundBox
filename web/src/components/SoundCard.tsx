@@ -30,6 +30,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
   const lastReqTs = useRef(0);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [audioMounted, setAudioMounted] = useState(false);
   const [tagsOverride, setTagsOverride] = useState<{ source: typeof sound.tags; value: string[] } | null>(null);
   const tags = tagsOverride && tagsOverride.source === sound.tags ? tagsOverride.value : (sound.tags ?? []);
   const [tagOpen, setTagOpen] = useState(false);
@@ -46,6 +47,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
   // 旧路径别名可能指向同一静态文件；每条收藏仍有独立试听归属，避免两行一起起播。
   const myKey = favorite ? `favorite:${favorite.targetId}` : sourceKey;
   const isPlaying = playingPath === myKey;
+  const audioActive = audioMounted || isPlaying || playRequest?.path === myKey;
   const officialLibraryId = libraries.find((l) => l.is_system)?.id ?? null;
   const libraryId = soundLibraryId(sound, officialLibraryId);
   const library = libraryId !== null ? libraries.find((l) => l.id === libraryId) : undefined;
@@ -103,7 +105,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     };
     // sound 的音源身份由 myKey 决定，元数据变化不应重建音源。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [myKey, setPlayingPath]);
+  }, [myKey, setPlayingPath, audioActive]);
 
   useEffect(() => {
     if (playingPath !== myKey) {
@@ -156,7 +158,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
       if (live) setLoading(false);
     });
     return () => { live = false; };
-  }, [playRequest, myKey, sound.baseUrl, sound.path, setPlayingPath]);
+  }, [playRequest, myKey, sound.baseUrl, sound.path, setPlayingPath, audioActive]);
 
   useEffect(() => {
     if (mediaRef.current) mediaRef.current.volume = volume * normGainRef.current;
@@ -169,6 +171,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
       setPlayingPath(null);
       return;
     }
+    setAudioMounted(true);
     setSelectedSound(sound);
     setPlayingPath(myKey);
     requestPlay(myKey);
@@ -206,21 +209,23 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
       data-selected={selected || undefined}
       data-playing={isPlaying || undefined}
     >
-      <audio
-        ref={mediaRef}
-        preload="none"
-        className="hidden"
-        aria-hidden="true"
-        onEnded={() => {
-          musicDucking.releaseDuck(`sound-card:${myKey}`);
-          if (useStore.getState().playingPath === myKey) setPlayingPath(null);
-        }}
-        onError={() => {
-          musicDucking.releaseDuck(`sound-card:${myKey}`);
-          setFailed(true);
-          if (useStore.getState().playingPath === myKey) setPlayingPath(null);
-        }}
-      />
+      {audioActive && (
+        <audio
+          ref={mediaRef}
+          preload="none"
+          className="hidden"
+          aria-hidden="true"
+          onEnded={() => {
+            musicDucking.releaseDuck(`sound-card:${myKey}`);
+            if (useStore.getState().playingPath === myKey) setPlayingPath(null);
+          }}
+          onError={() => {
+            musicDucking.releaseDuck(`sound-card:${myKey}`);
+            setFailed(true);
+            if (useStore.getState().playingPath === myKey) setPlayingPath(null);
+          }}
+        />
+      )}
       <button
         onClick={togglePlay}
         className={`home-sound-play flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-95 ${

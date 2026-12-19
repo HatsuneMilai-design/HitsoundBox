@@ -871,6 +871,13 @@ async function rateLimit(request: Request, env: Env, path: string, method: strin
     const who = user ? `u:${user.id}` : `ip:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`;
     return (await hit(env, path.startsWith('/api/workshop/blobs/') ? 'discussionBlob' : 'search', who)) ? null : json({ error: '工程读取太频繁，请稍后再试' }, 429, { 'Retry-After': '60', 'Cache-Control': 'private, no-store' });
   }
+  if ((method === 'GET' || method === 'HEAD') && /^\/api\/live\/rooms\/[^/]+\/status$/.test(path) && rateLimitsEnabled(env)) {
+    const user = await sessionUser(request, env);
+    const who = user ? `u:${user.id}` : `ip:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`;
+    return (await hit(env, 'search', who))
+      ? null
+      : json({ error: '房间状态查询太频繁，请稍后再试' }, 429, { 'Retry-After': '60', 'Cache-Control': 'private, no-store' });
+  }
   if ((method === 'GET' || method === 'HEAD') && /^\/api\/live\/rooms\/[^/]+\/blobs\/[^/]+$/.test(path) && rateLimitsEnabled(env)) {
     return (await hit(env, 'discussionBlob', `ip:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`))
       ? null

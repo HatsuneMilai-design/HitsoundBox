@@ -229,6 +229,17 @@ function editorDb(): Promise<IDBPDatabase> {
   return dbPromise;
 }
 
+function wrapQuotaError(error: unknown): never {
+  const err = error as { name?: string; code?: number } | null;
+  const isQuota =
+    err?.name === 'QuotaExceededError' ||
+    (typeof DOMException !== 'undefined' && error instanceof DOMException && error.code === DOMException.QUOTA_EXCEEDED_ERR);
+  if (isQuota) {
+    throw new Error('本地浏览器存储空间不足，请清理旧缓存或先导出工程后再试。', { cause: error });
+  }
+  throw error;
+}
+
 function createIdbBackend(): ProjectStoreBackend {
   return {
     async markCloudSynced(id, updatedAt) {
@@ -238,7 +249,19 @@ function createIdbBackend(): ProjectStoreBackend {
       const snap = await ss.get(id) as StoredProject | undefined; if (snap?.updatedAt === updatedAt) await ss.put({ ...snap, cloudSyncedAt: updatedAt }, id);
       await tx.done;
     },
-    async saveSnapshotWithAssets(project, files) { const db = await editorDb(); const tx = db.transaction(SNAPSHOTS_STORE, 'readwrite'); await tx.store.put(project, project.id); await tx.store.put(files, fileKey(project.id, 'assets')); await tx.done; },
+    async saveSnapshotWithAssets(project, files) {
+      const db = await editorDb();
+      const tx = db.transaction(SNAPSHOTS_STORE, 'readwrite');
+      try {
+        await tx.store.put(project, project.id);
+        await tx.store.put(files, fileKey(project.id, 'assets'));
+        await tx.done;
+      } catch (error) {
+        try { tx.abort(); } catch { /* 失败事务可能已自动中止 */ }
+        await tx.done.catch(() => {});
+        wrapQuotaError(error);
+      }
+    },
     async getProjectSummaries() {
       const db = await editorDb();
       const tx = db.transaction(PROJECTS_STORE);
@@ -272,8 +295,12 @@ function createIdbBackend(): ProjectStoreBackend {
       return (await db.get(PROJECTS_STORE, id)) as StoredProject | undefined;
     },
     async putProject(p) {
-      const db = await editorDb();
-      await db.put(PROJECTS_STORE, p);
+      try {
+        const db = await editorDb();
+        await db.put(PROJECTS_STORE, p);
+      } catch (error) {
+        wrapQuotaError(error);
+      }
     },
     async deleteProject(id) {
       const db = await editorDb();
@@ -284,12 +311,20 @@ function createIdbBackend(): ProjectStoreBackend {
       return (await db.get(META_STORE, key)) as string | undefined;
     },
     async putMeta(key, value) {
-      const db = await editorDb();
-      await db.put(META_STORE, value, key);
+      try {
+        const db = await editorDb();
+        await db.put(META_STORE, value, key);
+      } catch (error) {
+        wrapQuotaError(error);
+      }
     },
     async putAsset(store, key, value) {
-      const db = await editorDb();
-      await db.put(store, value, key);
+      try {
+        const db = await editorDb();
+        await db.put(store, value, key);
+      } catch (error) {
+        wrapQuotaError(error);
+      }
     },
     async getAsset(store, key) {
       const db = await editorDb();
@@ -314,7 +349,7 @@ function createIdbBackend(): ProjectStoreBackend {
         for (const name of assetStores) {
           const store = tx.objectStore(name);
           await store.delete(project.id);
-          let cursor = await store.openKeyCursor(IDBKeyRange.lowerBound(prefix));
+          let cursor = await store.openKeyCursor(IDBKeyRange.bound(prefix, project.id + '}', false, true));
           while (cursor && typeof cursor.key === 'string' && cursor.key.startsWith(prefix)) {
             await store.delete(cursor.key);
             cursor = await cursor.continue();
@@ -327,7 +362,7 @@ function createIdbBackend(): ProjectStoreBackend {
       } catch (error) {
         try { tx.abort(); } catch { /* 失败事务可能已自动中止 */ }
         await tx.done.catch(() => {});
-        throw error;
+        wrapQuotaError(error);
       }
     },
     async clearAll() {
@@ -542,6 +577,7 @@ export class ProjectAssetStore {
   }
 
   private writeEmbedded(key: string, write: () => Promise<void>): Promise<void> {
+    // Callers (beatmapSampleTransfer) expect per-key +1 monotonic increments (expected++).
     this.embeddedVersions.set(key, (this.embeddedVersions.get(key) ?? 0) + 1);
     const pending = this.embeddedWrites.get(key);
     const next = pending ? pending.then(write, write) : write();
@@ -605,15 +641,17 @@ export class ProjectAssetStore {
 
   /** 工程删除级联：音频 + 背景（含其余难度的背景）+ 全部内嵌样本 + 谱面集其余难度 + 附带文件。 */
   async deleteAllFor(projectId: string): Promise<void> {
-    await this.backend.deleteAsset(AUDIO_STORE, projectId);
-    await this.backend.deleteAsset(BACKGROUNDS_STORE, projectId);
     const prefix = `${projectId}|`;
-    for (const store of [BACKGROUNDS_STORE, EMBEDDED_STORE, DIFFICULTIES_STORE, EXTRA_STORE]) {
-      const keys = await this.backend.getAssetKeys(store, projectId);
-      for (const k of keys) {
-        if (k.startsWith(prefix)) await this.backend.deleteAsset(store, k);
-      }
-    }
+    await Promise.all([
+      this.backend.deleteAsset(AUDIO_STORE, projectId),
+      this.backend.deleteAsset(BACKGROUNDS_STORE, projectId),
+    ]);
+    await Promise.all(
+      [BACKGROUNDS_STORE, EMBEDDED_STORE, DIFFICULTIES_STORE, EXTRA_STORE].map(async (store) => {
+        const keys = await this.backend.getAssetKeys(store, projectId);
+        await Promise.all(keys.filter((k) => k.startsWith(prefix)).map((k) => this.backend.deleteAsset(store, k)));
+      }),
+    );
   }
 }
 

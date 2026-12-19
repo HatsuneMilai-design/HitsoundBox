@@ -231,6 +231,8 @@ export class TimelineCanvas {
   private readonly hostWindow: Window | null;
 
   private rafId: number | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastActiveAt = performance.now();
   private disposed = false;
   private renderErrorLogged = false;
   private drag: DragState | null = null;
@@ -358,10 +360,23 @@ export class TimelineCanvas {
   private scheduleFrame(): void {
     if (this.disposed || this.rafId !== null || this.options.isActive?.() === false) return;
     if (this.hostDocument?.hidden) return;
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
     this.rafId = requestAnimationFrame(() => {
       this.rafId = null;
       this.frame();
     });
+  }
+
+  private scheduleIdlePoll(): void {
+    if (this.disposed || this.rafId !== null || this.idleTimer !== null || this.options.isActive?.() === false) return;
+    if (this.hostDocument?.hidden) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.frame();
+    }, 150);
   }
 
   private readonly onVisibilityChange = (): void => {
@@ -370,8 +385,13 @@ export class TimelineCanvas {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
       }
+      if (this.idleTimer !== null) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
       return;
     }
+    this.lastActiveAt = performance.now();
     this.gate.invalidate();
     this.scheduleFrame();
   };
@@ -394,6 +414,10 @@ export class TimelineCanvas {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
     }
     this.idleStemGradients.clear();
     this.resizeObserver.disconnect();
@@ -1037,8 +1061,9 @@ export class TimelineCanvas {
   private frame(): void {
     if (this.disposed) return;
     if (this.hostDocument?.hidden) return;
-    this.scheduleFrame();
     if (!this.drag && this.options.isActive?.() === false) return;
+    const now = performance.now();
+    let didDraw = false;
 
     // 同 ppy Timeline：拖动时内容决定时间；其他时候内容跟随时钟，标记始终不动。
     if (this.drag?.mode === 'scrub') {
@@ -1064,11 +1089,12 @@ export class TimelineCanvas {
 
     try {
       this.updatePlacementPreview();
-      if (this.gate.shouldDraw(this.frameSignature(frameTime), performance.now())) {
+      if (this.gate.shouldDraw(this.frameSignature(frameTime), now)) {
+        didDraw = true;
         this.render();
       } else {
         // 跳过的帧：动画计时跟上（下次悬停从当下开始，不一次跳 100ms）；打开中的浮窗照常跟线（布局可能挪动）。
-        this.lastRenderAt = performance.now();
+        this.lastRenderAt = now;
         const active = this.options.getActiveTiming?.() ?? null;
         if (active) this.options.onActiveTimingAnchor?.(this.timingAnchor(active.time));
       }
@@ -1078,6 +1104,25 @@ export class TimelineCanvas {
       if (!this.renderErrorLogged) {
         this.renderErrorLogged = true;
         console.error('[TimelineCanvas] render failed', err);
+      }
+    } finally {
+      const activeTiming = this.options.getActiveTiming?.() ?? null;
+      const activeKey = activeTiming ? timingMarkerKey(activeTiming) : null;
+      const liveOverlay = this.options.getLiveOverlay?.() ?? null;
+      const busy =
+        didDraw ||
+        this.clock.isPlaying ||
+        this.clock.seekAnimating ||
+        Boolean(this.drag) ||
+        !this.markerAnimSettled(activeKey) ||
+        Boolean(liveOverlay?.active);
+      if (busy) {
+        this.lastActiveAt = now;
+        this.scheduleFrame();
+      } else if (now - this.lastActiveAt < 300) {
+        this.scheduleFrame();
+      } else {
+        this.scheduleIdlePoll();
       }
     }
   }

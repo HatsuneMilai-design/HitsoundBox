@@ -79,12 +79,20 @@ export function createStandalonePeakLimiterBus(
   input.connect(pre); pre.connect(shaper); shaper.connect(post); post.connect(context.destination);
   let mode: LimiterBus['mode'] = 'fallback';
   const ready = factory(context).then(node => {
+    if (typeof input.disconnect !== 'function') {
+      try { node.disconnect(); } catch { /* ignore */ }
+      return;
+    }
     node.connect(context.destination);
-    input.disconnect?.();
+    input.disconnect();
     input.connect(node);
     mode = 'lookahead';
     node.onprocessorerror = () => {
-      node.disconnect(); input.disconnect?.(); input.connect(pre); mode = 'fallback';
+      if (mode !== 'lookahead') return;
+      mode = 'fallback';
+      try { node.disconnect(); } catch { /* ignore */ }
+      try { input.disconnect?.(); } catch { /* ignore */ }
+      try { input.connect(pre); } catch { /* ignore */ }
     };
   }).catch(() => { /* 老浏览器／加载失败继续走有界回退，不中断原编辑流程。 */ });
   return {

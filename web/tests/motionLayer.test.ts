@@ -68,6 +68,11 @@ describe('全站统一动效层 motion.css 双端一致与护栏', () => {
     expect(scanUiSourceViolations('web/src/Foo.tsx', `export const X = () => <input {...{ type: 'range' }} />;`)).toHaveLength(1);
     expect(scanUiSourceViolations('packages/shared/src/components/ui/button.tsx', `window.alert('no'); export const R = () => <input type="range" />;`)).toHaveLength(2);
     expect(scanUiSourceViolations('packages/shared/src/components/ui/hsb-slider-view.tsx', `export const R = () => <input type="range" />;`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `export const C = () => <input type="checkbox" />;`)).toHaveLength(1);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `export const C = () => <input {...{ type: 'checkbox' }} />;`)).toHaveLength(1);
+    expect(scanUiSourceViolations('packages/shared/src/components/ui/hsb-checkbox.tsx', `export const C = () => <input type="checkbox" />;`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `export const S = () => <button role="switch" />;`)).toHaveLength(1);
+    expect(scanUiSourceViolations('packages/shared/src/components/ui/hsb-switch.tsx', `export const S = () => <button role="switch" />;`)).toHaveLength(0);
   });
 
   it('PlayPauseMorphIcon 使用全浏览器通用顶点插值而非 CSS d: path(...)，支持平滑播放↔暂停变形', () => {

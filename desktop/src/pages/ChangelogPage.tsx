@@ -155,7 +155,11 @@ export default function ChangelogPage() {
 
   // 拉取网站最新更新日志并与本地静态备份合并（客户端未重装安装包或浏览器旧缓存时也能展示并定位最新更新项）。
   useEffect(() => {
-    if (view !== 'changelog') return;
+    if (view !== 'changelog') {
+      syncedRemote.current = false;
+      syncedAdminRef.current = null;
+      return;
+    }
     if (syncedAdminRef.current !== isAdmin) {
       syncedRemote.current = false;
       fetchedTargets.current.clear();

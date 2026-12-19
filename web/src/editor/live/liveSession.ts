@@ -1802,11 +1802,16 @@ export class LiveSession {
 
     ws.onmessage = (event) => {
       if (this.ws !== ws || typeof event.data !== 'string') return;
+      let msg: LiveServerToClientMessage;
       try {
-        const msg = JSON.parse(event.data) as LiveServerToClientMessage;
-        this.handleServerMessage(msg);
+        msg = JSON.parse(event.data) as LiveServerToClientMessage;
       } catch {
-        // ignore invalid frame
+        return;
+      }
+      try {
+        this.handleServerMessage(msg);
+      } catch (err) {
+        if (import.meta.env.DEV) console.warn('[liveSession] handleServerMessage failed', err);
       }
     };
 
@@ -1860,6 +1865,10 @@ export class LiveSession {
     this.reconnectAttempts++;
     this.emitUi({ phase: 'reconnecting' });
     this.callbacks.onReadOnlyChange(true);
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const delay = Math.min(8000, 800 * Math.pow(1.6, this.reconnectAttempts - 1));
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;

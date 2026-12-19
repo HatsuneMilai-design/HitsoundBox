@@ -67,7 +67,9 @@ interface EventSocketAttachment {
 
 const KEY_TICKETS = 'tickets';
 const TICKET_TTL_MS = 90_000;
-const MAX_TICKETS = 512;
+const MAX_AUTH_TICKETS = 512;
+const MAX_ANON_TICKETS = 256;
+const MAX_ANON_TICKETS_PER_IP = 8;
 const MAX_SOCKETS_PER_IP = 8;
 const MAX_TOTAL_SOCKETS = 2000;
 
@@ -492,10 +494,31 @@ export class SiteEventsDO {
 
       const tickets = await this.loadTickets();
       const entries = Object.entries(tickets);
-      if (entries.length >= MAX_TICKETS) {
-        entries.sort((a, b) => a[1].expiresAt - b[1].expiresAt);
-        for (const [oldKey] of entries.slice(0, entries.length - MAX_TICKETS + 1)) {
-          delete tickets[oldKey];
+      if (userId === null) {
+        if (ipHash) {
+          const sameIpAnon = entries
+            .filter(([, v]) => v.userId === null && v.ipHash === ipHash)
+            .sort((a, b) => a[1].expiresAt - b[1].expiresAt);
+          if (sameIpAnon.length >= MAX_ANON_TICKETS_PER_IP) {
+            for (const [oldKey] of sameIpAnon.slice(0, sameIpAnon.length - MAX_ANON_TICKETS_PER_IP + 1)) {
+              delete tickets[oldKey];
+            }
+          }
+        }
+        const anonEntries = Object.entries(tickets).filter(([, v]) => v.userId === null);
+        if (anonEntries.length >= MAX_ANON_TICKETS) {
+          anonEntries.sort((a, b) => a[1].expiresAt - b[1].expiresAt);
+          for (const [oldKey] of anonEntries.slice(0, anonEntries.length - MAX_ANON_TICKETS + 1)) {
+            delete tickets[oldKey];
+          }
+        }
+      } else {
+        const authEntries = entries.filter(([, v]) => v.userId !== null);
+        if (authEntries.length >= MAX_AUTH_TICKETS) {
+          authEntries.sort((a, b) => a[1].expiresAt - b[1].expiresAt);
+          for (const [oldKey] of authEntries.slice(0, authEntries.length - MAX_AUTH_TICKETS + 1)) {
+            delete tickets[oldKey];
+          }
         }
       }
       tickets[token] = {

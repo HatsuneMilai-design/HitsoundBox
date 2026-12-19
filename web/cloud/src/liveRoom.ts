@@ -61,6 +61,7 @@ interface RoomMeta {
   hostUsername: string;
   hostAvatar?: string | null;
   title: string;
+  mapSummary?: { artist: string; title: string; version: string; creator: string } | null;
   createdAt: number;
   generation?: number;
   expiresAt: number;
@@ -124,6 +125,10 @@ const MAX_EPHEMERAL_BRUSH_BYTES = 8_192;
 const MAX_EPHEMERAL_PREVIEW_BYTES = 65_536;
 const EPHEMERAL_WINDOW_MS = 1_000;
 const EPHEMERAL_MAX_PER_WINDOW = 60;
+const PING_MAX_PER_WINDOW = 2;
+const RTC_SIGNAL_HOST_MAX_PER_WINDOW = 120;
+const RTC_SIGNAL_VIEWER_MAX_PER_WINDOW = 20;
+const PARTICIPANT_ACCESS_CACHE_MS = 2_000;
 const KEY_META = 'meta';
 const KEY_MAP = 'map';
 const KEY_OP_LOG = 'oplog';
@@ -500,6 +505,13 @@ export class LiveRoomDO {
   private mutationTail: Promise<void> = Promise.resolve();
   private readonly lastChatByClient = new Map<string, number>();
   private readonly ephemeralRateByClient = new Map<string, { windowStart: number; count: number }>();
+  private readonly pingRateByClient = new Map<string, { windowStart: number; count: number }>();
+  private readonly rtcSignalRateByClient = new Map<string, { windowStart: number; count: number }>();
+  private participantAccessCache: {
+    key: string;
+    expiresAt: number;
+    access: Map<string, 'read' | 'write'>;
+  } | null = null;
 
   constructor(state: DurableObjectState, env: Env) {
     this.state = state;
@@ -623,13 +635,47 @@ export class LiveRoomDO {
 
   // Validate passive receivers as well as the sender before relaying anything.
   // Mark every invalid attachment first, so even leave events skip those sockets.
-  private async checkParticipants(meta: RoomMeta, joining?: PendingTicket) {
+  private participantCacheKey(meta: RoomMeta, peers: Array<{ ws: WebSocket; att: ClientAttachment }>): string {
+    const ids = peers
+      .map((p) => `${p.att.clientId}:${p.att.userId ?? ''}:${p.att.sessionHash ?? ''}`)
+      .sort()
+      .join(',');
+    return `${meta.generation ?? ''}|${ids}`;
+  }
+
+  private checkRateLimit(
+    map: Map<string, { windowStart: number; count: number }>,
+    clientId: string,
+    maxPerWindow: number,
+  ): boolean {
+    const now = Date.now();
+    const rate = map.get(clientId);
+    if (!rate || now - rate.windowStart >= EPHEMERAL_WINDOW_MS) {
+      map.set(clientId, { windowStart: now, count: 1 });
+      return true;
+    }
+    if (rate.count >= maxPerWindow) return false;
+    rate.count++;
+    return true;
+  }
+
+  private async checkParticipants(meta: RoomMeta, joining?: PendingTicket, allowCache = false) {
     const peers = this.getSockets();
     const identities = peers.map(peer => peer.att);
     const access = new Map<string, 'read' | 'write'>();
     if (!joining && !peers.length) return access;
+    const cacheKey = !joining ? this.participantCacheKey(meta, peers) : null;
+    if (allowCache && cacheKey && this.participantAccessCache) {
+      const now = Date.now();
+      if (this.participantAccessCache.key === cacheKey && this.participantAccessCache.expiresAt > now) {
+        return this.participantAccessCache.access;
+      }
+    }
     const roles = await liveRoomAccesses(this.env.DB, meta.code, meta.generation, joining ? [...identities, joining] : identities);
-    if (!roles) return null;
+    if (!roles) {
+      this.participantAccessCache = null;
+      return null;
+    }
     const removed: typeof peers = [];
     for (const [i, { ws }] of peers.entries()) {
       const att = ws.deserializeAttachment() as ClientAttachment | null;
@@ -651,6 +697,15 @@ export class LiveRoomDO {
     }
     const joinRole = roles[peers.length];
     if (joining && joinRole !== 'revoked') access.set(joining.clientId, joinRole);
+    if (!joining && removed.length === 0 && cacheKey) {
+      this.participantAccessCache = {
+        key: cacheKey,
+        expiresAt: Date.now() + PARTICIPANT_ACCESS_CACHE_MS,
+        access: new Map(access),
+      };
+    } else {
+      this.participantAccessCache = null;
+    }
     return access;
   }
 
@@ -746,6 +801,7 @@ export class LiveRoomDO {
       return false;
     }
     await this.state.storage.deleteAll();
+    await this.state.storage.deleteAlarm?.();
     this.metaCache = null;
     this.mapCache = null;
     this.mapBytesEstimate = 0;
@@ -756,6 +812,9 @@ export class LiveRoomDO {
     this.chatCache = [];
     this.lastChatByClient.clear();
     this.ephemeralRateByClient.clear();
+    this.pingRateByClient.clear();
+    this.rtcSignalRateByClient.clear();
+    this.participantAccessCache = null;
     return true;
   }
 
@@ -863,6 +922,10 @@ export class LiveRoomDO {
       this.tokensCache = new Map([[editToken, clientId]]);
       this.chatCache = [];
       this.lastChatByClient.clear();
+      this.ephemeralRateByClient.clear();
+      this.pingRateByClient.clear();
+      this.rtcSignalRateByClient.clear();
+      this.participantAccessCache = null;
       await this.saveMeta(meta);
       await this.saveColors(this.colorsCache);
       await this.saveTokens(this.tokensCache);
@@ -1050,7 +1113,6 @@ export class LiveRoomDO {
     if (request.method === 'GET' && path === '/internal/status') {
       const meta = await this.loadMeta();
       if (!meta) return doJson({ error: '直播间不存在' }, 404);
-      const map = await this.loadMap();
       const sockets = this.getSockets();
       const now = Date.now();
       const closed = meta.closed || (meta.expiresAt <= now && !(await this.syncLease(meta)));
@@ -1070,15 +1132,21 @@ export class LiveRoomDO {
             isGuest: entry.att.isGuest,
             canEdit: entry.att.canEdit,
           }));
-      const beatmapMeta = map?.beatmap?.metadata;
-      const beatmap = beatmapMeta
-        ? {
-            artist: String(beatmapMeta.artist || ''),
-            title: String(beatmapMeta.title || ''),
-            version: String(beatmapMeta.version || ''),
-            creator: String(beatmapMeta.creator || ''),
-          }
-        : null;
+      let beatmap: { artist: string; title: string; version: string; creator: string } | null = null;
+      if (meta.mapSummary !== undefined) {
+        beatmap = meta.mapSummary;
+      } else {
+        const map = await this.loadMap();
+        const beatmapMeta = map?.beatmap?.metadata;
+        beatmap = beatmapMeta
+          ? {
+              artist: String(beatmapMeta.artist || ''),
+              title: String(beatmapMeta.title || ''),
+              version: String(beatmapMeta.version || ''),
+              creator: String(beatmapMeta.creator || ''),
+            }
+          : null;
+      }
       const hostAvatar =
         meta.hostAvatar ?? (meta.hostOsuId > 0 ? `https://a.ppy.sh/${meta.hostOsuId}` : null);
       return doJson({
@@ -1263,16 +1331,19 @@ export class LiveRoomDO {
     }
     if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
 
-    // Reject excess ephemeral traffic before doing a D1 authorization read.
-    if (msg.type === 'ephemeral') {
-      const now = Date.now();
-      const rate = this.ephemeralRateByClient.get(att.clientId);
-      if (!rate || now - rate.windowStart >= EPHEMERAL_WINDOW_MS) {
-        this.ephemeralRateByClient.set(att.clientId, { windowStart: now, count: 1 });
-      } else {
-        if (rate.count >= EPHEMERAL_MAX_PER_WINDOW) return;
-        rate.count++;
-      }
+    // Reject excess ephemeral/ping/rtc-signal traffic before doing any authorization work.
+    if (msg.type === 'ephemeral' && !this.checkRateLimit(this.ephemeralRateByClient, att.clientId, EPHEMERAL_MAX_PER_WINDOW)) {
+      return;
+    }
+    if (msg.type === 'ping' && !this.checkRateLimit(this.pingRateByClient, att.clientId, PING_MAX_PER_WINDOW)) {
+      return;
+    }
+    if (msg.type === 'rtc-signal' && !this.checkRateLimit(
+      this.rtcSignalRateByClient,
+      att.clientId,
+      att.isHost ? RTC_SIGNAL_HOST_MAX_PER_WINDOW : RTC_SIGNAL_VIEWER_MAX_PER_WINDOW,
+    )) {
+      return;
     }
     const dispatch = () => this.handleMessage(ws, msg, rawBytes);
     if (msg.type === 'ephemeral' || msg.type === 'rtc-signal' || msg.type === 'ping') return dispatch();
@@ -1296,7 +1367,9 @@ export class LiveRoomDO {
     // A connected host may edit or simply keep the session open without uploading a new map.
     const now=Date.now();
     const renew=att.isHost && meta.hostClientId===att.clientId && now+LIVE_ROOM_TTL_MS-meta.expiresAt >= 5*60_000;
-    const roles = await this.checkParticipants(meta);
+    // Keep ping live against D1 so revocation takes effect immediately (ping is already rate-limited to 2/s).
+    const allowCachedRoles = msg.type === 'ephemeral' || msg.type === 'rtc-signal';
+    const roles = await this.checkParticipants(meta, undefined, allowCachedRoles);
     if (!roles) { await this.closeRoom('closed'); return; }
     const access = roles.get(att.clientId);
     if (!access || (ws.deserializeAttachment() as ClientAttachment | null)?.replaced) return;
@@ -1360,8 +1433,17 @@ export class LiveRoomDO {
           return;
         }
         const title = `${normalized.beatmap.metadata?.artist ?? ''} - ${normalized.beatmap.metadata?.title ?? ''}`.trim();
+        const bmMeta = normalized.beatmap.metadata;
+        const mapSummary = bmMeta
+          ? {
+              artist: String(bmMeta.artist || ''),
+              title: String(bmMeta.title || ''),
+              version: String(bmMeta.version || ''),
+              creator: String(bmMeta.creator || ''),
+            }
+          : null;
         if (!(await this.syncLease(meta,true))) { await this.closeRoom('expired'); return; }
-        await this.saveMap(normalized, bytes, { ...meta, title: title ? title.slice(0, 140) : meta.title });
+        await this.saveMap(normalized, bytes, { ...meta, title: title ? title.slice(0, 140) : meta.title, mapSummary });
         this.broadcast({ type: 'map-snapshot', snapshot: normalized }, att.clientId);
         this.send(ws, { type: 'map-snapshot-ack', mapId: normalized.mapId, rev: normalized.rev });
         return;
@@ -1465,15 +1547,36 @@ export class LiveRoomDO {
           bytes = snapshotBytes(projected);
           if (bytes > LIVE_MAX_SNAPSHOT_BYTES) return reject('谱面快照超过 1.75 MB 限制');
         }
+        const nextMeta =
+          msg.op.kind === 'set-metadata'
+            ? (() => {
+                const bmMeta = projected.beatmap.metadata;
+                const mapSummary = bmMeta
+                  ? {
+                      artist: String(bmMeta.artist || ''),
+                      title: String(bmMeta.title || ''),
+                      version: String(bmMeta.version || ''),
+                      creator: String(bmMeta.creator || ''),
+                    }
+                  : null;
+                const nextTitle = `${bmMeta?.artist ?? ''} - ${bmMeta?.title ?? ''}`.trim();
+                return { ...meta, title: nextTitle ? nextTitle.slice(0, 140) : meta.title, mapSummary };
+              })()
+            : undefined;
         try {
           if (useLog) {
             const next = [...opLog, { mapId: map.mapId, rev, op: msg.op }];
-            await this.persistMapState(() => this.state.storage.put(KEY_OP_LOG, next));
+            await this.persistMapState(() =>
+              nextMeta
+                ? this.state.storage.put({ [KEY_OP_LOG]: next, [KEY_META]: nextMeta })
+                : this.state.storage.put(KEY_OP_LOG, next),
+            );
+            if (nextMeta) this.metaCache = nextMeta;
             this.mapCache = projected;
             this.mapBytesEstimate = bytes;
             this.opLogCache = next;
           } else {
-            await this.saveMap(projected, bytes);
+            await this.saveMap(projected, bytes, nextMeta);
           }
         } catch (error) {
           // A failed acknowledgement may follow a durable commit. Re-read before
@@ -1532,14 +1635,17 @@ export class LiveRoomDO {
         }
         if (typeof msg.targetClientId === 'string' && typeof msg.canEdit === 'boolean') {
           const targetEntry = this.getSockets().find((entry) => entry.att.clientId === msg.targetClientId);
-          const editorKey = targetEntry ? resolveIdentityKey(targetEntry.att) : msg.targetClientId;
           if (msg.canEdit) {
-            editors.add(editorKey);
+            if (targetEntry) {
+              editors.add(resolveIdentityKey(targetEntry.att));
+              await this.saveEditors(editors);
+            }
           } else {
+            const editorKey = targetEntry ? resolveIdentityKey(targetEntry.att) : msg.targetClientId;
             editors.delete(editorKey);
             editors.delete(msg.targetClientId);
+            await this.saveEditors(editors);
           }
-          await this.saveEditors(editors);
         }
         if (settingsChanged) await this.saveMeta(meta);
 
@@ -1692,6 +1798,9 @@ export class LiveRoomDO {
   private async participantLeft(ws: WebSocket, att: ClientAttachment, meta: RoomMeta): Promise<void> {
     this.lastChatByClient.delete(att.clientId);
     this.ephemeralRateByClient.delete(att.clientId);
+    this.pingRateByClient.delete(att.clientId);
+    this.rtcSignalRateByClient.delete(att.clientId);
+    this.participantAccessCache = null;
     if (!att.isHost) {
       await this.revokeEditTokensForClient(att.clientId);
     }

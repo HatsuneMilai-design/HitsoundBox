@@ -3,9 +3,10 @@
  * 只缓存同源静态壳和哈希资源；API、音频流、封面和跨域资源一律走网络，
  * 避免把权限相关内容或大文件写进 Cache Storage。
  */
-const VERSION = 'osl-pwa-v71';
+const VERSION = 'osl-pwa-v72';
 const SHELL = ['/', '/manifest.webmanifest', '/favicon.svg', '/official-library-badge.svg', '/site-library-badge.svg'];
-const STATIC_PREFIXES = ['/assets/', '/fonts/', '/icons/'];
+const HASHED_PREFIX = '/assets/';
+const STATIC_PREFIXES = ['/fonts/', '/icons/'];
 const STATIC_FILES = new Set(['/favicon.svg', '/official-library-badge.svg', '/site-library-badge.svg', '/manifest.webmanifest', '/THIRD-PARTY-NOTICES.txt']);
 const BYPASS_PREFIXES = ['/api/', '/community/', '/sounds/', '/sounds-extra/', '/samples/'];
 
@@ -25,7 +26,8 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-const isStatic = (url) => STATIC_FILES.has(url.pathname) || STATIC_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
+const isHashedAsset = (url) => url.pathname.startsWith(HASHED_PREFIX);
+const isStatic = (url) => isHashedAsset(url) || STATIC_FILES.has(url.pathname) || STATIC_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
 const bypass = (url) => BYPASS_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
 const isHtml = (response) => (response.headers.get('content-type') || '').includes('text/html');
 const cacheableStatic = (response) => response.ok && !isHtml(response);
@@ -53,15 +55,36 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (!isStatic(url)) return;
-  const matchOptions = STATIC_FILES.has(url.pathname) ? { ignoreSearch: true } : undefined;
+  if (isHashedAsset(url)) {
+    event.respondWith(
+      caches.match(request).then((cached) => cached ?? fetch(request).then((response) => {
+        if (cacheableStatic(response)) {
+          const copy = response.clone();
+          const write = caches.open(VERSION).then((cache) => cache.put(request, copy)).catch(() => {});
+          event.waitUntil?.(write);
+        }
+        return response;
+      })),
+    );
+    return;
+  }
+
+  // 非哈希静态资源（字体、图标、manifest、svg）使用 stale-while-revalidate，避免长期锁死旧资源。
   event.respondWith(
-    caches.match(request, matchOptions).then((cached) => cached ?? fetch(request).then((response) => {
-      if (cacheableStatic(response)) {
-        const copy = response.clone();
-        const write = caches.open(VERSION).then((cache) => cache.put(request, copy)).catch(() => {});
-        event.waitUntil?.(write);
+    caches.match(request).then((cached) => {
+      const revalidate = fetch(request).then((response) => {
+        if (cacheableStatic(response)) {
+          const copy = response.clone();
+          const write = caches.open(VERSION).then((cache) => cache.put(request, copy)).catch(() => {});
+          event.waitUntil?.(write);
+        }
+        return response;
+      });
+      if (cached) {
+        event.waitUntil?.(revalidate.catch(() => {}));
+        return cached;
       }
-      return response;
-    })),
+      return revalidate;
+    }),
   );
 });

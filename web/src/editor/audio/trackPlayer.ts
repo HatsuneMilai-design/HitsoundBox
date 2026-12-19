@@ -139,6 +139,7 @@ export class TrackPlayer {
   private readonly listeners = new Set<() => void>();
   /** 变速不变调（rate≠1 时路由；装载后异步预备，未就绪回退变调）。 */
   private stretcher: TimeStretcher | null = null;
+  private stretchIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly stretchFactory: StretchFactory | undefined;
   private readonly unsubClock: () => void;
 
@@ -345,8 +346,16 @@ export class TrackPlayer {
     const next = Number.isFinite(rate)
       ? Math.min(MAX_PLAYBACK_RATE, Math.max(MIN_PLAYBACK_RATE, rate))
       : this.clock.playbackRate;
-    if (next !== 1 && this.buffer && !this.stretcher) {
-      this.prepareStretch(this.buffer);
+    if (next !== 1) {
+      this.clearStretchIdleTimer();
+      if (this.buffer && !this.stretcher) {
+        this.prepareStretch(this.buffer);
+      }
+    } else if (this.stretcher && this.stretchIdleTimer === null) {
+      this.stretchIdleTimer = setTimeout(() => {
+        this.stretchIdleTimer = null;
+        if (this.clock.playbackRate === 1) this.disposeStretcher();
+      }, 30_000);
     }
     this.clock.setRate(rate);
   }
@@ -393,6 +402,7 @@ export class TrackPlayer {
    * 预备完成时正以非 1 速率播放（此前回退变调）→ 原位重建，无缝切到不变调。
    */
   private prepareStretch(buffer: AudioBufferLike): void {
+    this.clearStretchIdleTimer();
     const ctx = this.ensureContext();
     const gain = this.gain;
     if (!gain) return;
@@ -408,7 +418,15 @@ export class TrackPlayer {
     });
   }
 
+  private clearStretchIdleTimer(): void {
+    if (this.stretchIdleTimer !== null) {
+      clearTimeout(this.stretchIdleTimer);
+      this.stretchIdleTimer = null;
+    }
+  }
+
   private disposeStretcher(): void {
+    this.clearStretchIdleTimer();
     this.stretcher?.dispose();
     this.stretcher = null;
   }
@@ -449,6 +467,19 @@ export class TrackPlayer {
     const env = ctx.createGain();
     src.connect(env);
     env.connect(gain);
+    let cleanedUp = false;
+    let cleanupTimer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (cleanupTimer !== null) {
+        clearTimeout(cleanupTimer);
+        cleanupTimer = null;
+      }
+      try { (src as { disconnect?: () => void }).disconnect?.(); } catch { /* 已断开 */ }
+      try { (env as { disconnect?: () => void }).disconnect?.(); } catch { /* 已断开 */ }
+    };
+    src.onended = cleanup;
     return {
       start: (offsetMs, whenMs) => {
         const whenS = typeof whenMs === 'number' && Number.isFinite(whenMs) ? Math.max(0, whenMs / 1000) : 0;
@@ -456,25 +487,30 @@ export class TrackPlayer {
         audioDebug.trackSourceStarted();
       },
       stop: () => {
-        src.onended = null;
+        src.onended = cleanup;
         audioDebug.trackSourceStopped();
-        // 淡出停止（防爆音）：3–5ms 指数淡出后延迟切断；不再立即 disconnect
-        // （会截断淡出尾音；source 结束后静默，随 GC 回收，与 voice 模式一致）。
+        // 淡出停止（防爆音）：3–5ms 指数淡出后延迟切断并断开一次性包络节点，不截断淡出尾音。
         const t = ctx.currentTime;
         env.gain.setTargetAtTime(0, t, TRACK_FADE_TIME_CONSTANT_S);
         try {
           src.stop(t + TRACK_STOP_DELAY_S);
         } catch {
-          // 已停止
+          cleanup();
+          return;
+        }
+        // 兜底定时器：防止部分环境下 onended 未触发导致节点长期挂在主总线。
+        if (cleanupTimer === null) {
+          cleanupTimer = setTimeout(cleanup, Math.ceil((TRACK_STOP_DELAY_S + 0.05) * 1000));
         }
       },
       setOnEnded: (fn) => {
         src.onended = fn
           ? () => {
               audioDebug.trackSourceStopped();
+              cleanup();
               fn();
             }
-          : null;
+          : cleanup;
       },
     };
   }

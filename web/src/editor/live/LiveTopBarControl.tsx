@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Check, Copy, Eye, LogIn, MessageCircle, Pencil, Radio, Users, Volume2, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { HsbCheckbox } from '@/components/ui';
 import { loginUrlFor } from '../../lib/route';
 import { EDITOR_MODAL_ATTR, useModalEscape } from '../editorModal';
 import { useViewportPopup } from '../useViewportPopup';
@@ -443,28 +444,25 @@ export function LiveTopBarControl({
             <div className="mt-2.5 border-t border-[#28243c] pt-2">
               <label className="live-toggle-row">
                 <span>允许所有人协同编辑</span>
-                <input
-                  type="checkbox"
+                <HsbCheckbox
                   checked={snapshot.room.allowAllEdit}
-                  onChange={(e) => session.setAllowAllEdit(e.target.checked)}
+                  onCheckedChange={(checked) => session.setAllowAllEdit(checked)}
                   data-testid="live-allow-all-edit"
                 />
               </label>
               <label className="live-toggle-row">
                 <span>允许观众使用画笔</span>
-                <input
-                  type="checkbox"
+                <HsbCheckbox
                   checked={snapshot.room.allowViewerDraw}
-                  onChange={(e) => session.setAllowViewerDraw(e.target.checked)}
+                  onCheckedChange={(checked) => session.setAllowViewerDraw(checked)}
                   data-testid="live-allow-viewer-draw"
                 />
               </label>
               <label className="live-toggle-row">
                 <span>允许观众发言</span>
-                <input
-                  type="checkbox"
+                <HsbCheckbox
                   checked={snapshot.room.allowViewerChat !== false}
-                  onChange={(e) => session.setAllowViewerChat(e.target.checked)}
+                  onCheckedChange={(checked) => session.setAllowViewerChat(checked)}
                   data-testid="live-allow-viewer-chat"
                 />
               </label>

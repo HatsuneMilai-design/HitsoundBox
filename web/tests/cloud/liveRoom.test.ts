@@ -69,6 +69,9 @@ function createFakeDoState() {
     setAlarm: async (ts: number) => {
       alarmAt = ts;
     },
+    deleteAlarm: async () => {
+      alarmAt = null;
+    },
   };
   return {
     state: {
@@ -2432,5 +2435,67 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     }
     expect(f.sqlite.prepare('SELECT status FROM live_rooms WHERE code=?').get(f.code)?.status).toBe('active');
     expect((await read()).status).toBe(200);
+  });
+
+  it('ping 超频限流且离线 set-permissions 不向 editors 写入孤立 clientId', async () => {
+    const f = await openRoom();
+    const host = await f.connect(f.hostUrl);
+    await f.message(host, { type: 'ping', t: 1 });
+    await f.message(host, { type: 'ping', t: 2 });
+    await f.message(host, { type: 'ping', t: 3 });
+    expect(host.sent.filter((m) => m.type === 'pong')).toHaveLength(2);
+
+    await f.message(host, { type: 'set-permissions', targetClientId: 'c_offline_ghost', canEdit: true });
+    const editors = (await f.fake.state.storage.get<string[]>('editors')) ?? [];
+    expect(editors).not.toContain('c_offline_ghost');
+  });
+
+  it('closeRoom 成功后取消重试 alarm，且 /internal/status 优先读取 meta.mapSummary', async () => {
+    const f = await openRoom();
+    const host = await f.connect(f.hostUrl);
+    await f.message(host, f.snapshot('summary-map'));
+    const getSpy = vi.spyOn(f.fake.state.storage, 'get');
+    const statusRes = await apiLiveRoomStatus(new Request('https://example.test/status'), f.env, f.code);
+    expect(statusRes.status).toBe(200);
+    expect(getSpy.mock.calls.some(([key]) => key === 'map')).toBe(false);
+    getSpy.mockRestore();
+
+    await f.message(host, { type: 'close-room' });
+    expect(f.fake.getAlarm()).toBeNull();
+  });
+
+  it('set-metadata 同步更新 meta.mapSummary（冷启动仍返回新标题），且主播星型 RTC 突发协商超过 15 条不丢信令', async () => {
+    const f = await openRoom();
+    const host = await f.connect(f.hostUrl);
+    await f.message(host, f.snapshot('meta-map'));
+    await f.message(host, {
+      type: 'op',
+      mapId: 'meta-map',
+      opId: 'meta-op',
+      op: { kind: 'set-metadata', metadata: { title: 'Updated Title', artist: 'New Artist' } },
+    });
+    const cold = new LiveRoomDO(f.fake.state, f.env);
+    const coldStatus = (await (await cold.fetch(new Request('https://example.test/internal/status'))).json()) as {
+      beatmap?: { title: string; artist: string } | null;
+      title?: string;
+    };
+    expect(coldStatus.beatmap?.title).toBe('Updated Title');
+    expect(coldStatus.beatmap?.artist).toBe('New Artist');
+    expect(coldStatus.title).toContain('Updated Title');
+
+    const viewer = await f.connect(await f.issue(f.editorCookie));
+    viewer.sent.length = 0;
+    const viewerId = (viewer.attachment as { clientId: string }).clientId;
+    for (let i = 0; i < 18; i++) {
+      await f.message(host, {
+        type: 'rtc-signal',
+        to: viewerId,
+        signal: {
+          kind: 'ice',
+          candidate: { candidate: `candidate:${i} 1 udp 1 192.0.2.1 5000 typ host`, sdpMid: '0', sdpMLineIndex: 0 },
+        },
+      });
+    }
+    expect(viewer.sent.filter((m) => m.type === 'rtc-signal')).toHaveLength(18);
   });
 });

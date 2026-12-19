@@ -367,6 +367,10 @@ pub struct FrontendOtaManager {
     check_lock: tokio::sync::Mutex<()>,
 }
 
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl FrontendOtaManager {
     pub fn embedded_fallback(data_root: &Path, shell_version: &str) -> Self {
         Self {
@@ -469,7 +473,7 @@ impl FrontendOtaManager {
             check_lock: tokio::sync::Mutex::new(()),
         };
         {
-            let state = manager.state.lock().unwrap().clone();
+            let state = lock_unpoisoned(&manager.state).clone();
             manager.persist(&state)?;
             manager.prune(&state);
         }
@@ -519,21 +523,21 @@ impl FrontendOtaManager {
         }
     }
     pub fn status(&self) -> FrontendOtaStatus {
-        self.snapshot(&self.state.lock().unwrap())
+        self.snapshot(&lock_unpoisoned(&self.state))
     }
     pub fn has_active_bundle(&self) -> bool {
-        self.state.lock().unwrap().active_bundle.is_some()
+        lock_unpoisoned(&self.state).active_bundle.is_some()
     }
 
     fn retire_corrupt(&self, version: &str, hashes: &Arc<AssetHashes>) {
-        let old = self.state.lock().unwrap().clone();
+        let old = lock_unpoisoned(&self.state).clone();
         let fallback = old
             .last_good_bundle
             .as_ref()
             .zip(old.good_hashes.as_ref())
             .filter(|(v, h)| *v != version && verify_slot(&self.root, v, h));
-        let _commit = self.commit_lock.lock().unwrap();
-        let mut next = self.state.lock().unwrap().clone();
+        let _commit = lock_unpoisoned(&self.commit_lock);
+        let mut next = lock_unpoisoned(&self.state).clone();
         // A concurrent rollback or even a reinstall of the same version wins.
         if !next
             .active_hashes
@@ -551,7 +555,7 @@ impl FrontendOtaManager {
         next.boot_attempts = 0;
         // Even on a read-only disk stop serving an inconsistent bundle in memory.
         let _ = self.persist(&next);
-        *self.state.lock().unwrap() = next;
+        *lock_unpoisoned(&self.state) = next;
     }
     pub fn lookup_asset(&self, rel: &str) -> Option<(Vec<u8>, String)> {
         self.resolve_asset(rel, || None)
@@ -566,7 +570,7 @@ impl FrontendOtaManager {
         }
         loop {
             let slot = {
-                let state = self.state.lock().unwrap();
+                let state = lock_unpoisoned(&self.state);
                 state.active_bundle.clone().zip(state.active_hashes.clone())
             };
             let Some((v, hashes)) = slot else {
@@ -612,8 +616,8 @@ impl FrontendOtaManager {
     }
 
     fn clear_pending(&self) -> Result<(), String> {
-        let _commit = self.commit_lock.lock().unwrap();
-        let mut state = self.state.lock().unwrap().clone();
+        let _commit = lock_unpoisoned(&self.commit_lock);
+        let mut state = lock_unpoisoned(&self.state).clone();
         if state.pending_bundle.is_some()
             || state.pending_notes.is_some()
             || state.pending_pub_date.is_some()
@@ -624,7 +628,7 @@ impl FrontendOtaManager {
             next.pending_pub_date = None;
             self.persist(&next)?;
             state = next;
-            *self.state.lock().unwrap() = state.clone();
+            *lock_unpoisoned(&self.state) = state.clone();
         }
         self.prune(&state);
         Ok(())
@@ -691,13 +695,13 @@ impl FrontendOtaManager {
             self.clear_pending()?;
             Some("upToDate")
         } else {
-            let mut s = self.state.lock().unwrap().clone();
+            let mut s = lock_unpoisoned(&self.state).clone();
             reject_downgrade(&s, &m.bundle_version)?;
             let v = Some(&m.bundle_version);
             if s.active_bundle.as_ref() == v && !slot_valid(&self.root, &m.bundle_version) {
                 if let Some(hashes) = &s.active_hashes {
                     self.retire_corrupt(&m.bundle_version, hashes);
-                    s = self.state.lock().unwrap().clone();
+                    s = lock_unpoisoned(&self.state).clone();
                 }
             }
             if s.active_bundle.as_ref() == v {
@@ -736,8 +740,8 @@ impl FrontendOtaManager {
         extract_zip(&bytes, staging.path())?;
         validate_signed_manifest(staging.path(), &m, &effective_target)?;
         {
-            let _commit = self.commit_lock.lock().unwrap();
-            let state = self.state.lock().unwrap().clone();
+            let _commit = lock_unpoisoned(&self.commit_lock);
+            let state = lock_unpoisoned(&self.state).clone();
             reject_downgrade(&state, &m.bundle_version)?;
             let slot = self.root.join("slots").join(&m.bundle_version);
             if slot.try_exists().map_err(message)? {
@@ -757,7 +761,7 @@ impl FrontendOtaManager {
             next.pending_notes = Some(m.notes.clone());
             next.pending_pub_date = Some(m.pub_date.clone());
             self.persist(&next)?;
-            *self.state.lock().unwrap() = next.clone();
+            *lock_unpoisoned(&self.state) = next.clone();
             self.prune(&next);
         }
         Ok(self.result("readyToApply", Some(&m)))
@@ -769,24 +773,24 @@ impl FrontendOtaManager {
             .check_lock
             .try_lock()
             .map_err(|_| "正在检查前端更新，请稍后重试")?;
-        let state = self.state.lock().unwrap().clone();
+        let state = lock_unpoisoned(&self.state).clone();
         if let Some(v) = &state.pending_bundle {
             let hashes = verified_inventory(&self.root, v).ok_or("待应用的前端包不可用")?;
             if state.failed_bundles.contains(v) {
                 return Err("待应用的前端包不可用".into());
             }
-            let _commit = self.commit_lock.lock().unwrap();
-            let mut next = self.state.lock().unwrap().clone();
+            let _commit = lock_unpoisoned(&self.commit_lock);
+            let mut next = lock_unpoisoned(&self.state).clone();
             next.promote(1, hashes);
             self.persist(&next)?;
-            *self.state.lock().unwrap() = next;
+            *lock_unpoisoned(&self.state) = next;
         }
         Ok(self.status())
     }
 
     pub fn confirm_boot_ok(&self) -> Result<FrontendOtaStatus, String> {
-        let _commit = self.commit_lock.lock().unwrap();
-        let state = self.state.lock().unwrap().clone();
+        let _commit = lock_unpoisoned(&self.commit_lock);
+        let state = lock_unpoisoned(&self.state).clone();
         if self.source.is_none() {
             return Ok(self.snapshot(&state));
         }
@@ -796,7 +800,7 @@ impl FrontendOtaManager {
         next.last_good_bundle = next.active_bundle.clone();
         next.good_hashes = next.active_hashes.clone();
         self.persist(&next)?;
-        *self.state.lock().unwrap() = next.clone();
+        *lock_unpoisoned(&self.state) = next.clone();
         self.prune(&next);
         Ok(self.snapshot(&next))
     }

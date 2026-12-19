@@ -360,6 +360,8 @@ export class SampleCache {
       audioDebug.sampleSourceStopped();
       const i = this.voices.indexOf(voice);
       if (i >= 0) this.voices.splice(i, 1);
+      try { (source as { disconnect?: () => void }).disconnect?.(); } catch { /* 已断开 */ }
+      try { (gain as { disconnect?: () => void }).disconnect?.(); } catch { /* 已断开 */ }
     };
     this.voices.push(voice);
     this.evictExcessVoices();
@@ -415,6 +417,9 @@ export class SampleCache {
       audioDebug.sampleSourceStopped();
       const i = this.voices.indexOf(voice);
       if (i >= 0) this.voices.splice(i, 1);
+      try { (source as { disconnect?: () => void }).disconnect?.(); } catch { /* 已断开 */ }
+      try { (volumeGain as { disconnect?: () => void }).disconnect?.(); } catch { /* 已断开 */ }
+      try { (gain as { disconnect?: () => void }).disconnect?.(); } catch { /* 已断开 */ }
     };
     this.voices.push(voice);
     this.evictExcessVoices();

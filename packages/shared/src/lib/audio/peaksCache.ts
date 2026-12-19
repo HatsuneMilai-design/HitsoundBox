@@ -149,19 +149,33 @@ export function extractPeaksFromBuffer(
   for (let c = 0; c < audio.numberOfChannels; c++) channels.push(audio.getChannelData(c));
   const peaks = channels.map((data) => {
     const out: number[] = new Array(PEAK_BUCKETS);
+    if (data.length === 0) {
+      out.fill(0);
+      return out;
+    }
     for (let i = 0; i < PEAK_BUCKETS; i++) {
-      const start = Math.floor((i * data.length) / PEAK_BUCKETS);
-      const end = Math.max(start + 1, Math.floor(((i + 1) * data.length) / PEAK_BUCKETS));
+      const start = Math.min(data.length - 1, Math.floor((i * data.length) / PEAK_BUCKETS));
+      const end = Math.min(data.length, Math.max(start + 1, Math.floor(((i + 1) * data.length) / PEAK_BUCKETS)));
       let max = 0;
-      for (let j = start; j < end; j++) if (Math.abs(data[j]) > Math.abs(max)) max = data[j];
+      for (let j = start; j < end; j++) {
+        const sample = data[j];
+        if (Math.abs(sample) > Math.abs(max)) max = sample;
+      }
       out[i] = Math.round(max * PRECISION) / PRECISION;
     }
     return out;
   });
+  const validNormGain =
+    typeof precomputedNormGain === 'number' &&
+    Number.isFinite(precomputedNormGain) &&
+    precomputedNormGain >= 0 &&
+    precomputedNormGain <= 1
+      ? precomputedNormGain
+      : normalizeGain(measureChannels(channels).peak);
   return {
     peaks,
     duration: audio.duration,
-    normGain: precomputedNormGain ?? normalizeGain(measureChannels(channels).peak),
+    normGain: validNormGain,
   };
 }
 

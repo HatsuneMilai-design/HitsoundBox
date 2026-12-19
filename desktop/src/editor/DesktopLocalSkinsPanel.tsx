@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Download, FolderOpen, Image as ImageIcon, RefreshCw, RotateCcw, Search, X } from 'lucide-react';
+import { HsbCheckbox } from '@/components/ui';
 import {
   desktopLocalSkinPreviewUrl,
   type DesktopLocalSkinSummary,
@@ -161,11 +162,10 @@ export function DesktopLocalSkinsPanel(props: DesktopLocalSkinsPanelProps) {
         className="skin-sounds-option"
         title={`${skinSoundsAvailable ? '' : '当前皮肤没有可用的自定义音效，将使用官方默认音效。'}开启时谱面指定的音效优先，缺少时使用皮肤音效，再回退官方默认音效；关闭只停用皮肤音效，不改变皮肤外观或谱面。`}
       >
-        <input
-          type="checkbox"
+        <HsbCheckbox
           checked={useSkinSounds}
           disabled={disabled}
-          onChange={(event) => onUseSkinSounds(event.target.checked)}
+          onCheckedChange={(checked) => onUseSkinSounds(checked)}
           data-testid="skin-local-sounds-toggle"
         />
         使用皮肤音效

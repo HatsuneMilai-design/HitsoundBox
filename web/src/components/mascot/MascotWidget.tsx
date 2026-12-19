@@ -1,4 +1,4 @@
-import { HsbSlider } from '@/components/ui';
+import { HsbCheckbox, HsbSlider } from '@/components/ui';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   CircleHelp,
@@ -2049,34 +2049,30 @@ export default function MascotWidget() {
               <div className="hsb-mascot-setting-block">
                 <label className="hsb-mascot-toggle-row">
                   <span>登录与深夜问候</span>
-                  <input
-                    type="checkbox"
+                  <HsbCheckbox
                     checked={settings.greetOnVisit}
-                    onChange={(e) => setSettings((s) => ({ ...s, greetOnVisit: e.target.checked }))}
+                    onCheckedChange={(checked) => setSettings((s) => ({ ...s, greetOnVisit: checked }))}
                   />
                 </label>
                 <label className="hsb-mascot-toggle-row">
                   <span>作图检查提醒</span>
-                  <input
-                    type="checkbox"
+                  <HsbCheckbox
                     checked={settings.editorChecks}
-                    onChange={(e) => setSettings((s) => ({ ...s, editorChecks: e.target.checked }))}
+                    onCheckedChange={(checked) => setSettings((s) => ({ ...s, editorChecks: checked }))}
                   />
                 </label>
                 <label className="hsb-mascot-toggle-row">
                   <span>选音效随机吐槽</span>
-                  <input
-                    type="checkbox"
+                  <HsbCheckbox
                     checked={settings.soundBanter}
-                    onChange={(e) => setSettings((s) => ({ ...s, soundBanter: e.target.checked }))}
+                    onCheckedChange={(checked) => setSettings((s) => ({ ...s, soundBanter: checked }))}
                   />
                 </label>
                 <label className="hsb-mascot-toggle-row">
                   <span>对话附带当前谱面信息</span>
-                  <input
-                    type="checkbox"
+                  <HsbCheckbox
                     checked={settings.shareEditorContext}
-                    onChange={(e) => setSettings((s) => ({ ...s, shareEditorContext: e.target.checked }))}
+                    onCheckedChange={(checked) => setSettings((s) => ({ ...s, shareEditorContext: checked }))}
                   />
                 </label>
               </div>

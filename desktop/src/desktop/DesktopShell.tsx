@@ -485,21 +485,22 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
         const onAbort = () => {
           void cancelBeatmapDownloadNativeCmd(downloadId).catch(() => {});
         };
+        let unlisten: (() => void) | null = null;
         opts.signal?.addEventListener('abort', onAbort, { once: true });
-        const unlisten = await listenTauriEvent<NativeBeatmapDownloadProgressEvent>(
-          'hsb://beatmap-download-progress',
-          (ev) => {
-            if (ev.downloadId !== downloadId) return;
-            const source = isBeatmapDownloadSource(ev.source) ? ev.source : undefined;
-            opts.onProgress?.({
-              loaded: ev.loaded,
-              total: ev.total,
-              speedBytesPerSec: ev.speedBytesPerSec,
-              source,
-            });
-          },
-        );
         try {
+          unlisten = await listenTauriEvent<NativeBeatmapDownloadProgressEvent>(
+            'hsb://beatmap-download-progress',
+            (ev) => {
+              if (ev.downloadId !== downloadId) return;
+              const source = isBeatmapDownloadSource(ev.source) ? ev.source : undefined;
+              opts.onProgress?.({
+                loaded: ev.loaded,
+                total: ev.total,
+                speedBytesPerSec: ev.speedBytesPerSec,
+                source,
+              });
+            },
+          );
           if (opts.signal?.aborted) {
             void cancelBeatmapDownloadNativeCmd(downloadId).catch(() => {});
             throw new DOMException('已取消调取', 'AbortError');
@@ -538,7 +539,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
           throw new Error(typeof err === 'string' ? err : '谱面调取失败，请重试');
         } finally {
           opts.signal?.removeEventListener('abort', onAbort);
-          unlisten();
+          unlisten?.();
         }
       });
 
@@ -550,30 +551,31 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
           const onAbort = () => {
             void cancelUserSoundsDownloadNativeCmd(downloadId).catch(() => {});
           };
+          let unlisten: (() => void) | null = null;
           signal.addEventListener('abort', onAbort, { once: true });
-          const unlisten = await listenTauriEvent<NativeUserSoundDownloadProgressEvent>(
-            'hsb://user-sounds-download-progress',
-            (ev) => {
-              if (ev.downloadId !== downloadId) return;
-              onProgress({
-                total: ev.total,
-                completed: ev.completed,
-                downloaded: ev.downloaded,
-                skipped: ev.skipped,
-                failed: ev.failed,
-                currentPath: ev.currentPath,
-                bytesDownloaded: ev.bytesDownloaded,
-              });
-            },
-          );
           try {
+            unlisten = await listenTauriEvent<NativeUserSoundDownloadProgressEvent>(
+              'hsb://user-sounds-download-progress',
+              (ev) => {
+                if (ev.downloadId !== downloadId) return;
+                onProgress({
+                  total: ev.total,
+                  completed: ev.completed,
+                  downloaded: ev.downloaded,
+                  skipped: ev.skipped,
+                  failed: ev.failed,
+                  currentPath: ev.currentPath,
+                  bytesDownloaded: ev.bytesDownloaded,
+                });
+              },
+            );
             if (signal.aborted) {
               throw new DOMException('已取消下载', 'AbortError');
             }
             return await downloadUserSoundsNativeCmd({ downloadId, username, items });
           } finally {
             signal.removeEventListener('abort', onAbort);
-            unlisten();
+            unlisten?.();
           }
         },
         openFolder(folderPath) {

@@ -1,4 +1,4 @@
-import { HsbSwitch } from '../ui';
+import { HsbCheckbox, HsbSwitch } from '../ui';
 import { useEffect, useRef, useState } from 'react';
 import {
   Bell,
@@ -426,10 +426,9 @@ function EventPostEditorModalInner({
                   />
                 </label>
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200 select-none">
-                  <input
-                    type="checkbox"
+                  <HsbCheckbox
                     checked={isOpen}
-                    onChange={(e) => setIsOpen(e.target.checked)}
+                    onCheckedChange={(checked) => setIsOpen(checked)}
                   />
                   <span>立即开放谱面投稿</span>
                 </label>

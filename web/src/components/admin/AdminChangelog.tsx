@@ -1,4 +1,4 @@
-import { Pagination } from '@/components/ui';
+import { HsbCheckbox, Pagination } from '@/components/ui';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -602,15 +602,14 @@ export function AdminChangelog() {
               </div>
             </div>
 
-            <label className="flex items-center gap-2 text-[11px] text-zinc-400">
-              <input
-                type="checkbox"
-                checked={form.noDate}
-                onChange={(e) => setForm({ ...form, noDate: e.target.checked })}
-                className="accent-[#FF66AB]"
-              />
-              <span>归类为「项目建立初期」（无具体日期）</span>
-            </label>
+            <HsbCheckbox
+              size="sm"
+              wrapperClassName="text-[11px] text-zinc-400"
+              checked={form.noDate}
+              onCheckedChange={(checked) => setForm({ ...form, noDate: checked })}
+            >
+              归类为「项目建立初期」（无具体日期）
+            </HsbCheckbox>
 
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">更新详情（每行一条）*</label>
@@ -649,19 +648,16 @@ export function AdminChangelog() {
             </div>
 
             {!editingEntry && (
-              <label className="flex items-center gap-2 text-[11px] text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={form.notify}
-                  onChange={(e) => setForm({ ...form, notify: e.target.checked })}
-                  className="accent-[#FF66AB]"
-                />
-                <span>
-                  {form.visibility === 'admin'
-                    ? '同时向管理员推送更新通知（普通用户不可见）'
-                    : '同时向全体用户推送更新通知'}
-                </span>
-              </label>
+              <HsbCheckbox
+                size="sm"
+                wrapperClassName="text-[11px] text-zinc-300"
+                checked={form.notify}
+                onCheckedChange={(checked) => setForm({ ...form, notify: checked })}
+              >
+                {form.visibility === 'admin'
+                  ? '同时向管理员推送更新通知（普通用户不可见）'
+                  : '同时向全体用户推送更新通知'}
+              </HsbCheckbox>
             )}
           </div>
 

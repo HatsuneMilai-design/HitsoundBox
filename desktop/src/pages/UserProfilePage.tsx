@@ -8,6 +8,7 @@ import { BeatmapCard } from '@/components/BeatmapCard';
 import { ProfileBeatmaps } from '@/components/ProfileBeatmaps';
 import { ModQueueProfileCard } from '@/components/ModQueueProfileCard';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
+import { safeHttpUrl } from '@/lib/safeUrl';
 import { fetchPublicUserApi } from '@/lib/api';
 import { FollowButton } from '@/components/social/widgets';
 import type { PublicUserProfile } from '@/types';
@@ -165,8 +166,8 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
                     <p>osu! id · {data.user.osu_id}</p>
                   </div>
                   <div className="profile-identity-actions">
-                    {/^https?:\/\//i.test(data.user.profile_url) && (
-                      <a href={data.user.profile_url} target="_blank" rel="noreferrer" className="profile-osu-link">
+                    {safeHttpUrl(data.user.profile_url) && (
+                      <a href={safeHttpUrl(data.user.profile_url)} target="_blank" rel="noreferrer" className="profile-osu-link">
                         osu! 主页 <ExternalLink size={16} />
                       </a>
                     )}

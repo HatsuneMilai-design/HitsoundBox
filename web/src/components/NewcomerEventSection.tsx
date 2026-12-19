@@ -1,4 +1,4 @@
-import { PlayPauseMorphIcon, StatusBadge } from '@/components/ui';
+import { HsbCheckbox, PlayPauseMorphIcon, StatusBadge } from '@/components/ui';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -948,10 +948,9 @@ export default function NewcomerEventSection({
                 />
               </label>
               <label className="flex items-center gap-2 text-sm text-zinc-200 cursor-pointer">
-                <input
-                  type="checkbox"
+                <HsbCheckbox
                   checked={cfgIsOpen}
-                  onChange={(e) => setCfgIsOpen(e.target.checked)}
+                  onCheckedChange={(checked) => setCfgIsOpen(checked)}
                 />
                 开放活动投稿
               </label>

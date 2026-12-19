@@ -114,8 +114,7 @@ describe('首页音效卡片显式试听', () => {
     expect(harness.getPeaks).not.toHaveBeenCalled();
     expect(harness.decodePeaks).not.toHaveBeenCalled();
     const media = flatten(element).find((node) => node.type === 'audio');
-    expect(media?.props.preload).toBe('none');
-    expect(media?.props.src).toBeUndefined();
+    expect(media).toBeUndefined();
   });
 
   it('保留文件名、格式、时长、大小、标签、下载、收藏，A/B 对比按钮已删除', () => {

@@ -21,6 +21,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 import { AppSelect } from '@/components/ui/app-select';
+import { safeHttpUrl } from '@/lib/safeUrl';
 
 function relTime(iso: string): string {
   return parseUtcDate(iso).toLocaleString();
@@ -128,8 +129,8 @@ export function AdminReview() {
                   {lib.source_type === 'reupload' ? (
                     <div className="text-[10px] text-zinc-500">
                       <div className="truncate">原作者：{lib.original_creator}（{lib.original_creator_id ?? '—'}）</div>
-                      {lib.source_url && /^https?:\/\//i.test(lib.source_url) && (
-                        <a href={lib.source_url} target="_blank" rel="noreferrer" className="text-[#FF66AB] hover:underline">
+                      {safeHttpUrl(lib.source_url) && (
+                        <a href={safeHttpUrl(lib.source_url)} target="_blank" rel="noreferrer" className="text-[#FF66AB] hover:underline">
                           来源链接
                         </a>
                       )}

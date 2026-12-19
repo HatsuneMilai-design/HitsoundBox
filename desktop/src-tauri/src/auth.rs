@@ -369,14 +369,14 @@ impl AuthManager {
     pub fn generation(&self) -> u64 {
         self.session
             .read()
-            .expect("session lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .generation
     }
 
     pub(crate) fn proxy_session(&self) -> ProxySession {
         self.session
             .read()
-            .expect("session lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .capture()
     }
 
@@ -385,7 +385,7 @@ impl AuthManager {
         generation: u64,
         f: impl FnOnce() -> T,
     ) -> Result<T, String> {
-        let session = self.session.read().expect("session lock poisoned");
+        let session = self.session.read().unwrap_or_else(|e| e.into_inner());
         if session.generation != generation {
             return Err("账号状态已变更".into());
         }
@@ -417,7 +417,7 @@ impl AuthManager {
     }
 
     pub fn snapshot(&self) -> AuthStateSnapshot {
-        self.snapshot_locked(&self.session.read().expect("session lock poisoned"))
+        self.snapshot_locked(&self.session.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn dpapi_path(&self) -> PathBuf {
@@ -541,8 +541,8 @@ impl AuthManager {
         }
         // A crash may have happened between publishing the job and clearing session.dpapi.
         // A newer persisted credential belongs to its own session and must stay untouched.
-        let mut current = self.session.write().expect("session lock poisoned");
-        match fs::read(self.dpapi_path()) {
+        // Decrypt outside the write lock, then verify the raw bytes did not change before clearing.
+        let matching_dpapi_bytes = match fs::read(self.dpapi_path()) {
             Ok(bytes) => {
                 let plain = unprotect_credentials(&bytes)?;
                 let text = String::from_utf8_lossy(&plain);
@@ -559,16 +559,31 @@ impl AuthManager {
                         .filter(|l| !l.starts_with('#'))
                         .any(|l| session_cookie_pair(l).as_deref() == Some(&pair))
                 {
-                    self.persist_cookie_line(None)?;
+                    Some(bytes)
+                } else {
+                    None
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.to_string()),
-        }
-        if current.capture().cookie.as_deref() == Some(&pair) {
-            current.cookie = None;
-            current.user = None;
-            current.generation = current.generation.wrapping_add(1);
+        };
+        {
+            let mut current = self.session.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref old_bytes) = matching_dpapi_bytes {
+                match fs::read(self.dpapi_path()) {
+                    Ok(latest) if latest == *old_bytes => {
+                        self.persist_cookie_line(None)?;
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            if current.capture().cookie.as_deref() == Some(&pair) {
+                current.cookie = None;
+                current.user = None;
+                current.generation = current.generation.wrapping_add(1);
+            }
         }
         fs::remove_file(path).map_err(|e| e.to_string())
     }
@@ -635,7 +650,7 @@ impl AuthManager {
                         return Ok(());
                     }
                 }
-                let mut session = self.session.write().expect("session lock poisoned");
+                let mut session = self.session.write().unwrap_or_else(|e| e.into_inner());
                 session.cookie = Some(cookie);
                 session.generation = session.generation.wrapping_add(1);
                 break;
@@ -720,7 +735,7 @@ impl AuthManager {
         headers: impl IntoIterator<Item = &'a str>,
     ) -> Result<Option<u64>, String> {
         let cookie = self.valid_cookie(headers);
-        let mut session = self.session.write().expect("session lock poisoned");
+        let mut session = self.session.write().unwrap_or_else(|e| e.into_inner());
         if session.generation != generation {
             return Ok(None);
         }
@@ -739,7 +754,7 @@ impl AuthManager {
             return Ok(false);
         };
         self.store_cookie_locked(
-            &mut self.session.write().expect("session lock poisoned"),
+            &mut self.session.write().unwrap_or_else(|e| e.into_inner()),
             cookie,
         )?;
         Ok(true)
@@ -755,8 +770,8 @@ impl AuthManager {
 
     pub(crate) fn clear_if_current(&self, generation: u64) -> Result<Option<u64>, String> {
         // Always acquire login before session when both locks are needed.
-        let mut login = self.login.write().expect("login lock poisoned");
-        let mut session = self.session.write().expect("session lock poisoned");
+        let mut login = self.login.write().unwrap_or_else(|e| e.into_inner());
+        let mut session = self.session.write().unwrap_or_else(|e| e.into_inner());
         if session.generation != generation {
             return Ok(None);
         }
@@ -848,7 +863,7 @@ impl AuthManager {
             return Err("服务器返回的账号信息无效，请重试。".to_string());
         }
 
-        let mut session = self.session.write().expect("session lock poisoned");
+        let mut session = self.session.write().unwrap_or_else(|e| e.into_inner());
         if session.generation != captured.generation {
             return Ok(self.snapshot_locked(&session));
         }
@@ -1168,8 +1183,8 @@ impl AuthManager {
 
     pub async fn logout(&self) -> Result<AuthStateSnapshot, String> {
         let local = {
-            let mut login = self.login.write().expect("login lock poisoned");
-            let mut session = self.session.write().expect("session lock poisoned");
+            let mut login = self.login.write().unwrap_or_else(|e| e.into_inner());
+            let mut session = self.session.write().unwrap_or_else(|e| e.into_inner());
             Self::invalidate_login(&mut login);
             session
                 .capture()

@@ -186,6 +186,7 @@ export default function ChangelogPage() {
 
   useActivePageRefresh({
     active: view === 'changelog',
+    backgroundRefresh: true,
     scopes: ['changelog'],
     onRefresh: async () => {
       try {

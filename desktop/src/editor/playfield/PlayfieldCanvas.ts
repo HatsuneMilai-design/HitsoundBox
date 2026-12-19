@@ -157,6 +157,8 @@ export class PlayfieldCanvas {
   private readonly unsubscribeDerived: () => void;
 
   private rafId: number | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastActiveAt = performance.now();
   private time = 0;
   private lastDpr = 1;
   private disposed = false;
@@ -262,10 +264,23 @@ export class PlayfieldCanvas {
   private scheduleFrame(): void {
     if (this.disposed || this.rafId !== null || this.options.isActive?.() === false) return;
     if (this.hostDocument?.hidden) return;
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
     this.rafId = requestAnimationFrame(() => {
       this.rafId = null;
       this.frame();
     });
+  }
+
+  private scheduleIdlePoll(): void {
+    if (this.disposed || this.rafId !== null || this.idleTimer !== null || this.options.isActive?.() === false) return;
+    if (this.hostDocument?.hidden) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.frame();
+    }, 150);
   }
 
   private readonly onVisibilityChange = (): void => {
@@ -274,8 +289,13 @@ export class PlayfieldCanvas {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
       }
+      if (this.idleTimer !== null) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
       return;
     }
+    this.lastActiveAt = performance.now();
     this.gate.invalidate();
     this.scheduleFrame();
   };
@@ -286,6 +306,10 @@ export class PlayfieldCanvas {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
     }
     this.resizeObserver.disconnect();
     this.unsubscribeDerived();
@@ -320,7 +344,8 @@ export class PlayfieldCanvas {
     if (this.disposed) return;
     if (this.hostDocument?.hidden) return;
     if (this.options.isActive?.() === false) return;
-    this.scheduleFrame();
+    const now = performance.now();
+    let didDraw = false;
     this.ensureArrowAtlas();
 
     this.time = this.clock.currentTime;
@@ -332,14 +357,26 @@ export class PlayfieldCanvas {
     }
 
     try {
-      if (!this.gate.shouldDraw(this.frameSignature(), performance.now())) return;
-      this.render();
-      this.renderErrorLogged = false;
+      if (this.gate.shouldDraw(this.frameSignature(), now)) {
+        didDraw = true;
+        this.render();
+        this.renderErrorLogged = false;
+      }
     } catch (err) {
       // 渲染异常不应杀死 rAF 循环；只记一次日志。
       if (!this.renderErrorLogged) {
         this.renderErrorLogged = true;
         console.error('[PlayfieldCanvas] render failed', err);
+      }
+    } finally {
+      const busy = didDraw || this.clock.isPlaying || this.clock.seekAnimating;
+      if (busy) {
+        this.lastActiveAt = now;
+        this.scheduleFrame();
+      } else if (now - this.lastActiveAt < 300) {
+        this.scheduleFrame();
+      } else {
+        this.scheduleIdlePoll();
       }
     }
   }

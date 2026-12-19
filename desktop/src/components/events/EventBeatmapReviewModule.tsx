@@ -1,4 +1,4 @@
-import { PlayPauseMorphIcon, StatusBadge } from '@/components/ui';
+import { HsbCheckbox, PlayPauseMorphIcon, StatusBadge } from '@/components/ui';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -30,6 +30,7 @@ import {
 import { toast } from 'sonner';
 import { useStore } from '@/store';
 import { loginUrlFor } from '@/lib/route';
+import { safeHttpUrl } from '@/lib/safeUrl';
 import {
   beatmapPreviewId,
   stopBeatmapPreview,
@@ -700,8 +701,8 @@ export default function EventBeatmapReviewModule({
 
                 <div className="ne-card-actions">
                   <div className="ne-action-group">
-                    {sub.osuUrl && (
-                      <a className="mq-btn" href={sub.osuUrl} target="_blank" rel="noreferrer">
+                    {safeHttpUrl(sub.osuUrl) && (
+                      <a className="mq-btn" href={safeHttpUrl(sub.osuUrl)} target="_blank" rel="noreferrer">
                         <ExternalLink className="h-3.5 w-3.5" />
                         在 osu! 打开
                       </a>
@@ -1030,10 +1031,9 @@ export default function EventBeatmapReviewModule({
               </label>
 
               <label className="ef-submit-group-check">
-                <input
-                  type="checkbox"
+                <HsbCheckbox
                   checked={confirmedInGroup}
-                  onChange={(e) => setConfirmedInGroup(e.target.checked)}
+                  onCheckedChange={(checked) => setConfirmedInGroup(checked)}
                 />
                 <span>
                   {config.qqGroup
@@ -1162,10 +1162,9 @@ export default function EventBeatmapReviewModule({
                 </label>
               </div>
               <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-200 select-none">
-                <input
-                  type="checkbox"
+                <HsbCheckbox
                   checked={cfgIsOpen}
-                  onChange={(e) => setCfgIsOpen(e.target.checked)}
+                  onCheckedChange={(checked) => setCfgIsOpen(checked)}
                 />
                 <span>开放投稿（关闭后停止接受新投稿）</span>
               </label>

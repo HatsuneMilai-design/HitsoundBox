@@ -1104,6 +1104,7 @@ export function LocalBeatmapLibraryPage() {
       playingAudioPathRef.current = audioPath;
       setPlayingAudioPath(audioPath);
       void audioRef.current.play().catch(() => {
+        if (playingAudioPathRef.current !== audioPath) return;
         playingAudioPathRef.current = null;
         releaseAudition('local-beatmap-preview');
         setPlayingAudioPath(null);

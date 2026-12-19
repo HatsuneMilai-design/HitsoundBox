@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { FolderOutput, HardDrive } from 'lucide-react';
+import { HsbCheckbox } from '@/components/ui';
 import type { PresenceState } from '../lib/usePresence';
 import { EDITOR_MODAL_ATTR, editorModalAttr, useModalEscape } from './editorModal';
 import type { LocalSaveTarget } from './useProjectOps';
@@ -71,16 +72,15 @@ export function SaveTargetDialog(props: SaveTargetDialogProps) {
         </div>
 
         <div className="mt-4 flex items-center justify-between gap-3">
-          <label className="flex cursor-pointer select-none items-center gap-2 text-[12px] text-zinc-300">
-            <input
-              type="checkbox"
-              className="h-3.5 w-3.5 cursor-pointer accent-[#ff66ab]"
-              checked={dontRemind}
-              onChange={(e) => setDontRemind(e.target.checked)}
-              data-testid="save-target-dont-remind"
-            />
-            <span>本次不再提醒</span>
-          </label>
+          <HsbCheckbox
+            size="sm"
+            wrapperClassName="text-[12px] text-zinc-300"
+            checked={dontRemind}
+            onCheckedChange={(checked) => setDontRemind(checked)}
+            data-testid="save-target-dont-remind"
+          >
+            本次不再提醒
+          </HsbCheckbox>
           <button
             type="button"
             className="h-8 cursor-pointer rounded-md px-3.5 text-[12px] text-zinc-300 transition-colors hover:bg-[#28243c]"
