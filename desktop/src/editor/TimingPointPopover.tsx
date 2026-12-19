@@ -15,7 +15,7 @@ import { formatTime } from './core/formatTime';
 import type { TimingMarkStatus, TimingPatch } from './timeline/timingMarks';
 import { placeTimingPopover, type TimingAnchorStore } from './timingPopoverPlacement';
 import { CommitNumberInput, DecimalCommitInput } from './CommitNumberInput';
-import { beatLengthFromSv, clampSv, svFromBeatLength } from './timing/timingPanelModel';
+import { bpmFromBeatLength, beatLengthFromSv, clampSv, svFromBeatLength } from './timing/timingPanelModel';
 
 export interface TimingPointPopoverProps {
   row: TimingPointRow;
@@ -37,7 +37,7 @@ export interface TimingPointPopoverProps {
 
 export function TimingPointPopover(props: TimingPointPopoverProps) {
   const { row } = props;
-  const bpm = Math.round((60000 / row.beatLength) * 100) / 100;
+  const bpm = Math.round(bpmFromBeatLength(row.beatLength) * 100) / 100;
   const sv = svFromBeatLength(row.beatLength);
   const indexChips = [0, ...props.usedIndices.filter((i) => i > 0)];
   const accent = row.uninherited ? '#ff6666' : '#66cc66';

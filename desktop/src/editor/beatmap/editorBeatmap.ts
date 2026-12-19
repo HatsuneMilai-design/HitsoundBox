@@ -117,7 +117,7 @@ export class EditorBeatmap {
   private readonly listeners = new Set<EditorBeatmapListener>();
   private readonly changeListeners = new Set<(events: readonly EditorBeatmapEvent[]) => void>();
   /** 批处理深度与缓存事件（beginBatch / endBatch）。 */
-  private batchDepth = 0;
+  private readonly batchStarts: number[] = [];
   private pendingEvents: EditorBeatmapEvent[] = [];
 
   constructor(data: EditorBeatmapData) {
@@ -155,7 +155,7 @@ export class EditorBeatmap {
   }
 
   private emit(event: EditorBeatmapEvent): void {
-    if (this.batchDepth > 0) {
+    if (this.batchStarts.length > 0) {
       this.pendingEvents.push(event);
       return;
     }
@@ -174,13 +174,15 @@ export class EditorBeatmap {
    * 只是通知延后；批内不要依赖订阅方的副作用（派生状态等）。可嵌套。
    */
   beginBatch(): void {
-    this.batchDepth++;
+    this.batchStarts.push(this.pendingEvents.length);
   }
 
-  endBatch(): void {
-    if (this.batchDepth === 0) throw new Error('endBatch() 没有匹配的 beginBatch()');
-    this.batchDepth--;
-    if (this.batchDepth > 0 || this.pendingEvents.length === 0) return;
+  /** A rolled-back batch must not publish its forward or inverse edits to Live. */
+  endBatch(rolledBack = false): void {
+    const start = this.batchStarts.pop();
+    if (start === undefined) throw new Error('endBatch() 没有匹配的 beginBatch()');
+    if (rolledBack) this.pendingEvents.length = start;
+    if (this.batchStarts.length > 0 || this.pendingEvents.length === 0) return;
     const merged = mergeEvents(this.pendingEvents);
     this.pendingEvents = [];
     this.dispatch(merged);

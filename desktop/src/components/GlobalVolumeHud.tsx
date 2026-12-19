@@ -393,6 +393,7 @@ export function GlobalVolumeHud({ isEditor, allowBackgroundTransport = false }: 
       data-testid="global-volume-hud"
       data-visible={visible}
       aria-hidden={!visible}
+      inert={!visible}
       onPointerEnter={() => {
         overlayHoveredRef.current = true;
         scheduleHide();

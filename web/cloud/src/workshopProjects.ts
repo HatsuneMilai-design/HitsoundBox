@@ -19,7 +19,7 @@ export async function apiWorkshopBlobPut(request: Request, env: Env, sha: string
   if (!PROJECT_SHA.test(sha)) return json({ error: '文件标识无效' }, 400);
   try {
     const bytes = await boundedBody(request, PROJECT_AUDIO_MAX); if (!bytes.length || await shaOf(bytes) !== sha) throw fail(400, '文件内容与标识不符');
-    await ensureEditorSchema(env.DB); await cleanupExpiredEditorBlobs(env);
+    await ensureEditorSchema(env.DB); await cleanupExpiredEditorBlobs(env, Date.now(), auth.user.id);
     const cap = isAdmin(env, auth.user) ? null : await maxEditorStorageBytesPerUser(env.DB);
     let reservation;
     try { reservation = await reserveEditorBlob(env, auth.user.id, sha, bytes.length, cap); }

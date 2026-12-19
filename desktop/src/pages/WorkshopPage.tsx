@@ -1,3 +1,4 @@
+import { renderPatchKey } from '@shared/workshop/trackRender';
 import { HsbCheckbox } from '@/components/ui';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -189,10 +190,7 @@ export default function WorkshopPage() {
   // 仅当真正影响单音渲染的参数或采样变化时才重建播放器缓存，避免改轨道名或偏移打断试听。
   const playerPatchRef = useRef(p);
   useLayoutEffect(() => { playerPatchRef.current = p; }, [p]);
-  const playerPatchKey = useMemo(
-    () => JSON.stringify(p, (key, value) => (key === 'name' || key === 'offset' || key === 'target' ? undefined : value)),
-    [p],
-  );
+  const playerPatchKey = useMemo(() => renderPatchKey(p), [p]);
   useEffect(() => {
     previewSerial.current++;
     previewRequest.current?.abort();
@@ -211,6 +209,7 @@ export default function WorkshopPage() {
       if (!analysisRequest.current) setAnalysisPending(false);
     });
   }, [playerPatchKey, sample, currentTrack.id, play]);
+  useEffect(() => { player.current?.setTrackGain(p.gain ?? 1); }, [p.gain]);
   useEffect(() => { player.current?.setVolume(volume); previewPlayer.current?.setVolume(volume); }, [volume]);
   useEffect(() => {
     if (!available) { player.current?.stopAll(); return; }
@@ -410,7 +409,7 @@ export default function WorkshopPage() {
   }, [cancelImport, cancelExport, stopPreview, setProjectBusy]);
   const createSnapshot = async () => {
     const track = collectTrack(activeTrack(workspaceRef.current)), patch = track.patch, origin = track.asset?.origin;
-    const result = await buildTrackWav(track);
+    const result = await buildTrackWav(track, { cache: combinationCache });
     return { wav: result.blob, filename: result.filename, sourceKind: patch.mode === 'synth' ? 'synth' as const : origin?.kind ?? 'file' as const, ...(track.asset ? { sourceName: track.asset.name } : {}), ...(patch.mode === 'sample' && origin ? { origin } : {}) };
   };
   const exportWav = async () => {
@@ -441,7 +440,14 @@ export default function WorkshopPage() {
     finally { if (request.current === controller) { request.current = null; if (active.current) pending(false); } }
   }, [stopPreview, report, combinationCache, setMixPending, setAnalysisPending, setMixFailure, setMixStatus]);
   const mixKey = useMemo(() => mixKeyOf(workspace.tracks), [workspace.tracks]);
-  useEffect(() => { combinationCache.retain(mixKey); }, [combinationCache, mixKey]);
+  useEffect(() => {
+    combinationCache.retain(mixKey);
+    return () => {
+      mixRequest.current?.abort();
+      analysisRequest.current?.abort();
+      player.current?.stopPrefix('preview:mix');
+    };
+  }, [combinationCache, mixKey]);
   const currentMixStatus = mixStatus?.key === mixKey ? mixStatus : null;
   const currentMixFailure = mixFailure?.key === mixKey ? mixFailure.message : '';
   useEffect(() => {
@@ -546,7 +552,7 @@ export default function WorkshopPage() {
               <div className="workshop-preview-top"><div className="workshop-sound-title"><span className="workshop-track-number">{String(index + 1).padStart(2, '0')}</span>{isCurrent ? <input aria-label="音效名称" maxLength={80} value={patch.name} onChange={event => set({ name: event.target.value })} /> : <button className="workshop-track-select" aria-label={`编辑音效 ${patch.name}`} aria-pressed={false} onClick={() => chooseTrack(track.id)}>{patch.name || '未命名音效'}</button>}<span className="workshop-note">{noteName(track.note)}</span></div>
                 <div className="workshop-history">{isCurrent && <><button disabled={!available || !history.past.length} onClick={() => dispatch({ type: 'undo' })} aria-label="撤销参数"><Undo2 size={16} /></button><button disabled={!available || !history.future.length} onClick={() => dispatch({ type: 'redo' })} aria-label="重做参数"><Redo2 size={16} /></button><button disabled={!available} title="重置当前调音参数" onClick={() => applyPatch(p.mode === 'sample' && sample && asset ? cleanSamplePatch(DEFAULT_PATCH, asset.name, sample.duration, asset.origin) : structuredClone(DEFAULT_PATCH))}><RotateCcw size={14} /><span>重置</span></button></>}{isCurrent && <><button aria-label="上移音效" disabled={!available || index === 0} onClick={event => { event.stopPropagation(); updateWorkspace({ type: 'move', id: track.id, dir: -1 }); }}><ArrowUp size={13} /></button><button aria-label="下移音效" disabled={!available || index === workspace.tracks.length - 1} onClick={event => { event.stopPropagation(); updateWorkspace({ type: 'move', id: track.id, dir: 1 }); }}><ArrowDown size={13} /></button></>}<button data-no-track-select="" aria-label={`复制音效 ${patch.name}`} disabled={!available || atCapacity || !!busy} onClick={event => { event.stopPropagation(); copyTrack(track); }}><Copy size={14} /></button><button data-no-track-select="" className="workshop-track-delete" aria-label={`删除音效 ${patch.name}`} disabled={!available || workspace.tracks.length === 1} onClick={event => { event.stopPropagation(); cancelImport(); stopPreview(); player.current?.stopAll(); updateWorkspace({ type: 'remove', id: track.id }); }}><Trash2 size={14} /></button></div></div>
               {patch.target && <p className="workshop-export-target" data-testid="workshop-export-target">{patch.target}</p>}
-              <TrackWaveform input={collectTrack(track)} active={isCurrent} enabled={available} onState={onWaveState} />
+              <TrackWaveform input={collectTrack(track)} cache={combinationCache} active={isCurrent} enabled={available} onState={onWaveState} />
               <div className="workshop-preview-bottom"><div className="workshop-transport"><button className="workshop-primary" disabled={!available || (isCurrent && !!renderError)} onClick={() => previewTrack(track)}><Play size={16} fill="currentColor" />试听成品</button><button disabled={!available || (isCurrent && !!renderError)} onClick={() => previewTrack(track, true)}>旁路效果</button></div><label data-no-track-select="" className="workshop-track-include" onClick={event => event.stopPropagation()}><HsbCheckbox data-no-track-select="" aria-label={`加入组合 ${patch.name}`} checked={track.included} onChange={event => { stopPreview(); player.current?.stopAll(); updateWorkspace({ type: 'include', id: track.id, value: event.target.checked }); }} />加入组合</label><div className="workshop-preview-meta"><span>{isCurrent ? sr : '44.1 kHz'} · PCM 16 bit</span><span>{isCurrent ? `${enabledCount ? `${enabledCount} 个效果器` : '干声'}${wave?.summary ? ` · 峰值 ${peak.toFixed(2)}` : ''}` : patch.effects.some(effect => effect.enabled) ? `${patch.effects.filter(effect => effect.enabled).length} 个效果器` : '干声'}</span></div></div>
               <div className="workshop-track-summary"><span>音量 {Math.round((patch.gain ?? 1) * 100)}%</span><span>{!patch.pan ? '声像居中' : `${patch.pan < 0 ? '左' : '右'} ${Math.round(Math.abs(patch.pan) * 100)}%`}</span><span>起始 {Math.round((patch.offset ?? 0) * 1000)} ms</span>{isCurrent && <span className="workshop-editing-badge">正在调整</span>}</div>
             </article>;

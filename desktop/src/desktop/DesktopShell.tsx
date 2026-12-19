@@ -787,22 +787,18 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
 
   const flushAllBeforeExitOrUpdate = useCallback(
     async (saveBeforeClose: boolean): Promise<boolean> => {
-      if (!useDesktopStore.getState().editorDirty) {
-        return flushWorkshopDraftIfMounted();
-      }
-      let editorOk = true;
+      let editorOk: boolean;
       try {
-        const [ok, workshopOk] = await Promise.all([
-          editorFlush.request(saveBeforeClose),
-          flushWorkshopDraftIfMounted(),
-        ]);
+        // Discard rolls the local cache back immediately. Confirm the workshop draft first.
+        const workshopOk = await flushWorkshopDraftIfMounted();
         if (!workshopOk) return false;
-        editorOk = ok;
+        if (!useDesktopStore.getState().editorDirty) return true;
+        editorOk = await editorFlush.request(saveBeforeClose);
       } catch {
-        editorOk = false;
+        return false;
       }
-      if (saveBeforeClose && !editorOk) {
-        toast.error('保存未完成，已取消操作，请重试或选择「不保存」');
+      if (!editorOk) {
+        if (saveBeforeClose) toast.error('保存未完成，已取消操作，请重试或选择「不保存」');
         return false;
       }
       setEditorDirty(false);

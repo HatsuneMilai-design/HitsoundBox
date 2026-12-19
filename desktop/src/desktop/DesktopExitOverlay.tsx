@@ -30,6 +30,7 @@ export function DesktopExitOverlay({
     if (!mode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-testid="save-target-dialog"]')) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         if (!closingBusy) onDismiss();

@@ -4,6 +4,7 @@ import type { OfficialBeatmapHit, SearchBeatmapHit, SearchFileHit, SearchLibrary
 import { useStore, type LibraryScope } from '@/store';
 import { communityFileDownloadUrl, entryDownloadUrl, entryUrl, searchApi, apiSessionVersion, type SearchFilters } from '@/lib/api';
 import { createLatestRequest } from '@/lib/latestRequest';
+import { stopAllAuditions } from '@/lib/audio/auditionGate';
 import { auditionLibrarySound, stopLibraryAudition } from '@/lib/audio/audition';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
@@ -140,7 +141,7 @@ function TreeRow({ node, depth, scope = 'official' }: { node: TreeNode; depth: n
         // osu!stable 官方音效条目挂在官方索引下，点击时确保 scope 归位。
         onClick={activate}
         onKeyDown={(e) => {
-          if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+          if (!isRowActivation(e)) return;
           e.preventDefault();
           activate();
         }}
@@ -219,7 +220,7 @@ function NodeRow({ depth, open, onToggle, onClick, active, variant = 'user', chi
       aria-expanded={open}
       onClick={activate}
       onKeyDown={(e) => {
-        if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+        if (!isRowActivation(e)) return;
         e.preventDefault();
         activate();
       }}
@@ -486,9 +487,15 @@ export function LibraryBrowseTree({ autoLoad = true }: { autoLoad?: boolean } = 
 
 // ── search results ───────────────────────────────────────────────────────────
 
+function isRowActivation(e: React.KeyboardEvent<HTMLElement>) {
+  return e.target === e.currentTarget && !e.defaultPrevented && !e.repeat && !e.nativeEvent?.isComposing
+    && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'Enter' || e.key === ' ');
+}
+
 let searchNavigationSerial = 0;
 function FileHitRow({ hit, onNavigate }: { hit: SearchFileHit; onNavigate?: () => void }) {
   const [loading, setLoading] = useState(false);
+  const pending = useRef(false);
   const alive = useRef(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const setLibraryScope = useStore((s) => s.setLibraryScope);
@@ -541,7 +548,7 @@ function FileHitRow({ hit, onNavigate }: { hit: SearchFileHit; onNavigate?: () =
       tabIndex={0}
       onClick={() => void select()}
       onKeyDown={(e) => {
-        if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+        if (!isRowActivation(e)) return;
         e.preventDefault();
         void select();
       }}
@@ -552,11 +559,18 @@ function FileHitRow({ hit, onNavigate }: { hit: SearchFileHit; onNavigate?: () =
         title="试听"
         onClick={(e) => {
           e.stopPropagation();
+          if (pending.current) return;
+          pending.current = true;
           setLoading(true);
+          // Revision previews share the library audition owner.
+          stopAllAuditions();
           // 跟随顶栏音量 / 静音（原先写死 0.8，2026-10-11 交互审查）；官方覆盖文件 __extra__/ 经 entryUrl 走 /sounds-extra。
           void auditionLibrarySound(hit.official ? entryUrl({ path: hit.path }) : url!, useStore.getState().volume)
-            .catch(() => toast.error('试听失败'))
-            .finally(() => setLoading(false));
+            .catch(() => { if (alive.current) toast.error('试听失败'); })
+            .finally(() => {
+              pending.current = false;
+              if (alive.current) setLoading(false);
+            });
         }}
       >
         {loading ? <Loader2 size={10} className="animate-spin" /> : <Play size={10} className="ml-px" />}
@@ -609,7 +623,7 @@ function activateProps(activate: () => void) {
     tabIndex: 0,
     onClick: activate,
     onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
-      if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+      if (!isRowActivation(e)) return;
       e.preventDefault();
       activate();
     },
@@ -845,11 +859,12 @@ export default function CategoryTree({ width, embedded = false, loadLibraries = 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey) return;
+      const target = event.target instanceof Element ? event.target : null;
       const typing = target?.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]');
       if (typing || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      const searchKey = event.key === '/' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k');
-      if (!searchKey || event.altKey) return;
+      const searchKey = (event.key === '/' && !event.ctrlKey && !event.metaKey) || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k');
+      if (!searchKey) return;
       const input = document.getElementById('home-global-query') as HTMLInputElement | null;
       if (!input) return;
       event.preventDefault();
@@ -1001,6 +1016,7 @@ export default function CategoryTree({ width, embedded = false, loadLibraries = 
           <input
             id={searchTarget ? "home-global-query" : undefined}
             value={q}
+            onKeyDown={event => event.stopPropagation()}
             onChange={(e) => onQuery(e.target.value)}
             placeholder={searchTarget ? "音效、谱面、曲风或官方标签" : "搜索音效 / 谱面 / 曲风 / 玩家…"}
             aria-label="搜索音效、谱面官方标签或曲风、玩家名或 ID"
@@ -1022,7 +1038,7 @@ export default function CategoryTree({ width, embedded = false, loadLibraries = 
       </div>
   );
   const filterControls = (
-    <div className="home-search-filters">
+    <div className="home-search-filters" onKeyDown={event => event.stopPropagation()}>
         {/* H2-4: collapsible filters (only while searching) */}
         {active && (
           <div className="mt-1">

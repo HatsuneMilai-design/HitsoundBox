@@ -107,3 +107,16 @@ describe('编辑器首次引导门禁', () => {
     expect(isTutorialDone(123, 'profile')).toBe(false);
   });
 });
+
+it('waits for the lazy profile target and uses profile steps on a self visit', () => {
+  harness.osuId = 123;
+  harness.ready = false;
+  const query = vi.spyOn(document, 'querySelector');
+  expect(render('profile')).toBeNull();
+  effects();
+  expect(query).toHaveBeenCalledWith('[data-tour="profile-info"]');
+  harness.ready = true;
+  observerCallback?.();
+  expect(render('profile')?.props.steps).toBe(TUTORIAL_STEPS.profile);
+  expect(render('user')).toBeNull();
+});

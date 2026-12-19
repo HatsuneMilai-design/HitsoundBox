@@ -1,3 +1,4 @@
+import { profileView } from '@/lib/route';
 import { useDeviceAdaptation } from '@/lib/useDeviceAdaptation';
 import { useState } from 'react';
 import { CircleHelp } from 'lucide-react';
@@ -27,7 +28,7 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
       { heading: '全站搜索', text: '页面顶部可查音效、音效库、玩家及谱面；站内谱面和 osu! 官网谱面分组展示，支持曲名、歌手、谱师、官方标签和曲风，如「电子」或「rock」。官网结果自动查询并独立加载更多，连接失败可重试，不阻塞站内搜索。音效筛选只影响音效和音效库。谱面卡片可试听、收藏、下载并打开编辑器。' },
       { heading: '音效列表', text: '音效列表中点播放键试听；可下载或收藏（需登录），点工坊编辑按钮可读取该音效并编辑独立副本，不覆盖源库。' },
       { heading: '玩家推荐谱面', text: '下方卡片可试听玩家推荐的谱面，点击推荐人的头像或名字可查看其主页，底部常显官网、下载与编辑器打开按钮。添加和管理自己的推荐，请前往个人主页。' },
-      { heading: '音量与上传', text: '顶栏音量条调整试听音量；「上传音效库」支持 .zip / .rar / .7z / .tar 等压缩包（不支持 .osz 谱面包）。相同文件内容会复用站内音效，保留你的文件名与目录，并标注可查看的来源音效库和库主；来源表示站内引用关系，不代表原作者。' },
+      { heading: '音量与上传', text: '按住 Alt + 滚轮调整主音量，音量浮窗显示时可直接滚动调节对应声道；「上传音效库」支持 .zip / .rar / .7z / .tar 等压缩包（不支持 .osz 谱面包）。相同文件内容会复用站内音效，保留你的文件名与目录，并标注可查看的来源音效库和库主；来源表示站内引用关系，不代表原作者。' },
     ],
   },
   profile: {
@@ -41,7 +42,7 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
       { heading: '我的收藏', text: '侧栏音效文件可直接试听、下载或取消收藏，点文件名打开所在目录；音效库也可打开或取消收藏。' },
       { heading: '收藏谱面', text: '独立卡片列表提供试听、官网、下载无视频谱面和编辑器入口；点击爱心取消收藏，不会删除原谱面。' },
       { heading: '谱面推荐', text: '在这里粘贴 osu! 谱面链接添加推荐，也可删除自己的推荐；首页会展示大家推荐的谱面。' },
-      { heading: 'Ranked 谱面与坟图', text: '自动显示你在 osu! 官网上传的 Ranked 谱面和坟图，按状态分栏；没有对应谱面时隐藏该栏。可以试听、收藏、下载或在编辑器里打开，数量较多时点击加载更多。' },
+      { heading: '官网谱面', text: '分栏显示你的 Ranked、Pending、客串谱面与坟图，没有对应谱面时隐藏该栏。可以试听、收藏、下载或在编辑器里打开，数量较多时点击加载更多。' },
     ],
   },
   user: {
@@ -52,7 +53,7 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
       { heading: '公开资料', text: '头像、osu! 数据与简介；可关注该用户或跳转其 osu! 官方主页。' },
       { heading: 'Ta 的音效库', text: '该用户公开的音效库，点开可浏览分类并试听音效。' },
       { heading: 'Ta 的推荐', text: '该用户推荐过的谱面列表。' },
-      { heading: 'Ranked 谱面与坟图', text: '按 osu! 官网上传者显示该用户的 Ranked 谱面与坟图，空栏自动隐藏；卡片支持试听、收藏、下载和编辑器打开，更多作品可继续加载。' },
+      { heading: '官网谱面', text: '分栏显示该用户的 Ranked、Pending、客串谱面与坟图，空栏自动隐藏；卡片支持试听、收藏、下载和编辑器打开，更多作品可继续加载。' },
     ],
   },
   workshop: {
@@ -61,7 +62,7 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
     groups: ['多音效与调音', '保存与导出'],
     sections: [
       { heading: '添加、切换与复制', text: '可一次导入多个文件，或从钢琴、古典／电吉他、小提琴、真实鼓组及站内音效库添加，最多16条。点击完整波形卡片，在右侧琴键下方调整当前音效；琴键和调整区是独立面板；右侧高度适配可视区域，仅音效调整内部滚动，琴键始终保留。复制保留素材和当前调音，副本可独立修改。自选文件每份最多20 MiB、15秒，站内库与内置采样最多30秒。乐器按原音中心键载入，试听与导出一致；每次仅载入选中的原音，不运行SFZ音源程序。' },
-      { heading: '独立调音与试听', text: '每条独立保留裁剪、音高、包络、效果器和音量，撤销、重做及更换素材也只作用于当前一条。卡片内成品／旁路试听单条，上方组合成品／组合旁路试听勾选后的整体。每条音量影响成品；试听音量只改变监听。' },
+      { heading: '独立调音与试听', text: '每条独立保留裁剪、音高、包络、效果器和音量，参数撤销和重做只影响当前音效。顶部的结构撤销可恢复增删、换素材、排序和加入组合等操作。卡片内成品／旁路试听单条，上方组合成品／组合旁路试听勾选后的整体。每条音量影响成品；试听音量只改变监听。' },
       { heading: '起始偏移与声像', text: '起始偏移决定这条声音在组合中何时开始，单位毫秒，最多10秒；单项WAV和独立打包仍从零开始。声像调整左右位置，应用于单条及组合的试听与成品，居中保留原立体声。' },
       { heading: '琴键与 MIDI', text: '点击琴键或用 A W S E D 等按键弹奏当前音效，加减切换八度；各音效保留自己的导出音高。可选连接 Web MIDI。Esc、切页或失焦停止声音。' },
       { heading: '保存和打开完整工程', text: '点“工程”可导出或导入包含全部原始素材、参数和排列的工程文件。登录后可保存私人云工程快照，之后重新打开；打开前需确认替换当前组合，读取失败会保留当前制作。新保存不会覆盖旧工程。' },
@@ -76,7 +77,7 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
     groups: ['下载与安装', '更新与同步'],
     sections: [
       { heading: '下载与安装', text: '点击主下载按钮获取最新 Windows 安装包；首次运行若系统提示未知发布者，点击「更多信息 → 仍要运行」即可。' },
-      { heading: '自动更新', text: '客户端启动后会自动检查新版本，也可在左侧边栏底部头像菜单或设置页手动检查并一键升级，原有配置与登录状态都会保留。' },
+      { heading: '自动更新', text: '开启自动检查后，客户端会在启动时和后台检查新版本。你也可以在左侧边栏底部头像菜单或设置页手动检查并一键升级，原有配置与登录状态都会保留。' },
     ],
   },
   changelog: {
@@ -97,8 +98,8 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
     groups: ['内容管理', '用户与系统'],
     sections: [
       { heading: '音效库管理', text: '审核转载库、处理违规音效库。' },
-      { heading: '文件与内容', text: '浏览库内文件、处理举报与评论内容。' },
-      { heading: '用户与系统', text: '管理用户状态（警告 / 封禁）与查看系统信息。' },
+      { heading: '文件与内容', text: '点击文件名试听，按路径或库 ID 检索文件。仅超级管理员可修改官方覆盖文件，官方基础文件只读。举报和评论可在各自分页处理。' },
+      { heading: '用户与系统', text: '管理账号状态、查看日志。超级管理员可在运维中心查看维护记录和抽检音频。' },
     ],
   },
   modqueue: {
@@ -107,7 +108,7 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
     groups: ['浏览与投稿', '队列主管理'],
     sections: [
       { heading: '浏览与投稿', text: '支持按开启状态筛选与搜索队列；登录用户可投稿 osu! 谱面链接或 .osz 压缩包（≤50MB，不支持单独 .osu）。' },
-      { heading: '隐私与展示', text: '队列主可自由开关是否在大厅展示（隐藏后直达链接仍可访问）以及是否公开排队列表；.osz 原文件仅队列主与投稿人可打开。' },
+      { heading: '隐私与展示', text: '队列主可自由开关是否在大厅展示（隐藏后直达链接仍可访问）以及是否公开排队列表；.osz 原文件仅队列主、投稿人及站务管理员可打开。' },
       { heading: '在编辑器打开', text: '队列主点击「在编辑器打开」后会自动标记为已读并移入「已阅」选项卡，同时支持留下备注与通知投稿人。' },
     ],
   },
@@ -140,7 +141,7 @@ export function buildHelpDialogData(view: View) {
 
 export default function HelpButton() {
   const adaptDevice = useDeviceAdaptation();
-  const view = useStore((s) => s.view);
+  const view = useStore((s) => profileView(s.view, s.viewUserId, s.user?.osu_id ?? null));
   const osuId = useStore((s) => s.user?.osu_id ?? null);
   const [open, setOpen] = useState(false);
   const presence = usePresence(open ? view : null);

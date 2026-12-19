@@ -2,6 +2,7 @@
 // 双方均支持时按需协商独立二进制通道 hsb-live-assets 直传音频/背景/自定义音效，与光标通道隔离零队头阻塞）。
 // NAT/防火墙穿透失败或尚未建连的节点自动走 DO WebSocket 低频回退通道，调用方无感切换。
 
+import { P2P_ASSET_CHUNK_BYTES } from './liveAssetTransfer';
 import type { LiveEphemeralMessage, LiveIceServer, LiveRtcSignal } from './protocol';
 
 export const DEFAULT_ICE_SERVERS: readonly RTCIceServer[] = [
@@ -461,9 +462,8 @@ export class LiveRtcMesh {
         this.opts.onAssetPeerStateChange?.(new Set(this.openAssetPeers));
       }
     };
-    dc.onmessage = (event) => {
-      if (this.disposed || this.peers.get(slot.peerId) !== slot) return;
-      const payload = event.data;
+    const current = () => !this.disposed && this.peers.get(slot.peerId) === slot && slot.assetDc === dc;
+    const deliver = (payload: unknown) => {
       if (typeof payload === 'string') {
         try {
           const parsed = JSON.parse(payload) as Record<string, unknown>;
@@ -480,11 +480,29 @@ export class LiveRtcMesh {
         const copy = new Uint8Array(payload.byteLength);
         copy.set(new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength));
         this.opts.onAssetBinary?.(slot.peerId, copy.buffer);
-      } else if (typeof Blob !== 'undefined' && payload instanceof Blob) {
-        void payload.arrayBuffer().then((buf) => {
-          if (!this.disposed) this.opts.onAssetBinary?.(slot.peerId, buf);
-        }).catch(() => {});
       }
+    };
+
+    // Some browsers still deliver Blobs. Preserve ordered delivery of the
+    // following control frames (especially end) while converting one at a time.
+    let pending = 0;
+    let chain = Promise.resolve();
+    dc.onmessage = ({ data }) => {
+      if (!current()) return;
+      const blob = typeof Blob !== 'undefined' && data instanceof Blob ? data : null;
+      if (blob && blob.size > P2P_ASSET_CHUNK_BYTES + 4) return;
+      if (!blob && pending === 0) { deliver(data); return; }
+      if (pending >= 256) {
+        dc.onmessage = null;
+        dc.close();
+        return;
+      }
+      pending++;
+      chain = chain.then(async () => {
+        if (!current()) return;
+        const payload = blob ? await blob.arrayBuffer() : data;
+        if (current()) deliver(payload);
+      }).catch(() => {}).finally(() => { pending--; });
     };
   }
 

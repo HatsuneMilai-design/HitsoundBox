@@ -9,9 +9,10 @@ const ordinaryClick = (event: MouseEvent<HTMLAnchorElement>) => event.button ===
   && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
 
 /** 来源由后端按可见性筛选；本组件只负责跳转，不将上传者称为原作者。 */
-export default function SoundSourceAttribution({ source, currentLibraryId, onNavigate }: {
+export default function SoundSourceAttribution({ source, currentLibraryId, beforeNavigate, onNavigate }: {
   source?: SoundContentSource;
   currentLibraryId?: number | null;
+  beforeNavigate?: () => Promise<boolean>;
   onNavigate?: () => void;
 }) {
   if (!source || !validId(source.libraryId) || source.libraryId === currentLibraryId) return null;
@@ -23,17 +24,19 @@ export default function SoundSourceAttribution({ source, currentLibraryId, onNav
   const navigated = () => { useStore.getState().closeLibraryDetail(); onNavigate?.(); };
   return <span className="block min-w-0 truncate text-[10px] leading-4 text-zinc-500" title={`引用自 ${source.ownerName} 的《${source.libraryName}》 · ${source.path}（文件内容一致）`}>
     引用自{' '}{validId(source.ownerOsuId)
-      ? <a href={`/user/${source.ownerOsuId}`} className={linkClass} onClick={event => {
+      ? <a href={`/user/${source.ownerOsuId}`} className={linkClass} onClick={async event => {
         event.stopPropagation();
         if (!ordinaryClick(event)) return;
         event.preventDefault();
+        if (beforeNavigate && !await beforeNavigate()) return;
         if (useStore.getState().setRoute({ view: 'user', viewUserId: source.ownerOsuId! })) navigated();
       }}>{source.ownerName}</a>
       : <span>{source.ownerName}</span>}
-    {' 的《'}<a href={href} className={linkClass} onClick={event => {
+    {' 的《'}<a href={href} className={linkClass} onClick={async event => {
       event.stopPropagation();
       if (!ordinaryClick(event)) return;
       event.preventDefault();
+      if (beforeNavigate && !await beforeNavigate()) return;
       if (useStore.getState().navigateLibrary(source.isSystem ? 'official' : { kind: 'community', id: source.libraryId }, { category })) navigated();
     }}>{source.libraryName}</a>{'》'}
   </span>;

@@ -16,7 +16,7 @@ import {
 } from '../../cloud/src/liveApi';
 import { encodeLiveBlobBatch } from '../../src/editor/live/liveApi';
 import { storeLiveBlob, liveBlobInventory, reapLiveBlobWrites } from '../../cloud/src/liveBlobs';
-import { LIVE_ROOM_TTL_MS, LIVE_MAX_ROOM_BYTES } from '../../src/editor/live/protocol';
+import { LIVE_HOST_GRACE_MS, LIVE_ROOM_TTL_MS, LIVE_MAX_ROOM_BYTES } from '../../src/editor/live/protocol';
 import { createSession, hashSessionToken, setUserStatus } from '../../cloud/src/db';
 import { ensureEditorReservations } from '../../cloud/src/editorBlobReservations';
 import type { Env } from '../../cloud/src/env';
@@ -1845,6 +1845,21 @@ describe('直播上传和房间租期的并发约束', () => {
     expect((await ctx.create()).status).toBe(502);expect(active()).toEqual(previous);
   });
 
+  it.each([LIVE_ROOM_TTL_MS, 60_000])('keeps the earlier host grace or room deadline on early alarm (TTL %i)', async ttl => {
+    const ctx = await hostFixture();
+    const { fake } = ctx.getRoom(ctx.code);
+    const meta = await fake.state.storage.get<Record<string, unknown>>('meta');
+    const disconnectedAt = Date.now();
+    const expiresAt = disconnectedAt + ttl;
+    ctx.sqlite.prepare('UPDATE live_rooms SET expires_at=? WHERE code=?').run(expiresAt, ctx.code);
+    await fake.state.storage.put('meta', { ...meta, hostDisconnectedAt: disconnectedAt });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(disconnectedAt + 30_000);
+    try {
+      await new LiveRoomDO(fake.state, ctx.env).alarm();
+      expect(fake.getAlarm()).toBe(Math.min(expiresAt, disconnectedAt + LIVE_HOST_GRACE_MS));
+    } finally { clock.mockRestore(); }
+  });
+
   it('上传延长 D1 与 DO 租期，旧闹钟不会关掉仍有效房间；签票不产生游离令牌',async()=>{
     const ctx=await hostFixture(), {room,fake}=ctx.getRoom(ctx.code);
     const now=Date.now(), clock=vi.spyOn(Date,'now');
@@ -1917,6 +1932,22 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     await pending;
     expect(host.attachment).toMatchObject({ username: 'changed', canEdit: false, replaced, timeMs: replaced ? 0 : 42 });
     expect(viewer.sent.some(m => m.type === 'ephemeral')).toBe(!replaced);
+  });
+
+  it('caps the host disconnect alarm at room expiry with 30 seconds left', async () => {
+    const f = await openRoom();
+    const host = await f.connect(f.hostUrl);
+    const meta = await f.fake.state.storage.get<{ expiresAt: number }>('meta');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(meta!.expiresAt - 30_000);
+    const setAlarm = vi.spyOn(f.fake.state.storage, 'setAlarm');
+    try {
+      host.close();
+      await f.room.webSocketClose(host as unknown as WebSocket);
+      expect(setAlarm).toHaveBeenLastCalledWith(meta!.expiresAt);
+    } finally {
+      setAlarm.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   it('主播续租失败不发布未连接的 hostClientId', async () => {

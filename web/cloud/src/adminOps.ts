@@ -30,7 +30,7 @@ import {
   runSql,
   getLibrary,
   getSystemLibrary,
-  insertFiles,
+  insertFileStatement,
   updateFileDuration,
   notifyUsers,
   getComment,
@@ -749,19 +749,17 @@ export async function apiAdminOfficialUpload(request: Request, env: Env) {
       changedRels.add(rel);
       const dbPath = EXTRA_PREFIX + rel;
       const duration = probeAudioDuration((rel.split('.').pop() ?? '').toLowerCase(), buf, buf.byteLength);
-      await runSql(env.DB, 'DELETE FROM library_files WHERE library_id = ? AND path = ?', [
-        (lib as any).id,
-        dbPath,
-      ]);
-      await insertFiles(env.DB, (lib as any).id, [
-        {
-          filename: rel.split('/').pop(),
+      const libraryId = (lib as any).id;
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM library_files WHERE library_id = ? AND path = ?').bind(libraryId, dbPath),
+        insertFileStatement(env.DB, libraryId, {
+          filename: rel.split('/').pop()!,
           path: dbPath,
           category: rel.split('/').slice(0, -1).join('/'),
           format: (rel.split('.').pop() ?? '').toLowerCase(),
           size: buf.byteLength,
           duration,
-        },
+        }),
       ]);
       written.push(dbPath);
     }

@@ -100,18 +100,26 @@ const inputCls =
 const subtleBtnCls =
   'inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[7px] border border-[#2b2842] bg-[#1b192e] px-2 text-[11px] text-zinc-200 transition-colors hover:border-[#3c375b] hover:bg-[#25223c] hover:text-white disabled:cursor-not-allowed disabled:opacity-40';
 
-function computeActiveIds(
-  rows: readonly TimingPointRowLike[],
-  currentTimeMs: number,
-): { red: string | null; effect: string | null } {
-  const items = buildTimingListItems(rows, 'all', currentTimeMs);
-  let red: string | null = null;
-  let effect: string | null = null;
+/** Items are sorted red-first at equal times. Keep the first red and last green. */
+function buildActiveLookup(items: readonly TimingListItem[]) {
+  const reds: TimingListItem[] = [];
+  const effects: TimingListItem[] = [];
   for (const item of items) {
-    if (item.isActiveRed) red = item.id;
-    if (item.isActiveEffect) effect = item.id;
+    if (item.kind === 'red' && reds.at(-1)?.row.time !== item.row.time) reds.push(item);
+    if (effects.at(-1)?.row.time !== item.row.time) effects.push(item);
+    else if (item.kind === 'green') effects[effects.length - 1] = item;
   }
-  return { red, effect };
+  function at(list: TimingListItem[], time: number) {
+    if (!Number.isFinite(time)) return null;
+    let lo = 0, hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid].row.time <= time) lo = mid + 1;
+      else hi = mid;
+    }
+    return list[Math.max(0, lo - 1)]?.id ?? null;
+  }
+  return (time: number) => ({ red: at(reds, time), effect: at(effects, time) });
 }
 
 function buildRowIdMap(
@@ -182,19 +190,20 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
   }, [getCurrentTimeMs]);
 
   const allItems = useMemo(() => buildTimingListItems(rows, 'all'), [rows]);
-  const visibleItems = useMemo(() => buildTimingListItems(rows, filter), [rows, filter]);
+  const visibleItems = useMemo(() => filter === 'all' ? allItems : allItems.filter(item => item.kind === filter), [allItems, filter]);
+  const activeAt = useMemo(() => buildActiveLookup(allItems), [allItems]);
 
   // 仅在面板可见时低频检查当前播放头命中的红/绿线；仅在命中 ID 真正改变时触发重渲染。
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || activeTab !== 'points') return;
     const sync = () => {
-      const next = computeActiveIds(rows, getCurrentTimeRef.current());
+      const next = activeAt(getCurrentTimeRef.current());
       setActiveIds((prev) => (prev.red === next.red && prev.effect === next.effect ? prev : next));
     };
     sync();
     const timer = window.setInterval(sync, 120);
     return () => window.clearInterval(timer);
-  }, [visible, rows]);
+  }, [visible, activeTab, activeAt]);
 
   // 同步外部/内部变更后的选区（含重排 ID 重映射与新增自动选中）。
   useEffect(() => {
@@ -241,6 +250,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
     label: string,
     objectChanges?: readonly TimingObjectTimeChange[],
   ) => {
+    if (readOnly) return;
     if (updates.length === 0 && (!objectChanges || objectChanges.length === 0)) return;
     pendingRemapRef.current = updates.length > 0 ? buildRowIdMap(rows, updates) : null;
     onUpdateTimings(updates, label, objectChanges);
@@ -271,6 +281,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
   };
 
   const handleAdd = (kind: 'red' | 'green') => {
+    if (readOnly) return;
     if (filter !== 'all' && filter !== kind) setFilter('all');
     const created = onAddTiming(kind, Math.round(getCurrentTimeRef.current()));
     if (created) pendingSelectRowRef.current = created;
@@ -344,6 +355,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
           audioOffsetMs={audioOffsetMs}
           readOnly={readOnly}
           onAddRedTiming={(timeMs, bpm, preserveSv) => {
+            if (readOnly) return;
             if (filter !== 'all' && filter !== 'red') setFilter('all');
             const created = onAddTiming('red', timeMs, {
               bpm,
@@ -373,6 +385,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
           <button
             type="button"
             className={`${subtleBtnCls} border-[#ff6666]/35 text-[#ffb3b3] hover:border-[#ff6666]/70 hover:bg-[#ff6666]/15`}
+            disabled={readOnly}
             onClick={() => handleAdd('red')}
             title="在当前播放时间添加红线"
             data-testid="tp-panel-add-red"
@@ -383,6 +396,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
           <button
             type="button"
             className={`${subtleBtnCls} border-[#66cc66]/35 text-[#b6f2b6] hover:border-[#66cc66]/70 hover:bg-[#66cc66]/15`}
+            disabled={readOnly}
             onClick={() => handleAdd('green')}
             title="在当前播放时间添加绿线"
             data-testid="tp-panel-add-green"
@@ -493,6 +507,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <SegmentedControl
                   size="sm"
+                  disabled={readOnly}
                   value={singleItem.kind}
                   onValueChange={handleToggleKind}
                   options={KIND_OPTIONS}
@@ -507,6 +522,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                 <span className="text-[11px] text-zinc-400">时间 (ms)</span>
                 <div className="flex items-center gap-1.5">
                   <DecimalCommitInput
+                    disabled={readOnly}
                     value={singleRow.time}
                     decimals={2}
                     step="any"
@@ -519,6 +535,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                     className={subtleBtnCls}
                     title="对齐当前播放时间"
                     data-testid="tp-detail-use-current-time"
+                    disabled={readOnly}
                     onClick={() => applySinglePatch({ time: Math.round(getCurrentTimeRef.current()) }, '对齐当前时间')}
                   >
                     <Crosshair size={11} aria-hidden="true" />
@@ -543,6 +560,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                     <span className="text-[11px] text-zinc-400">BPM</span>
                     <div className="flex items-center gap-1.5">
                       <DecimalCommitInput
+                        disabled={readOnly}
                         value={singleBpm}
                         decimals={3}
                         min={1}
@@ -557,6 +575,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                         className={subtleBtnCls}
                         title="BPM 减半"
                         data-testid="tp-detail-bpm-half"
+                        disabled={readOnly}
                         onClick={() => applySinglePatch({ bpm: clampBpm(singleBpm / 2) }, 'BPM 减半')}
                       >
                         ÷2
@@ -566,6 +585,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                         className={subtleBtnCls}
                         title="BPM 加倍"
                         data-testid="tp-detail-bpm-double"
+                        disabled={readOnly}
                         onClick={() => applySinglePatch({ bpm: clampBpm(singleBpm * 2) }, 'BPM 加倍')}
                       >
                         ×2
@@ -587,12 +607,14 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                               ? 'border-[#ff6666] bg-[#ff6666]/20 text-[#ffb3b3]'
                               : 'border-[#2b2842] bg-[#1b192e] text-zinc-300 hover:bg-[#25223c]'
                           }`}
+                          disabled={readOnly}
                           onClick={() => applySinglePatch({ meter: m }, '修改拍号')}
                         >
                           {m}/4
                         </button>
                       ))}
                       <CommitNumberInput
+                        disabled={readOnly}
                         min={1}
                         max={16}
                         value={singleRow.meter}
@@ -608,6 +630,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                     <span className="text-[11px] text-zinc-400">首小节线</span>
                     <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-300">
                       <HsbSwitch
+                        disabled={readOnly}
                         size="sm"
                         checked={singleOmitBar}
                         data-testid="tp-detail-omit-bar"
@@ -624,6 +647,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center gap-2">
                       <HsbSlider
+                        disabled={readOnly}
                         size="compact"
                         min={0.1}
                         max={10}
@@ -633,11 +657,12 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                         value={singleSv}
                         className="min-w-0 flex-1"
                         data-testid="tp-detail-sv-slider"
-                        onPointerDown={() => onDragBegin('修改滑条速度')}
+                        onPointerDown={readOnly ? undefined : () => onDragBegin('修改滑条速度')}
                         onPointerUp={onDragEnd}
                         onValueChange={(sv) => applySinglePatch({ sv }, '修改滑条速度')}
                       />
                       <DecimalCommitInput
+                        disabled={readOnly}
                         value={singleSv}
                         decimals={2}
                         min={0.1}
@@ -652,6 +677,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                         className={subtleBtnCls}
                         title="重置为 1.00×"
                         data-testid="tp-detail-sv-reset"
+                        disabled={readOnly}
                         onClick={() => applySinglePatch({ sv: 1 }, '重置滑条速度')}
                       >
                         <RotateCcw size={11} aria-hidden="true" />
@@ -666,6 +692,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
               <div className="grid grid-cols-[64px_1fr] items-center gap-2">
                 <span className="text-[11px] text-zinc-400">音效组</span>
                 <SampleSetPicker
+                  disabled={readOnly}
                   size="sm"
                   value={singleRow.sampleSet}
                   onValueChange={(sampleSet) => applySinglePatch({ sampleSet }, '修改时间点音效组')}
@@ -687,12 +714,14 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                           ? 'border-[#ff66ab] bg-[#ff66ab]/20 text-[#ff9cc8]'
                           : 'border-[#2b2842] bg-[#1b192e] text-zinc-300 hover:bg-[#25223c]'
                       }`}
+                      disabled={readOnly}
                       onClick={() => applySinglePatch({ sampleIndex: idx }, '修改时间点序号')}
                     >
                       {idx === 0 ? '默认' : idx}
                     </button>
                   ))}
                   <CommitNumberInput
+                    disabled={readOnly}
                     min={0}
                     value={singleRow.sampleIndex}
                     className={`${inputCls} h-6 w-14 text-center`}
@@ -706,6 +735,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                 <span className="text-[11px] text-zinc-400">音量</span>
                 <div className="flex items-center gap-2">
                   <HsbSlider
+                    disabled={readOnly}
                     size="compact"
                     min={5}
                     max={100}
@@ -715,7 +745,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                     value={singleRow.volume}
                     className="min-w-0 flex-1"
                     data-testid="tp-detail-volume"
-                    onPointerDown={() => onDragBegin('修改时间点音量')}
+                    onPointerDown={readOnly ? undefined : () => onDragBegin('修改时间点音量')}
                     onPointerUp={onDragEnd}
                     onValueChange={(volume) => applySinglePatch({ volume }, '修改时间点音量')}
                   />
@@ -729,6 +759,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                 <span className="text-[11px] text-zinc-400">Kiai</span>
                 <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-300">
                   <HsbSwitch
+                    disabled={readOnly}
                     size="sm"
                     checked={singleKiai}
                     data-testid="tp-detail-kiai"
@@ -754,6 +785,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                 <span className="text-[11px] text-zinc-400">时间偏移</span>
                 <div className="flex items-center gap-1.5">
                   <CommitNumberInput
+                    disabled={readOnly}
                     value={offsetDelta}
                     className={`${inputCls} w-20 text-center`}
                     title="输入偏移毫秒数（可为负数）"
@@ -764,7 +796,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                   <button
                     type="button"
                     className={subtleBtnCls}
-                    disabled={offsetDelta === 0}
+                    disabled={readOnly || offsetDelta === 0}
                     data-testid="tp-batch-offset-apply"
                     onClick={() => {
                       const updates = buildTimeOffsetUpdate(selectedRows, offsetDelta);
@@ -786,6 +818,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                   </span>
                   <div className="flex items-center gap-2">
                     <HsbSlider
+                      disabled={readOnly}
                       size="compact"
                       min={0.1}
                       max={10}
@@ -795,11 +828,12 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                       value={typeof batchSummary.sv === 'number' ? batchSummary.sv : 1}
                       className="min-w-0 flex-1"
                       data-testid="tp-batch-sv-slider"
-                      onPointerDown={() => onDragBegin('批量修改滑条速度')}
+                      onPointerDown={readOnly ? undefined : () => onDragBegin('批量修改滑条速度')}
                       onPointerUp={onDragEnd}
                       onValueChange={(sv) => applyBatchPatch({ sv }, '批量修改滑条速度')}
                     />
                     <DecimalCommitInput
+                      disabled={readOnly}
                       value={typeof batchSummary.sv === 'number' ? batchSummary.sv : 1}
                       decimals={2}
                       min={0.1}
@@ -818,6 +852,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                   音效组{batchSummary.sampleSet === 'mixed' ? ' (混合)' : ''}
                 </span>
                 <SampleSetPicker
+                  disabled={readOnly}
                   size="sm"
                   value={batchSummary.sampleSet === 'mixed' ? 'normal' : batchSummary.sampleSet}
                   onValueChange={(sampleSet) => applyBatchPatch({ sampleSet }, '批量修改音效组')}
@@ -840,12 +875,14 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                           ? 'border-[#ff66ab] bg-[#ff66ab]/20 text-[#ff9cc8]'
                           : 'border-[#2b2842] bg-[#1b192e] text-zinc-300 hover:bg-[#25223c]'
                       }`}
+                      disabled={readOnly}
                       onClick={() => applyBatchPatch({ sampleIndex: idx }, '批量修改序号')}
                     >
                       {idx === 0 ? '默认' : idx}
                     </button>
                   ))}
                   <CommitNumberInput
+                    disabled={readOnly}
                     min={0}
                     value={typeof batchSummary.sampleIndex === 'number' ? batchSummary.sampleIndex : 0}
                     className={`${inputCls} h-6 w-14 text-center`}
@@ -859,6 +896,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                 <span className="text-[11px] text-zinc-400">音量</span>
                 <div className="flex items-center gap-2">
                   <HsbSlider
+                    disabled={readOnly}
                     size="compact"
                     min={5}
                     max={100}
@@ -868,7 +906,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                     value={typeof batchSummary.volume === 'number' ? batchSummary.volume : 100}
                     className="min-w-0 flex-1"
                     data-testid="tp-batch-volume"
-                    onPointerDown={() => onDragBegin('批量修改音量')}
+                    onPointerDown={readOnly ? undefined : () => onDragBegin('批量修改音量')}
                     onPointerUp={onDragEnd}
                     onValueChange={(volume) => applyBatchPatch({ volume }, '批量修改音量')}
                   />
@@ -886,6 +924,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                     aria-pressed={batchSummary.kiai === true}
                     data-testid="tp-batch-kiai-on"
                     className={`${subtleBtnCls} ${batchSummary.kiai === true ? 'border-[#ff66ab] bg-[#ff66ab]/20 text-[#ff9cc8]' : ''}`}
+                    disabled={readOnly}
                     onClick={() => applyBatchPatch({ kiai: true }, '批量开启 Kiai')}
                   >
                     全部开启
@@ -895,6 +934,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                     aria-pressed={batchSummary.kiai === false}
                     data-testid="tp-batch-kiai-off"
                     className={`${subtleBtnCls} ${batchSummary.kiai === false ? 'border-[#ff66ab] bg-[#ff66ab]/20 text-[#ff9cc8]' : ''}`}
+                    disabled={readOnly}
                     onClick={() => applyBatchPatch({ kiai: false }, '批量关闭 Kiai')}
                   >
                     全部关闭
@@ -929,6 +969,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
             type="button"
             className={`${subtleBtnCls} h-6 px-2 text-[10px]`}
             data-testid="tp-preview-set"
+            disabled={readOnly}
             onClick={() => onSetPreviewTime(Math.max(0, Math.round(getCurrentTimeRef.current())))}
           >
             设为当前
@@ -947,7 +988,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
           <button
             type="button"
             className={`${subtleBtnCls} h-6 px-2 text-[10px] hover:text-[#ff9b9b]`}
-            disabled={previewTime < 0}
+            disabled={readOnly || previewTime < 0}
             data-testid="tp-preview-clear"
             onClick={() => onSetPreviewTime(-1)}
           >

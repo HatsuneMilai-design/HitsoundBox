@@ -8,6 +8,10 @@ import {
   type ClientSettings,
 } from './tauriApi';
 
+function normalizeSettings(settings: ClientSettings): ClientSettings {
+  return { ...settings, updateNotifications: settings.updateNotifications ?? DEFAULT_CLIENT_SETTINGS.updateNotifications };
+}
+
 export type BeatmapSortKey =
   | 'title'
   | 'artist'
@@ -117,6 +121,7 @@ export interface DesktopState {
   beatmapTotalDiffs: number;
   beatmapRevision: number;
   beatmapSyncedFolder: string;
+  beatmapSyncedSaveRevision: number;
   beatmapFilterSignature: string;
   beatmapScanning: boolean;
   beatmapSilentSyncing: boolean;
@@ -154,6 +159,7 @@ export interface DesktopState {
         | 'beatmapTotalDiffs'
         | 'beatmapRevision'
         | 'beatmapSyncedFolder'
+        | 'beatmapSyncedSaveRevision'
         | 'beatmapFilterSignature'
         | 'beatmapScanning'
         | 'beatmapSilentSyncing'
@@ -189,6 +195,7 @@ const emptyBeatmapLibrary = () => ({
   beatmapTotalDiffs: 0,
   beatmapRevision: 0,
   beatmapSyncedFolder: '',
+  beatmapSyncedSaveRevision: 0,
   beatmapFilterSignature: '',
   beatmapScanning: false,
   beatmapSilentSyncing: false,
@@ -233,20 +240,17 @@ export const useDesktopStore = create<DesktopState>()((set) => ({
   beatmapSortBy: initialBeatmapPrefs.sortBy,
   beatmapMyMapsOnly: Boolean(initialBeatmapPrefs.myMapsOnly),
 
-  setBootstrap: (info) =>
-    set({
-      ready: true,
-      bootstrap: info,
-      settings: info.settings,
-      auth: info.auth,
-    }),
+  setBootstrap: (info) => {
+    const settings = normalizeSettings(info.settings);
+    set({ ready: true, bootstrap: { ...info, settings }, settings, auth: info.auth });
+  },
   setSettings: (settings) => set((s) => {
     const folderChanged =
       (s.beatmapSource === 'songs' && s.settings.localSongsFolder !== settings.localSongsFolder) ||
       (s.beatmapSource === 'saved' && s.settings.localSavedSongsFolder !== settings.localSavedSongsFolder);
     return {
       ...(folderChanged ? { ...emptyBeatmapLibrary(), beatmapFolderGeneration: s.beatmapFolderGeneration + 1 } : {}),
-      settings,
+      settings: normalizeSettings(settings),
     };
   }),
   setAuth: (auth) => set({ auth }),

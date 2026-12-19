@@ -65,6 +65,26 @@ const mine = (type?: string, session = token, includeCounts?: string) => {
 };
 
 describe('收藏音效解析与访问门禁', () => {
+  it('deduplicates official file aliases before applying page offsets', async () => {
+    fixture.sqlite.exec(`
+      INSERT INTO libraries(id,owner_id,library_name,visibility,verification_status,is_system)
+        VALUES(7,2,'Official 7','public','verified',1);
+      INSERT INTO favorites(user_id,target_type,target_id,created_at) VALUES
+        (1,'file','7:a.wav','2026-12-03'),
+        (1,'file','7:__stable__/a.wav','2026-12-02'),
+        (1,'file','7:b.wav','2026-12-01');
+    `);
+    const page = async (offset: number) => {
+      const url = new URL(`https://example.test/api/favorites/mine?type=file&limit=1&offset=${offset}`);
+      const request = new Request(url, { headers: { Cookie: `osl_session=${token}` } });
+      const { file } = await (await apiFavoritesMine(request, fixture.env, url)).json();
+      return file.map((row: { target_id: string }) => row.target_id);
+    };
+    expect(await page(0)).toEqual(['7:__stable__/a.wav']);
+    expect(await page(1)).toEqual(['7:__stable__/b.wav']);
+    expect(await page(2)).toEqual([]);
+  });
+
   it('keeps textual library prefixes distinct in file results, counts and toggle requests', async () => {
     fixture.sqlite.exec(`
       INSERT INTO library_files(library_id,filename,path,category,format,size)
@@ -403,6 +423,28 @@ describe('站内内置鼓组与乐器云端收藏', () => {
 
     expect(await (await toggle('file', drumTarget)).json()).toEqual({ favorited: false, count: 0 });
     expect(await (await toggle('file', instTarget)).json()).toEqual({ favorited: false, count: 0 });
+  });
+
+  it('paginates file favorites beyond 25 and clamps only file-specific requests', async () => {
+    const insert = fixture.sqlite.prepare("INSERT INTO favorites(user_id,target_type,target_id) VALUES(1,'file',?)");
+    const targets = Array.from({ length: 205 }, (_, i) => `1:${i}.wav`);
+    targets[25] = 'drums:black-pearl/36-Pearl-22-Kick-1.wav';
+    targets[26] = '2:__extra__/extra.ogg';
+    for (const target of [...targets].reverse()) insert.run(target);
+    const page = async (query: string) => {
+      const url = new URL(`https://example.test/api/favorites/mine?${query}`);
+      const req = new Request(url, { headers: { Cookie: `osl_session=${token}` } });
+      const { file } = await (await apiFavoritesMine(req, fixture.env, url)).json();
+      return file as { target_id: string; available: boolean }[];
+    };
+    const ids = (rows: { target_id: string }[]) => rows.map(row => row.target_id);
+    expect(ids(await page('type=file'))).toEqual(targets.slice(0, 25));
+    const next = await page('type=file&limit=50&offset=25');
+    expect(ids(next)).toEqual(targets.slice(25, 75));
+    expect(next.slice(0, 2).every(row => row.available)).toBe(true);
+    expect(ids(await page('type=file&limit=0&offset=-1'))).toEqual(targets.slice(0, 1));
+    expect(await page('type=file&limit=501')).toHaveLength(200);
+    expect(ids(await page('limit=50&offset=25'))).toEqual(targets.slice(0, 25));
   });
 
   it('keys_only=1 返回超过 25 条的全部收藏键并保留规范化映射', async () => {

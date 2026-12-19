@@ -89,7 +89,7 @@ export function clampTimingSampleIndex(index: number): number {
 export function bpmFromBeatLength(beatLength: number): number {
   if (!finite(beatLength) || beatLength <= 0) return 60;
   const bpm = 60000 / beatLength;
-  return finite(bpm) ? bpm : 10000;
+  return finite(bpm * 100) ? bpm : 10000;
 }
 
 export function beatLengthFromBpm(bpm: number): number {
@@ -214,10 +214,10 @@ export function buildTimingPointUpdate<T extends TimingPointRowLike>(
   const changes: Partial<TimingPointRowLike> = {};
   if (finite(patch.time)) changes.time = patch.time;
   // Compare in editor units first: taking the reciprocal twice can lose a bit.
-  if (row.uninherited && finite(patch.bpm) && clampBpm(patch.bpm) !== 60000 / row.beatLength) {
+  if (row.uninherited && finite(patch.bpm) && (!finite(row.beatLength) || row.beatLength <= 0 || clampBpm(patch.bpm) !== 60000 / row.beatLength)) {
     changes.beatLength = beatLengthFromBpm(patch.bpm);
   }
-  if (!row.uninherited && finite(patch.sv) && clampSv(patch.sv) !== -100 / row.beatLength) {
+  if (!row.uninherited && finite(patch.sv) && (!finite(row.beatLength) || row.beatLength >= 0 || clampSv(patch.sv) !== -100 / row.beatLength)) {
     changes.beatLength = beatLengthFromSv(patch.sv);
   }
   if (finite(patch.meter)) changes.meter = clampMeter(patch.meter);
@@ -360,7 +360,8 @@ export function mapTimeByRedLineChange(
   if (!finite(beforeRed.time) || !finite(afterRed.time) ||
       !finite(beforeRed.beatLength) || beforeRed.beatLength <= 0 ||
       !finite(afterRed.beatLength) || afterRed.beatLength <= 0) return time;
-  return afterRed.time + (time - beforeRed.time) * (afterRed.beatLength / beforeRed.beatLength);
+  const mapped = afterRed.time + (time - beforeRed.time) * (afterRed.beatLength / beforeRed.beatLength);
+  return finite(mapped) ? mapped : time;
 }
 
 function linkedContent<T extends TimingPointRowLike>(

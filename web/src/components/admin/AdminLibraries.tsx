@@ -3,8 +3,8 @@ import { confirmDialog } from '@/components/ui/confirm-dialog';
  * Phase I2 admin tab: library management — global list (incl. pending /
  * rejected / hidden), hide/unhide, jump to detail.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { createLatestRequest } from '@/lib/latestRequest';
+import { useCallback, useState } from 'react';
+import { useAdminQuery } from '@shared/lib/useAdminQuery';
 import { useSiteEvents } from '@/lib/siteEvents';
 import { Search } from 'lucide-react';
 import { toast } from 'sonner';
@@ -40,32 +40,9 @@ export function AdminLibraries() {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
   const [verification, setVerification] = useState('');
-  const [data, setData] = useState<{ libraries: AdminLibraryRow[]; total: number } | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const latest = useRef(createLatestRequest());
-  const reload = useRef<(() => Promise<void>) | null>(null);
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const result = await latest.current.run(() => fetchAdminLibrariesApi({ q, status, verification }));
-      if (!result.current) return;
-      setData(result.value); setLoading(false);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '加载失败'); setLoading(false);
-    }
-  }, [q, status, verification]);
-
-  useEffect(() => {
-    reload.current = load;
-    const t = setTimeout(() => void load(), 250);
-    const request = latest.current;
-    return () => { clearTimeout(t); request.cancel(); reload.current = null; };
-  }, [load]);
-
-  useSiteEvents(['admin', 'libraries', 'library_files', 'official_sounds'], () => {
-    void fetchAdminLibrariesApi({ q, status, verification }).then((r) => setData(r)).catch(() => { /* keep existing */ });
-  });
+  const query = useCallback(() => fetchAdminLibrariesApi({ q, status, verification }), [q, status, verification]);
+  const { data, loading, load, refresh } = useAdminQuery(query, 250);
+  useSiteEvents(['admin', 'libraries', 'library_files', 'official_sounds'], refresh);
 
   const isSuper = user?.role === 'superadmin';
 
@@ -79,7 +56,7 @@ export function AdminLibraries() {
     try {
       await setLibraryStatusApi(lib.id, next);
       toast.success(`已${next === 'hidden' ? '隐藏' : '恢复'}（已写入日志）`);
-      void reload.current?.();
+      void load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '操作失败');
     }

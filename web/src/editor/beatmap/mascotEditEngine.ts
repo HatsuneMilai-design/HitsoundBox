@@ -1667,6 +1667,7 @@ export async function applyMascotEditProposal(params: {
     }
   }
 
+  let currentHistoryUsed = false;
   const written: typeof otherDiffSnapshots = [];
   try {
     for (const snapshot of otherDiffSnapshots) {
@@ -1675,6 +1676,15 @@ export async function applyMascotEditProposal(params: {
       written.push(snapshot);
     }
     if (params.isCurrent?.() === false) throw new Error('谱面或选区已变化，请重新预览。');
+    if (sim.currentCommands.length > 0) {
+      params.history.begin(params.proposal.title);
+      try {
+        params.history.executeBatch(sim.currentCommands);
+      } finally {
+        params.history.end();
+      }
+      currentHistoryUsed = true;
+    }
   } catch (error) {
     const recovery = await Promise.allSettled(written.map((snapshot) =>
       params.assetStore.saveDifficulty(params.projectId!, snapshot.diffId, snapshot.before)));
@@ -1682,17 +1692,6 @@ export async function applyMascotEditProposal(params: {
       throw new Error('批量写入失败，部分难度恢复失败。');
     }
     throw error;
-  }
-
-  let currentHistoryUsed = false;
-  if (sim.currentCommands.length > 0) {
-    params.history.begin(params.proposal.title);
-    try {
-      params.history.executeBatch(sim.currentCommands);
-    } finally {
-      params.history.end();
-    }
-    currentHistoryUsed = true;
   }
 
   const revisionAfterCurrent = params.history.revision;

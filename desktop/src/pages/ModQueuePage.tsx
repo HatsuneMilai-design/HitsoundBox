@@ -1,4 +1,4 @@
-import { HsbSwitch, Pagination } from '@/components/ui';
+import { confirmDialog, HsbSwitch, Pagination } from '@/components/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -110,6 +110,12 @@ function formatRemainingDays(expiresAt: number | null): string | null {
   return `剩余 ${days} 天`;
 }
 
+interface QueueData {
+  myQueueState: { userId: number | null; queue: ModQueueSummary | null; loaded: boolean };
+  dirQueues: ModQueueSummary[];
+  detailState: { osuId: number; data: ModQueueDetailResponse | null; error: string | null } | null;
+}
+
 export default function ModQueuePage(props: { osuId?: number | null } = {}) {
   const viewerKey = useStore(s => `${apiSessionVersion()}/${s.user ? `${s.user.id}/${s.user.role}/${s.user.status}` : 'guest'}`);
   return <ModQueueForViewer key={viewerKey} {...props} />;
@@ -143,18 +149,18 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
     };
   }, []);
 
-  // My queue summary (for logged-in users)
-  const [myQueueState, setMyQueueState] = useState<{
-    userId: number | null;
-    queue: ModQueueSummary | null;
-    loaded: boolean;
-  }>({ userId: null, queue: null, loaded: false });
+  // A status response must reconcile all three views against the same current submission.
+  const [{ myQueueState, dirQueues, detailState }, setQueueData] = useState<QueueData>({
+    myQueueState: { userId: null, queue: null, loaded: false },
+    dirQueues: [],
+    detailState: null,
+  });
 
   const myQueue = user && myQueueState.userId === user.id ? myQueueState.queue : null;
   const myQueueLoaded = !user || (myQueueState.userId === user.id && myQueueState.loaded);
   const setMyQueue = useCallback(
     (q: ModQueueSummary | null) => {
-      setMyQueueState({ userId: user?.id ?? null, queue: q, loaded: true });
+      setQueueData(prev => ({ ...prev, myQueueState: { userId: user?.id ?? null, queue: q, loaded: true } }));
     },
     [user?.id],
   );
@@ -173,9 +179,9 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
   }, [loadMyQueue, setMyQueue]);
 
   // Directory state
-  const [dirQueues, setDirQueues] = useState<ModQueueSummary[]>([]);
   const [dirLoading, setDirLoading] = useState(false);
   const [dirReady, setDirReady] = useState(false);
+  const [dirRevision, setDirRevision] = useState(0);
   const [dirQuery, setDirQuery] = useState('');
   const [dirStatusFilter, setDirStatusFilter] = useState<'all' | 'open'>('all');
   const [eventReady, setEventReady] = useState(false);
@@ -203,7 +209,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
       if (!result.current) return;
       const res = result.value;
       loadedDirKeyRef.current = `${q}\0${status}`;
-      setDirQueues(res.queues);
+      setQueueData(prev => ({ ...prev, dirQueues: res.queues }));
       setDirLoading(false);
       setDirReady(true);
     } catch (e) {
@@ -225,14 +231,9 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
     }, dirQuery ? 220 : 0);
     const request = dirLatestRef.current;
     return () => { window.clearTimeout(timer); request.cancel(); };
-  }, [targetOsuId, dirQuery, dirStatusFilter, dirReady, loadDirectory]);
+  }, [targetOsuId, dirQuery, dirStatusFilter, dirReady, dirRevision, loadDirectory]);
 
   // Queue Detail state (keyed by osuId to avoid stale flashes on switch or initial render)
-  const [detailState, setDetailState] = useState<{
-    osuId: number;
-    data: ModQueueDetailResponse | null;
-    error: string | null;
-  } | null>(null);
   const [detailRefreshing, setDetailRefreshing] = useState(false);
   const [detailTargetTracker, setDetailTargetTracker] = useState<number | null>(targetOsuId ?? null);
   const [activeTab, setActiveTab] = useState<'unread' | 'read'>('unread');
@@ -243,7 +244,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
 
   if (detailTargetTracker !== (targetOsuId ?? null)) {
     setDetailTargetTracker(targetOsuId ?? null);
-    setDetailState(null);
+    setQueueData(prev => ({ ...prev, detailState: null }));
     setActiveTab('unread');
     setSubQuery('');
     setSelectedSubId(null);
@@ -258,9 +259,10 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
   const setDetail = useCallback(
     (updater: (prev: ModQueueDetailResponse | null) => ModQueueDetailResponse | null) => {
       if (targetOsuId == null) return;
-      setDetailState((prev) => {
-        if (!prev || prev.osuId !== targetOsuId) return prev;
-        return { ...prev, data: updater(prev.data) };
+      setQueueData(prev => {
+        const current = prev.detailState;
+        if (current?.osuId !== targetOsuId) return prev;
+        return { ...prev, detailState: { ...current, data: updater(current.data) } };
       });
     },
     [targetOsuId],
@@ -287,12 +289,15 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
     try {
       const result = await detailLatestRef.current.run(signal => fetchModQueueByUserApi(id, undefined, signal));
       if (!result.current) return;
-      setDetailState({ osuId: id, data: result.value, error: null });
+      setQueueData(prev => ({ ...prev, detailState: { osuId: id, data: result.value, error: null } }));
       setDetailRefreshing(false);
     } catch (e) {
       const denied = [401, 403, 404].includes((e as { status?: number })?.status ?? 0);
-      setDetailState(prev => silent && !denied && prev?.osuId === id && prev.data ? prev : {
-        osuId: id, data: null, error: e instanceof Error ? e.message : '加载队列详情失败',
+      setQueueData(prev => {
+        if (silent && !denied && prev.detailState?.osuId === id && prev.detailState.data) return prev;
+        return { ...prev, detailState: {
+          osuId: id, data: null, error: e instanceof Error ? e.message : '加载队列详情失败',
+        } };
       });
       setDetailRefreshing(false);
     }
@@ -333,6 +338,42 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
   const [formPublic, setFormPublic] = useState(true);
   const [formMaxPending, setFormMaxPending] = useState(50);
   const [savingSettings, setSavingSettings] = useState(false);
+  const settingsPending = useRef(false);
+
+  // Patch mounted summaries immediately. Recheck filtering and ordering on return to the hall.
+  const invalidateSummaries = (queue: ModQueueSummary) => {
+    dirLatestRef.current.cancel();
+    setDirLoading(false);
+    // Invalidate even when the first directory request has not reached ready yet.
+    setDirRevision(revision => revision + 1);
+    loadedDirKeyRef.current = null;
+    setDirReady(false);
+    if (queue.owner.osuId === user?.osu_id) myQueueRequest.current.cancel();
+  };
+
+  const withSummaries = (prev: QueueData, queue: ModQueueSummary, update: (row: ModQueueSummary) => ModQueueSummary): QueueData => {
+    const rows = prev.dirQueues.flatMap(row => {
+      if (row.owner.osuId !== queue.owner.osuId) return [row];
+      const next = update(row);
+      if (!next.isListed || (dirStatusFilter === 'open' && !next.isOpen)) return [];
+      return [next];
+    });
+    const mine = prev.myQueueState;
+    return {
+      ...prev,
+      dirQueues: rows,
+      myQueueState: queue.owner.osuId === user?.osu_id ? {
+        userId: user.id,
+        queue: update(mine.userId === user.id && mine.queue ? mine.queue : queue),
+        loaded: true,
+      } : mine,
+    };
+  };
+
+  const syncSummary = (queue: ModQueueSummary, update: (row: ModQueueSummary) => ModQueueSummary = () => queue) => {
+    invalidateSummaries(queue);
+    setQueueData(prev => withSummaries(prev, queue, update));
+  };
 
   const openSettingsModal = () => {
     if (!user) {
@@ -350,6 +391,8 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
   };
 
   const handleSaveSettings = async () => {
+    if (settingsPending.current) return;
+    settingsPending.current = true;
     setSavingSettings(true);
     try {
       const saved = await saveMyModQueueApi({
@@ -360,24 +403,25 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
         submissionsPublic: formPublic,
         maxPending: Math.min(50, Math.max(1, Math.round(formMaxPending) || 50)),
       });
-      setMyQueue(saved);
+      syncSummary(saved);
       setSettingsOpen(false);
       toast.success('Mod Queue 设置已保存');
-      if (targetOsuId == null) {
-        void loadDirectory(dirQuery, dirStatusFilter);
-      } else if (user && targetOsuId === user.osu_id) {
+      if (user && targetOsuId === user.osu_id) {
         void loadDetail(targetOsuId);
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '保存设置失败');
     } finally {
+      settingsPending.current = false;
       setSavingSettings(false);
     }
   };
 
   // Quick open/close toggle for queue owner on detail page
   const handleQuickToggleOpen = async () => {
-    if (!detail || detail.viewerRole !== 'owner') return;
+    if (!detail || detail.viewerRole !== 'owner' || settingsPending.current) return;
+    settingsPending.current = true;
+    setSavingSettings(true);
     const q = detail.queue;
     try {
       const saved = await saveMyModQueueApi({
@@ -388,11 +432,14 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
         submissionsPublic: q.submissionsPublic,
         maxPending: q.maxPending,
       });
-      setMyQueue(saved);
+      syncSummary(saved);
       setDetail((prev) => (prev ? { ...prev, queue: saved } : prev));
       toast.success(saved.isOpen ? '队列已开启，开始接收投稿' : '队列已暂停接收新投稿');
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '切换队列状态失败');
+    } finally {
+      settingsPending.current = false;
+      setSavingSettings(false);
     }
   };
 
@@ -462,6 +509,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
         return;
       }
       toast.success('投稿成功！已加入待阅队列');
+      if (detail) syncSummary(detail.queue, row => ({ ...row, pendingCount: row.pendingCount + 1 }));
       setSubmitOpen(false);
       setSubmitUrl('');
       setSubmitFile(null);
@@ -499,16 +547,22 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
     return filteredSubs.find((s) => s.id === selectedSubId) ?? filteredSubs[0];
   }, [filteredSubs, selectedSubId]);
 
-  const ownerNoteKey = selectedSub ? `${selectedSub.id}:${selectedSub.ownerNote}` : '';
-  const [ownerNoteState, setOwnerNoteState] = useState({
-    key: ownerNoteKey,
-    value: selectedSub?.ownerNote ?? '',
-  });
-  if (ownerNoteState.key !== ownerNoteKey) {
-    setOwnerNoteState({ key: ownerNoteKey, value: selectedSub?.ownerNote ?? '' });
+  useEffect(() => {
+    if (filteredSubs.length > 0 && !filteredSubs.some((s) => s.id === selectedSubId)) {
+      setSelectedSubId(filteredSubs[0].id);
+    }
+  }, [selectedSubId, filteredSubs]);
+
+  const noteId = selectedSub?.id ?? null;
+  const ownerNote = selectedSub?.ownerNote ?? '';
+  const [ownerNoteState, setOwnerNoteState] = useState({ id: noteId, synced: ownerNote, value: ownerNote });
+  if (ownerNoteState.id !== noteId ||
+      (ownerNoteState.synced !== ownerNote && ownerNoteState.value === ownerNoteState.synced)) {
+    setOwnerNoteState({ id: noteId, synced: ownerNote, value: ownerNote });
   }
   const ownerNoteDraft = ownerNoteState.value;
-  const setOwnerNoteDraft = (value: string) => setOwnerNoteState({ key: ownerNoteKey, value });
+  const setOwnerNoteDraft = (value: string) =>
+    setOwnerNoteState(prev => prev.id === noteId ? { ...prev, value } : prev);
 
   const unreadCount = useMemo(
     () => (detail ? detail.submissions.filter((s) => s.status === 'unread').length : 0),
@@ -519,6 +573,26 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
     [detail],
   );
 
+  const applyStatus = (updated: ModQueueSubmission) => {
+    if (!detail) return;
+    invalidateSummaries(detail.queue);
+    setQueueData(prev => {
+      const current = prev.detailState;
+      if (!current?.data || current.osuId !== targetOsuId) return prev;
+      const { queue, submissions } = current.data;
+      const existing = submissions.find(item => item.id === updated.id);
+      if (!existing) return prev;
+      // A site event can deliver the transition before the PATCH resolves.
+      const delta = Number(updated.status === 'unread') - Number(existing.status === 'unread');
+      const pendingCount = Math.max(0, queue.pendingCount + delta);
+      const readCount = Math.max(0, queue.readCount - delta);
+      const counts = (row: ModQueueSummary) => ({ ...row, pendingCount, readCount });
+      const data = { ...current.data, queue: counts(queue),
+        submissions: submissions.map(item => item.id === updated.id ? updated : item) };
+      return { ...withSummaries(prev, queue, counts), detailState: { ...current, data } };
+    });
+  };
+
   // Open in editor (auto marks as read for queue owner!)
   const handleOpenInEditor = async (sub: ModQueueSubmission, seekMs?: number) => {
     const isOwner = detail?.viewerRole === 'owner';
@@ -528,7 +602,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
         return;
       }
       if (!sub.canAccessOsz) {
-        toast.error('该 .osz 文件仅队列主和投稿人本人可打开');
+        toast.error('该 .osz 文件仅队列主、投稿人及站务管理员可打开');
         return;
       }
     } else if (!sub.osuUrl) {
@@ -540,22 +614,11 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
       setActionBusyId(sub.id);
       try {
         const updated = await patchModQueueSubmissionApi(sub.id, { status: 'read', viaEditor: true });
-        setDetail((prev) =>
-          prev
-            ? {
-                ...prev,
-                queue: {
-                  ...prev.queue,
-                  pendingCount: Math.max(0, prev.queue.pendingCount - 1),
-                  readCount: prev.queue.readCount + 1,
-                },
-                submissions: prev.submissions.map((x) => (x.id === updated.id ? updated : x)),
-              }
-            : prev,
-        );
+        applyStatus(updated);
         toast.success('已自动标为已阅并在编辑器中打开');
       } catch (e) {
         toast.error(e instanceof Error ? e.message : '标记已阅失败');
+        return;
       } finally {
         setActionBusyId(null);
       }
@@ -582,19 +645,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
     setActionBusyId(sub.id);
     try {
       const updated = await patchModQueueSubmissionApi(sub.id, { status: nextStatus });
-      setDetail((prev) =>
-        prev
-          ? {
-              ...prev,
-              queue: {
-                ...prev.queue,
-                pendingCount: prev.queue.pendingCount + (nextStatus === 'unread' ? 1 : -1),
-                readCount: prev.queue.readCount + (nextStatus === 'read' ? 1 : -1),
-              },
-              submissions: prev.submissions.map((x) => (x.id === updated.id ? updated : x)),
-            }
-          : prev,
-      );
+      applyStatus(updated);
       toast.success(nextStatus === 'read' ? '已移入已阅' : '已移回待阅');
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '更新状态失败');
@@ -610,6 +661,9 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
       const updated = await patchModQueueSubmissionApi(selectedSub.id, {
         ownerNote: ownerNoteDraft.trim(),
       });
+      setOwnerNoteState(prev => prev.id === updated.id && prev.value === ownerNoteDraft
+        ? { id: updated.id, synced: updated.ownerNote, value: updated.ownerNote }
+        : prev);
       setDetail((prev) =>
         prev
           ? {
@@ -627,20 +681,29 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
   };
 
   const handleDeleteSub = async (sub: ModQueueSubmission) => {
+    const confirmed = await confirmDialog({
+      title: sub.canManage ? '确认移除投稿？' : '确认撤回投稿？',
+      description: sub.canManage
+        ? '从队列移除该投稿将删除投稿记录及关联谱面附件，且无法撤销。'
+        : '撤回你的投稿将删除投稿记录及关联谱面附件，且无法撤销。',
+      confirmLabel: sub.canManage ? '确认移除' : '确认撤回',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setActionBusyId(sub.id);
     try {
       await deleteModQueueSubmissionApi(sub.id);
+      const removeCount = (q: ModQueueSummary) => ({
+        ...q,
+        pendingCount: Math.max(0, q.pendingCount - Number(sub.status === 'unread')),
+        readCount: Math.max(0, q.readCount - Number(sub.status === 'read')),
+      });
+      if (detail) syncSummary(detail.queue, removeCount);
       setDetail((prev) =>
         prev
           ? {
               ...prev,
-              queue: {
-                ...prev.queue,
-                pendingCount:
-                  sub.status === 'unread' ? Math.max(0, prev.queue.pendingCount - 1) : prev.queue.pendingCount,
-                readCount:
-                  sub.status === 'read' ? Math.max(0, prev.queue.readCount - 1) : prev.queue.readCount,
-              },
+              queue: removeCount(prev.queue),
               myPendingCount:
                 sub.isMine && sub.status === 'unread'
                   ? Math.max(0, prev.myPendingCount - 1)
@@ -1024,6 +1087,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
                           <button
                             type="button"
                             className="hsb-mq-btn"
+                            disabled={savingSettings}
                             onClick={() => void handleQuickToggleOpen()}
                           >
                             {detail.queue.isOpen ? '暂停队列' : '开启队列'}
@@ -1582,7 +1646,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
               <div className="hsb-mq-toggle-info">
                 <span className="hsb-mq-toggle-title">公开队列中的投稿列表</span>
                 <span className="hsb-mq-toggle-desc">
-                  开启时其他人可看到排队曲目与进度（.osz 原文件仍仅队列主与投稿人可打开）；关闭后仅自己可见完整列表。
+                  开启时其他人可看到排队曲目与进度（.osz 原文件仍仅队列主、投稿人及站务管理员可打开）；关闭后仅队列主及站务管理员可见完整列表。
                 </span>
               </div>
               <HsbSwitch checked={formPublic} onCheckedChange={setFormPublic} aria-label="公开队列中的投稿列表" />
@@ -1743,7 +1807,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
                     <>
                       <span>点击选择或拖入 .osz 文件</span>
                       <span className="text-[11px] text-[#837ea9]">
-                        单文件 ≤ 50 MB · 仅队列主与你本人可下载/在编辑器打开 · 未阅保留 30 天 / 已阅保留 14 天
+                        单文件 ≤ 50 MB · 仅队列主、投稿人及站务管理员可下载/在编辑器打开 · 未阅保留 30 天 / 已阅保留 14 天
                       </span>
                     </>
                   )}

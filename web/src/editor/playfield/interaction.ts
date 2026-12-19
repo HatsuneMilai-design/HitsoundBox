@@ -86,6 +86,7 @@ interface GeometryDrag {
   startOsu: { x: number; y: number };
   lastOsu: { x: number; y: number };
   originals: HitObject[];
+  targetIds: ReadonlySet<string>;
   snapSources: readonly ObjectSnapShape[];
   moved: boolean;
   anchorIndex?: number;
@@ -175,6 +176,7 @@ export function attachPlayfieldInteraction(
       startOsu: p,
       lastOsu: { x: p.x, y: p.y },
       originals: originals.map((object) => structuredClone(object)),
+      targetIds: ids,
       snapSources,
       moved: false,
       anchorIndex,
@@ -543,7 +545,10 @@ export function attachPlayfieldInteraction(
   const onLostCapture = (): void => cancel();
   const unsubscribeBeatmap = beatmap.subscribe((event) => {
     if (event.type === 'objects-removed' && event.objects.length === 0) { cancel(); placement.cancel(); }
-    else if (drag && (event.type === 'objects-updated' || event.type === 'objects-removed')) cancel();
+    else if (drag && (event.type === 'objects-updated' || event.type === 'objects-removed')) {
+      const { targetIds } = drag;
+      if (event.objects.some(object => targetIds.has(object.id))) cancel();
+    }
   });
   let lastMode = placement.editMode;
   let lastTool = placement.activeTool;

@@ -7,8 +7,8 @@ import { useDeviceAdaptation } from '@/lib/useDeviceAdaptation';
  * (仪表盘 / 用户管理 / 日志 / 运营工具(下一阶段, disabled)).
  * Non-admin visitors get a 403 notice page.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { createLatestRequest } from '@/lib/latestRequest';
+import { useCallback, useState } from 'react';
+import { useAdminQuery } from '@shared/lib/useAdminQuery';
 import { toast } from 'sonner';
 import {
   Activity, ChevronRight, DatabaseBackup, FileAudio, FileText, HardDrive, Heart, Loader2,
@@ -22,7 +22,7 @@ import {
   fetchAdminDashboardApi, fetchAdminLogsApi, fetchAdminUsersApi,
   setUserRoleApi, setUserStatusApi,
 } from '@/lib/api';
-import type { AdminDashboard, AdminLogRow, AdminUserRow, UserStatus } from '@/types';
+import type { AdminUserRow, UserStatus } from '@/types';
 import TopBar from '@/components/TopBar';
 import { SparkChart } from '@/components/SparkChart';
 import { AdminLibraries } from '@/components/admin/AdminLibraries';
@@ -68,30 +68,14 @@ const STATUS_LABEL: Record<string, string> = {
 
 function Dashboard() {
   const adaptDevice = useDeviceAdaptation();
-  const [data, setData] = useState<AdminDashboard | null>(null);
-  const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    let alive = true;
-    fetchAdminDashboardApi()
-      .then((res) => { if (alive) { setError(''); setData(res); } })
-      .catch((e) => {
-        const msg = e instanceof Error ? e.message : '加载失败';
-        if (alive) setError(msg);
-        toast.error(msg);
-      });
-    return () => { alive = false; };
-  }, [attempt]);
-
-  useSiteEvents(['admin', 'libraries', 'comments', 'changelog', 'official_sounds'], () => {
-    void fetchAdminDashboardApi().then((res) => { setError(''); setData(res); }).catch(() => { /* keep existing */ });
-  });
+  const { data, error, load, refresh } = useAdminQuery(fetchAdminDashboardApi);
+  useSiteEvents(['admin', 'libraries', 'comments', 'changelog', 'official_sounds'], refresh);
 
   if (error && !data) {
     return (
       <div className="flex flex-col items-center gap-2 py-16 text-xs text-zinc-400">
         <p>{error}</p>
-        <Button size="sm" variant="outline" onClick={() => { setError(''); setAttempt((n) => n + 1); }}>重试</Button>
+        <Button size="sm" variant="outline" onClick={() => void load()}>重试</Button>
       </div>
     );
   }
@@ -170,36 +154,13 @@ function UsersTab() {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
-  const [data, setData] = useState<{ users: AdminUserRow[]; total: number; pageSize: number } | null>(null);
-  const [loading, setLoading] = useState(false);
   const [reasonFor, setReasonFor] = useState<{ user: AdminUserRow; status: UserStatus } | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // 只认最后一次查询：快速改筛选 / 翻页时，慢的旧响应不覆盖新结果（2026-10-11 交互审查）。
-  const latestLoad = useRef(createLatestRequest());
-  useEffect(() => () => latestLoad.current.cancel(), []);
-  const load = useCallback(async (query: string, st: string, p: number) => {
-    setLoading(true);
-    try {
-      const r = await latestLoad.current.run(() => fetchAdminUsersApi({ q: query, status: st, page: p }));
-      if (!r.current) return;
-      setData(r.value);
-      setLoading(false);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '加载失败');
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const t = setTimeout(() => void load(q, status, page), 250);
-    return () => clearTimeout(t);
-  }, [q, status, page, load]);
-
-  useSiteEvents(['admin'], () => {
-    void fetchAdminUsersApi({ q, status, page }).then((r) => setData(r)).catch(() => { /* keep existing */ });
-  });
+  const query = useCallback(() => fetchAdminUsersApi({ q, status, page }), [q, status, page]);
+  const { data, loading, load, refresh } = useAdminQuery(query, 250);
+  useSiteEvents(['admin'], refresh);
 
   const isSuper = me?.role === 'superadmin';
 
@@ -208,7 +169,7 @@ function UsersTab() {
     try {
       await setUserRoleApi(u.id, role);
       toast.success(`已设为 ${ROLE_LABEL[role]}（已写入日志）`);
-      void load(q, status, page);
+      void load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '操作失败');
     }
@@ -221,7 +182,7 @@ function UsersTab() {
       toast.success(`已${STATUS_LABEL[st]} ${u.username}（已写入日志）`);
       setReasonFor(null);
       setReason('');
-      void load(q, status, page);
+      void load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '操作失败');
     } finally {
@@ -421,30 +382,15 @@ function UsersTab() {
 // ── logs ─────────────────────────────────────────────────────────────────────
 
 function LogsTab() {
-  const [logs, setLogs] = useState<AdminLogRow[] | null>(null);
-  const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    let alive = true;
-    fetchAdminLogsApi()
-      .then((r) => { if (alive) { setError(''); setLogs(r.logs); } })
-      .catch((e) => {
-        const msg = e instanceof Error ? e.message : '加载失败';
-        if (alive) setError(msg);
-        toast.error(msg);
-      });
-    return () => { alive = false; };
-  }, [attempt]);
-
-  useSiteEvents(['admin', 'libraries', 'comments', 'changelog', 'official_sounds'], () => {
-    void fetchAdminLogsApi().then((r) => { setError(''); setLogs(r.logs); }).catch(() => { /* keep existing */ });
-  });
+  const { data, error, load, refresh } = useAdminQuery(fetchAdminLogsApi);
+  const logs = data?.logs;
+  useSiteEvents(['admin', 'libraries', 'comments', 'changelog', 'official_sounds'], refresh);
 
   if (error && !logs) {
     return (
       <div className="flex flex-col items-center gap-2 py-16 text-xs text-zinc-400">
         <p>{error}</p>
-        <Button size="sm" variant="outline" onClick={() => { setError(''); setAttempt((n) => n + 1); }}>重试</Button>
+        <Button size="sm" variant="outline" onClick={() => void load()}>重试</Button>
       </div>
     );
   }
@@ -500,7 +446,8 @@ export default function AdminPage() {
   const adaptDevice = useDeviceAdaptation();
   const user = useStore((s) => s.user);
   // 跳转加载动画：登录状态查完就算好（各分页有自己的加载转圈）
-  usePageReady(useStore((s) => s.meChecked));
+  const meChecked = useStore((s) => s.meChecked);
+  usePageReady(meChecked);
   // 分页进地址（/admin/<分页>，2026-10-08）：状态在 store，App 负责与地址栏同步
   const tab = useStore((s) => s.adminTab);
   const setTab = useStore((s) => s.setAdminTab);
@@ -536,7 +483,9 @@ export default function AdminPage() {
         </div>
       </div>
 
-      {!isAdmin ? (
+      {!meChecked && !isAdmin ? (
+        <span role="status">正在验证管理员权限…</span>
+      ) : !isAdmin ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-zinc-500">
           <ShieldAlert size={32} className="text-red-400/70" />
           <p className="text-sm font-semibold text-zinc-300">403 · 需要管理员权限</p>

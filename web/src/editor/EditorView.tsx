@@ -1,4 +1,4 @@
-import { collectEmbeddedFilenames, layersOfSampleSource, removeCompositeLayer } from './hitsound/compositeSamples';
+import { collectEmbeddedFilenames, layersOfSampleSource, removeCompositeLayer, sameSampleSource } from './hitsound/compositeSamples';
 // 编辑器视图（Phase 5：Audio 系统 + Playfield 放置工具；Phase 9：.osz 导入导出）。
 // 布局（2026-10 布局整改 v2，参考 osu!stable 顶 tab + 大按钮风格）：
 //   顶栏（白名单：← 返回 │ 菜单栏[工程 ▾ / 帮助 ▾ / 开发 ▾(DEV)]——2026-10-08 起 ppy 式下拉菜单，
@@ -190,7 +190,6 @@ import { MoveObjectTimesCommand } from './timeline/objectTimeDrag';
 import {
   SOUND_ENTRY_DRAG_TYPE,
   addEmbeddedSampleFileOps,
-  addSampleFileOps,
   decodeSoundEntryDrag,
   guessSampleTarget,
   previewSampleFileName,
@@ -211,6 +210,9 @@ import {
   BEATMAP_SAMPLE_DRAG_TYPE,
   buildCollisionSafeTransferredFilename,
   buildCompositeTransferOps,
+  collectStoryboardSamplePathKeys,
+  collectUnreferencedEmbeddedFilenamesForRemoval,
+  commitEmbeddedDelete,
   commitEmbeddedEdit,
   formatEmbeddedDisplayFilename,
   resolveSampleTransferTarget,
@@ -1535,7 +1537,17 @@ export default function EditorView() {
       liveSessionRef.current?.clearIncompleteHostSamples();
     }
   }, [liveViewerAssets, setIsLiveViewerMap, setLiveDiffLoadingId]);
-  const markLocalProjectLoaded = useCallback(() => resetLiveViewerState(true), [resetLiveViewerState]);
+  const markLocalProjectLoaded = useCallback(() => {
+    const session = liveSessionRef.current;
+    resetLiveViewerState(true);
+    // 建房或通过短码重新入房时，主播身份可能尚未确认。
+    const phase = session?.getSnapshot?.().phase;
+    if (session?.isActive && !session.isHost && phase !== 'starting' && phase !== 'joining') {
+      void session.stop();
+      setLiveRoomCode(null);
+      toast.info('已打开本地谱面，并退出当前协同直播');
+    }
+  }, [resetLiveViewerState, setLiveRoomCode]);
   const liveReadOnlyMessage = () =>
     liveSessionRef.current?.getSnapshot().phase === 'reconnecting'
       ? '直播连接已中断，重连期间暂时只读'
@@ -1674,6 +1686,7 @@ export default function EditorView() {
 
   const editorAliveRef = useRef(true);
   const addSampleLocalUrlRef = useRef<string | null>(null);
+  const addSampleDialogSerialRef = useRef(0);
   // 组件卸载：释放背景、内嵌样本与本机加入弹窗的 ObjectURL（切回音效库/工程切换无泄漏）。
   useEffect(() => {
     editorAliveRef.current = true;
@@ -1887,7 +1900,18 @@ export default function EditorView() {
   const syncingFollowRef = useRef(false);
   const liveReadOnlyRef = useRef(false);
   const [liveReadOnly, setLiveReadOnly] = useState(false);
+  const lastFollowSeekAtRef = useRef(0);
+  const followTimeRafRef = useRef<number | null>(null);
   const prevSampleFilesRef = useRef(structuredClone(beatmap.data.sampleFiles));
+
+  useEffect(() => {
+    return () => {
+      if (followTimeRafRef.current !== null) {
+        cancelAnimationFrame(followTimeRafRef.current);
+        followTimeRafRef.current = null;
+      }
+    };
+  }, []);
   const liveCallbacksRef = useRef<LiveSessionCallbacks>({
     onRemoteMapSnapshot: () => {},
     onRemoteDifficultySetUpdate: () => {},
@@ -2327,28 +2351,47 @@ export default function EditorView() {
       syncingFollowRef.current = true;
       try {
         const safeRate = Math.max(0.25, Math.min(2, nextRate || 1));
-        if (Math.abs(player.playbackRate - safeRate) > 0.001) {
+        const rateChanged = Math.abs(player.playbackRate - safeRate) > 0.001;
+        if (rateChanged) {
           clock.setRate(safeRate);
           setRateState(safeRate);
         }
         const target = clampSeekTime(timeMs, Math.max(derived.maxEndTime, player.durationMs));
+        const now = performance.now();
         if (isPlaying) {
           if (!clock.isPlaying) {
             clock.seek(target);
+            lastFollowSeekAtRef.current = now;
             player.play();
-          } else if (Math.abs(clock.currentTime - target) > 160) {
-            clock.seek(target);
+          } else {
+            // 平滑优先：直连 300ms / WS 回退 450ms 容差 + 600ms 冷却，避免抖动引发连续硬 seek 卡顿。
+            const driftThreshold = liveSession.isFollowingOverRtc() ? 300 : 450;
+            const cooldownPassed = rateChanged || now - lastFollowSeekAtRef.current >= 600;
+            if (cooldownPassed && Math.abs(clock.currentTime - target) > driftThreshold) {
+              clock.seek(target);
+              lastFollowSeekAtRef.current = now;
+            }
           }
           if (player.audioContext?.state === 'suspended') {
             return false;
           }
         } else {
-          if (clock.isPlaying) clock.pause();
+          if (clock.isPlaying) {
+            clock.pause();
+            lastFollowSeekAtRef.current = 0;
+          }
           if (Math.abs(clock.currentTime - target) > 8) {
             clock.seek(target);
             viewport.followTime(clock.currentTime);
-            lastShownTimeRef.current = clock.currentTime;
-            setTime(clock.currentTime);
+            // 暂停快速拖动时按帧合并 React setTime，避免单帧多次整页重渲染。
+            if (followTimeRafRef.current === null) {
+              followTimeRafRef.current = requestAnimationFrame(() => {
+                followTimeRafRef.current = null;
+                if (!editorAliveRef.current) return;
+                lastShownTimeRef.current = clock.currentTime;
+                setTime(clock.currentTime);
+              });
+            }
           }
         }
         return true;
@@ -2357,10 +2400,8 @@ export default function EditorView() {
       }
     },
     onReadOnlyChange: (readOnly) => {
-      liveReadOnlyRef.current = readOnly;
-      setLiveReadOnly(readOnly);
-      history.setReadOnly(readOnly);
-      if (readOnly) {
+      history.setReadOnly(readOnly, 'live');
+      if (readOnly || history.readOnly) {
         endVolumeDragsRef.current();
         cancelPlayfieldGestureRef.current?.();
         cancelTimelineGestureRef.current?.();
@@ -3018,11 +3059,13 @@ export default function EditorView() {
     [history, liveSession],
   );
 
-  // dirty 指示（history 落定订阅）。
+  // History combines the project and Live locks. Either can change independently.
   useEffect(
     () =>
       history.subscribe(() => {
         setDirty(history.dirty);
+        liveReadOnlyRef.current = history.readOnly;
+        setLiveReadOnly(history.readOnly);
       }),
     [history],
   );
@@ -3080,7 +3123,7 @@ export default function EditorView() {
     () =>
       clock.subscribe(() => {
         setPlaying(clock.isPlaying);
-        if (liveSession.isActive && !syncingFollowRef.current) {
+        if (liveSession.isActive && !syncingFollowRef.current && liveSession.getSnapshot().followClientId === null) {
           liveSession.updateLocalPresence(
             { timeMs: clock.currentTime, isPlaying: clock.isPlaying, rate: player.playbackRate },
             true,
@@ -3155,6 +3198,7 @@ export default function EditorView() {
   // 2026-10-08 谱面音效组：文件表 / 红绿线 / 物件变化 → 面板重算；文件表变化另立即重建事件表
   // （新查找结果即刻预取，避免首次发声晚到）。
   const [beatmapRev, setBeatmapRev] = useState(0);
+  const [timingRows, setTimingRows] = useState(() => [...beatmap.controlPoints.rows]);
   const [armedSampleIndex, setArmedSampleIndex] = useState<number | null>(null);
   const armedSampleIndexRef = useRef<number | null>(null);
   const setArmedSampleIndexSync = useCallback((next: number | null) => {
@@ -3178,6 +3222,7 @@ export default function EditorView() {
     () =>
       beatmap.subscribe((e) => {
         if (e.type === 'combo-recalculated' || e.type === 'difficulty-changed' || e.type === 'metadata-changed') return;
+        if (e.type === 'control-points-changed') setTimingRows([...beatmap.controlPoints.rows]);
         setBeatmapRev((n) => n + 1);
         if (e.type === 'sample-files-changed') eventTable.flush();
       }),
@@ -3193,8 +3238,6 @@ export default function EditorView() {
   useLayoutEffect(() => {
     wheelSlotsRef.current = wheelSlots;
   });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const timingRows = useMemo(() => [...beatmap.controlPoints.rows], [beatmapRev]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const timingHitObjects = useMemo(() => [...beatmap.objects], [beatmapRev]);
   // 红 / 绿线浮窗对应的线已不在谱面里（撤销删线 / 换难度）→ 关闭；只是数值变了（含撤销 / 重做）→ 浮窗显示新值。
@@ -3215,7 +3258,7 @@ export default function EditorView() {
       scheduler.update();
       slideLoops.update();
       midiScheduler.update();
-      if (!editorActiveRef.current && liveSession.isActive && !syncingFollowRef.current) {
+      if (!editorActiveRef.current && liveSession.isActive && !syncingFollowRef.current && liveSession.getSnapshot().followClientId === null) {
         liveSession.updateLocalPresence({ timeMs: clock.currentTime, isPlaying: clock.isPlaying, rate: player.playbackRate });
       }
       // Hidden canvases sleep, but background playback must still stop at the end.
@@ -3264,7 +3307,7 @@ export default function EditorView() {
             lastShownTimeRef.current = t;
             setTime(t);
           }
-          if (liveSession.isActive && !syncingFollowRef.current) {
+          if (liveSession.isActive && !syncingFollowRef.current && liveSession.getSnapshot().followClientId === null) {
             liveSession.updateLocalPresence({ timeMs: t, isPlaying: clock.isPlaying, rate: player.playbackRate });
           }
         },
@@ -3901,7 +3944,21 @@ export default function EditorView() {
   };
 
   const doDismissStashedSample = (stashId: string) => {
-    updateStashedSamples(list => list.filter(item => item.id !== stashId));
+    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
+    if (history.readOnly || embeddedEditBusy.current) return;
+    const entry = stashedSamplesRef.current.find(item => item.id === stashId);
+    if (!entry) return;
+    const remainingStashed = stashedSamplesRef.current.filter(item => item.id !== stashId);
+    const filenames = collectUnreferencedEmbeddedFilenamesForRemoval(beatmap.data, entry.source, {
+      remainingStashed, embeddedNames: embeddedNamesRef.current,
+    });
+    if (!filenames.length) {
+      updateStashedSamples(list => list.filter(item => item.id !== stashId));
+      return;
+    }
+    runEmbeddedDelete('移除未挂载音效', undefined, filenames, bytes => {
+      applyOpsAsTransaction(history, '移除未挂载音效', [bytes, makeUnstashCommand(entry)]);
+    }, () => stashedSamplesRef.current.some(item => item.id === stashId));
   };
 
   const doPreviewCompositeLayer = (key: string, layerIndex: number) => {
@@ -3913,16 +3970,27 @@ export default function EditorView() {
     else toast.warning(`音效层不可用：${key}`);
   };
 
-  /** 从谱面音效组移除文件（一步撤销；内嵌字节保留在工程资产里，撤销即恢复）。 */
+  /** 槽位、同组匹配的暂存项和不再引用的内嵌文件一起撤销。 */
   const doRemoveSampleFile = (key: string) => {
     if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
+    if (history.readOnly || embeddedEditBusy.current) return;
     const source = beatmap.data.sampleFiles[key];
     if (!source) return;
-    applyOpsAsTransaction(history, '移除谱面音效', [
-      new SetSampleFileCommand(key, source, null),
-      makeDismissMatchingStashCommand(parseSampleFileKey(key)?.index ?? null, source),
-    ]);
-    toast.info(`已移除谱面音效：${key}（Ctrl+Z 撤销）`);
+    const removedGroupIndex = parseSampleFileKey(key)?.index ?? null;
+    const remainingStashed = stashedSamplesRef.current.filter(item =>
+      item.groupIndex !== removedGroupIndex || !sameSampleSource(item.source, source));
+    const filenames = collectUnreferencedEmbeddedFilenamesForRemoval(beatmap.data, source, {
+      removedKey: key, remainingStashed, embeddedNames: embeddedNamesRef.current,
+    });
+    const commit = (bytes?: EditorCommand) => {
+      applyOpsAsTransaction(history, '移除谱面音效', [
+        ...(bytes ? [bytes] : []), new SetSampleFileCommand(key, source, null),
+        makeDismissMatchingStashCommand(removedGroupIndex, source),
+      ]);
+      toast.info(`已移除谱面音效：${key}（Ctrl+Z 撤销）`);
+    };
+    if (!filenames.length) commit();
+    else runEmbeddedDelete('移除谱面音效', key, filenames, commit);
   };
 
   const doUnmountSampleCell = (key: string) => {
@@ -3952,9 +4020,96 @@ export default function EditorView() {
 
   const embeddedEditSerial = useRef(0);
   const embeddedEditBusy = useRef(false);
+  const fetchLibrarySampleBlob = async (entryKey: string): Promise<Blob> => {
+    const url = entryKeyUrl(entryKey);
+    if (!url) throw new Error('无法解析音效库地址');
+    const blob = await getAudioBlob(url, { maxBytes: 20 * 1024 * 1024 });
+    if (blob.size <= 0) throw new Error('音效文件内容为空');
+    return blob;
+  };
+
+  const canRemoveEmbeddedInSiblings = async (originalPid: string | null, name: string): Promise<boolean> => {
+    const set = difficultySetRef.current;
+    if (!originalPid || !set || set.entries.length <= 1) return true;
+    const targetPath = samplePathKey(name);
+    for (const entry of set.entries) {
+      if (entry.id === set.currentId) continue;
+      const stored = await assetStore.loadDifficulty(originalPid, entry.id);
+      if (!stored) return false;
+      if (stored.kind === 'beatmap') {
+        const filenames = Object.values(stored.beatmap.sampleFiles).flatMap(collectEmbeddedFilenames);
+        if (filenames.some(filename => samplePathKey(filename) === targetPath)) return false;
+        if (collectStoryboardSamplePathKeys(stored.beatmap.raw).has(targetPath)) return false;
+        for (const obj of stored.beatmap.hitObjects) {
+          if (obj.hitSample?.rawFilename && samplePathKey(obj.hitSample.rawFilename) === targetPath) {
+            return false;
+          }
+        }
+      } else if (stored.text.replaceAll('\\', '/').toLowerCase().includes(targetPath)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const makeEmbeddedRemovalPreview = (pid: string | null, targetName: string) => {
+    const live = liveSession.isActive;
+    const mapId = liveSession.mapId;
+    const code = liveSession.getSnapshot().code;
+    const mirror = mirrorOriginRef.current;
+    const wasMirroredRemove = mirror?.projectId === pid && mirror.sampleNames.has(targetName.toLowerCase());
+    return (blob: Blob | null, forward: boolean, rollback = false) => {
+      if (!editorAliveRef.current || projectIdRef.current !== pid) return;
+      const removeLower = targetName.toLowerCase();
+      const removeKey = samplePathKey(targetName);
+      if (wasMirroredRemove && mirror && mirror === mirrorOriginRef.current) {
+        if (forward) mirror.sampleNames.delete(removeLower);
+        else mirror.sampleNames.add(removeLower);
+      }
+      const changedSession = liveSession.isActive &&
+        (!live || liveSession.mapId !== mapId || liveSession.getSnapshot().code !== code);
+      if (forward || !liveSession.isActive || changedSession) liveSession.invalidateEmbeddedSample(targetName);
+      const republish = changedSession && liveSession.isHost;
+      if (blob && (rollback || republish || liveSession.isActive)) {
+        liveViewerAssets.setEmbeddedSample(targetName, blob);
+      } else {
+        liveViewerAssets.deleteEmbeddedSample(targetName);
+      }
+      if (blob) {
+        const hasOtherCase = embeddedNamesRef.current.some(
+          name => samplePathKey(name) === removeKey && name !== targetName,
+        );
+        if (hasOtherCase) {
+          if (!embeddedNamesRef.current.includes(targetName)) {
+            embeddedNamesRef.current = [...embeddedNamesRef.current, targetName].sort();
+            setEmbeddedNames([...embeddedNamesRef.current]);
+          }
+        } else {
+          addEmbeddedSample(targetName, blob);
+        }
+      } else {
+        embeddedNamesRef.current = embeddedNamesRef.current.filter(name => name !== targetName);
+        if (!embeddedNamesRef.current.some(name => samplePathKey(name) === removeKey)) {
+          const url = embeddedUrlsRef.current.get(removeKey);
+          if (url) { sampleCache.forget(url); URL.revokeObjectURL(url); }
+          embeddedUrlsRef.current.delete(removeKey);
+        }
+        setEmbeddedNames([...embeddedNamesRef.current]);
+      }
+      bumpBeatmapFiles();
+      if (republish) {
+        liveSnapshotSeqRef.current++;
+        syncLiveHostIfNeeded();
+      }
+    };
+  };
+
   const runEmbeddedEdit = (
     label: string, dstKey: string, requestedName: string,
-    input: { sourceKey?: string; sourceFilename?: string } | { localFile: Blob }, commit: (bytes: EditorCommand) => void,
+    input: { sourceKey?: string; sourceFilename?: string; removeSourceFilename?: string }
+      | { localFile: Blob }
+      | { loadBlob: () => Promise<Blob>; isValid?: () => boolean },
+    commit: (bytes: EditorCommand) => void,
   ) => {
     if (embeddedEditBusy.current || liveReadOnlyRef.current || history.readOnly) return;
     // A failed edit must leave a scratch project (and its MIDI key) untouched.
@@ -3966,6 +4121,9 @@ export default function EditorView() {
     const mapId = liveSession.mapId;
     const key = samplePathKey(requestedName);
     const filename = embeddedNamesRef.current.find(name => samplePathKey(name) === key) ?? requestedName;
+    const requestedRemove = 'removeSourceFilename' in input ? input.removeSourceFilename : undefined;
+    const effectiveRemoveFilename =
+      requestedRemove && samplePathKey(requestedRemove) !== key ? requestedRemove : undefined;
     const mirror = mirrorOriginRef.current;
     const wasMirrored = mirror?.projectId === pid && mirror.sampleNames.has(filename.toLowerCase());
     const localUrl = addSampleLocalUrlRef.current;
@@ -4001,10 +4159,17 @@ export default function EditorView() {
         syncLiveHostIfNeeded();
       }
     };
+    const previewRemoveSource = effectiveRemoveFilename
+      ? makeEmbeddedRemovalPreview(pid, effectiveRemoveFilename)
+      : undefined;
     embeddedEditBusy.current = true;
     embeddedEditSerial.current++;
     void commitEmbeddedEdit({
       ...input, assets: assetStore, dstKey, filename, report,
+      ...(effectiveRemoveFilename ? { removeSourceFilename: effectiveRemoveFilename, previewRemoveSource } : {}),
+      ...(effectiveRemoveFilename && originalPid && difficultySetRef.current && difficultySetRef.current.entries.length > 1
+        ? { canRemoveSource: (name: string) => canRemoveEmbeddedInSiblings(originalPid, name) }
+        : {}),
       commit(bytes) {
         if (!originalPid) {
           projectIdRef.current = pid;
@@ -4019,7 +4184,8 @@ export default function EditorView() {
         valid: editorAliveRef.current && projectIdRef.current === originalPid && !liveReadOnlyRef.current &&
           !history.readOnly && history.revision === revision &&
           live === liveSession.isActive && liveSession.canEdit && liveSession.mapId === mapId &&
-          liveSession.getSnapshot().code === code && (!('localFile' in input) || localUrl === addSampleLocalUrlRef.current),
+          liveSession.getSnapshot().code === code && (!('localFile' in input) || localUrl === addSampleLocalUrlRef.current) &&
+          (!('isValid' in input) || !input.isValid || input.isValid()),
       }),
       urlFor: name => embeddedUrlsRef.current.get(samplePathKey(name)),
       prepareLive: live ? async (blob, owns) => {
@@ -4028,8 +4194,8 @@ export default function EditorView() {
         return (forward, committed) => {
           if (liveSession.isActive && liveSession.mapId === mapId && liveSession.getSnapshot().code === code) {
             if (forward) {
-              const { previous } = committed;
-              optimisticEmbeddedEditsRef.current.set(key, {
+              const { previous, removedSource } = committed;
+              const optimisticEntry = {
                 ...committed, blob, sha256: staged.ref.sha256,
                 rollback: () => {
                   optimisticEmbeddedEditsRef.current.delete(key);
@@ -4037,7 +4203,24 @@ export default function EditorView() {
                   const write = previous ? assetStore.saveEmbeddedSample(pid, filename, previous)
                     : assetStore.deleteEmbeddedSample(pid, filename);
                   void write.catch(report);
+                  if (
+                    removedSource &&
+                    assetStore.embeddedVersion(pid, removedSource.filename) === removedSource.version &&
+                    !embeddedUrlsRef.current.has(samplePathKey(removedSource.filename))
+                  ) {
+                    previewRemoveSource?.(removedSource.blob, false, true);
+                    const restoreRemove = removedSource.blob
+                      ? assetStore.saveEmbeddedSample(pid, removedSource.filename, removedSource.blob)
+                      : assetStore.deleteEmbeddedSample(pid, removedSource.filename);
+                    void restoreRemove.catch(report);
+                  }
                 },
+              };
+              optimisticEmbeddedEditsRef.current.set(key, optimisticEntry);
+              committed.onVersionChange?.(nextVer => {
+                if (optimisticEmbeddedEditsRef.current.get(key) === optimisticEntry) {
+                  optimisticEntry.version = nextVer;
+                }
               });
             } else optimisticEmbeddedEditsRef.current.delete(key);
           }
@@ -4052,6 +4235,39 @@ export default function EditorView() {
         };
       } : undefined,
       preview: previewEmbeddedEdit,
+    }).catch(report).finally(() => { embeddedEditBusy.current = false; });
+  };
+
+  const runEmbeddedDelete = (
+    label: string, dstKey: string | undefined, filenames: readonly string[],
+    commit: (bytes: EditorCommand) => void, isValid?: () => boolean,
+  ) => {
+    if (embeddedEditBusy.current || liveReadOnlyRef.current || history.readOnly) return;
+    const pid = projectIdRef.current;
+    const revision = history.revision;
+    const live = liveSession.isActive;
+    const code = liveSession.getSnapshot().code;
+    const mapId = liveSession.mapId;
+    const previews = new Map(filenames.map(name => [name, makeEmbeddedRemovalPreview(pid, name)]));
+    const report = (err: unknown) => {
+      if (editorAliveRef.current && projectIdRef.current === pid) {
+        toast.error(`${label}失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
+    embeddedEditBusy.current = true;
+    embeddedEditSerial.current++;
+    void commitEmbeddedDelete({
+      assets: assetStore, dstKey, filenames, commit, report,
+      current: () => ({
+        data: beatmap.data, projectId: projectIdRef.current, difficultyId: difficultySetRef.current?.currentId ?? null,
+        serial: embeddedEditSerial.current,
+        valid: editorAliveRef.current && !liveReadOnlyRef.current && !history.readOnly && history.revision === revision &&
+          live === liveSession.isActive && liveSession.canEdit && liveSession.mapId === mapId &&
+          liveSession.getSnapshot().code === code && (!isValid || isValid()),
+      }),
+      canRemoveSource: name => canRemoveEmbeddedInSiblings(pid, name),
+      urlFor: name => embeddedUrlsRef.current.get(samplePathKey(name)),
+      preview: (name, blob, forward) => previews.get(name)?.(blob, forward),
     }).catch(report).finally(() => { embeddedEditBusy.current = false; });
   };
 
@@ -4108,6 +4324,7 @@ export default function EditorView() {
 
   /** 替换 / 关闭加入浮窗时释放本机试听 URL。 */
   const replaceAddSampleDialog = (next: AddSampleDialogState | null) => {
+    addSampleDialogSerialRef.current++;
     const old = addSampleLocalUrlRef.current;
     addSampleLocalUrlRef.current = next?.localUrl ?? null;
     if (old && old !== addSampleLocalUrlRef.current) {
@@ -4148,6 +4365,7 @@ export default function EditorView() {
     if (source.kind === 'stashed' && !stashed) return;
     const movingStash = mode === 'move' ? stashed : undefined;
     const extraUsedFilenames = collectStashedEmbeddedNames(movingStash?.id);
+    if (source.kind === 'library') extraUsedFilenames.push(...embeddedNamesRef.current);
     // 替换后旧目标也会进入未挂载列表，复制字节时就要保护它的文件名。
     if (action === 'replace') {
       const originKey = source.kind === 'stashed' ? source.originKey : 'sourceKey' in source ? source.sourceKey : '';
@@ -4179,6 +4397,14 @@ export default function EditorView() {
         toast.success(`已${actionLabel}为 ${targetLabel}（Ctrl+Z 撤销）`);
       }
     };
+    if (plan.needsLibraryEntryKey && plan.libraryEmbeddedFilename) {
+      runEmbeddedEdit(txLabel, plan.dstKey, plan.libraryEmbeddedFilename, {
+        loadBlob: () => fetchLibrarySampleBlob(plan.needsLibraryEntryKey!),
+      }, bytes => {
+        commitPlan({ ...plan, ops: [bytes, ...plan.ops] });
+      });
+      return;
+    }
     if ((!plan.needsEmbeddedCopyFromKey && !plan.needsEmbeddedCopyFromFilename) || plan.nextSource.kind !== 'embedded') {
       commitPlan(plan);
       return;
@@ -4186,6 +4412,7 @@ export default function EditorView() {
     runEmbeddedEdit(txLabel, plan.dstKey, plan.nextSource.filename, {
       ...(plan.needsEmbeddedCopyFromKey ? { sourceKey: plan.needsEmbeddedCopyFromKey } : {}),
       ...(plan.needsEmbeddedCopyFromFilename ? { sourceFilename: plan.needsEmbeddedCopyFromFilename } : {}),
+      ...(plan.deleteEmbeddedSourceFilename ? { removeSourceFilename: plan.deleteEmbeddedSourceFilename } : {}),
     }, bytes => {
       commitPlan({ ...plan, ops: [bytes, ...plan.ops] });
     });
@@ -4291,7 +4518,7 @@ export default function EditorView() {
       const rawFilename = previewSampleFileName(d.bank, d.name, d.index, `local|${d.localFile.name}`);
       const prev = beatmap.data.sampleFiles[key] ?? null;
       const filename = buildCollisionSafeTransferredFilename(key, rawFilename, beatmap.data, [
-        ...collectStashedEmbeddedNames(), ...(prev ? collectEmbeddedFilenames(prev) : []),
+        ...embeddedNamesRef.current, ...collectStashedEmbeddedNames(), ...(prev ? collectEmbeddedFilenames(prev) : []),
       ]);
       const { ops } = addEmbeddedSampleFileOps(beatmap.data, d.bank, d.name, d.index, filename);
       const targets = d.applyToSelection ? selectedObjects() : [];
@@ -4314,24 +4541,35 @@ export default function EditorView() {
       });
       return;
     }
-    const { key, replaces, ops } = addSampleFileOps(beatmap.data, d.bank, d.name, d.index, d.entryKey);
+    const key = sampleFileKey(d.bank, d.name, d.index);
+    const rawFilename = previewSampleFileName(d.bank, d.name, d.index, d.entryKey);
+    const prev = beatmap.data.sampleFiles[key] ?? null;
+    const filename = buildCollisionSafeTransferredFilename(key, rawFilename, beatmap.data, [
+      ...embeddedNamesRef.current, ...collectStashedEmbeddedNames(), ...(prev ? collectEmbeddedFilenames(prev) : []),
+    ]);
+    const { ops } = addEmbeddedSampleFileOps(beatmap.data, d.bank, d.name, d.index, filename);
     const targets = d.applyToSelection ? selectedObjects() : [];
-    // 加入 + 同时应用 = 一个事务（一步撤销）。
-    let applied: ReturnType<typeof applyDraggedSample> | null = null;
-    history.begin('加入谱面音效');
-    try {
-      history.executeBatch([...ops, ...(replaces ? [makeStashCommand(key, replaces)] : [])]);
-      applied = targets.length > 0 ? applyDraggedSample(history, beatmap, targets, d.bank, d.name, d.index) : null;
-    } finally {
-      history.end();
-    }
-    replaceAddSampleDialog(null);
-    const file = previewSampleFileName(d.bank, d.name, d.index, d.entryKey);
-    toast.success(
-      applied
-        ? `已加入 ${file} 并应用到 ${targets.length} 个物件${describeIndexApply(applied)}（Ctrl+Z 撤销）`
-        : `已加入谱面音效组：${file}（Ctrl+Z 撤销）`,
-    );
+    const dialogSerial = addSampleDialogSerialRef.current;
+    runEmbeddedEdit('加入谱面音效', key, filename, {
+      loadBlob: () => fetchLibrarySampleBlob(d.entryKey),
+      isValid: () => addSampleDialogSerialRef.current === dialogSerial,
+    }, bytes => {
+      let applied: ReturnType<typeof applyDraggedSample> | null = null;
+      history.begin('加入谱面音效');
+      try {
+        history.executeBatch([bytes, ...ops, ...(prev ? [makeStashCommand(key, prev)] : [])]);
+        applied = targets.length > 0 ? applyDraggedSample(history, beatmap, targets, d.bank, d.name, d.index) : null;
+      } finally {
+        history.end();
+      }
+      replaceAddSampleDialog(null);
+      const displayFilename = formatEmbeddedDisplayFilename(filename);
+      toast.success(
+        applied
+          ? `已加入 ${displayFilename} 并应用到 ${targets.length} 个物件${describeIndexApply(applied)}（Ctrl+Z 撤销）`
+          : `已加入谱面音效组：${displayFilename}（Ctrl+Z 撤销）`,
+      );
+    });
   };
 
   // ---- 2026-10-08 红 / 绿线浮窗（点击标签打开；再点同一条 / 点外面 / Esc / × 关闭） ----

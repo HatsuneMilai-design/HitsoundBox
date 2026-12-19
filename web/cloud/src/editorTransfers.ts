@@ -1,8 +1,11 @@
 /** 已云存版本的七天只读快照。只持有发送者 blob 引用，不复制 R2，不自动保存到收件人云端。 */
 import type { Env } from './env';
 import { json, requireAuth, requireWriter, errorResponse } from './guards';
-import { ensureEditorSchema, collectEditorGarbage } from './editorSaves';
-import { withEditorAccountLock, editorBlobObjectKey, editorBlobDeletionStatement } from './editorBlobReservations';
+import { ensureEditorSchema } from './editorSaves';
+import {
+  withEditorAccountLock, editorBlobObjectKey, editorBlobDeletionStatement,
+  finishEditorBlobDeletions, type EditorBlobDeletion,
+} from './editorBlobReservations';
 import { ensureSchemaOnce } from './schemaOnce';
 import { registeredEditorBlobSizes, validateStoredEditorManifest } from './editorManifestValidation';
 
@@ -82,7 +85,7 @@ export async function apiEditorTransferCreate(request: Request, env: Env): Promi
       return json({ error: '参数不合法' }, 400);
     }
     await ensureEditorSchema(env.DB);
-    return await withEditorAccountLock(env,a.user.id,async(check,token) => {
+    return await withTransferLock(env,a.user.id,async(check,token,settle) => {
       const source = await env.DB.prepare('SELECT * FROM editor_saves WHERE id=? AND user_id=?')
         .bind(body.saveId,a.user.id).first<{id:string;file_key:string;name:string;manifest:string;blobs:string;size:number}>();
       if (!source) return json({ error: '云端版本不存在' },404);
@@ -99,7 +102,7 @@ export async function apiEditorTransferCreate(request: Request, env: Env): Promi
       const old = await env.DB.prepare(`SELECT * FROM editor_transfers WHERE sender_id=? AND recipient_id=? AND manifest=? AND ${active}`)
         .bind(a.user.id,recipient.id,source.manifest).first<TransferRow>();
       if (old && old.expires_at > Date.now()) return privateJson({transfer:summary(old),unchanged:true});
-      if (old) { await settleLocked(env,old,'expired',check,token); }
+      if (old) await settle(old,'expired');
       const now = Date.now(); const id = crypto.randomUUID();
       await check();
       const inserted = await env.DB.batch([
@@ -141,10 +144,28 @@ async function ownedTransfer(env: Env,id: string,userId: number,osuId: number): 
   return env.DB.prepare('SELECT * FROM editor_transfers WHERE id=? AND recipient_id=? AND recipient_osu_id=?').bind(id,userId,osuId).first<TransferRow>();
 }
 
-/** caller 持有发送者账号锁；先撤授权和 pin，再按已有 GC 门禁清理，不提前释放真实用量。 */
-async function settleLocked(env: Env,row: TransferRow,status: 'completed'|'rejected'|'expired',check:()=>Promise<void>,token:string): Promise<void> {
+type FinalStatus = 'completed' | 'rejected' | 'expired';
+type Settle = (row: TransferRow, status: FinalStatus) => Promise<void>;
+
+async function withTransferLock<T>(env: Env, senderId: number,
+  run: (check: () => Promise<void>, token: string, settle: Settle) => Promise<T>): Promise<T> {
+  const { result, marked, token } = await withEditorAccountLock(env, senderId, async (check, token) => {
+    const marked: EditorBlobDeletion[] = [];
+    const settle: Settle = async (row, status) => {
+      marked.push(...await settleLocked(env, row, status, check, token));
+    };
+    const result = await run(check, token, settle);
+    return { result, marked, token };
+  });
+  // 调用方捕获并记录错误，未完成的删除待办由定时任务重试。
+  if (marked.length) await finishEditorBlobDeletions(env, senderId, marked, token);
+  return result;
+}
+
+/** 持有发送者账号锁时只撤授权和 pin，并登记删除待办。 */
+async function settleLocked(env: Env,row: TransferRow,status: FinalStatus,check:()=>Promise<void>,token:string): Promise<EditorBlobDeletion[]> {
   await check(); const now = Date.now();
-  const changed = await env.DB.batch([
+  const changed = await env.DB.batch<EditorBlobDeletion>([
     env.DB.prepare(`UPDATE editor_transfers SET status=?,settled_at=? WHERE id=? AND sender_id=? AND ${active}
       AND EXISTS(SELECT 1 FROM editor_account_locks WHERE user_id=? AND token=? AND lease_until>?)`)
       .bind(status,now,row.id,row.sender_id,row.sender_id,token,now),
@@ -156,7 +177,7 @@ async function settleLocked(env: Env,row: TransferRow,status: 'completed'|'rejec
     editorBlobDeletionStatement(env,row.sender_id,JSON.parse(row.blobs) as string[],token,now),
   ]);
   if (!changed[0].meta.changes) throw fail(409,'接收记录正在更新，请重试');
-  await collectEditorGarbage(env,row.sender_id,JSON.parse(row.blobs) as string[],false,check,token);
+  return changed[2].results;
 }
 
 /** POST accept：允许同一收件人重试，发送时快照保持不变，七天期限不延长。 */
@@ -164,10 +185,10 @@ export async function apiEditorTransferAccept(request: Request,env: Env,id: stri
   const a = await requireWriter(request,env); if ('res' in a) return a.res;
   try {
     const initial = await ownedTransfer(env,id,a.user.id,a.user.osu_id); if (!initial) return notFound();
-    return await withEditorAccountLock(env,initial.sender_id,async(check,token)=>{
+    return await withTransferLock(env,initial.sender_id,async(check,token,settle)=>{
       const row = await ownedTransfer(env,id,a.user.id,a.user.osu_id); if (!row) return notFound();
       if (row.status !== 'pending' && row.status !== 'accepted') return json({error:'这张地图已处理或已过期'},410);
-      if (row.expires_at <= Date.now()) { await settleLocked(env,row,'expired',check,token); return json({error:'这张地图已超过七天接收期限'},410); }
+      if (row.expires_at <= Date.now()) { await settle(row,'expired'); return json({error:'这张地图已超过七天接收期限'},410); }
       await check(); const now = Date.now();
       const changed = await env.DB.prepare(`UPDATE editor_transfers SET status='accepted' WHERE id=? AND recipient_id=? AND ${active} AND expires_at>?
         AND EXISTS(SELECT 1 FROM editor_account_locks WHERE user_id=? AND token=? AND lease_until>?) RETURNING *`)
@@ -197,13 +218,13 @@ export async function apiEditorTransferRespond(request: Request,env: Env,id: str
   const a = await requireWriter(request,env); if ('res' in a) return a.res;
   try {
     const initial = await ownedTransfer(env,id,a.user.id,a.user.osu_id); if (!initial) return notFound();
-    return await withEditorAccountLock(env,initial.sender_id,async(check,token)=>{
+    return await withTransferLock(env,initial.sender_id,async(_check,_token,settle)=>{
       const row = await ownedTransfer(env,id,a.user.id,a.user.osu_id); if (!row) return notFound();
       const finalStatus = action === 'complete' ? 'completed' : 'rejected';
       if (row.status === finalStatus) return privateJson({ok:true});
       if (row.status !== 'pending' && row.status !== 'accepted') return json({error:'这张地图已处理或已过期'},410);
       if (action === 'complete' && row.status !== 'accepted') return json({error:'请先接收这张地图'},409);
-      await settleLocked(env,row,finalStatus,check,token);
+      await settle(row,finalStatus);
       return privateJson({ok:true});
     });
   } catch (err) { return errorResponse(err,'editor.transfer.respond'); }
@@ -216,10 +237,10 @@ export async function cleanupExpiredEditorTransfers(env: Env,now = Date.now()): 
     .bind(now).all<{id:string;sender_id:number}>();
   for (const item of rows.results) {
     try {
-      await withEditorAccountLock(env,item.sender_id,async(check,token)=>{
+      await withTransferLock(env,item.sender_id,async(_check,_token,settle)=>{
         const row = await env.DB.prepare(`SELECT * FROM editor_transfers WHERE id=? AND ${active} AND expires_at<=?`)
           .bind(item.id,now).first<TransferRow>();
-        if (row) await settleLocked(env,row,'expired',check,token);
+        if (row) await settle(row,'expired');
       });
     } catch (err) { console.error('[editor.transfer] expiry cleanup failed',err); }
   }

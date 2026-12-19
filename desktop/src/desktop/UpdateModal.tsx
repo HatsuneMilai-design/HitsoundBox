@@ -61,6 +61,7 @@ export function UpdateModal({ onFlushBeforeInstall }: UpdateModalProps) {
     if (!modalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (document.querySelector('[data-testid="save-target-dialog"]')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       if (status === 'installing' || flushing) return;

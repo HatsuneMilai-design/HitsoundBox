@@ -9,7 +9,7 @@ import { ProfileBeatmaps } from '@/components/ProfileBeatmaps';
 import { ModQueueProfileCard } from '@/components/ModQueueProfileCard';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
 import { safeHttpUrl } from '@/lib/safeUrl';
-import { fetchPublicUserApi } from '@/lib/api';
+import { apiSessionVersion, fetchPublicUserApi } from '@/lib/api';
 import { FollowButton } from '@/components/social/widgets';
 import type { PublicUserProfile } from '@/types';
 import { Download, ExternalLink, FolderOpen, Loader2, Music2 } from 'lucide-react';
@@ -25,7 +25,8 @@ import './ProfilePage.css';
 
 const MAX_CACHED_PROFILES = 24;
 const USER_PROFILE_SCOPES = ['libraries', 'recommendations', 'follows'] as const;
-const profileCache = new Map<number, { data: PublicUserProfile; rev: number }>();
+const profileCache = new Map<string, { data: PublicUserProfile; rev: number }>();
+let lastProfileSessionVersion: number | undefined;
 let profileCacheRev = 0;
 let profileInvalidationBound = false;
 
@@ -42,18 +43,26 @@ function ensureProfileInvalidationBound() {
   });
 }
 
-function getCachedProfile(id: number | null | undefined) {
-  if (id == null) return null;
-  const hit = profileCache.get(id);
+function profileKey(sessionVersion: number, viewerOsuId: number | null, id: number | null | undefined) {
+  if (sessionVersion !== lastProfileSessionVersion) {
+    profileCache.clear();
+    lastProfileSessionVersion = sessionVersion;
+  }
+  return id == null ? null : `${sessionVersion}:${viewerOsuId ?? 'guest'}:${id}`;
+}
+
+function getCachedProfile(key: string | null) {
+  if (key == null) return null;
+  const hit = profileCache.get(key);
   if (!hit) return null;
-  profileCache.delete(id);
-  profileCache.set(id, hit);
+  profileCache.delete(key);
+  profileCache.set(key, hit);
   return hit;
 }
 
-function setCachedProfile(id: number, data: PublicUserProfile) {
-  profileCache.delete(id);
-  profileCache.set(id, { data, rev: profileCacheRev });
+function setCachedProfile(key: string, data: PublicUserProfile) {
+  profileCache.delete(key);
+  profileCache.set(key, { data, rev: profileCacheRev });
   if (profileCache.size > MAX_CACHED_PROFILES) {
     const oldestKey = profileCache.keys().next().value;
     if (oldestKey !== undefined) profileCache.delete(oldestKey);
@@ -64,6 +73,8 @@ function setCachedProfile(id: number, data: PublicUserProfile) {
 export default function UserProfilePage({ userId }: { userId?: number | null } = {}) {
   const adaptDevice = useDeviceAdaptation();
   const storeUserId = useStore((s) => s.viewUserId);
+  const viewerOsuId = useStore((s) => s.user?.osu_id ?? null);
+  const sessionVersion = useStore(() => apiSessionVersion());
   const view = useStore((s) => s.view);
   const viewUserId = userId !== undefined ? userId : storeUserId;
   const isUserPageActive = view === 'user' && viewUserId != null;
@@ -73,17 +84,16 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
     downloadState.phase === 'preparing' ||
     downloadState.phase === 'downloading' ||
     downloadState.phase === 'packaging';
-  // 结果按用户 id 记（2026-10-09）：换人时不用在 effect 里先清空（lint），也不会把上一个人的资料当成「好了」
+  // 在渲染时就隔离访问者，不能等到 effect 执行后才隐藏旧会话的私密库。
   ensureProfileInvalidationBound();
-  const cachedEntry = getCachedProfile(viewUserId);
-  const [loaded, setLoaded] = useState<{ id: number; data: PublicUserProfile | null; error: string | null } | null>(
-    () => (viewUserId != null && cachedEntry ? { id: viewUserId, data: cachedEntry.data, error: null } : null),
-  );
+  const key = profileKey(sessionVersion, viewerOsuId, viewUserId);
+  const cachedEntry = getCachedProfile(key);
+  const [loaded, setLoaded] = useState<{ key: string; data: PublicUserProfile | null; error: string | null } | null>(null);
   const current =
-    loaded && loaded.id === viewUserId
+    loaded && loaded.key === key
       ? loaded
-      : viewUserId != null && cachedEntry
-        ? { id: viewUserId, data: cachedEntry.data, error: null }
+      : cachedEntry
+        ? { data: cachedEntry.data, error: null }
         : null;
   const data = current?.data ?? null;
   const error = current?.error ?? null;
@@ -91,24 +101,28 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
   usePageReady(current !== null);
 
   useEffect(() => {
-    if (viewUserId == null) return;
-    const cached = getCachedProfile(viewUserId);
+    if (viewUserId == null || key == null) return;
+    const cached = getCachedProfile(key);
     if (cached && cached.rev === profileCacheRev) return;
+    const reqSession = apiSessionVersion();
+    const reqRev = profileCacheRev;
+    if (reqSession !== sessionVersion) return;
     let cancelled = false;
     fetchPublicUserApi(viewUserId)
       .then((d) => {
-        setCachedProfile(viewUserId, d);
-        if (!cancelled) setLoaded({ id: viewUserId, data: d, error: null });
+        if (apiSessionVersion() !== reqSession || reqRev !== profileCacheRev) return;
+        setCachedProfile(key, d);
+        if (!cancelled) setLoaded({ key, data: d, error: null });
       })
       .catch((e) => {
-        if (!cancelled && !cached) {
-          setLoaded({ id: viewUserId, data: null, error: e instanceof Error ? e.message : String(e) });
+        if (!cancelled && !cached && apiSessionVersion() === reqSession && reqRev === profileCacheRev) {
+          setLoaded({ key, data: null, error: e instanceof Error ? e.message : String(e) });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [viewUserId]);
+  }, [viewUserId, viewerOsuId, sessionVersion, key]);
 
   useActivePageRefresh({
     enabled: viewUserId != null,
@@ -116,13 +130,19 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
     backgroundRefresh: false,
     scopes: USER_PROFILE_SCOPES,
     onRefresh: async () => {
-      if (viewUserId == null) return;
+      if (viewUserId == null || key == null) return;
+      const reqSession = apiSessionVersion();
+      const reqRev = profileCacheRev;
+      if (reqSession !== sessionVersion) return;
       try {
         const d = await fetchPublicUserApi(viewUserId);
-        setCachedProfile(viewUserId, d);
-        setLoaded({ id: viewUserId, data: d, error: null });
-      } catch {
-        /* keep existing profile data */
+        if (apiSessionVersion() !== reqSession || reqRev !== profileCacheRev) return;
+        setCachedProfile(key, d);
+        setLoaded({ key, data: d, error: null });
+      } catch (e) {
+        if (!current && apiSessionVersion() === reqSession && reqRev === profileCacheRev && !profileCache.has(key)) {
+          setLoaded({ key, data: null, error: e instanceof Error ? e.message : String(e) });
+        }
       }
     },
   });
@@ -173,16 +193,18 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
                       osuId={data.user.osu_id}
                       initialFollowing={data.user.is_following}
                       className="profile-follow-action"
-                      onChange={(following, followerCount) =>
-                        setLoaded((s) =>
-                          s?.data && s.data.user.osu_id === data.user.osu_id
-                            ? {
-                                ...s,
-                                data: { ...s.data, user: { ...s.data.user, is_following: following, follower_count: followerCount } },
-                              }
-                            : s,
-                        )
-                      }
+                      onChange={(following, followerCount) => {
+                        if (!key || sessionVersion !== apiSessionVersion() ||
+                            viewerOsuId !== (useStore.getState().user?.osu_id ?? null)) return;
+                        const latest = getCachedProfile(key)?.data ?? data;
+                        const updated = {
+                          ...latest,
+                          user: { ...latest.user, is_following: following, follower_count: followerCount },
+                        };
+                        profileCacheRev += 1;
+                        setCachedProfile(key, updated);
+                        setLoaded({ key, data: updated, error: null });
+                      }}
                     />
                   </div>
                 </div>

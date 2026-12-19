@@ -33,7 +33,7 @@ import type { CustomSkinRenderer } from '../skin/skinRenderer';
 import { comboColourOf } from '../beatmap/combo';
 import { hitTestTimelineObjectPart, type PartHit } from '../playfield/sliderParts';
 import { acquireActiveDragCursor } from '../../lib/customCursors';
-import { generateGridTicks, snapTimeToGridLine, tickStyle, type TickStyle } from './grid';
+import { activeRedLineIndex, generateGridTicks, snapTimeToGridLine, tickStyle, type TickStyle } from './grid';
 
 /** 细分线深色衬底不透明度（2026-10-08）。 */
 const TICK_HALO_ALPHA = 0.55;
@@ -213,7 +213,7 @@ type DragState =
    *  beforeIds = Ctrl/Cmd 起拖前的选择集，逐帧实时并入，否则实时替换。 */
   | { mode: 'box'; startX: number; startY: number; startTime: number; moved: boolean; additive: boolean; curX: number; beforeIds: readonly string[] | null }
   | { mode: 'quick'; startX: number; startY: number; startTime: number; moved: boolean; curX: number }
-  | { mode: 'tail'; startX: number; startY: number; moved: boolean; curX: number; objectId: string; startSpan: number; lastSpan: number; wasSoleSelected: boolean }
+  | { mode: 'tail'; pointerId: number; startX: number; startY: number; moved: boolean; curX: number; objectId: string; startSpan: number; lastSpan: number; wasSoleSelected: boolean }
   | { mode: 'time'; startX: number; startY: number; moved: boolean; curX: number; pointerId: number;
       startTime: number; anchorTime: number; earliestTime: number; originals: readonly HitObject[];
       hit: PartHit; wasSoleSelected: boolean; modelRevision: number; selectionRevision: number; lastDelta: number };
@@ -228,6 +228,7 @@ export class TimelineCanvas {
   private readonly selection: EditorSelection;
   private readonly options: TimelineCanvasOptions;
   private readonly resizeObserver: ResizeObserver;
+  private readonly unsubscribeDrag: (() => void) | undefined;
   private readonly hostWindow: Window | null;
 
   private rafId: number | null = null;
@@ -339,6 +340,23 @@ export class TimelineCanvas {
     this.resizeObserver.observe(container);
     this.resize();
 
+    // Derived state has already recomputed by the time individual events arrive.
+    // Only advance a drag's revision for changes known to spare its targets.
+    this.unsubscribeDrag = this.beatmap.subscribe?.(event => {
+      const drag = this.drag;
+      if (!drag || !('pointerId' in drag)) return;
+      if (event.type === 'objects-removed' && !event.objects.length) return this.cancelInputDrag();
+      if (drag.mode === 'green-timing') {
+        if (event.type === 'control-points-changed' && !this.rebindGreenDrag(drag)) return this.cancelInputDrag();
+      } else if (event.type === 'objects-updated' || event.type === 'objects-removed') {
+        const changed = new Set(event.objects.map(object => object.id));
+        if (drag.mode === 'tail' ? changed.has(drag.objectId) : drag.originals.some(object => changed.has(object.id))) {
+          return this.cancelInputDrag();
+        }
+      }
+      if (drag.mode !== 'tail') drag.modelRevision = this.derived.revision;
+    });
+
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
@@ -404,6 +422,7 @@ export class TimelineCanvas {
   private lastDpr = 1;
 
   dispose(): void {
+    this.unsubscribeDrag?.();
     if (this.drag?.mode === 'time' || this.drag?.mode === 'tail' || this.drag?.mode === 'green-timing') this.cancelInputDrag();
     this.setActiveDragCursor(null);
     this.options.onQuickAddHover?.(null);
@@ -490,9 +509,22 @@ export class TimelineCanvas {
     return null;
   }
 
+  private pointerTarget(x: number, y: number, additive: boolean, shift: boolean, press = false) {
+    const inRow = y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight);
+    // Selection works across the timeline. Only the object row owns geometry drags.
+    const editing = inRow && !additive && !!this.options.isObjectEditing?.();
+    const hit = press || editing ? this.pickObjectPart(this.viewport.xToTime(x), additive ? undefined : this.selection.ids) : null;
+    const rangeSelect = shift && !additive && !!hit;
+    const editable = editing && !shift && !!hit;
+    const tail = editable && hit?.part.kind === 'tail' && !!this.options.onSliderTailAdjust;
+    const canMoveTime = editable && !!this.options.onObjectTimeMove;
+    const scrub = !rangeSelect && !tail && !canMoveTime && Math.abs(x - this.centreMarkerX) <= LAYOUT.playheadGrabPx;
+    return { hit, tail, canMoveTime, rangeSelect, scrub };
+  }
+
   private onPointerDown = (e: PointerEvent): void => {
     if (this.options.isInputBlocked?.()) { this.cancelInputDrag(e); return; }
-    if (this.drag?.mode === 'time' || this.drag?.mode === 'green-timing') {
+    if (this.drag && 'pointerId' in this.drag) {
       if (e.pointerId !== this.drag.pointerId) return;
       this.cancelInputDrag(e);
     }
@@ -560,11 +592,8 @@ export class TimelineCanvas {
     }
     const time = this.viewport.xToTime(x);
     const additive = e.ctrlKey || e.metaKey;
-    const inObjectRow = y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight);
-    const hit = this.pickObjectPart(time, additive ? undefined : this.selection.ids);
-    const canMoveTime = inObjectRow && !additive && this.options.isObjectEditing?.() && !!this.options.onObjectTimeMove;
-    // 物件行中的可拖物件优先；其它位置仍可抓中央线scrub。
-    if (Math.abs(x - this.centreMarkerX) <= LAYOUT.playheadGrabPx && !(hit && canMoveTime)) {
+    const { hit, tail, canMoveTime, rangeSelect, scrub } = this.pointerTarget(x, y, additive, e.shiftKey, true);
+    if (scrub) {
       this.options.onUserScrub?.();
       const wasPlaying = this.clock.isPlaying;
       this.clock.pause();
@@ -587,7 +616,6 @@ export class TimelineCanvas {
     // 已选中物件优先（2026-10-14 用户定）：重叠时再点仍命中选中物件；Ctrl/Cmd 加选仍按上层。
     if (hit) {
       const wasSoleSelected = this.selection.size === 1 && this.selection.has(hit.objectId);
-      const rangeSelect = e.shiftKey && !additive;
       if (rangeSelect) {
         const objects = this.beatmap.objects;
         const hitIdx = objects.findIndex((o) => o.id === hit.objectId);
@@ -608,14 +636,14 @@ export class TimelineCanvas {
       }
       // 物件编辑模式下在物件轨道按住任意滑条尾节点 = 拖尾增减折返（lazer DragArea 语义）；
       // 若此前未选中则直接选中，未拖动松手仍回落普通点选/聚焦尾节点。
-      const tailItem = !additive && inObjectRow && hit.part.kind === 'tail' && this.options.isObjectEditing?.()
+      const tailItem = tail
         ? this.derived.objects.find((candidate) => candidate.object.id === hit.objectId)
         : undefined;
       if (tailItem?.object.kind === 'slider') {
         this.rangeAnchorId = hit.objectId;
         if (!wasSoleSelected) this.selection.select(hit.objectId);
         this.drag = {
-          mode: 'tail',
+          mode: 'tail', pointerId: e.pointerId,
           startX: x,
           startY: e.clientY,
           moved: false,
@@ -700,7 +728,7 @@ export class TimelineCanvas {
   }
 
   private onPointerMove = (e: PointerEvent): void => {
-    if (this.drag?.mode === 'green-timing' && e.pointerId !== this.drag.pointerId) return;
+    if (this.drag && 'pointerId' in this.drag && e.pointerId !== this.drag.pointerId) return;
     if (this.options.isInputBlocked?.()) { this.cancelInputDrag(e); return; }
     // 鼠标左键尚未松开时再按右键，浏览器只发 pointermove（button=2/buttons=3）。
     if (e.button === 2 && (e.buttons & 2) !== 0 && this.options.onSecondaryAction?.()) {
@@ -711,7 +739,6 @@ export class TimelineCanvas {
     const drag = this.drag;
     if (drag?.mode === 'green-timing' && !this.greenDragValid(drag)) { this.cancelInputDrag(e); return; }
     if (drag?.mode === 'time') {
-      if (e.pointerId !== drag.pointerId) return;
       if (!this.timeDragValid(drag)) { this.cancelInputDrag(e); return; }
     }
     this.pointer = { x: this.localX(e), y: e.clientY - this.canvas.getBoundingClientRect().top };
@@ -726,7 +753,7 @@ export class TimelineCanvas {
       const hit = this.pickMarker(x, e.clientY - this.canvas.getBoundingClientRect().top);
       this.setHoverMarker(hit);
       if (hit) this.setCanvasCursor('pointer');
-      else this.updateCursor(x);
+      else this.updateCursor(x, e);
       return;
     }
     const x = this.localX(e);
@@ -766,31 +793,49 @@ export class TimelineCanvas {
         this.updateTimeDrag(drag);
         break;
       }
-      case 'tail': {
-        // lazer DragArea.OnDrag：指针时间吸附细分线，spanCount = max(1, round(经过时长/每段时长))；
-        // 只改折返数（路径长不变），数值没变不发布新预览（同 lazer 提前 return）。
-        drag.curX = x;
-        const item = this.derived.objects.find((candidate) => candidate.object.id === drag.objectId);
-        if (!item || item.object.kind !== 'slider' || !(item.spanDuration > 0)) break;
-        const reds = this.beatmap.controlPoints.rows.filter((r) => r.uninherited);
-        const snapped = snapTimeToGridLine(viewport.xToTime(x), reds, this.divisor);
-        const spanCount = Math.max(1, Math.min(MAX_SLIDER_SPAN_COUNT, Math.round((snapped - item.object.time) / item.spanDuration)));
-        if (spanCount === drag.lastSpan) break;
-        drag.lastSpan = spanCount;
-        const slider = structuredClone(item.object);
-        slider.spanCount = spanCount;
-        resizeSliderSpanArrays(slider, spanCount);
-        this.options.onGeometryPreview?.({ objects: [slider] });
+      case 'tail':
+        this.updateTailDrag(drag, x);
         break;
-      }
     }
   };
 
+  private updateTailDrag(drag: Extract<DragState, { mode: 'tail' }>, x: number): void {
+    drag.curX = x;
+    const item = this.derived.objects.find(candidate => candidate.object.id === drag.objectId);
+    const time = this.viewport.xToTime(x);
+    if (!this.options.isObjectEditing?.() || !item || item.object.kind !== 'slider' ||
+        !(item.spanDuration > 0) || !Number.isFinite(item.spanDuration) || !Number.isFinite(time)) {
+      this.cancelInputDrag();
+      return;
+    }
+    const reds = this.beatmap.controlPoints.rows.filter(row => row.uninherited &&
+      Number.isFinite(row.time) && Number.isFinite(row.beatLength) && row.beatLength > 0);
+    const start = item.object.time;
+    const pointer = Math.max(start, time);
+    // The first grid extends backwards. Before it starts, its origin is an upper bound.
+    const nextIndex = pointer < reds[0]?.time ? 0 : activeRedLineIndex(pointer, reds) + 1;
+    const next = reds[nextIndex]?.time ?? Infinity;
+    const snapped = Math.min(next, snapTimeToGridLine(pointer, reds, this.divisor));
+    // Rounding to whole spans must not carry a pre-boundary pointer past the next red line.
+    const upper = Math.min(MAX_SLIDER_SPAN_COUNT, Math.floor((next - start) / item.spanDuration + 1e-9));
+    const spanCount = Math.max(1, Math.min(upper, Math.round((snapped - start) / item.spanDuration)));
+    if (spanCount === drag.lastSpan) return;
+    drag.lastSpan = spanCount;
+    const slider = structuredClone(item.object);
+    slider.spanCount = spanCount;
+    resizeSliderSpanArrays(slider, spanCount);
+    this.options.onGeometryPreview?.({ objects: [slider] });
+  }
+
   private onPointerUp = (e?: PointerEvent): void => {
     const drag = this.drag;
-    if ((drag?.mode === 'time' || drag?.mode === 'green-timing') && e && e.pointerId !== drag.pointerId) return;
+    if (drag && 'pointerId' in drag && e && e.pointerId !== drag.pointerId) return;
     if (e?.type === 'pointercancel' || e?.type === 'lostpointercapture') { this.cancelInputDrag(e); return; }
     if (this.options.isInputBlocked?.()) { this.cancelInputDrag(e); return; }
+    if (drag?.mode === 'tail' && drag.moved && e) {
+      this.updateTailDrag(drag, this.localX(e));
+      if (!this.drag) return;
+    }
     if (drag?.mode === 'green-timing') {
       if (!this.greenDragValid(drag)) { this.cancelInputDrag(e); return; }
       if (drag.moved && e) {
@@ -813,19 +858,14 @@ export class TimelineCanvas {
     if (this.pointer) {
       const hit = this.pickMarker(this.pointer.x, this.pointer.y);
       if (hit) this.setCanvasCursor('pointer');
-      else this.updateCursor(this.pointer.x);
+      else this.updateCursor(this.pointer.x, e);
     }
     if (!drag) return;
     // 最后一帧到松手之间播放可能继续推进，指针也可能移动：用最新时钟和松手位置终算。
     // 起点的谱面时间不变，不因播放、缩放或起点离屏而重取。
-    if (e && e.type !== 'pointercancel' && (drag.mode === 'box' || drag.mode === 'quick') && drag.moved) {
+    if (e && (drag.mode === 'box' || drag.mode === 'quick') && drag.moved) {
       this.viewport.followTime(this.clock.currentTime);
       drag.curX = this.localX(e);
-    }
-    if (drag.mode === 'quick' && e?.type === 'pointercancel') return; // 被系统打断：不加音效
-    if (drag.mode === 'tail' && e?.type === 'pointercancel') { // 被系统打断：不提交折返
-      this.options.onGeometryPreview?.(null);
-      return;
     }
     this.finalizeDrag(drag);
   };
@@ -840,7 +880,7 @@ export class TimelineCanvas {
     this.setCanvasCursor('default');
     if (drag?.mode === 'scrub' && drag.wasPlaying) this.clock.play();
     if (drag?.mode === 'tail' || drag?.mode === 'time') this.options.onGeometryPreview?.(null);
-    const pointerId = drag?.mode === 'green-timing' ? drag.pointerId : e?.pointerId;
+    const pointerId = drag && 'pointerId' in drag ? drag.pointerId : e?.pointerId;
     if (drag && pointerId !== undefined) {
       try { this.canvas.releasePointerCapture(pointerId); } catch { /* capture may already be released */ }
     }
@@ -851,6 +891,34 @@ export class TimelineCanvas {
   private onWindowKeyDown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape' && this.drag) this.cancelInputDrag();
   };
+
+  // Live replaces the timing array even when only one unrelated line changed.
+  // Rebind unchanged rows, but do not guess between indistinguishable duplicates.
+  private rebindGreenDrag(drag: Extract<DragState, { mode: 'green-timing' }>): boolean {
+    const rows = this.beatmap.controlPoints.rows;
+    const retained = new Set(rows);
+    const byTime = new Map<number, TimingPointRow[]>();
+    for (const row of rows) {
+      if (row.uninherited) continue;
+      const group = byTime.get(row.time);
+      if (group) group.push(row);
+      else byTime.set(row.time, [row]);
+    }
+    const moving: TimingPointRow[] = [];
+    for (const before of drag.movingRows) {
+      if (retained.has(before)) { moving.push(before); continue; }
+      const matches = byTime.get(before.time)?.filter(row =>
+        Object.is(row.beatLength, before.beatLength) && row.meter === before.meter &&
+        row.sampleSet === before.sampleSet && row.sampleIndex === before.sampleIndex &&
+        row.volume === before.volume && row.effects === before.effects);
+      if (matches?.length !== 1) return false;
+      moving.push(matches[0]);
+    }
+    if (new Set(moving).size !== moving.length) return false;
+    drag.anchorRow = moving[drag.movingRows.indexOf(drag.anchorRow)];
+    drag.movingRows = moving;
+    return true;
+  }
 
   private greenDragValid(drag: Extract<DragState, { mode: 'green-timing' }>): boolean {
     return !this.options.isInputBlocked?.() && !!this.options.canDragGreenTiming?.() &&
@@ -1026,30 +1094,10 @@ export class TimelineCanvas {
     report(hit);
   }
 
-  private updateCursor(x: number): void {
-    if (Math.abs(x - this.centreMarkerX) <= LAYOUT.playheadGrabPx) {
-      this.setCanvasCursor('ew-resize');
-      return;
-    }
-    // 物件编辑模式下悬停任意滑条尾节点 = 可直接拖折返（物件轨道）。
-    const y = this.pointer?.y;
-    if (
-      y !== undefined &&
-      this.options.isObjectEditing?.() &&
-      y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight)
-    ) {
-      const hit = this.pickObjectPart(this.viewport.xToTime(x), this.selection.ids);
-      if (hit?.part.kind === 'tail') {
-        this.setCanvasCursor('ew-resize');
-        return;
-      }
-    }
-    if (y !== undefined && y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight) &&
-        this.options.isObjectEditing?.() && this.options.onObjectTimeMove && this.pickObjectPart(this.viewport.xToTime(x), this.selection.ids)) {
-      this.setCanvasCursor('grab');
-      return;
-    }
-    this.setCanvasCursor('default');
+  private updateCursor(x: number, event?: PointerEvent): void {
+    const { tail, canMoveTime, scrub } = this.pointerTarget(x, this.pointer?.y ?? 0,
+      !!(event?.ctrlKey || event?.metaKey), !!event?.shiftKey);
+    this.setCanvasCursor(tail || scrub ? 'ew-resize' : canMoveTime ? 'grab' : 'default');
   }
 
   private get centreMarkerX(): number {

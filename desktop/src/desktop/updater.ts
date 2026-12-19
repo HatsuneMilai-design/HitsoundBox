@@ -126,7 +126,7 @@ export interface UpdaterRuntimeDeps {
 }
 
 const defaultDeps: UpdaterRuntimeDeps = {
-  checkFrontendOta: async (options) => (await import('./frontendOta')).checkForFrontendOta(options),
+  checkFrontendOta: async (options) => (await import('./frontendOta')).checkForFrontendOta({ ...options, deferPrompt: true }),
   isTauri: isTauriRuntime,
   check: () => tauriCheckUpdate(),
   relaunch: () => tauriRelaunch(),
@@ -250,18 +250,26 @@ export async function checkForAppUpdate(options: { silent?: boolean } = {}): Pro
 
 async function finishManualCheck(nativeCheck: Promise<Update | null>) {
   const [native, ota] = await Promise.allSettled([nativeCheck, activeDeps.checkFrontendOta({ silent: false })]);
-  if (native.status === 'rejected') return;
-  if (ota.status === 'rejected') {
-    const error = ota.reason instanceof Error ? ota.reason.message : String(ota.reason);
-    if (!native.value) useUpdaterStore.setState({ status: 'error', error });
-    toast.error('检查前端更新失败：' + error);
+  // Native availability already owns the modal. Keep any staged bundle for later.
+  if (native.status === 'rejected') {
+    // checkNativeUpdate already reported the failure. Preserve its error state.
+    if (ota.status === 'fulfilled' && ota.value?.status === 'readyToApply') {
+      (await import('./frontendOta')).announceFrontendOta(ota.value, false);
+    }
     return;
   }
   if (native.value) return;
+  if (ota.status === 'rejected') {
+    const error = ota.reason instanceof Error ? ota.reason.message : String(ota.reason);
+    useUpdaterStore.setState({ status: 'error', error });
+    toast.error('检查前端更新失败：' + error);
+    return;
+  }
   const result = ota.value;
   const current = !result || (!result.otaStatus?.pendingBundleVersion &&
     (result.status === 'upToDate' || result.status === 'disabledInDev'));
   useUpdaterStore.setState({ status: current ? 'up-to-date' : 'idle' });
+  if (!current && result) (await import('./frontendOta')).announceFrontendOta(result, false);
   if (current) toast.success(`当前已是最新版本 (v${activeDeps.currentVersion()})`);
 }
 

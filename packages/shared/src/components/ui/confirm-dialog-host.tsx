@@ -43,7 +43,8 @@ function RequestDialog({ current }: { current: QueueEntry }) {
           event.preventDefault();
           if (!currentRequest() && current.trigger?.isConnected) current.trigger.focus();
         }}
-        className="hsb-confirm-dialog"
+        overlayClassName="z-[210]"
+        className="hsb-confirm-dialog z-[210]"
         data-editor-modal="true"
         data-testid="hsb-confirm-dialog"
       >

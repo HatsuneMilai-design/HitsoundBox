@@ -1,4 +1,4 @@
-import { confirmDialog } from '@/components/ui/confirm-dialog';
+import { confirmDialog } from '@/components/ui';
 import { useDeviceAdaptation } from '@/lib/useDeviceAdaptation';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -65,6 +65,7 @@ export default function ProfilePage() {
   const bio = bioState.value;
   const setBio = (value: string) => setBioState({ key: userBioKey, value });
   const [savingBio, setSavingBio] = useState(false);
+  const uploadingCover = useRef(false);
   const coverRef = useRef<HTMLInputElement | null>(null);
   const [coverTarget, setCoverTarget] = useState<number | null>(null);
   // Phase G: 编辑信息与版本管理
@@ -109,15 +110,20 @@ export default function ProfilePage() {
 
   // 跳转加载动画：登录状态查完；登录了再等自己的库列表
   const meChecked = useStore((s) => s.meChecked);
-  const [mineLoaded, setMineLoaded] = useState(false);
+  const [loadedUserId, setLoadedUserId] = useState<number | null>(null);
+  const userId = user?.id;
+  const mineLoaded = loadedUserId === userId;
   usePageReady(meChecked && (!user || mineLoaded));
 
   useEffect(() => {
-    if (user) {
-      void fetchMine().finally(() => setMineLoaded(true));
-      void fetchRecommendations(user.id);
-    }
-  }, [user, fetchMine, fetchRecommendations]);
+    if (userId === undefined) return;
+    let active = true;
+    void fetchMine()
+      .catch(() => { if (active) toast.error('音效库加载失败'); })
+      .finally(() => { if (active) setLoadedUserId(userId); });
+    void fetchRecommendations(userId);
+    return () => { active = false; };
+  }, [userId, fetchMine, fetchRecommendations]);
 
   useEffect(() => {
     if (isProfileActive && user && recommendationsStatus === 'idle') {
@@ -222,12 +228,13 @@ export default function ProfilePage() {
   };
 
   const uploadCover = async (libId: number, f: File | null) => {
-    if (!f) return;
+    if (!f || uploadingCover.current) return;
     const url = `/api/libraries/${libId}/cover`;
     const fd = new FormData();
     fd.append('cover', f);
-    invalidateLibraryMutation(url);
+    uploadingCover.current = true;
     try {
+      invalidateLibraryMutation(url);
       const r = await fetch(url, {
         method: 'POST',
         body: fd,
@@ -236,13 +243,15 @@ export default function ProfilePage() {
       if (r.ok) {
         invalidateLibraryMutation(url);
         toast.success('封面已更新');
-        void fetchMine();
+        void fetchMine().catch(() => toast.error('音效库刷新失败'));
       } else {
         const d = await r.json().catch(() => null);
         toast.error(d?.error ?? d?.reason ?? '封面上传失败');
       }
     } catch (e) {
       toast.error(`封面上传失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      uploadingCover.current = false;
     }
   };
 
@@ -398,6 +407,7 @@ export default function ProfilePage() {
                           </button>
                           <button title="更换封面" onClick={(e) => {
                             e.stopPropagation();
+                            if (uploadingCover.current) return;
                             setCoverTarget(lib.id);
                             coverRef.current?.click();
                           }}>

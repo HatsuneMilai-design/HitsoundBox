@@ -1197,11 +1197,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (path === '/api/admin/backup') return apiAdminBackup(request, env);
     if (path === '/api/admin/storage/clean-tmp') return apiAdminCleanTmp(request, env);
     if (path === '/api/admin/operations') return apiOperations(request, env);
-    if (path === '/api/admin/reindex') {
-      const res = await apiAdminReindex(request, env);
-      if (res.ok) await purgeEdge(url.origin, ['/api/sounds', '/api/tree']); // 官方索引的边缘缓存（本节点）
-      return res;
-    }
+    if (path === '/api/admin/reindex') return apiAdminReindex(request, env);
     if (path === '/api/admin/backup/restore') return apiAdminBackupRestore(request, env);
   }
 

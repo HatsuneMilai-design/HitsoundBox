@@ -26,6 +26,7 @@ export interface CollectionInput {
 export interface RenderOptions {
   signal?: AbortSignal;
   cache?: CombinationRenderCache;
+  tracks?: CombinationRenderCache['tracks'];
   bypass?: boolean;
   progress?(label: string, done: number, total: number): void;
 }
@@ -103,8 +104,16 @@ function attenuate(buffer: AudioBuffer): RenderedCombination {
 }
 async function renderSnapshot(input: CollectionInput, options: RenderOptions): Promise<AudioBuffer> {
   check(options);
-  const rendered = await renderPatch(input.patch, input.sample, input.note, options.bypass);
-  check(options); validateBuffer(rendered);
+  const work = async () => {
+    const buffer = await renderPatch(input.patch, input.sample, input.note, options.bypass);
+    check(options);
+    validateBuffer(buffer);
+    peakOf(channelsOf(buffer));
+    return buffer;
+  };
+  const tracks = options.tracks ?? options.cache?.tracks;
+  const rendered = tracks && !options.bypass ? await tracks.render(input, options.signal, work) : await work();
+  check(options);
   const result = gainAudio(rendered, input.gain);
   check(options);
   return result;

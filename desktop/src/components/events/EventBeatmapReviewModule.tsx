@@ -1,4 +1,4 @@
-import { HsbCheckbox, PlayPauseMorphIcon, StatusBadge } from '@/components/ui';
+import { confirmDialog, HsbCheckbox, PlayPauseMorphIcon, StatusBadge } from '@/components/ui';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -160,6 +160,12 @@ export default function EventBeatmapReviewModule({
   const [confirmedInGroup, setConfirmedInGroup] = useState(false);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [withdrawingIds, setWithdrawingIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  function closeSubmit() {
+    setSubmitOpen(false);
+    setOszFile(null);
+  }
 
   // Admin config modal
   const [configOpen, setConfigOpen] = useState(false);
@@ -191,8 +197,8 @@ export default function EventBeatmapReviewModule({
   useEffect(() => {
     if (!submitOpen && !configOpen && !reviewersOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (submitOpen && !submitting) setSubmitOpen(false);
+      if (e.key !== 'Escape' || document.querySelector('[data-testid="hsb-confirm-dialog"]')) return;
+      if (submitOpen && !submitting) closeSubmit();
       else if (configOpen && !savingConfig) setConfigOpen(false);
       else if (reviewersOpen && !reviewerBusy) setReviewersOpen(false);
     };
@@ -329,7 +335,14 @@ export default function EventBeatmapReviewModule({
   };
 
   const handleRemoveReviewer = async (osuId: number) => {
-    if (!canManageReviewers) return;
+    if (!canManageReviewers || reviewerBusy) return;
+    const confirmed = await confirmDialog({
+      title: '确认移除审核员？',
+      description: '移除后该用户将不再拥有此活动的审核权限。',
+      confirmLabel: '确认移除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setReviewerBusy(true);
     try {
       await removeEventReviewReviewerApi(postId, osuId);
@@ -369,9 +382,8 @@ export default function EventBeatmapReviewModule({
         await submitEventReviewOszApi(postId, { file: oszFile, qqNumber: qq, note: note.trim() });
       }
       toast.success('投稿成功，请等待审核员审核');
-      setSubmitOpen(false);
+      closeSubmit();
       setOsuUrl('');
-      setOszFile(null);
       setConfirmedInGroup(false);
       setNote('');
       await onRefresh();
@@ -427,12 +439,27 @@ export default function EventBeatmapReviewModule({
   };
 
   const handleWithdraw = async (sub: EventReviewSubmission) => {
+    if (withdrawingIds.has(sub.id)) return;
+    const confirmed = await confirmDialog({
+      title: '确认撤回投稿？',
+      description: '撤回后将删除投稿记录、关联谱面附件及审核意见，且无法恢复。',
+      confirmLabel: '确认撤回',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    setWithdrawingIds(prev => new Set(prev).add(sub.id));
     try {
       await deleteEventSubmissionApi(postId, sub.id);
       toast.success('已撤回投稿');
       await onRefresh();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '撤回失败');
+    } finally {
+      setWithdrawingIds(prev => {
+        const next = new Set(prev);
+        next.delete(sub.id);
+        return next;
+      });
     }
   };
 
@@ -766,6 +793,7 @@ export default function EventBeatmapReviewModule({
                         type="button"
                         className="mq-btn text-red-300"
                         onClick={() => void handleWithdraw(sub)}
+                        disabled={withdrawingIds.has(sub.id)}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         撤回投稿
@@ -943,7 +971,7 @@ export default function EventBeatmapReviewModule({
           role="dialog"
           aria-modal="true"
           aria-label="投稿谱面"
-          onClick={() => !submitting && setSubmitOpen(false)}
+          onClick={() => !submitting && closeSubmit()}
         >
           <div className="mq-modal" onClick={(e) => e.stopPropagation()}>
             <div className="mq-modal-head">
@@ -952,7 +980,7 @@ export default function EventBeatmapReviewModule({
                 type="button"
                 className="mq-icon-btn"
                 disabled={submitting}
-                onClick={() => setSubmitOpen(false)}
+                onClick={closeSubmit}
                 aria-label="关闭"
               >
                 <X className="h-4 w-4" />
@@ -975,7 +1003,10 @@ export default function EventBeatmapReviewModule({
                 <button
                   type="button"
                   className={`mq-pill ${submitMode === 'link' ? 'is-active' : ''}`}
-                  onClick={() => setSubmitMode('link')}
+                  onClick={() => {
+                    setSubmitMode('link');
+                    setOszFile(null);
+                  }}
                 >
                   <Link2 className="h-3.5 w-3.5" />
                   osu! 谱面链接
@@ -1004,12 +1035,15 @@ export default function EventBeatmapReviewModule({
                 <label className="mq-field">
                   <span>选择 .osz 文件（最大 50 MB）</span>
                   <input
+                    key="osz"
                     type="file"
                     accept=".osz"
                     className="mq-input"
                     onChange={(e) => {
                       const f = e.target.files?.[0] ?? null;
                       if (f && f.size > EVENT_POST_OSZ_MAX_BYTES) {
+                        e.target.value = '';
+                        setOszFile(null);
                         toast.error('文件大小不能超过 50 MB');
                         return;
                       }
@@ -1058,7 +1092,7 @@ export default function EventBeatmapReviewModule({
               <button
                 type="button"
                 className="mq-btn"
-                onClick={() => setSubmitOpen(false)}
+                onClick={closeSubmit}
                 disabled={submitting}
               >
                 取消
@@ -1313,7 +1347,7 @@ export default function EventBeatmapReviewModule({
               </div>
             </div>
             <div className="mq-modal-foot">
-              <button type="button" className="mq-btn" onClick={() => setReviewersOpen(false)}>
+              <button type="button" className="mq-btn" disabled={reviewerBusy} onClick={() => setReviewersOpen(false)}>
                 关闭
               </button>
             </div>

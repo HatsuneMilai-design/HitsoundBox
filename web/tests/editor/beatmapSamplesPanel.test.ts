@@ -347,6 +347,20 @@ describe('BeatmapSamplesPanel', () => {
   const stashed = { id: 's1', groupIndex: 2, originKey: 'soft-hitclap2',
     source: { kind: 'embedded' as const, filename: 'clap.wav' } };
 
+  it.each(['mounted', 'stashed'])('旧音效库条目在 %s 行只显示槽位文件名', state => {
+    const data = createEmptyBeatmapData();
+    const source = { kind: 'library', entryKey: 'base|dir/electronic00.wav' } as const;
+    const originKey = 'soft-hitfinish';
+    if (state === 'mounted') data.sampleFiles[originKey] = source;
+    const stash = state === 'stashed' ? [{ id: 's1', groupIndex: 1, originKey, source }] : [];
+    const el = BeatmapSamplesPanelView({
+      ...props({ view: buildSampleGroups(data, stash) }), drag: dragState(),
+    });
+    const row = byId(el, state === 'mounted' ? 'bs-file-soft-hitfinish' : 'bs-stashed-s1')!;
+    expect(allText(row)).toContain('soft-hitfinish.wav');
+    expect(renderToStaticMarkup(row)).not.toContain('electronic00.wav · 音效库');
+  });
+
   it('已挂载行、未挂载行和组合展开层隐藏内嵌文件的防重名后缀', () => {
     const source = { kind: 'embedded', filename: 'soft-hitclap__2.wav' } as const;
     const data = createEmptyBeatmapData();

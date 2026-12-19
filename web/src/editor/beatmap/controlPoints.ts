@@ -143,7 +143,10 @@ export class ControlPoints {
     if (i < 0) i = 0;
     else while (i > 0 && this.redRows[i - 1].time === this.redRows[i].time) i--;
     const r = this.redRows[i];
-    return { time: r.time, beatLength: r.beatLength, meter: r.meter };
+    // Preserve malformed rows for round-trip export, but never use them as a clock.
+    const beatLength = Number.isFinite(r.beatLength) && r.beatLength > 0 && Number.isFinite(60000 / r.beatLength)
+      ? r.beatLength : DEFAULT_BEAT_LENGTH;
+    return { time: Number.isFinite(r.time) ? r.time : 0, beatLength, meter: r.meter };
   }
 
   /** 严格大于 t 的第一条红线，无则 null。 */
@@ -163,7 +166,7 @@ export class ControlPoints {
     const row = this.rows[i];
     if (row.uninherited) return 1;
     // NaN 比较全 false → speedMultiplier 保持 1（ppy 解码语义）。
-    if (!(row.beatLength < 0)) return 1;
+    if (!Number.isFinite(row.beatLength) || !(row.beatLength < 0)) return 1;
     return Math.min(10, Math.max(0.1, -100 / row.beatLength));
   }
 
@@ -211,11 +214,15 @@ export class ControlPoints {
    * （拖拽时用物件原时间做基准，避免拖过红线时网格跳变）。
    */
   snapTime(t: number, divisor: number, referenceTime?: number): number {
+    if (!Number.isFinite(t)) return 0;
+    if (!Number.isFinite(divisor) || divisor < 1) return t;
     const point = this.timingPointAt(referenceTime ?? t);
     const beatLength = point.beatLength / divisor;
+    if (!(beatLength > 0)) return t;
     const beats = (Math.max(t, 0) - point.time) / beatLength;
     let snapped = point.time + roundAwayFromZero(beats) * beatLength;
     if (snapped < 0) snapped += beatLength;
+    if (!Number.isFinite(snapped)) return t;
     if (referenceTime !== undefined) return snapped;
 
     const after = this.timingPointAfter(t);

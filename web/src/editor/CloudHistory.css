@@ -27,6 +27,16 @@
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .hsb-cloud-flyout {
+    animation: none;
+  }
+}
+
+:root[data-performance-mode='true'] .hsb-cloud-flyout {
+  animation: none !important;
+}
+
 .hsb-cloud-flyout-header {
   display: flex;
   flex-direction: column;

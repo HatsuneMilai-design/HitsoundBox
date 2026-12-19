@@ -68,3 +68,10 @@ describe('发布后旧分包失效的恢复', () => {
     expect(readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8')).toMatch(/<AppErrorBoundary>\s*<App \/>\s*<\/AppErrorBoundary>/);
   });
 });
+
+it('shares the error boundary cooldown with Vite preload failures', () => {
+  const source = readFileSync('src/main.tsx', 'utf8');
+  expect(source).not.toContain('hsb:preload-reload-at');
+  expect(source).toContain('canAutoReload(storage, now)');
+  expect(source).toContain('markAutoReload(storage, now)');
+});

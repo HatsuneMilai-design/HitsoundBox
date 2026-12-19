@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Loader2, LogIn, MessageSquare, Reply, Send, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { confirmDialog } from '@/components/ui';
 import { useStore } from '@/store';
 import { loginUrlFor } from '@/lib/route';
 import { safeHttpUrl } from '@/lib/safeUrl';
@@ -42,7 +43,7 @@ export default function EventCommentsSection({
   const [body, setBody] = useState('');
   const [replyTo, setReplyTo] = useState<EventPostComment | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(() => new Set());
 
   // 组织一二级楼层：若父评论已删除则自动提升为顶层，避免孤儿回复消失。
   const { roots, repliesByParent } = useMemo(() => {
@@ -89,7 +90,15 @@ export default function EventCommentsSection({
   };
 
   const handleDelete = async (comment: EventPostComment) => {
-    setDeletingId(comment.id);
+    if (deletingIds.has(comment.id)) return;
+    const confirmed = await confirmDialog({
+      title: '确认删除评论？',
+      description: '删除后无法恢复。',
+      confirmLabel: '确认删除',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
+    setDeletingIds(prev => new Set(prev).add(comment.id));
     try {
       await deleteEventCommentApi(postId, comment.id);
       if (replyTo?.id === comment.id) setReplyTo(null);
@@ -98,7 +107,11 @@ export default function EventCommentsSection({
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '删除评论失败');
     } finally {
-      setDeletingId(null);
+      setDeletingIds(prev => {
+        const next = new Set(prev);
+        next.delete(comment.id);
+        return next;
+      });
     }
   };
 
@@ -148,10 +161,10 @@ export default function EventCommentsSection({
                 <button
                   type="button"
                   className="ef-comment-action-btn is-danger"
-                  disabled={deletingId === comment.id}
+                  disabled={deletingIds.has(comment.id)}
                   onClick={() => void handleDelete(comment)}
                 >
-                  {deletingId === comment.id ? (
+                  {deletingIds.has(comment.id) ? (
                     <Loader2 size={12} className="animate-spin" />
                   ) : (
                     <Trash2 size={12} />

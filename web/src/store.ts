@@ -319,14 +319,19 @@ export const useStore = create<AppState>()(
       },
       logout: async () => {
         const session = apiSessionVersion();
+        const clearLocal = () => {
+          if (session !== apiSessionVersion()) return;
+          clearSignedInCookie();
+          if (!get().user) resetApiSession(); // An identity change otherwise invalidates in-flight requests.
+          set({ user: null, meChecked: true, myLibrariesTotal: null, myLibraries: [] });
+        };
         try {
           await logoutApi();
         } catch {
-          // 服务端注销请求失败（网络断开等）：前端状态仍清除，但通知调用方以便给出提示。
-          if (session === apiSessionVersion()) set({ user: null, myLibrariesTotal: null, myLibraries: [] });
           throw new Error('退出登录时服务器连接失败，本地已登出');
+        } finally {
+          clearLocal();
         }
-        if (session === apiSessionVersion()) set({ user: null, myLibrariesTotal: null, myLibraries: [] });
       },
 
       communityLibraries: [],

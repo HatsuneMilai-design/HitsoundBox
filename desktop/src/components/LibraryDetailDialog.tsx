@@ -1,4 +1,4 @@
-import { confirmDialog } from '@/components/ui/confirm-dialog';
+import { confirmDialog } from '@/components/ui';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import {
@@ -82,43 +82,30 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
   const serial = useRef({ value: 0 });
   const initialHasStatsRef = useRef(lib.avg_rating !== undefined && lib.rating_count !== undefined);
 
-  const load = useCallback(async (id: number) => {
+  const load = useCallback((id: number, silent = false) => {
     const counter = serial.current;
     const generation = ++counter.value;
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await fetchCommentsApi(id);
-      if (generation === counter.value) setComments(result.comments);
-    } catch (err) {
-      if (generation === counter.value) {
-        setError(err instanceof Error ? err.message : '评论加载失败，请重试');
-      }
-    } finally {
-      if (generation === counter.value) setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const counter = serial.current;
-    const generation = ++counter.value;
-    void fetchCommentsApi(libId)
-      .then((result) => {
-        if (generation === counter.value) {
-          setComments(result.comments);
-          setError(null);
-        }
+    return fetchCommentsApi(id)
+      .then(result => {
+        if (generation !== counter.value) return;
+        setComments(result.comments);
+        setError(null);
       })
-      .catch((err) => {
-        if (generation === counter.value) {
+      .catch(err => {
+        if (!silent && generation === counter.value) {
           setError(err instanceof Error ? err.message : '评论加载失败，请重试');
         }
       })
       .finally(() => {
         if (generation === counter.value) setLoading(false);
       });
+  }, []);
+
+  useEffect(() => {
+    const counter = serial.current;
+    void load(libId);
     return () => { counter.value++; };
-  }, [libId]);
+  }, [libId, load]);
 
   // 公开主页的库列表不带社交统计；打开详情时按 libId 补一次当前库数据（不因父组件新对象引用重复拉取）。
   useEffect(() => {
@@ -144,16 +131,7 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
   useSiteEvents(
     ['comments', 'libraries'],
     () => {
-      const counter = serial.current;
-      const generation = ++counter.value;
-      void fetchCommentsApi(libId)
-        .then((result) => {
-          if (generation === counter.value) {
-            setComments(result.comments);
-            setError(null);
-          }
-        })
-        .catch(() => { /* keep existing comments */ });
+      void load(libId, true);
       void fetchLibraryDetail(libId, { force: true })
         .then((detail) => {
           setInfo((prev) => ({
@@ -172,6 +150,12 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
     },
     { libraryId: libId },
   );
+
+  const refresh = () => {
+    setLoading(true);
+    setError(null);
+    void load(libId);
+  };
 
   const tree = useMemo(() => buildCommentTree(comments), [comments]);
 
@@ -413,7 +397,7 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
                 type="button"
                 className="ml-auto rounded px-1.5 py-0.5 text-[10px] text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/10 hover:text-[#FF66AB] active:scale-95 disabled:opacity-40"
                 disabled={loading}
-                onClick={() => void load(shown.id)}
+                onClick={refresh}
               >
                 刷新
               </button>
@@ -422,7 +406,7 @@ function LibraryDetailDialogContent({ lib }: { lib: CommunityLibrary }) {
             {error && (
               <div className="mt-3 rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-300">
                 {error}
-                <button type="button" className="ml-2 underline transition-opacity cursor-pointer hover:opacity-80 active:opacity-65" onClick={() => void load(shown.id)}>重试</button>
+                <button type="button" className="ml-2 underline transition-opacity cursor-pointer hover:opacity-80 active:opacity-65" onClick={refresh}>重试</button>
               </div>
             )}
 

@@ -3,7 +3,7 @@ import { confirmDialog } from '@/components/ui/confirm-dialog';
  * Phase I2 admin tabs: review queue (approve/reject + owner notification),
  * reports (resolve / dismiss / hide), comment moderation (hide / delete).
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useSiteEvents } from '@/lib/siteEvents';
 import { Check, Eye, Loader2, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import RevisionPreview from '@/components/RevisionPreview';
 import { formatBytes, parseUtcDate } from '@/lib/format';
-import { createLatestRequest } from '@/lib/latestRequest';
+import { useAdminQuery } from '@shared/lib/useAdminQuery';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
@@ -30,35 +30,13 @@ function relTime(iso: string): string {
 // ── review queue ─────────────────────────────────────────────────────────────
 
 export function AdminReview() {
-  const [libs, setLibs] = useState<AdminLibraryRow[] | null>(null);
   const [rejecting, setRejecting] = useState<AdminLibraryRow | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<AdminLibraryRow | null>(null);
-  const [error, setError] = useState('');
-  const latest = useRef(createLatestRequest());
-
-  const load = useCallback(async () => {
-    setError('');
-    try {
-      const result = await latest.current.run(() => fetchReviewQueueApi());
-      if (result.current) setLibs(result.value.libraries);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : '加载失败';
-      setError(msg);
-      toast.error(msg);
-    }
-  }, []);
-
-  useEffect(() => {
-    const request = latest.current;
-    queueMicrotask(() => void load());
-    return () => request.cancel();
-  }, [load]);
-
-  useSiteEvents(['admin', 'libraries'], () => {
-    void fetchReviewQueueApi().then((r) => setLibs(r.libraries)).catch(() => { /* keep existing */ });
-  });
+  const { data, error, load, refresh } = useAdminQuery(fetchReviewQueueApi);
+  const libs = data?.libraries;
+  useSiteEvents(['admin', 'libraries'], refresh);
 
   const act = async (lib: AdminLibraryRow, action: 'approve' | 'reject', rs = '') => {
     setBusy(true);
@@ -229,27 +207,10 @@ const REPORT_STATUS_LABEL: Record<string, string> = {
 
 export function AdminReports() {
   const [status, setStatus] = useState('open');
-  const [reports, setReports] = useState<ReportRow[] | null>(null);
-  const latest = useRef(createLatestRequest());
-
-  const load = useCallback(async () => {
-    try {
-      const result = await latest.current.run(() => fetchAdminReportsApi(status));
-      if (result.current) setReports(result.value.reports);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '加载失败');
-    }
-  }, [status]);
-
-  useEffect(() => {
-    const request = latest.current;
-    queueMicrotask(() => void load());
-    return () => request.cancel();
-  }, [load]);
-
-  useSiteEvents(['admin'], () => {
-    void fetchAdminReportsApi(status).then((r) => setReports(r.reports)).catch(() => { /* keep existing */ });
-  });
+  const query = useCallback(() => fetchAdminReportsApi(status), [status]);
+  const { data, load, refresh } = useAdminQuery(query);
+  const reports = data?.reports;
+  useSiteEvents(['admin'], refresh);
 
   const act = async (r: ReportRow, action: 'resolve' | 'dismiss' | 'hide') => {
     const label = action === 'resolve' ? '标记已处理' : action === 'dismiss' ? '忽略' : '隐藏目标并处理';
@@ -353,27 +314,10 @@ export function AdminReports() {
 
 export function AdminComments() {
   const [q, setQ] = useState('');
-  const [comments, setComments] = useState<AdminCommentRow[] | null>(null);
-  const latest = useRef(createLatestRequest());
-
-  const load = useCallback(async () => {
-    try {
-      const result = await latest.current.run(() => fetchAdminCommentsApi(q));
-      if (result.current) setComments(result.value.comments);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '加载失败');
-    }
-  }, [q]);
-
-  useEffect(() => {
-    const request = latest.current;
-    const t = setTimeout(() => void load(), 250);
-    return () => { clearTimeout(t); request.cancel(); };
-  }, [load]);
-
-  useSiteEvents(['admin', 'comments'], () => {
-    void fetchAdminCommentsApi(q).then((r) => setComments(r.comments)).catch(() => { /* keep existing */ });
-  });
+  const query = useCallback(() => fetchAdminCommentsApi(q), [q]);
+  const { data, load, refresh } = useAdminQuery(query, 250);
+  const comments = data?.comments;
+  useSiteEvents(['admin', 'comments'], refresh);
 
   const toggle = async (c: AdminCommentRow) => {
     const next = c.status === 'hidden' ? 'visible' : 'hidden';

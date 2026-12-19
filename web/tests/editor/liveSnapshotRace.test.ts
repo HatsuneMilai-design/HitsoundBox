@@ -227,7 +227,8 @@ function broadcastHarness() {
   });
   const run = new Function(...Object.keys(env),
     outputText + 'return { broadcast: startLiveBroadcast, toggleLiveBroadcast, markLocalProjectLoaded, ...remote };');
-  return { ...setupResult, embeddedNamesRef: env.embeddedNamesRef, addEmbeddedSample: env.addEmbeddedSample, startHosting: setupResult.session.startHosting, ...run(...Object.values(env)) as {
+  return { ...setupResult, setLiveRoomCode: env.setLiveRoomCode,
+    embeddedNamesRef: env.embeddedNamesRef, addEmbeddedSample: env.addEmbeddedSample, startHosting: setupResult.session.startHosting, ...run(...Object.values(env)) as {
     broadcast: () => Promise<void>; toggleLiveBroadcast: () => void; markLocalProjectLoaded: () => void;
     onRemoteOp: (op: Parameters<typeof applyRemoteOpToBeatmap>[1]) => void;
     onRejectedEmbeddedSample: NonNullable<LiveSessionCallbacks['onRejectedEmbeddedSample']>;
@@ -275,6 +276,27 @@ it('discards a remote sample if the host reloads during the filename lookup', as
   await pending;
   expect(save).not.toHaveBeenCalled();
   expect(addEmbeddedSample).not.toHaveBeenCalled();
+});
+
+it('leaves an active viewer room on local load even before the first remote map arrives', () => {
+  const { session, scope, markLocalProjectLoaded, setLiveRoomCode } = broadcastHarness();
+  session.isActive = true;
+  Object.assign(session, { getSnapshot: () => ({ phase: 'connected' }) });
+  markLocalProjectLoaded();
+  expect(session.stop).toHaveBeenCalledOnce();
+  expect(setLiveRoomCode).toHaveBeenCalledExactlyOnceWith(null);
+  expect(scope.toast.info).toHaveBeenCalledWith('已打开本地谱面，并退出当前协同直播');
+});
+
+it.each(['idle', 'starting', 'joining', 'host'])('keeps %s sessions untouched on local load', phase => {
+  const { session, scope, markLocalProjectLoaded, setLiveRoomCode } = broadcastHarness();
+  session.isActive = phase !== 'idle';
+  session.isHost = phase === 'host';
+  Object.assign(session, { getSnapshot: () => ({ phase: phase === 'host' ? 'connected' : phase }) });
+  markLocalProjectLoaded();
+  expect(session.stop).not.toHaveBeenCalled();
+  expect(setLiveRoomCode).not.toHaveBeenCalled();
+  expect(scope.toast.info).not.toHaveBeenCalled();
 });
 
 it('ignores a late viewer sample after loading a local project', async () => {

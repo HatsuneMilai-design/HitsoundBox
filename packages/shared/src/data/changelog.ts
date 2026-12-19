@@ -3,6 +3,27 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "full-audit-stability-live-editor-and-ui-polish",
+    "title": "编辑器协同与拖拽体验优化，社区、工坊、后台与桌面端多项问题修复",
+    "items": [
+      "编辑器优化时间轴选区、滑条尾与红绿线拖拽及协同跟随回放流畅度，修复只读模式下部分时间点控件未锁定的问题。",
+      "音效工坊调节单条音量时直接复用渲染缓存，不再打断试听或重复计算波形。",
+      "社区、活动详情与审图队列修复翻页刷新残留、重复操作与未保存离开提示，全站统一弹窗与下拉菜单层级并完善性能模式降级效果。",
+      "桌面端优化原生壳与前端热更新的提示优先级，保存本地谱面后自动刷新本地谱面库列表，同步补齐后台运维中心与文件试听能力。"
+    ],
+    "date": "2026-12-19",
+    "time": "17:45:00",
+    "timeSource": "record",
+    "kind": "fix",
+    "areas": [
+      "编辑器",
+      "音效工坊",
+      "社区",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "editor-my-favorites-my-sounds-and-folder-organizer",
     "title": "编辑器侧边栏新增「我的收藏」「我的音效」，个人主页支持音效目录拖拽整理",
     "items": [

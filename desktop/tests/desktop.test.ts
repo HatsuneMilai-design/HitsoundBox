@@ -586,7 +586,7 @@ it('matches numeric editor replies across concurrent saves, timeout and a new re
   const unsubscribe = subscribeDesktopHostMessages(msg => { messages.push(msg as { requestId?: unknown; save?: unknown }); }, ['flushBeforeClose']);
   try {
     const expired = requests.request(true);
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(await expired).toBe(false);
     const saving = requests.request(true);
     const discarding = requests.request(false);

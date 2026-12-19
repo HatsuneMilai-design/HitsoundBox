@@ -20,6 +20,7 @@ import { ensureSchemaOnce } from './schemaOnce';
 import { SQL_SESSION_LOOKUP } from './hotQueries';
 import { publicLibrarySql } from './publicLibraryPolicy';
 import { normalizeBoardMapping } from './boardMapping';
+import { STABLE_INDEX_PREFIX } from '../../src/lib/officialStable';
 import { ensureFavoriteBeatmaps, favoriteBeatmapSnapshotStatement, favoriteBeatmapSourceStatement, type FavoriteBeatmapSource } from './favoriteBeatmaps';
 
 // ── 底层小帮手：统一 prepare/bind/first/all/run 写法 ─────────────────────────
@@ -564,28 +565,25 @@ export async function updateFileDuration(
   }
 }
 
+export function insertFileStatement(db: D1Database, libraryId: number, row: {
+  filename: string; path: string; category?: string; format?: string; size?: number; duration?: number | null;
+}) {
+  return db.prepare(
+    `INSERT INTO library_files (library_id, filename, path, category, format, size, duration)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    libraryId, row.filename, row.path, row.category ?? '', row.format ?? '', row.size ?? 0,
+    Number.isFinite(row.duration) ? row.duration : null,
+  );
+}
+
 /**
  * Bulk insert files in a single batch（原实现为 BEGIN/COMMIT 事务；D1 用 batch 保证原子）。
  * rows: {filename, path, category, format, size, duration?}
  */
 export async function insertFiles(db: D1Database, libraryId: number, rows: any[]) {
   try {
-    const stmts = rows.map((r) =>
-      db
-        .prepare(
-          `INSERT INTO library_files (library_id, filename, path, category, format, size, duration)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          libraryId,
-          r.filename,
-          r.path,
-          r.category ?? '',
-          r.format ?? '',
-          r.size ?? 0,
-          Number.isFinite(r.duration) ? r.duration : null,
-        ),
-    );
+    const stmts = rows.map((r) => insertFileStatement(db, libraryId, r));
     if (stmts.length) await db.batch(stmts);
   } catch (err) {
     fail('写入文件清单失败')(err);
@@ -826,14 +824,42 @@ export async function favoriteCount(db: D1Database, targetType: string, targetId
   }
 }
 
+// Keys, counts and pages must fold the same official aliases and preserve textual library IDs.
+export const favoriteTargetSql = `CASE
+  WHEN target_type = 'file' AND sep > 1 AND sep < length(target_id)
+    AND substr(target_id, sep + 1, length(?)) <> ?
+    AND substr(target_id, sep + 1, length(?)) <> ?
+    AND EXISTS (
+      SELECT 1 FROM libraries l
+      WHERE substr(target_id, 1, sep - 1) NOT GLOB '*[^0-9]*'
+        AND l.id = CAST(substr(target_id, 1, sep - 1) AS INTEGER) AND l.is_system = 1
+    )
+  THEN substr(target_id, 1, sep) || ? || substr(target_id, sep + 1)
+  ELSE target_id END`;
+export const favoriteTargetArgs = [STABLE_INDEX_PREFIX, STABLE_INDEX_PREFIX, '__extra__/', '__extra__/', STABLE_INDEX_PREFIX] as const;
+
 /** Rows newest first; optional target_type filter. */
-export async function listFavorites(db: D1Database, userId: number, type: string | null = null, limit = 500) {
+export async function listFavorites(db: D1Database, userId: number, type: string | null = null, limit = 500, offset = 0) {
   try {
+    if (type === 'file') {
+      // Keep the newest original row so exact legacy storage paths still resolve.
+      return await all(db, `
+        SELECT id, user_id, target_type, target_id, created_at FROM (
+          SELECT *, ROW_NUMBER() OVER (
+            PARTITION BY ${favoriteTargetSql} ORDER BY created_at DESC, id DESC
+          ) AS rn
+          FROM (
+            SELECT *, instr(target_id, ':') AS sep FROM favorites
+            WHERE user_id = ? AND target_type = 'file'
+          )
+        ) WHERE rn = 1 ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+        [...favoriteTargetArgs, userId, limit, offset]);
+    }
     const sql =
       'SELECT * FROM favorites WHERE user_id = ?' +
       (type ? ' AND target_type = ?' : '') +
-      ' ORDER BY created_at DESC, id DESC LIMIT ?';
-    return type ? await all(db, sql, [userId, type, limit]) : await all(db, sql, [userId, limit]);
+      ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?';
+    return type ? await all(db, sql, [userId, type, limit, offset]) : await all(db, sql, [userId, limit, offset]);
   } catch (err) {
     fail('列出收藏失败')(err);
   }

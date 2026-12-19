@@ -1059,11 +1059,19 @@
 html[data-performance-mode="true"] .editor-midi-layer,
 html[data-performance-mode="true"] .editor-midi-popover,
 html[data-performance-mode="true"] .editor-midi-drop-overlay,
-html[data-reduced-transparency="true"] .editor-midi-layer,
-html[data-reduced-transparency="true"] .editor-midi-popover,
-html[data-reduced-transparency="true"] .editor-midi-drop-overlay {
+html[data-performance-mode="true"] .editor-midi-empty-synths {
   backdrop-filter: none;
   background: rgba(13, 12, 22, 0.96);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .editor-midi-layer,
+  .editor-midi-popover,
+  .editor-midi-drop-overlay,
+  .editor-midi-empty-synths {
+    backdrop-filter: none;
+    background: rgba(13, 12, 22, 0.96);
+  }
 }
 
 html[data-performance-mode="true"] .editor-midi-layer {

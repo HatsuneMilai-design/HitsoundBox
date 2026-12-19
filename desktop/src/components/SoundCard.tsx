@@ -40,6 +40,8 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
   const libraries = useStore((s) => s.communityLibraries);
   const user = useStore((s) => s.user);
   const sourceKey = entryKey(sound);
+  const latestSound = useRef(sound);
+  useEffect(() => { latestSound.current = sound; }, [sound]);
   // 旧路径别名可能指向同一静态文件；每条收藏仍有独立试听归属，避免两行一起起播。
   const myKey = favorite ? `favorite:${favorite.targetId}` : sourceKey;
   const isPlaying = playingPath === myKey;
@@ -86,7 +88,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
       // 播放请求留在全站状态里；卡片卸载（离开首页、列表滚出）后再挂载会把它当成新请求重播，故一并撤销。
       useStore.getState().clearPlayRequest(myKey);
     };
-  }, [myKey, setPlayingPath]);
+  }, [myKey, sourceKey, setPlayingPath]);
 
   useEffect(() => {
     if (playingPath !== myKey) {
@@ -96,10 +98,11 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     }
   }, [playingPath, myKey]);
 
+  const reqTs = playRequest?.path === myKey ? playRequest.ts : undefined;
   useEffect(() => {
-    if (!playRequest || playRequest.path !== myKey || playRequest.ts === lastReqTs.current) return;
-    const reqTs = playRequest.ts;
+    if (reqTs === undefined || reqTs === lastReqTs.current) return;
     lastReqTs.current = reqTs;
+    const sound = latestSound.current;
     let live = true;
     const current = () => {
       const state = useStore.getState();
@@ -169,8 +172,10 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
       clearLoadingTimer();
       handle.stop();
       if (playbackRef.current === handle) playbackRef.current = null;
+      const state = useStore.getState();
+      if (state.playingPath === myKey && state.playRequest?.path !== myKey) setPlayingPath(null);
     };
-  }, [playRequest, myKey, sound, setPlayingPath]);
+  }, [reqTs, myKey, sourceKey, setPlayingPath]);
 
   useEffect(() => {
     playbackRef.current?.setVolume(volume);

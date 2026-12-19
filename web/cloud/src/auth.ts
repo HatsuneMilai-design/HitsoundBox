@@ -25,7 +25,7 @@ import {
   USER_ROLES,
 } from './db';
 import { getOsuOAuthConfig, parseIdList, type Env } from './env';
-import { json, parseCookies, sessionSubjectForStatus, statusGuard, SESSION_COOKIE } from './guards';
+import { errorResponse, json, parseCookies, sessionSubjectForStatus, statusGuard, SESSION_COOKIE } from './guards';
 import { readBoundedBody } from './bodyLimit';
 import { normalizeLibraryQuery } from '../../src/lib/libraryUrl';
 import { revokeSiteEventsForUser } from './siteEvents';
@@ -53,7 +53,7 @@ const NEXT_COOKIE = 'osu_oauth_next';
  * 其他地址一律回首页，杜绝开放跳转。
  */
 const NEXT_PATH_RE =
-  /^\/(?:editor|me|changelog|workshop|download|licenses|newcomer-event|events(?:\/[a-z0-9_-]{4,64})?|mod-queue(?:\/[1-9]\d{0,11})?|l\/[a-z0-9]{4,12}|admin(?:\/(?:users|libraries|files|review|event-reviewers|reports|comments|settings|storage|backup|changelog|logs))?|user\/[1-9]\d{0,11})$/;
+  /^\/(?:editor|me|changelog|workshop|download|licenses|newcomer-event|events(?:\/[a-z0-9_-]{4,64})?|mod-queue(?:\/[1-9]\d{0,11})?|l\/[a-z0-9]{4,12}|admin(?:\/(?:users|libraries|files|review|event-reviewers|reports|comments|settings|storage|operations|backup|changelog|logs))?|user\/[1-9]\d{0,11})$/;
 
 /** Only known local pages; discards unrelated query parameters. */
 export function safeNextPath(raw: string | null | undefined): string {
@@ -546,11 +546,17 @@ export async function apiPatchMe(request: Request, env: Env): Promise<Response> 
 
 export async function apiAuthLogout(request: Request, env: Env): Promise<Response> {
   const token = parseCookies(request.headers.get('Cookie'))[SESSION_COOKIE];
-  if (token) {
-    const session = await deleteSession(env.DB, token);
-    if (session) await revokeSiteEventsForUser(env, session.userId, 'close', session.sessionHash);
+  let res: Response;
+  try {
+    if (token) {
+      const session = await deleteSession(env.DB, token);
+      if (session) await revokeSiteEventsForUser(env, session.userId, 'close', session.sessionHash);
+    }
+    res = json({ ok: true });
+  } catch (error) {
+    // Expire the browser credentials even if the server could not revoke the session.
+    res = errorResponse(error, 'auth.logout');
   }
-  const res = json({ ok: true });
   res.headers.append('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureSuffix(request)}`);
   res.headers.append('Set-Cookie', clearSignedInCookie(request));
   return res;

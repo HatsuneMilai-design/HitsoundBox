@@ -1,5 +1,5 @@
 import { isValidElement, type ReactNode } from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EditorQueuePanel } from '../src/editor/EditorQueuePanel';
 import { readEditorQueueContext, writeEditorQueueContext } from '../src/lib/editorQueueContext';
 import EventFeedSection from '../src/components/events/EventFeedSection';
@@ -29,9 +29,17 @@ vi.mock('react', async original => ({
 vi.mock('@/store', () => ({ useStore: (selector: (state: unknown) => unknown) => selector({user: h.user}) }));
 vi.mock('@/lib/siteEvents', () => ({ useActivePageRefresh: ({onRefresh}: {onRefresh: () => Promise<void>}) => { h.refresh = onRefresh; } }));
 vi.mock('@/lib/eventPostsApi', async original => ({
-  ...await original<typeof import('../src/lib/eventPostsApi')>(), fetchEventTimeline:h.timeline, deleteEventPostApi:h.remove, fetchEventPostsApi: h.list, fetchEventPostDetailApi: h.detail, reviewEventSubmissionApi: h.saveNote,
+  ...await original<typeof import('../src/lib/eventPostsApi')>(), fetchEventTimeline:h.timeline, deleteEventPostApi:h.remove, fetchEventPostsApi: h.list, reviewEventSubmissionApi: h.saveNote,
 }));
 vi.mock('@/components/events/EventBeatmapReviewModule', () => ({ default: () => null }));
+// Exercise the real error parser, including responses with a server-provided message.
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const result = await h.detail(decodeURIComponent(url.slice('/api/events/posts/'.length)), init?.signal);
+    if (result instanceof Response) return result;
+    return result === null ? new Response(null, { status: 404 }) : Response.json(result);
+  }));
+});
 afterEach(() => { h.state = []; h.effects = []; vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 function elements(node: ReactNode): Array<{ type: unknown; children: ReactNode; label?: string; click?: () => void }> {
@@ -118,6 +126,52 @@ it('discards an inactive post when an event arrives while another detail is view
   open('A');
   h.effects.forEach(effect => effect());
   await vi.waitFor(() => expect(h.detail.mock.calls.map(c => c[0])).toEqual(['A', 'B', 'A']));
+});
+
+it('keeps the submission module mounted on silent failure only for the same post', async () => {
+  const view = (postId: string) => {
+    h.cursor = 0;
+    h.effects = [];
+    return elements(EventFeedSection({ postId, onSelectPost: vi.fn() }));
+  };
+  const title = 'Submission event';
+  h.detail.mockReset().mockResolvedValueOnce({
+    post: { id: 'A', title, body: '', category: 'event', featureType: 'beatmap_review',
+      author: { avatar: '', username: 'me' }, publishedAt: 1 },
+    comments: [], review: {},
+  }).mockRejectedValue(new Error('offline'));
+  view('A');
+  await h.refresh();
+  expect(view('A').some(e => e.children === title)).toBe(true);
+  await h.refresh();
+  expect(view('A').some(e => e.children === title)).toBe(true);
+  view('B');
+  await h.refresh();
+  expect(view('B').some(e => e.children === 'offline')).toBe(true);
+});
+
+it.each([401, 403, 404, 500])('handles HTTP %i during a silent detail refresh', async status => {
+  const postId = 'event/1';
+  const view = () => {
+    h.cursor = 0;
+    h.effects = [];
+    return elements(EventFeedSection({ postId, onSelectPost: vi.fn() }));
+  };
+  h.detail.mockReset().mockResolvedValueOnce({
+    post: { id: postId, title: 'old detail', body: '', category: 'event', featureType: 'none',
+      author: { avatar: '', username: 'mapper' }, publishedAt: 1 }, comments: [],
+  }).mockResolvedValueOnce(Response.json({ error: 'server error' }, { status }));
+  view();
+  await h.refresh();
+  expect(view().some(e => e.children === 'old detail')).toBe(true);
+  await h.refresh();
+  expect(fetch).toHaveBeenLastCalledWith('/api/events/posts/event%2F1', {
+    credentials: 'include', signal: expect.any(AbortSignal),
+  });
+  const result = view().map(e => e.children);
+  expect(result.includes('old detail')).toBe(status === 500);
+  if (status === 404) expect(result).toContain('文章不存在或已被删除');
+  if (status === 401 || status === 403) expect(result).toContain('server error');
 });
 
 it('forgets a locally deleted detail before any realtime notification', async () => {

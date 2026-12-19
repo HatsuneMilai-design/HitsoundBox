@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 're
 import { toast } from 'sonner';
 import { useStore } from './store';
 import { startSiteEvents, stopSiteEvents } from './lib/siteEvents';
-import { editorReturnHistoryState, consumeEditorReturn, restoreEditorReturnScroll } from './lib/editorReturn';
+import { captureHistoryEntry, editorReturnHistoryState, consumeEditorReturn, restoreEditorReturnScroll } from './lib/editorReturn';
 import { pathForRoute, routeFromPath, titleForRoute } from './lib/route';
 import { Toaster } from '@/components/ui/sonner';
 import { cancelAll, ConfirmDialogHost } from '@/components/ui/confirm-dialog';
@@ -108,9 +108,10 @@ function MainApp() {
     u.searchParams.delete('login_error');
     u.searchParams.delete('retry_after');
     const qs = u.searchParams.toString();
-    window.history.replaceState(null, '', u.pathname + (qs ? `?${qs}` : '') + u.hash);
+    window.history.replaceState(window.history.state, '', u.pathname + (qs ? `?${qs}` : '') + u.hash);
   }, []);
 
+  const restoreEntry = useRef<() => void>(() => {});
   const firstRouteSync = useRef(true);
   useEffect(() => {
     const route = { view, viewUserId, adminTab, liveRoomCode, modQueueOsuId, eventPostId, modQueueTab };
@@ -118,11 +119,12 @@ function MainApp() {
     document.title = titleForRoute(route);
     if (window.location.pathname !== path) {
       if (firstRouteSync.current) {
-        window.history.replaceState(null, '', path + window.location.search + window.location.hash);
+        window.history.replaceState(window.history.state, '', path + window.location.search + window.location.hash);
       } else {
         window.history.pushState(view === 'editor' ? editorReturnHistoryState() : null, '', path);
       }
     }
+    restoreEntry.current = captureHistoryEntry();
     firstRouteSync.current = false;
   }, [view, viewUserId, adminTab, liveRoomCode, modQueueOsuId, eventPostId, modQueueTab]);
 
@@ -143,23 +145,11 @@ function MainApp() {
       }
       const nextRoute = routeFromPath(window.location.pathname);
       if (setRoute(nextRoute)) {
+        restoreEntry.current = captureHistoryEntry();
         if (nextRoute.view === 'changelog') useStore.getState().syncChangelogTargetFromLocation();
         return;
       }
-      const s = useStore.getState();
-      window.history.pushState(
-        null,
-        '',
-        pathForRoute({
-          view: s.view,
-          viewUserId: s.viewUserId,
-          adminTab: s.adminTab,
-          liveRoomCode: s.liveRoomCode,
-          modQueueOsuId: s.modQueueOsuId,
-          eventPostId: s.eventPostId,
-          modQueueTab: s.modQueueTab,
-        }),
-      );
+      restoreEntry.current();
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -182,7 +172,7 @@ function MainApp() {
           ⚠️ 账号处于警告状态{user.status_reason ? `：${user.status_reason}` : ''}（功能不受限制，请遵守社区规范）
         </div>
       )}
-      <AppErrorBoundary resetKey={`${shownView}:${shownUserId ?? ''}`}>
+      <AppErrorBoundary resetKey={`${shownView}:${shownUserId ?? ''}:${modQueueOsuId ?? ''}`}>
         <DesktopShell shownView={shownView} shownUserId={shownUserId} />
       </AppErrorBoundary>
       {libraryDetail && (
@@ -215,9 +205,9 @@ function MainApp() {
                 right: 'auto',
                 bottom: 'auto',
                 width: 'var(--editor-toast-width, min(360px, calc(100vw - 92px)))',
-                zIndex: 45,
+                zIndex: 105,
               }
-            : undefined
+            : { zIndex: 105 }
         }
       />
       <TutorialGate activeView={tutorialView} />

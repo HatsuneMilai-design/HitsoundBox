@@ -84,3 +84,33 @@ export function restoreEditorReturnScroll(): (() => void) | undefined {
   update();
   return stop;
 }
+
+/** popstate already points at the destination. Keep the entry the guard may need to restore. */
+export function captureHistoryEntry() {
+  const { pathname, search, hash } = window.location;
+  const { state } = window.history;
+  // Navigation API indices let us undo a blocked traversal without changing either stack.
+  const navigation = (window as Window & { navigation?: {
+    currentEntry: { index: number; key: string } | null;
+    entries(): { key: string }[];
+  } }).navigation;
+  const entry = navigation?.currentEntry;
+  return () => {
+    const current = navigation?.currentEntry;
+    if (entry && current && entry.index >= 0 && current.index >= 0 &&
+        navigation?.entries()[entry.index]?.key === entry.key) {
+      const delta = entry.index - current.index;
+      if (delta) window.history.go(delta);
+      return;
+    }
+
+    // Without indices, a blocked Forward can leave an unrelated page immediately
+    // behind the restored editor. Rebuild the validated return pair in that case.
+    const target = readTarget(state);
+    const location = window.location;
+    if (target && target.url !== location.pathname + location.search + location.hash) {
+      window.history.pushState(null, '', target.url);
+    }
+    window.history.pushState(state, '', pathname + search + hash);
+  };
+}

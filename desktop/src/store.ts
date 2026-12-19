@@ -23,7 +23,9 @@ import {
 import { routeFromPath, type AdminTab, type ModQueueTab, type Route } from './lib/route';
 import { requestLeave } from './lib/leaveGuard';
 import { clearSignedInCookie, hasSignedInCookie } from './lib/signedIn';
-import { getDesktopBridge, getDesktopUser, postDesktopMessage, syncDesktopSignedInCookie } from './lib/desktopBridge';
+import { authGetState, authLogout } from './desktop/tauriApi';
+import { useDesktopStore } from './desktop/desktopStore';
+import { setDesktopBridgeIdentity, getDesktopBridge, getDesktopUser, postDesktopMessage, syncDesktopSignedInCookie } from './lib/desktopBridge';
 import { invalidateAudioCache } from './lib/audioCache';
 import { buildLibraryQuery } from './lib/libraryUrl';
 import { buildChangelogUrl, normalizeChangelogEntryId, parseChangelogEntryFromSearch } from './lib/changelog';
@@ -351,14 +353,36 @@ export const useStore = create<AppState>()(
       },
       logout: async () => {
         const session = apiSessionVersion();
+        const clearLocal = () => {
+          if (session !== apiSessionVersion()) return;
+          setDesktopBridgeIdentity(false, null);
+          useDesktopStore.getState().setUnreadCount(0);
+          clearSignedInCookie();
+          if (!get().user) resetApiSession(); // An identity change otherwise invalidates in-flight requests.
+          set({ user: null, meChecked: true, myLibrariesTotal: null, myLibraries: [] });
+        };
+        if (getDesktopBridge()) {
+          // Native logout owns the persisted credentials. Remote revocation may fail after local sign-out.
+          let failure: unknown;
+          const snapshot = await authLogout().catch((error: unknown) => {
+            failure = error;
+            return authGetState().catch(() => null);
+          });
+          if (snapshot && !snapshot.signedIn && session === apiSessionVersion()
+            && snapshot.generation >= useDesktopStore.getState().auth.generation) {
+            useDesktopStore.getState().setAuth(snapshot);
+            clearLocal();
+          }
+          if (failure) throw failure;
+          if (snapshot) return;
+        }
         try {
           await logoutApi();
         } catch {
-          // 服务端注销请求失败（网络断开等）：前端状态仍清除，但通知调用方以便给出提示。
-          if (session === apiSessionVersion()) set({ user: null, myLibrariesTotal: null, myLibraries: [] });
           throw new Error('退出登录时服务器连接失败，本地已登出');
+        } finally {
+          clearLocal();
         }
-        if (session === apiSessionVersion()) set({ user: null, myLibrariesTotal: null, myLibraries: [] });
       },
 
       communityLibraries: [],

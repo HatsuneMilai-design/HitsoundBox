@@ -1,4 +1,4 @@
-import { confirmDialog, promptDialog } from '@/components/ui/confirm-dialog';
+import { confirmDialog, promptDialog } from '@/components/ui';
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
   ChevronDown,
@@ -396,25 +396,27 @@ export default function LibraryFilesDialog({
     }
   };
 
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen) {
-      onOpenChange(true);
-      return;
+  const confirming = useRef(false);
+  const canLeave = async () => {
+    if (busy || confirming.current) return false;
+    if (!organizePlan.hasChanges) return true;
+    const generation = serial.current.value;
+    confirming.current = true;
+    try {
+      const confirmed = await confirmDialog({
+        tone: 'danger',
+        title: '放弃未保存的目录调整？',
+        description: '当前还有尚未提交的目录或文件调整，关闭弹窗后更改不会生效。',
+        confirmLabel: '放弃并关闭',
+        cancelLabel: '继续整理',
+      });
+      return confirmed && generation === serial.current.value;
+    } finally {
+      confirming.current = false;
     }
-    if (busy) return;
-    if (!organizePlan.hasChanges) {
-      onOpenChange(false);
-      return;
-    }
-    void confirmDialog({
-      tone: 'danger',
-      title: '放弃未保存的目录调整？',
-      description: '当前还有尚未提交的目录或文件调整，关闭弹窗后更改不会生效。',
-      confirmLabel: '放弃并关闭',
-      cancelLabel: '继续整理',
-    }).then((confirmed) => {
-      if (confirmed) onOpenChange(false);
-    });
+  };
+  const handleOpenChange = async (nextOpen: boolean) => {
+    if (nextOpen || await canLeave()) onOpenChange(nextOpen);
   };
 
   const q = query.trim().toLowerCase();
@@ -719,7 +721,7 @@ export default function LibraryFilesDialog({
                                 <div className="truncate text-[10px] text-zinc-500" title={file.path}>
                                   {file.path} · {file.source.format.toUpperCase()} · {formatBytes(file.source.size)} · {formatDuration(file.source.duration)}
                                 </div>
-                                <SoundSourceAttribution source={file.source.source} currentLibraryId={lib.id} onNavigate={() => handleOpenChange(false)} />
+                                <SoundSourceAttribution source={file.source.source} currentLibraryId={lib.id} beforeNavigate={canLeave} onNavigate={() => onOpenChange(false)} />
                               </div>
                               <button type="button" disabled={!!busy} title="重命名 / 修改路径" aria-label={`重命名 ${file.name}`} onClick={() => { setRenamePath(file.path); setRenameValue(file.path); }} className="rounded-md p-1.5 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"><Pencil size={14} /></button>
                               <button type="button" disabled={!!busy || organizePlan.hasChanges} title={organizePlan.hasChanges ? '请先保存或还原目录调整' : '替换文件'} aria-label={`替换 ${file.name}`} onClick={() => chooseReplace(file.originalPath)} className="rounded-md p-1.5 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"><Upload size={14} /></button>

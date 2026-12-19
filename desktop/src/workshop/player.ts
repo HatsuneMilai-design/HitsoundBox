@@ -1,3 +1,4 @@
+import { renderPatchKey } from '@shared/workshop/trackRender';
 import { createStandalonePeakLimiterBus, type LimiterBus, type LimiterContextLike } from '@/lib/audio/peakLimiterBus';
 import { claimAudition, releaseAudition, type AuditionOwner } from '@/lib/audio/auditionGate';
 import { musicDucking } from '@/lib/audio/musicDucking';
@@ -19,7 +20,7 @@ export class WorkshopPlayer {
   private volume = .5;
   private serial = 0;
   private held = new Map<string, { note: number; serial: number }>();
-  private voices = new Map<number, { source: AudioBufferSourceNode; gain: GainNode }>();
+  private voices = new Map<number, { source: AudioBufferSourceNode; gain: GainNode; velocity?: number }>();
   private cache = new Map<string, AudioBuffer>();
   private pending = new Map<string, Promise<AudioBuffer>>();
   private renderQueue: RenderTask[] = [];
@@ -54,7 +55,21 @@ export class WorkshopPlayer {
     return this.context;
   }
   configure(patch: Patch, sample: AudioBuffer | null): void {
+    if (sample === this.sample && renderPatchKey(this.patch) === renderPatchKey(patch)) {
+      this.stopPrefix('preview:mix');
+      this.patch = patch;
+      this.setTrackGain(patch.gain ?? 1);
+      return;
+    }
     this.stopAll(); this.patch = patch; this.sample = sample; this.cache.clear();
+  }
+  setTrackGain(value: number): void {
+    const level = Math.max(0, Math.min(2, value));
+    this.patch = { ...this.patch, gain: level };
+    if (!this.context) return;
+    for (const { gain, velocity } of this.voices.values()) {
+      if (velocity !== undefined) gain.gain.setTargetAtTime(velocity * level, this.context.currentTime, .01);
+    }
   }
   setVolume(volume: number): void {
     this.volume = volume;
@@ -119,7 +134,7 @@ export class WorkshopPlayer {
       source.buffer = buffer; source.loop = this.patch.mode === 'synth' && this.patch.loop === true;
       gain.gain.value = Math.max(0, Math.min(1, velocity)) * Math.max(0, Math.min(2, this.patch.gain ?? 1));
       source.connect(gain).connect(this.output!);
-      this.voices.set(token.serial, { source, gain });
+      this.voices.set(token.serial, { source, gain, velocity: Math.max(0, Math.min(1, velocity)) });
       source.onended = () => {
         source.disconnect(); gain.disconnect(); this.voices.delete(token.serial);
         if (id.startsWith('preview:') && this.held.get(id) === token) { this.held.delete(id); this.notify(); }

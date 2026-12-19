@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ListMusic, ArrowRight } from 'lucide-react';
 import { useStore } from '@/store';
 import { fetchModQueueByUserApi, type ModQueueSummary } from '@/lib/modQueueApi';
+import { createLatestRequest } from '@/lib/latestRequest';
 import { useSiteEvents } from '@/lib/siteEvents';
 
 interface ModQueueProfileCardProps {
@@ -18,25 +19,23 @@ export function ModQueueProfileCard({ osuId, isOwnProfile = false }: ModQueuePro
     loaded: false,
   });
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchModQueueByUserApi(osuId)
-      .then((res) => {
-        if (!cancelled) setState({ osuId, queue: res.queue, loaded: true });
-      })
-      .catch(() => {
-        if (!cancelled) setState({ osuId, queue: null, loaded: true });
-      });
-    return () => {
-      cancelled = true;
-    };
+  const request = useRef(createLatestRequest());
+  const load = useCallback(async () => {
+    try {
+      const result = await request.current.run(signal => fetchModQueueByUserApi(osuId, undefined, signal));
+      if (result.current) setState({ osuId, queue: result.value.queue, loaded: true });
+    } catch {
+      setState(prev => prev.osuId === osuId && prev.loaded ? prev : { osuId, queue: null, loaded: true });
+    }
   }, [osuId]);
 
-  useSiteEvents(['mod_queues'], () => {
-    void fetchModQueueByUserApi(osuId)
-      .then((res) => setState({ osuId, queue: res.queue, loaded: true }))
-      .catch(() => { /* keep existing card state */ });
-  });
+  useEffect(() => {
+    const current = request.current;
+    void load();
+    return () => current.cancel();
+  }, [load]);
+
+  useSiteEvents(['mod_queues'], load);
 
   const current = state.osuId === osuId ? state : null;
   if (!current?.loaded) return null;

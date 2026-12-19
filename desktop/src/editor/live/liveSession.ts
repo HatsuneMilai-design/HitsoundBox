@@ -444,6 +444,7 @@ export class LiveSession {
   private p2pAssets: LiveAssetManifest | null = null;
   private hostMapSnapshot: LiveMapSnapshot | null = null;
   private appliedAudioSha: string | null = null;
+  private audioRead: Promise<ArrayBuffer> | null = null;
   private appliedBackgroundSha: string | null = null;
   private readonly sampleVersions = new Map<string, number>();
   private readonly appliedEmbeddedShas = new Map<string, string>();
@@ -465,6 +466,8 @@ export class LiveSession {
   // WebRTC P2P 二进制资源传输状态
   private nextP2pReqId = 1;
   private activeP2pUploads = 0;
+  private activeP2pDownloads = 0;
+  private readonly waitingP2pDownloads = new Set<() => void>();
   private readonly p2pSendChains = new Map<string, Promise<void>>();
   private readonly p2pQueuedShasByPeer = new Map<string, Set<string>>();
   private readonly p2pPendingBySha = new Map<string, P2pIncomingTransfer>();
@@ -1896,8 +1899,18 @@ export class LiveSession {
     }, delay);
   }
 
-  private initRtcMesh(self: LiveParticipant, participants: readonly LiveParticipant[]): void {
+  private resetRtcMesh(): void {
+    this.rejectAllPendingP2pTransfers(new Error('P2P 资源通道已关闭'));
+    this.p2pSendChains.clear();
+    this.p2pQueuedShasByPeer.clear();
+    this.activeP2pUploads = 0;
     this.rtc?.dispose();
+    this.rtc = null;
+    for (const wake of this.waitingP2pDownloads) wake();
+  }
+
+  private initRtcMesh(self: LiveParticipant, participants: readonly LiveParticipant[]): void {
+    this.resetRtcMesh();
     this.rtc = new LiveRtcMesh({
       isHost: self.isHost,
       selfClientId: self.clientId,
@@ -2042,6 +2055,24 @@ export class LiveSession {
     }
   }
 
+  // A welcome has no op IDs. Capture pending uploads before replacing the bindings
+  // so a removed filename still has its original casing and optimistic hash.
+  private rejectMissingPendingSamples(mapId: string, assets: LiveAssetManifest): Set<string> {
+    const missing = new Set<string>();
+    const pending: LiveAssetManifest = { audio: null, background: null, embeddedSamples: {} };
+    for (const entry of this.pendingLocalOps.values()) {
+      if (entry.mapId === mapId) applyLiveOpAssetsToManifest(pending, entry.op);
+    }
+    for (const [key, ref] of Object.entries(pending.embeddedSamples)) {
+      if (assets.embeddedSamples[key] || assets.mirrorHashes?.[`sample:${key}`]) continue;
+      const current = this.uploadedAssetRefs.get(key) ?? this.currentAssets.embeddedSamples[key];
+      if (current && current.sha256 !== ref.sha256) continue;
+      if (current) missing.add(key);
+      this.callbacks.onRejectedEmbeddedSample?.(ref.filename, ref.sha256);
+    }
+    return missing;
+  }
+
   private renderReconciledBeatmap(confirmed: LiveMapSnapshot, manifestChanged = false): void {
     const pending = [...this.pendingLocalOps.values()].filter(entry => entry.mapId === confirmed.mapId);
     this.reconciling = pending.length > 0;
@@ -2151,11 +2182,14 @@ export class LiveSession {
           const serverAssets = sanitizeLiveAssetManifestClient(msg.map.assets);
           if (needsReconcile) {
             // Welcome does not carry acknowledged op IDs. Replaying in-flight edits could duplicate them.
+            const superseded = uncertain ? this.rejectMissingPendingSamples(msg.map.mapId, serverAssets) : new Set<string>();
             if (uncertain) this.pendingLocalOps.clear();
             // A missing echo is retryable. A changed server binding supersedes the snapshot upload.
             const prevConfirmedSamples = this.hostMapSnapshot?.assets.embeddedSamples ?? {};
             // A confirmed sample can still be hashing, with no task or local binding yet.
-            const superseded = new Set(Object.keys(prevConfirmedSamples).filter(key => !serverAssets.embeddedSamples[key]));
+            for (const key of Object.keys(prevConfirmedSamples)) {
+              if (!serverAssets.embeddedSamples[key]) superseded.add(key);
+            }
             for (const [taskKey, entry] of this.hostUploadedTasks) {
               if (entry.task.role !== 'sample') continue;
               const key = entry.task.filename.toLowerCase();
@@ -3256,7 +3290,6 @@ export class LiveSession {
 
   private applyIncomingMapSnapshot(code: string, snapshot: LiveMapSnapshot): void {
     this.reconciling = false;
-    this.pendingLocalOps.clear();
     const sanitizedSet = sanitizeLiveDifficultySet(snapshot.difficultySet);
     const nextHostDiffId = sanitizedSet?.currentId ?? null;
     const nextSetId = typeof snapshot.setId === 'string' && snapshot.setId.length > 0 ? snapshot.setId : null;
@@ -3278,6 +3311,12 @@ export class LiveSession {
       difficultySet: sanitizedSet,
       assets: sanitizeLiveAssetManifestClient(snapshot.assets),
     };
+
+    if (this.pendingLocalOps.size && this.currentMapId === normalizedSnap.mapId) {
+      const missing = this.rejectMissingPendingSamples(normalizedSnap.mapId, normalizedSnap.assets);
+      for (const key of missing) this.invalidateEmbeddedSample(key);
+    }
+    this.pendingLocalOps.clear();
 
     const action = decideViewerHostSwitchAction({
       prevSetId,
@@ -3732,12 +3771,20 @@ export class LiveSession {
           p2pAvailable: Boolean(audioP2p),
           signal, current,
         });
-        if (!current()) return;
-        if (this.appliedAudioSha === audioRef.sha256) return;
-        const bytes = await blob.arrayBuffer();
-        if (!current() || this.appliedAudioSha === audioRef.sha256) return;
-        this.appliedAudioSha = audioRef.sha256;
-        this.callbacks.onRemoteAudio(audioRef.filename, bytes);
+        // Repeated welcomes/manifests share downloads, but decoding also needs a full buffer.
+        const needed = () => current() && this.appliedAudioSha !== audioRef.sha256 &&
+          (this.currentAssets.audio ?? this.p2pAssets?.audio)?.sha256 === audioRef.sha256;
+        while (this.audioRead && needed()) await this.audioRead.catch(() => {});
+        if (!needed()) return;
+        this.audioRead = blob.arrayBuffer();
+        try {
+          const bytes = await this.audioRead;
+          if (!needed()) return;
+          this.appliedAudioSha = audioRef.sha256;
+          this.callbacks.onRemoteAudio(audioRef.filename, bytes);
+        } finally {
+          this.audioRead = null;
+        }
       });
     }
 
@@ -3921,14 +3968,13 @@ export class LiveSession {
     this.bumpP2pTransferTimer(pending);
   }
 
+  private uploadLimitReached(sha256: string): boolean {
+    const limit = this.uploadedToR2Shas.has(sha256) ? P2P_MAX_CONCURRENT_STREAMS : P2P_MAX_CONCURRENT_STREAMS * 2;
+    return this.activeP2pUploads >= limit;
+  }
+
   private enqueueP2pSend(peerId: string, sha256: string): void {
-    const entry = this.localAssetBlobs.get(sha256);
-    const hardLimit = P2P_MAX_CONCURRENT_STREAMS * 2;
-    if (
-      !entry ||
-      this.activeP2pUploads >= hardLimit ||
-      (this.activeP2pUploads >= P2P_MAX_CONCURRENT_STREAMS && this.uploadedToR2Shas.has(sha256))
-    ) {
+    if (!this.localAssetBlobs.has(sha256) || this.uploadLimitReached(sha256)) {
       this.rtc?.sendAssetControl(peerId, { type: 'miss', sha256 });
       return;
     }
@@ -3945,11 +3991,13 @@ export class LiveSession {
     queued.add(sha256);
     const prev = this.p2pSendChains.get(peerId) ?? Promise.resolve();
     const next = prev
-      .then(() => this.streamBlobToPeer(peerId, sha256))
+      .then(() => {
+        if (this.p2pQueuedShasByPeer.get(peerId) === queued) return this.streamBlobToPeer(peerId, sha256);
+      })
       .catch(() => {})
       .finally(() => {
         const peerQueue = this.p2pQueuedShasByPeer.get(peerId);
-        if (peerQueue) {
+        if (peerQueue && peerQueue === queued) {
           peerQueue.delete(sha256);
           if (peerQueue.size === 0) this.p2pQueuedShasByPeer.delete(peerId);
         }
@@ -3961,17 +4009,19 @@ export class LiveSession {
   }
 
   private async streamBlobToPeer(peerId: string, sha256: string): Promise<void> {
-    if (!this.rtc?.isAssetPeerOpen(peerId)) return;
+    const rtc = this.rtc;
+    if (!rtc?.isAssetPeerOpen(peerId)) return;
+    const current = () => this.rtc === rtc && rtc.isAssetPeerOpen(peerId);
     const entry = this.localAssetBlobs.get(sha256);
-    if (!entry) {
-      this.rtc.sendAssetControl(peerId, { type: 'miss', sha256 });
+    if (!entry || this.uploadLimitReached(sha256)) {
+      rtc.sendAssetControl(peerId, { type: 'miss', sha256 });
       return;
     }
     this.activeP2pUploads++;
     try {
       const reqId = this.nextP2pReqId++;
       if (
-        !this.rtc.sendAssetControl(peerId, {
+        !rtc.sendAssetControl(peerId, {
           type: 'meta',
           reqId,
           sha256,
@@ -3981,18 +4031,14 @@ export class LiveSession {
       ) {
         return;
       }
-      const bytes = new Uint8Array(await entry.blob.arrayBuffer());
-      for (let offset = 0; offset < bytes.byteLength; offset += P2P_ASSET_CHUNK_BYTES) {
-        if (!this.rtc?.isAssetPeerOpen(peerId)) return;
-        const ok = await this.rtc.waitForAssetDrain(peerId);
-        if (!ok || !this.rtc?.isAssetPeerOpen(peerId)) return;
-        const end = Math.min(offset + P2P_ASSET_CHUNK_BYTES, bytes.byteLength);
-        const frame = encodeP2pAssetChunk(reqId, bytes.subarray(offset, end));
-        if (!this.rtc.sendAssetBinary(peerId, frame)) return;
+      for (let offset = 0; offset < entry.blob.size; offset += P2P_ASSET_CHUNK_BYTES) {
+        if (!current() || !(await rtc.waitForAssetDrain(peerId)) || !current()) return;
+        const chunk = await entry.blob.slice(offset, offset + P2P_ASSET_CHUNK_BYTES).arrayBuffer();
+        if (!current() || !rtc.sendAssetBinary(peerId, encodeP2pAssetChunk(reqId, new Uint8Array(chunk)))) return;
       }
-      this.rtc?.sendAssetControl(peerId, { type: 'end', reqId, sha256 });
+      rtc.sendAssetControl(peerId, { type: 'end', reqId, sha256 });
     } finally {
-      this.activeP2pUploads = Math.max(0, this.activeP2pUploads - 1);
+      if (this.rtc === rtc) this.activeP2pUploads--;
     }
   }
 
@@ -4023,7 +4069,34 @@ export class LiveSession {
     this.p2pIncomingByReqId.clear();
   }
 
-  private fetchBlobViaP2p(hostId: string, sha256: string, signal?: AbortSignal): Promise<Blob> {
+  // Multiple asset syncs may overlap. Hold the slot through checksum verification,
+  // when the receiver can still have a whole blob in memory.
+  private async fetchBlobViaP2p(hostId: string, sha256: string, signal?: AbortSignal): Promise<Blob> {
+    const rtc = this.rtc;
+    while (this.activeP2pDownloads >= P2P_MAX_CONCURRENT_STREAMS) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (this.waitingP2pDownloads.size >= 32) throw new Error('P2P 资源队列已满');
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          this.waitingP2pDownloads.delete(wake);
+          signal?.removeEventListener('abort', wake);
+          resolve();
+        };
+        this.waitingP2pDownloads.add(wake);
+        signal?.addEventListener('abort', wake, { once: true });
+      });
+      if (rtc !== this.rtc) throw new Error('P2P 资源通道已切换');
+    }
+    this.activeP2pDownloads++;
+    try {
+      return await this.requestP2pBlob(hostId, sha256, signal);
+    } finally {
+      this.activeP2pDownloads--;
+      this.waitingP2pDownloads.values().next().value?.();
+    }
+  }
+
+  private requestP2pBlob(hostId: string, sha256: string, signal?: AbortSignal): Promise<Blob> {
     if (signal?.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
     if (!this.rtc?.isAssetPeerOpen(hostId)) return Promise.reject(new Error('P2P 资源通道未就绪'));
     if (this.p2pPendingBySha.has(sha256)) return Promise.reject(new Error('P2P 重复请求'));
@@ -4080,13 +4153,8 @@ export class LiveSession {
     this.downloadMapId = null;
     this.inFlightDownloads.clear();
     this.inFlightMirrorArchives.clear();
-    this.rejectAllPendingP2pTransfers(new Error('直播连接已关闭'));
-    this.p2pSendChains.clear();
-    this.p2pQueuedShasByPeer.clear();
-    this.activeP2pUploads = 0;
+    this.resetRtcMesh();
     this.reconnectAttempts = 0;
-    this.rtc?.dispose();
-    this.rtc = null;
     if (this.ws) {
       const ws = this.ws;
       this.ws = null;

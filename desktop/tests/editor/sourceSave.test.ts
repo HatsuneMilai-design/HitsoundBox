@@ -36,6 +36,9 @@ it('preserves the imported filename even when metadata would target a different 
 
 it('passes only explicitly imported names in the binary source save request', async () => {
   const originals = ['难度 A+.osu', 'B.osu'];
+  vi.mocked(invoke).mockResolvedValueOnce({
+    folderName: 'Set', folderPath: 'D:/Songs/Set', rootPath: 'D:/Songs', writtenFiles: originals.length,
+  });
   await saveLocalBeatmapFolder(new Uint8Array([1]), 'Song', null, 'D:/Songs/Set', originals);
   expect(invoke).toHaveBeenCalledWith('save_local_beatmap_folder_cmd', expect.any(Uint8Array), {
     headers: expect.objectContaining({ 'x-hsb-source-osu-names': encodeURIComponent(JSON.stringify(originals)) }),

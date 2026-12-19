@@ -253,7 +253,7 @@ export async function apiEditorBlobPut(request: Request, env: Env, sha: string):
   await ensureEditorSchema(env.DB);
   await ensureEditorReservations(env);
   const userId: number = a.user.id;
-  await cleanupExpiredEditorBlobs(env);
+  await cleanupExpiredEditorBlobs(env, Date.now(), userId);
   if (await env.DB.prepare(SQL_EDITOR_BLOB_EXISTS).bind(userId, sha).first()) {
     if (await env.DB.prepare('SELECT 1 FROM editor_blob_deletions WHERE user_id=? AND sha256=?').bind(userId,sha).first()) return json({error:'这个文件正在回收，请稍后重试'},409);
     await request.body?.cancel().catch(() => {});

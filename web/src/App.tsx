@@ -2,8 +2,8 @@ import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 're
 import { toast } from 'sonner'
 import { useStore } from './store'
 import { startSiteEvents, stopSiteEvents } from './lib/siteEvents'
-import { editorReturnHistoryState, consumeEditorReturn, restoreEditorReturnScroll } from './lib/editorReturn'
-import { pathForRoute, routeFromPath, titleForRoute } from './lib/route'
+import { captureHistoryEntry, editorReturnHistoryState, consumeEditorReturn, restoreEditorReturnScroll } from './lib/editorReturn'
+import { profileView, pathForRoute, routeFromPath, titleForRoute } from './lib/route'
 import { usePageTransition } from './lib/pageTransition'
 import LibraryPage from './pages/LibraryPage'
 import { Toaster } from '@/components/ui/sonner'
@@ -119,20 +119,22 @@ function MainApp() {
     u.searchParams.delete('login_error')
     u.searchParams.delete('retry_after')
     const qs = u.searchParams.toString()
-    window.history.replaceState(null, '', u.pathname + (qs ? `?${qs}` : '') + u.hash)
+    window.history.replaceState(window.history.state, '', u.pathname + (qs ? `?${qs}` : '') + u.hash)
   }, [])
 
   // 页面地址（2026-10-08，lib/route.ts）：切页面 → 地址栏加一条历史（首次只规范化地址，用 replace 不多留一条）；
   // 浏览器前进 / 后退 → 按地址切回页面。标签页标题跟着页面走。后台分页同样进地址（/admin/<分页>）。
+  const restoreEntry = useRef<() => void>(() => {})
   const firstRouteSync = useRef(true)
   useEffect(() => {
     const route = { view, viewUserId, adminTab, liveRoomCode, modQueueOsuId, eventPostId, modQueueTab }
     const path = pathForRoute(route)
     document.title = titleForRoute(route)
     if (window.location.pathname !== path) {
-      if (firstRouteSync.current) window.history.replaceState(null, '', path + window.location.search + window.location.hash)
+      if (firstRouteSync.current) window.history.replaceState(window.history.state, '', path + window.location.search + window.location.hash)
       else window.history.pushState(view === 'editor' ? editorReturnHistoryState() : null, '', path)
     }
+    restoreEntry.current = captureHistoryEntry()
     firstRouteSync.current = false
   }, [view, viewUserId, adminTab, liveRoomCode, modQueueOsuId, eventPostId, modQueueTab])
   useEffect(() => {
@@ -146,11 +148,11 @@ function MainApp() {
       // 被离开守卫拦下（编辑器有未保存修改，弹窗询问中；2026-10-08）：浏览器已经改了地址，先退回当前页面的地址。
       const nextRoute = routeFromPath(window.location.pathname)
       if (setRoute(nextRoute)) {
+        restoreEntry.current = captureHistoryEntry()
         if (nextRoute.view === 'changelog') useStore.getState().syncChangelogTargetFromLocation()
         return
       }
-      const s = useStore.getState()
-      window.history.pushState(null, '', pathForRoute({ view: s.view, viewUserId: s.viewUserId, adminTab: s.adminTab, liveRoomCode: s.liveRoomCode, modQueueOsuId: s.modQueueOsuId, eventPostId: s.eventPostId, modQueueTab: s.modQueueTab }))
+      restoreEntry.current()
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
@@ -203,9 +205,9 @@ function MainApp() {
         right: 'auto',
         bottom: 'auto',
         width: 'var(--editor-toast-width, min(360px, calc(100vw - 16px)))',
-        zIndex: 45,
-      } : undefined} />
-      <TutorialGate activeView={shownView} />
+        zIndex: 105,
+      } : { zIndex: 105 }} />
+      <TutorialGate activeView={profileView(shownView, shownUserId, user?.osu_id ?? null)} />
       {transferUserId !== null && (
         <Suspense fallback={null}>
           <EditorTransferGate key={transferUserId} userId={transferUserId} api={transferApi} onAccept={(transfer) => {

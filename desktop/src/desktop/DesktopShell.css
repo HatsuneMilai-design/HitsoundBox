@@ -109,6 +109,16 @@
   }
 }
 
+:root[data-performance-mode='true'] .hsb-stage-slot.is-entering,
+:root[data-performance-mode='true'] .hsb-stage-slot.is-exiting {
+  animation: none !important;
+  will-change: auto;
+}
+
+:root[data-performance-mode='true'] .hsb-stage-slot.is-exiting {
+  display: none !important;
+}
+
 /* Override 100vw / 100dvh full-viewport assumptions inside desktop stage slots */
 .hsb-stage-slot > .editor-view,
 .hsb-stage-slot > .workshop-page,

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { CombinationRenderCache } from './combinationCache';
 import { Waveform } from './Controls';
 import { renderTrack, type CollectionInput } from './combination';
 import { trackWaveformKey, summarizeWaveform, type TrackWaveformState, type TrackWaveformSummary } from './waveform';
@@ -16,7 +17,7 @@ function sameKey(a: WaveKey | null, b: WaveKey): boolean {
   return !!a && a.token === b.token && a.attempt === b.attempt;
 }
 /** 所有卡片常驻同一个波形组件，每卡只保留最多1200组峰值，不保留完整成品PCM。 */
-export function TrackWaveform({ input, active = false, enabled = true, onState, onError }: { input: CollectionInput; active?: boolean; enabled?: boolean; onState?: (state: TrackWaveformState) => void; onError?: (error: unknown) => void }) {
+export function TrackWaveform({ input, cache, active = false, enabled = true, onState, onError }: { input: CollectionInput; cache?: CombinationRenderCache; active?: boolean; enabled?: boolean; onState?: (state: TrackWaveformState) => void; onError?: (error: unknown) => void }) {
   const root = useRef<HTMLDivElement>(null), completed = useRef<WaveResult | null>(null), report = useRef(onError);
   const inputRef = useRef(input);
   useEffect(() => { inputRef.current = input; }, [input]);
@@ -39,7 +40,7 @@ export function TrackWaveform({ input, active = false, enabled = true, onState, 
     const controller = new AbortController();
     const timer = setTimeout(() => { void enqueue(async () => {
       // renderTrack captures its own immutable parameter snapshot and applies this sound's gain.
-      const buffer = await renderTrack({ ...snapshot, included: true }, { signal: controller.signal });
+      const buffer = await renderTrack({ ...snapshot, included: true }, { cache, signal: controller.signal });
       controller.signal.throwIfAborted();
       return summarizeWaveform(buffer, controller.signal);
     }, controller.signal).then(summary => {
@@ -51,7 +52,7 @@ export function TrackWaveform({ input, active = false, enabled = true, onState, 
       completed.current = next; setResult(next); report.current?.(error);
     }); }, 140);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [enabled, nearViewport, attempt, token]);
+  }, [enabled, nearViewport, attempt, token, cache]);
   const current = sameKey(result, { token, attempt }) ? result : null;
   const summary = current?.summary ?? null, pending = enabled && nearViewport && !current, error = current?.error ?? '';
   useEffect(() => { if (active) onState?.({ key: token, summary, pending, error }); }, [active, onState, token, summary, pending, error]);

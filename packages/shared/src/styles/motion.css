@@ -232,8 +232,7 @@
   :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(8) { --hsb-stagger-index: 7; }
   :where(.hsb-reveal-group, .profile-recommendation-list, .beatmap-card-grid, .profile-library-grid, .ne-list, .ne-grid, .hsb-mq-list, .ef-list, .workshop-projects-list) > *:nth-child(n+9) { --hsb-stagger-index: 8; }
 
-  /* 全站浏览类页面根节点切入自动渐进（排除编辑器与显式禁用动效页面） */
-  :root .hsb-stage-slot > :is(.home-page, .profile-page, .changelog-page, .hsb-mq-page, .hsb-settings-page, .workshop-page, .admin-page, .hsb-bml-page, [data-hsb-page]):not([data-motion='none']),
+  /* 全站浏览类页面根节点切入自动渐进（桌面端阶段容器已自带切入动效，避免双重叠加） */
   html:not([data-desktop-shell='true']) body :is(.home-page, .profile-page, .changelog-page, .hsb-mq-page, .workshop-page, .admin-page, .dl-page, .desktop-download-page, [data-hsb-page]):not([data-motion='none']) {
     animation: hsb-motion-fade-up var(--hsb-dur-reveal) var(--hsb-ease) both;
   }

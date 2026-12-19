@@ -9,12 +9,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  deleteAdminFileApi, deleteOfficialFileApi, fetchAdminFilesApi, invalidateIndexCache,
+  deleteAdminFileApi, deleteOfficialFileApi, entryUrl, fetchAdminFilesApi, invalidateIndexCache,
   regenAdminFileApi, replaceAdminFileApi, uploadOfficialFilesApi,
 } from '@/lib/api';
 import type { AdminFileRow } from '@/types';
 import { useStore } from '@/store';
-import { createLatestRequest } from '@/lib/latestRequest';
+import { useAdminQuery } from '@shared/lib/useAdminQuery';
+import { adminFilePolicy, useAdminFileAction, validAdminAudioBatch } from '@shared/lib/adminFiles';
+import { auditionLibrarySound, stopLibraryAudition } from '@/lib/audio/audition';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 
@@ -32,13 +34,19 @@ function fmtDur(d: number | null): string {
 }
 
 /** Superadmin: upload audio files into the official overlay (official-extra). */
-function OfficialUpload({ onUploaded }: { onUploaded: () => void }) {
+function OfficialUpload({ onUploaded, busy, run }: ReturnType<typeof useAdminFileAction> & {
+  onUploaded: () => Promise<void> | undefined;
+}) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
 
   const onPick = async (list: FileList | null) => {
     if (!list || list.length === 0 || busy) return;
-    const files = Array.from(list).slice(0, 50);
+    const files = Array.from(list);
+    if (!validAdminAudioBatch(files)) {
+      toast.error('请选择最多 50 个非空 WAV、OGG 或 MP3 文件，总计不超过 32 MiB');
+      if (inputRef.current) inputRef.current.value = '';
+      return;
+    }
     const prefix = await promptDialog('子目录前缀（可选，如 extras/ui；留空则放在 overlay 根目录）');
     if (prefix === null) {
       if (inputRef.current) inputRef.current.value = '';
@@ -46,16 +54,14 @@ function OfficialUpload({ onUploaded }: { onUploaded: () => void }) {
     }
     const clean = prefix.trim().replace(/^\/+|\/+$/g, '');
     const rels = files.map((f) => (clean ? `${clean}/${f.name}` : f.name));
-    setBusy(true);
     try {
       const r = await uploadOfficialFilesApi(files, rels);
       invalidateIndexCache();
       toast.success(`已上传 ${r.files.length} 个官方覆盖文件`);
-      onUploaded();
+      await onUploaded();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '上传失败');
     } finally {
-      setBusy(false);
       if (inputRef.current) inputRef.current.value = '';
     }
   };
@@ -72,9 +78,11 @@ function OfficialUpload({ onUploaded }: { onUploaded: () => void }) {
         accept=".wav,.ogg,.mp3"
         multiple
         className="hidden"
-        onChange={(e) => void onPick(e.target.files)}
+        disabled={busy}
+        onChange={(e) => void run(() => onPick(e.target.files))}
       />
       <Button
+        type="button"
         size="sm"
         className="ml-auto h-7 bg-[#FF66AB] px-2.5 text-[11px] text-[var(--hsb-on-accent,#2a0f1f)] hover:bg-[#ff7fb6]"
         disabled={busy}
@@ -90,49 +98,36 @@ export function AdminFiles() {
   const user = useStore((s) => s.user);
   const [q, setQ] = useState('');
   const [libraryId, setLibraryId] = useState('');
-  const [data, setData] = useState<{ files: AdminFileRow[]; total: number } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { busy, run } = useAdminFileAction();
   const replaceRef = useRef<HTMLInputElement>(null);
-  const [replaceTarget, setReplaceTarget] = useState<AdminFileRow | null>(null);
-
+  const replaceTarget = useRef<AdminFileRow | null>(null);
   const isSuper = user?.role === 'superadmin';
+  const query = useCallback(() => fetchAdminFilesApi({
+    q, libraryId: Number.isSafeInteger(Number(libraryId)) && Number(libraryId) > 0 ? Number(libraryId) : undefined,
+  }), [q, libraryId]);
+  const { data, loading, load } = useAdminQuery(query, 250);
+  useEffect(() => () => stopLibraryAudition(), [query]);
 
-  const latest = useRef(createLatestRequest());
-  const reload = useRef<(() => Promise<void>) | null>(null);
-  const load = useCallback(async () => {
-    setLoading(true);
+  const audition = async (f: AdminFileRow, url: string | null) => {
+    if (!url || busy) return;
     try {
-      const result = await latest.current.run(() => fetchAdminFilesApi({
-        q, libraryId: Number.isInteger(Number(libraryId)) && Number(libraryId) > 0 ? Number(libraryId) : undefined,
-      }));
-      if (!result.current) return;
-      setData(result.value); setLoading(false);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '加载失败'); setLoading(false);
+      await auditionLibrarySound(f.is_system ? entryUrl(f) : url, useStore.getState().volume);
+    } catch {
+      toast.error('试听失败，请检查文件或网络');
     }
-  }, [q, libraryId]);
-
-  useEffect(() => {
-    reload.current = load;
-    const t = setTimeout(() => void load(), 250);
-    const request = latest.current;
-    return () => { clearTimeout(t); request.cancel(); reload.current = null; };
-  }, [load]);
-
-  /** Read-only official rows can only be browsed; overlay rows are manageable. */
-  const readOnly = (f: AdminFileRow) => !!f.is_system && !f.path.startsWith('__extra__/');
+  };
 
   const doDelete = async (f: AdminFileRow) => {
     if (!await confirmDialog({ tone: 'danger', description: `删除 ${f.library_name} / ${f.path}？文件、标签与统计都会移除。` })) return;
     try {
-      if (f.path.startsWith('__extra__/')) {
+      if (adminFilePolicy(f, isSuper).overlay) {
         await deleteOfficialFileApi(f.path);
         invalidateIndexCache();
       } else {
         await deleteAdminFileApi(f.library_id, f.path);
       }
       toast.success('已删除（已写入日志）');
-      void reload.current?.();
+      await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '删除失败');
     }
@@ -142,18 +137,22 @@ export function AdminFiles() {
     try {
       const r = await regenAdminFileApi(f.library_id, f.path);
       toast.success(r.duration != null ? `时长已更新：${r.duration.toFixed(2)}s` : '无法解析时长（保持为空）');
-      void reload.current?.();
+      await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '重算失败');
     }
   };
 
   const onReplacePick = async (list: FileList | null) => {
-    const f = replaceTarget;
-    setReplaceTarget(null);
+    const f = replaceTarget.current;
+    replaceTarget.current = null;
     try {
-      if (!list || list.length === 0 || !f) return;
+      if (!list || list.length === 0 || !f || !adminFilePolicy(f, isSuper).writable) return;
       const file = list[0];
+      if (!validAdminAudioBatch([file])) {
+        toast.error('请选择非空且不超过 32 MiB 的 WAV、OGG 或 MP3 文件');
+        return;
+      }
       const oldExt = f.path.split('.').pop()?.toLowerCase();
       if (!file.name.toLowerCase().endsWith(`.${oldExt}`)) {
         toast.error(`替换文件需与原文件格式一致（.${oldExt}）`);
@@ -163,8 +162,9 @@ export function AdminFiles() {
         return;
       }
       await replaceAdminFileApi(f.library_id, f.path, file);
+      if (f.is_system) invalidateIndexCache();
       toast.success('已替换并重算时长');
-      void reload.current?.();
+      await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '替换失败');
     } finally {
@@ -174,7 +174,7 @@ export function AdminFiles() {
 
   return (
     <div className="space-y-3">
-      {isSuper && <OfficialUpload onUploaded={() => void reload.current?.()} />}
+      {isSuper && <OfficialUpload busy={busy} run={run} onUploaded={load} />}
       <div className="flex items-center gap-2">
         <div className="relative flex-1">
           <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
@@ -198,7 +198,8 @@ export function AdminFiles() {
         type="file"
         accept=".wav,.ogg,.mp3"
         className="hidden"
-        onChange={(e) => void onReplacePick(e.target.files)}
+        disabled={busy}
+        onChange={(e) => void run(() => onReplacePick(e.target.files))}
       />
 
       <div className="overflow-x-auto rounded-lg border border-[#28243c]">
@@ -213,57 +214,63 @@ export function AdminFiles() {
             </tr>
           </thead>
           <tbody>
-            {(data?.files ?? []).map((f) => (
-              <tr key={f.id} className="border-b border-[#28243c]/60 text-zinc-300 hover:bg-[#181628]">
-                <td className="max-w-72 px-3 py-1.5">
-                  <div className="truncate font-mono text-[11px]" title={f.path}>
-                    {f.path.startsWith('__extra__/') && (
-                      <span className="mr-1 rounded bg-[#FF66AB]/15 px-1 py-0.5 text-[9px] text-[#FF66AB]">overlay</span>
-                    )}
-                    {f.path}
-                  </div>
-                  <div className="text-[10px] text-zinc-600">.{f.format}</div>
-                </td>
-                <td className="max-w-44 truncate px-3 py-1.5 text-zinc-400">
-                  {f.library_name}
-                  {!!f.is_system && <span className="ml-1 text-[10px] text-[#FF66AB]">官方</span>}
-                </td>
-                <td className="px-3 py-1.5 text-right tabular-nums text-zinc-500">{fmtSize(f.size)}</td>
-                <td className="px-3 py-1.5 text-right tabular-nums text-zinc-500">{fmtDur(f.duration)}</td>
-                <td className="px-3 py-1.5 text-right">
-                  {readOnly(f) ? (
-                    <span className="text-[10px] text-zinc-600" title="官方目录文件受系统托管，只读">只读</span>
-                  ) : (
-                    <div className="flex justify-end gap-0.5">
-                      <button
-                        className="cursor-pointer rounded p-1 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-white active:scale-90"
-                        title="替换文件内容（同扩展名）"
-                        onClick={() => {
-                          setReplaceTarget(f);
-                          replaceRef.current?.click();
-                        }}
-                      >
-                        <Upload className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        className="cursor-pointer rounded p-1 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-white active:scale-90"
-                        title="重算时长"
-                        onClick={() => void doRegen(f)}
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        className="cursor-pointer rounded p-1 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-red-500/10 hover:text-red-400 active:scale-90"
-                        title="删除文件"
-                        onClick={() => void doDelete(f)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+            {(data?.files ?? []).map((f) => {
+              const { writable, overlay, url } = adminFilePolicy(f, isSuper);
+              return (
+                <tr key={f.id} className="border-b border-[#28243c]/60 text-zinc-300 hover:bg-[#181628]">
+                  <td className="max-w-72 px-3 py-1.5">
+                    <div className="truncate font-mono text-[11px]" title={f.path}>
+                      {overlay && (
+                        <span className="mr-1 rounded bg-[#FF66AB]/15 px-1 py-0.5 text-[9px] text-[#FF66AB]">overlay</span>
+                      )}
+                      {url ? (
+                        <button type="button" disabled={busy} aria-label={`试听 ${f.path}`} title="试听"
+                          onClick={() => void run(() => audition(f, url))}>{f.path}</button>
+                      ) : f.path}
                     </div>
-                  )}
-                </td>
-              </tr>
-            ))}
+                    <div className="text-[10px] text-zinc-600">.{f.format}</div>
+                  </td>
+                  <td className="max-w-44 truncate px-3 py-1.5 text-zinc-400">
+                    {f.library_name}
+                    {!!f.is_system && <span className="ml-1 text-[10px] text-[#FF66AB]">官方</span>}
+                  </td>
+                  <td className="px-3 py-1.5 text-right tabular-nums text-zinc-500">{fmtSize(f.size)}</td>
+                  <td className="px-3 py-1.5 text-right tabular-nums text-zinc-500">{fmtDur(f.duration)}</td>
+                  <td className="px-3 py-1.5 text-right">
+                    {!writable ? (
+                      <span className="text-[10px] text-zinc-600" title={overlay ? '仅超级管理员可修改官方覆盖文件' : '官方目录文件受系统托管，只读'}>只读</span>
+                    ) : (
+                      <div className="flex justify-end gap-0.5">
+                        <button type="button" disabled={busy}
+                          className="cursor-pointer rounded p-1 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-white active:scale-90"
+                          title="替换文件内容（同扩展名）"
+                          onClick={() => {
+                            replaceTarget.current = f;
+                            replaceRef.current?.click();
+                          }}
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                        </button>
+                        <button type="button" disabled={busy}
+                          className="cursor-pointer rounded p-1 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-white active:scale-90"
+                          title="重算时长"
+                          onClick={() => void run(() => doRegen(f))}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                        <button type="button" disabled={busy}
+                          className="cursor-pointer rounded p-1 text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-red-500/10 hover:text-red-400 active:scale-90"
+                          title="删除文件"
+                          onClick={() => void run(() => doDelete(f))}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
             {data && data.files.length === 0 && (
               <tr>
                 <td colSpan={5} className="px-3 py-8 text-center text-zinc-600">无匹配文件</td>

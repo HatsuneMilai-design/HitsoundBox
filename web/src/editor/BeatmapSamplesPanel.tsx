@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { Pencil, Pin, PinOff, Plus, X } from 'lucide-react';
 import './BeatmapSamplesPanel.css';
 import type { BeatmapSampleLayer, BeatmapSampleSource, SampleSetName } from './beatmap/types';
-import { decodeSoundEntryDrag, SOUND_ENTRY_DRAG_TYPE } from './hitsound/addSample';
+import { decodeSoundEntryDrag, entryKeyExtension, SOUND_ENTRY_DRAG_TYPE } from './hitsound/addSample';
 import { BEATMAP_SAMPLE_NAMES, parseSampleFileKey, sampleFileKey, type BeatmapSampleName } from './hitsound/beatmapSamples';
 import {
   computeCompositeTrayPosition,
@@ -129,6 +129,7 @@ function sourceDisplayLabel(source: BeatmapSampleSource): string {
 }
 
 function sourceLabel(entry: SampleFileEntry): string {
+  if (entry.source.kind === 'library') return `${entry.key}${entryKeyExtension(entry.source.entryKey)}`;
   return sourceDisplayLabel(entry.source);
 }
 
@@ -262,7 +263,9 @@ function fileRow(entry: SampleFileEntry, props: BeatmapSamplesPanelProps, drag: 
 
 /** 暂存（已从上方 3×7 卸下但保留在下方）的音效行。 */
 function stashedFileRow(entry: StashedSampleEntry, props: BeatmapSamplesPanelProps, drag: BeatmapSamplesDragUiState) {
-  const displayLabel = sourceDisplayLabel(entry.source);
+  const displayLabel = entry.source.kind === 'library'
+    ? `${entry.originKey}${entryKeyExtension(entry.source.entryKey)}`
+    : sourceDisplayLabel(entry.source);
   const label = entry.source.kind === 'embedded' ? entry.source.filename : displayLabel;
   const canDrag = Boolean(props.onTransferSample);
   const isDragging = drag.draggingSource?.kind === 'stashed' && drag.draggingSource.stashId === entry.id;

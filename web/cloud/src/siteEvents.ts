@@ -35,6 +35,8 @@ export interface SiteEventItem {
   libraryId?: string;
   adminOnly?: boolean;
   loggedInOnly?: boolean;
+  selfOnly?: boolean;
+  targetUserId?: number;
 }
 
 export interface SiteEventWireItem {
@@ -126,19 +128,19 @@ export function classifyMutationEvents(method: string, path: string): SiteEventI
       return [{ scope: 'libraries' }, { scope: 'admin', adminOnly: true }];
     }
     if (path === '/api/favorites/toggle') {
-      return [{ scope: 'favorites', loggedInOnly: true }, { scope: 'libraries' }];
+      return [{ scope: 'favorites', selfOnly: true }, { scope: 'libraries' }];
     }
     if (path === '/api/follows/toggle') {
       return [{ scope: 'follows' }, { scope: 'notifications', loggedInOnly: true }];
     }
     if (path === '/api/notifications/read') {
-      return [{ scope: 'notifications', loggedInOnly: true }];
+      return [{ scope: 'notifications', selfOnly: true }];
     }
     if (path === '/api/live/rooms') {
       return [{ scope: 'notifications', loggedInOnly: true }];
     }
     if (path === '/api/boards') {
-      return [{ scope: 'boards', loggedInOnly: true }];
+      return [{ scope: 'boards', selfOnly: true }];
     }
     if (path === '/api/files/tag') {
       return [{ scope: 'library_files' }, { scope: 'official_sounds' }];
@@ -153,7 +155,7 @@ export function classifyMutationEvents(method: string, path: string): SiteEventI
       return [{ scope: 'admin', adminOnly: true }];
     }
     if (path === '/api/workshop/projects' || path === '/api/editor/saves' || path === '/api/editor/skins') {
-      return [{ scope: 'workshop', loggedInOnly: true }];
+      return [{ scope: 'workshop', selfOnly: true }];
     }
     if (
       path === '/api/editor/transfers' ||
@@ -242,7 +244,7 @@ export function classifyMutationEvents(method: string, path: string): SiteEventI
 
   if (m === 'PUT') {
     if (path === '/api/notifications/preferences') {
-      return [{ scope: 'notifications', loggedInOnly: true }];
+      return [{ scope: 'notifications', selfOnly: true }];
     }
     if (path === '/api/mod-queues/me') {
       return [{ scope: 'mod_queues' }];
@@ -281,7 +283,7 @@ export function classifyMutationEvents(method: string, path: string): SiteEventI
       return [{ scope: 'comments' }];
     }
     if (/^\/api\/boards\/[^/]+$/.test(path)) {
-      return [{ scope: 'boards', loggedInOnly: true }];
+      return [{ scope: 'boards', selfOnly: true }];
     }
     if (path === '/api/files/tag') {
       return [{ scope: 'library_files' }, { scope: 'official_sounds' }];
@@ -310,7 +312,7 @@ export function classifyMutationEvents(method: string, path: string): SiteEventI
       /^\/api\/workshop\/projects\/[^/]+$/.test(path) ||
       /^\/api\/editor\/skins\/[^/]+$/.test(path)
     ) {
-      return [{ scope: 'workshop', loggedInOnly: true }];
+      return [{ scope: 'workshop', selfOnly: true }];
     }
     if (path === '/api/admin/files') {
       return [
@@ -426,21 +428,32 @@ export function dispatchMutationSiteEvents(
 ): void {
   if (!res.ok || !env.SITE_EVENTS) return;
   const path = new URL(request.url).pathname;
-  const events = classifyMutationEvents(request.method, path);
+  let events = classifyMutationEvents(request.method, path);
   if (events.length === 0) return;
 
   const stub = siteEventsStub(env);
   if (!stub) return;
 
-  const work = stub
-    .fetch('https://site-events/emit', {
+  const work = (async () => {
+    if (events.some(ev => ev.selfOnly)) {
+      const actor = await sessionSubjectForStatus(request, env).catch(err => {
+        console.warn('[siteEvents] actor lookup failed', err);
+        return null;
+      });
+      const targetUserId = Number(actor?.id);
+      events = Number.isSafeInteger(targetUserId) && targetUserId > 0
+        ? events.map(ev => ev.selfOnly ? { ...ev, targetUserId } : ev)
+        : events.filter(ev => !ev.selfOnly);
+      if (!events.length) return;
+    }
+    await stub.fetch('https://site-events/emit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ events, ts: Date.now() }),
-    })
-    .catch((err) => {
-      console.warn('[siteEvents] emit failed', err);
     });
+  })().catch((err) => {
+    console.warn('[siteEvents] emit failed', err);
+  });
 
   if (ctx?.waitUntil) {
     ctx.waitUntil(work);
@@ -599,6 +612,8 @@ export class SiteEventsDO {
           if (!ev || !ev.scope) continue;
           if (ev.adminOnly && !admin) continue;
           if (ev.loggedInOnly && userId === null) continue;
+          if (ev.selfOnly && !Number.isSafeInteger(ev.targetUserId)) continue;
+          if (ev.targetUserId !== undefined && userId !== ev.targetUserId) continue;
           visible.push(ev.libraryId ? { scope: ev.scope, libraryId: ev.libraryId } : { scope: ev.scope });
         }
         if (visible.length === 0) continue;

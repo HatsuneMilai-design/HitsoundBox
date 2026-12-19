@@ -198,10 +198,12 @@ export async function deleteRegisteredEditorBlobs(env:Env,userId:number,shas:str
   await finishEditorBlobDeletions(env,userId,marked.results,accountToken);
 }
 
-export async function cleanupExpiredEditorBlobs(env:Env,now=Date.now()):Promise<void>{
+export async function cleanupExpiredEditorBlobs(env:Env,now=Date.now(),userId?:number):Promise<void>{
   await ensureEditorReservations(env);
-  const rows=await env.DB.prepare(`SELECT * FROM editor_blob_reservations WHERE (state='writing' AND expires_at<=?)
-    OR (state='cleanup' AND lease_until<=?) ORDER BY expires_at LIMIT 20`).bind(now,now).all<Row>();
+  const scope=userId===undefined?'':'user_id=? AND ';
+  const args=userId===undefined?[]:[userId];
+  const rows=await env.DB.prepare(`SELECT * FROM editor_blob_reservations WHERE ${scope}((state='writing' AND expires_at<=?)
+    OR (state='cleanup' AND lease_until<=?)) ORDER BY expires_at LIMIT 20`).bind(...args,now,now).all<Row>();
   let handled=0;
   for(const row of rows.results){
     const claim=await env.DB.prepare(`UPDATE editor_blob_reservations SET state='cleanup',lock_token=?,lease_until=? WHERE user_id=? AND sha256=? AND token=?
@@ -210,7 +212,8 @@ export async function cleanupExpiredEditorBlobs(env:Env,now=Date.now()):Promise<
     if(claim){handled++;await discardOwnObject(env,fromRow(claim)).catch(()=>{});}
   }
   if(handled>=20)return;
-  const orphans=await env.DB.prepare('SELECT token,user_id,size,object_key FROM editor_blob_cleanup WHERE lease_until<=? LIMIT ?').bind(now,20-handled).all<Row>();
+  const orphans=await env.DB.prepare(`SELECT token,user_id,size,object_key FROM editor_blob_cleanup WHERE ${scope}lease_until<=? LIMIT ?`)
+    .bind(...args,now,20-handled).all<Row>();
   for(const row of orphans.results){
     // 按对象唯一token操作，成功前始终计容量。
     await discardOwnObject(env,{...fromRow(row),sha:''}).catch(()=>{});
@@ -219,8 +222,9 @@ export async function cleanupExpiredEditorBlobs(env:Env,now=Date.now()):Promise<
   if(handled>=20)return;
   // Never re-register a bare SHA from an earlier page. The original deletion may have
   // finished in the meantime and the same SHA may already refer to a new upload.
-  const deletions=await env.DB.prepare('SELECT DISTINCT user_id FROM (SELECT user_id FROM editor_blob_deletions ORDER BY created_at LIMIT ?)')
-    .bind(20-handled).all<{user_id:number}>();
+  const deletions=await env.DB.prepare(`SELECT DISTINCT user_id FROM (SELECT user_id FROM editor_blob_deletions
+    ${userId===undefined?'':'WHERE user_id=?'} ORDER BY created_at LIMIT ?)`)
+    .bind(...args,20-handled).all<{user_id:number}>();
   for(const {user_id:userId} of deletions.results) {
     if (handled>=20) break;
     try {

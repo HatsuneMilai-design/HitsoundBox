@@ -53,8 +53,8 @@ beforeEach(() => {
 });
 
 describe('推荐谱面的原有操作在不同排版下保持一致', () => {
-  it.each(['home', 'legacy'] as const)('%s 推荐人头像和名字用 osu! ID 打开站内主页', (variant) => {
-    const tree = BeatmapCard({ rec: { ...rec, owner_osu_id: 12345 } as BeatmapRecommendation, variant });
+  it('首页推荐人头像和名字用 osu! ID 打开站内主页', () => {
+    const tree = BeatmapCard({ rec: { ...rec, owner_osu_id: 12345 } as BeatmapRecommendation, variant: 'home' });
     const link = elements(tree).find((element) => element.type === 'a' && element.props.href === '/user/12345');
     expect(link).toBeDefined();
     expect(renderToStaticMarkup(link!)).toContain('Player');
@@ -118,16 +118,16 @@ describe('推荐谱面的原有操作在不同排版下保持一致', () => {
     expect(touchInput?.props.className).toContain('h-11');
   });
 
-  it.each(['legacy', 'home', 'profile'] as const)('%s 提供两个独立图标操作，保留试听和官网入口', (variant) => {
+  it.each(['home', 'profile'] as const)('%s 提供两个独立图标操作，保留试听和官网入口', (variant) => {
     const html = renderToStaticMarkup(BeatmapCard({ rec, variant }));
-    expect(html.includes('beatmap-action-drawer')).toBe(variant === 'legacy');
-    if (variant !== 'legacy') expect(html).toContain('beatmap-card-actions');
+    expect(html).not.toContain('beatmap-action-drawer');
+    expect(html).toContain('beatmap-card-actions');
     expect(html).toContain('下载无视频谱面');
     expect(html).toContain('在编辑器里打开');
     expect(html).toContain('试听预览');
     expect(html).toContain('在 osu! 官网打开');
   });
-  it.each(['legacy', 'home', 'profile'] as const)('%s 打开编辑器只交接链接，直接下载才发下载请求', async (variant) => {
+  it.each(['home', 'profile'] as const)('%s 打开编辑器只交接链接，直接下载才发下载请求', async (variant) => {
     const tree = BeatmapCard({ rec, variant });
     const open = elements(tree).find((e) => e.props['aria-label'] === '在编辑器里打开')!;
     (open.props.onClick as () => void)();
@@ -140,7 +140,7 @@ describe('推荐谱面的原有操作在不同排版下保持一致', () => {
     expect(h.record).toHaveBeenCalledWith(rec.osu_url);
     expect(h.click).toHaveBeenCalledTimes(1);
   });
-  it.each(['legacy', 'home', 'profile'] as const)('%s 导航未批准时不残留调取请求', (variant) => {
+  it.each(['home', 'profile'] as const)('%s 导航未批准时不残留调取请求', (variant) => {
     h.navigate.mockReturnValue(false);
     const open = elements(BeatmapCard({ rec, variant })).find((e) => e.props['aria-label'] === '在编辑器里打开')!;
     (open.props.onClick as () => void)();

@@ -1,7 +1,7 @@
 import { PlayPauseMorphIcon, StatusBadge } from '@/components/ui';
 import { useDeviceAdaptation } from '@/lib/useDeviceAdaptation';
 import { useEffect, useRef, useState } from 'react';
-import { Play, Pause, ExternalLink, Trash2, Loader2, Download, FilePenLine, Pencil, ChevronDown } from 'lucide-react';
+import { ExternalLink, Trash2, Loader2, Download, FilePenLine, Pencil, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
 import { useStore } from '@/store';
 import { downloadBeatmapArchive, parseBeatmapDownloadLink } from '@/lib/beatmapDownload';
@@ -39,7 +39,7 @@ export function BeatmapCard({
   onEditComment,
   initialFavorited,
   onFavoriteChange,
-  variant = 'legacy',
+  variant,
   previewKey = rec.id,
 }: {
   rec: BeatmapRecommendation;
@@ -49,8 +49,7 @@ export function BeatmapCard({
   onEditComment?: (id: number, comment: string | null) => Promise<void>;
   initialFavorited?: boolean;
   onFavoriteChange?: (favorited: boolean) => void;
-  /** 首页常显操作；个人页保留原有右侧抽屉。仅控制呈现。 */
-  variant?: 'legacy' | 'home' | 'profile';
+  variant: 'home' | 'profile';
   /** 官网作品没有推荐 id，使用独立播放标识以免与推荐/收藏卡碰撞。 */
   previewKey?: BeatmapPreviewKey;
 }) {
@@ -232,325 +231,183 @@ export function BeatmapCard({
     navigateToEditor(`${baseOsuUrl}#osu/${diff.id}`);
   };
 
-  if (variant !== 'legacy') {
-    const playButton = (
-      <button
-        type="button"
-        onClick={() => toggleBeatmapPreview(rec, previewKey)}
-        disabled={!rec.preview_url}
-        title={playing ? '暂停试听' : '试听预览'}
-        aria-label={playing ? '暂停试听' : '试听预览'}
-        className={`redesigned-beatmap-play${playing ? ' is-playing' : ''}`}
-        aria-pressed={playing}
-      >
-        <PlayPauseMorphIcon
-          playing={playing}
-          className={variant === 'home' ? 'redesigned-beatmap-play-icon h-6 w-6' : 'redesigned-beatmap-play-icon h-5 w-5'}
-        />
-      </button>
-    );
-    const website = safeOsuUrl ? (
-      <a href={safeOsuUrl} target="_blank" rel="noreferrer" title="在 osu! 官网打开"
-        aria-label="在 osu! 官网打开" className="redesigned-beatmap-action"><ExternalLink size={17} /></a>
-    ) : null;
-    const downloadActions = <>
-      <button type="button" onClick={directDownload} disabled={downloading} aria-label="下载无视频谱面" title="下载无视频谱面" className="beatmap-action-icon redesigned-beatmap-action">
-        {downloading ? <Loader2 size={17} className="animate-spin" /> : <Download size={17} />}
-      </button>
-      <button type="button" onClick={openInEditor} aria-label="在编辑器里打开" title="在编辑器里打开" className="beatmap-action-icon redesigned-beatmap-action"><FilePenLine size={17} /></button>
-    </>;
-    const favorite = <FavoriteButton targetType="beatmap" targetId={String(rec.beatmapset_id)} recommendationId={rec.id > 0 ? rec.id : undefined} showCount={false} initialFavorited={initialFavorited} onToggleConfirmed={onFavoriteChange} />;
-    const statusBadge = variant === 'profile' && rec.is_guest_map ? formatBeatmapStatusBadge(rec.map_status) : null;
-    const coverNode = (
-      <div className="redesigned-beatmap-cover">
-        {safeBackgroundUrl && imgOk ? <img src={safeBackgroundUrl} alt="" loading="lazy" onError={() => setImgOk(false)} /> : <div className="redesigned-beatmap-placeholder" />}
-        {playButton}
-      </div>
-    );
-    const contentNode = (
-      <div className="redesigned-beatmap-content">
-        <div className="redesigned-beatmap-heading">
-          <div className="redesigned-beatmap-heading-text">
-            <h3 title={title}>{title}</h3>
-            {rec.artist && <p title={rec.artist}>{rec.artist}</p>}
-          </div>
-          {variant === 'profile' && statusBadge && <div className="redesigned-beatmap-management">
-            <StatusBadge tone={statusBadge.tone} size="sm">{statusBadge.label}</StatusBadge>
-          </div>}
+  const playButton = (
+    <button
+      type="button"
+      onClick={() => toggleBeatmapPreview(rec, previewKey)}
+      disabled={!rec.preview_url}
+      title={playing ? '暂停试听' : '试听预览'}
+      aria-label={playing ? '暂停试听' : '试听预览'}
+      className={`redesigned-beatmap-play${playing ? ' is-playing' : ''}`}
+      aria-pressed={playing}
+    >
+      <PlayPauseMorphIcon
+        playing={playing}
+        className={variant === 'home' ? 'redesigned-beatmap-play-icon h-6 w-6' : 'redesigned-beatmap-play-icon h-5 w-5'}
+      />
+    </button>
+  );
+  const website = safeOsuUrl ? (
+    <a href={safeOsuUrl} target="_blank" rel="noreferrer" title="在 osu! 官网打开"
+      aria-label="在 osu! 官网打开" className="redesigned-beatmap-action"><ExternalLink size={17} /></a>
+  ) : null;
+  const downloadActions = <>
+    <button type="button" onClick={directDownload} disabled={downloading} aria-label="下载无视频谱面" title="下载无视频谱面" className="beatmap-action-icon redesigned-beatmap-action">
+      {downloading ? <Loader2 size={17} className="animate-spin" /> : <Download size={17} />}
+    </button>
+    <button type="button" onClick={openInEditor} aria-label="在编辑器里打开" title="在编辑器里打开" className="beatmap-action-icon redesigned-beatmap-action"><FilePenLine size={17} /></button>
+  </>;
+  const favorite = <FavoriteButton targetType="beatmap" targetId={String(rec.beatmapset_id)} recommendationId={rec.id > 0 ? rec.id : undefined} showCount={false} initialFavorited={initialFavorited} onToggleConfirmed={onFavoriteChange} />;
+  const statusBadge = variant === 'profile' && rec.is_guest_map ? formatBeatmapStatusBadge(rec.map_status) : null;
+  const coverNode = (
+    <div className="redesigned-beatmap-cover">
+      {safeBackgroundUrl && imgOk ? <img src={safeBackgroundUrl} alt="" loading="lazy" onError={() => setImgOk(false)} /> : <div className="redesigned-beatmap-placeholder" />}
+      {playButton}
+    </div>
+  );
+  const contentNode = (
+    <div className="redesigned-beatmap-content">
+      <div className="redesigned-beatmap-heading">
+        <div className="redesigned-beatmap-heading-text">
+          <h3 title={title}>{title}</h3>
+          {rec.artist && <p title={rec.artist}>{rec.artist}</p>}
         </div>
-        {variant === 'home' && (activeDifficultyName || activeStars != null || activeBpm != null) && <div className="redesigned-beatmap-metrics">
-          {activeDifficultyName && <span className="redesigned-beatmap-difficulty" title={activeDifficultyName}>{activeDifficultyName}</span>}
-          {activeStars != null && (
-            <span className="redesigned-beatmap-stars">
-              {`★ ${activeStars.toFixed(2)}`}
-            </span>
-          )}
-          {activeBpm != null && <span>{Math.round(activeBpm)} BPM</span>}
+        {variant === 'profile' && statusBadge && <div className="redesigned-beatmap-management">
+          <StatusBadge tone={statusBadge.tone} size="sm">{statusBadge.label}</StatusBadge>
         </div>}
-        {variant === 'home' && rec.mapper && <p className="redesigned-beatmap-mapper" title={rec.mapper}>mapped by {rec.mapper}</p>}
-        {editing && onEditComment ? <CommentEditor initial={rec.comment ?? ''} onCancel={() => setEditing(false)} onSave={async (v) => { await onEditComment(rec.id, v); if (mounted.current) setEditing(false); }} /> : (variant === 'home' || rec.comment) ? <div className="redesigned-beatmap-comment-space">
-          {rec.comment && <p className="redesigned-beatmap-comment" title={rec.comment} data-testid="beatmap-rec-comment">{rec.comment}</p>}
-        </div> : null}
-        {variant === 'home' ? <>
-          <div className="redesigned-beatmap-owner">
-            {owner}
-            <div className="redesigned-beatmap-favorite">{favorite}</div>
-          </div>
-          <div className="redesigned-beatmap-toolbar" aria-label="谱面操作" data-testid="beatmap-card-actions">
-            <div className="redesigned-beatmap-tools">{website}{downloadActions}</div>
-          </div>
-        </> : <>
-          {difficulties.length > 0 && (
-            <div className="profile-diff-bar">
-              <button
-                type="button"
-                className="profile-diff-toggle"
-                aria-expanded={expanded}
-                data-testid="beatmap-difficulties-toggle"
-                onClick={toggleExpanded}
-                title={expanded ? '收起难度列表' : `展开全部 ${difficulties.length} 个难度`}
-              >
-                <span className="profile-diff-dots" aria-hidden="true">
-                  {difficulties.slice(0, 16).map((d) => (
-                    <span
-                      key={d.id}
-                      className={`profile-diff-dot${d.is_guest ? ' is-guest' : ''}`}
-                      style={{ background: difficultyColor(d.stars) }}
-                      title={`${d.version || '未命名难度'} (${formatDifficultyStars(d.stars)})`}
-                    />
-                  ))}
-                  {difficulties.length > 16 && (
-                    <span className="profile-diff-more">+{difficulties.length - 16}</span>
-                  )}
-                </span>
-                <span className="profile-diff-count">{difficulties.length} 难度</span>
-                <ChevronDown size={13} className={`profile-diff-chevron${expanded ? ' is-open' : ''}`} />
-              </button>
-            </div>
-          )}
-          <div className="redesigned-beatmap-profile-footer">
-            {rec.mapper && <p className="redesigned-beatmap-mapper" title={rec.mapper}>mapped by {rec.mapper}</p>}
-            <div className="redesigned-beatmap-profile-actions" data-testid="beatmap-card-actions" aria-label="谱面操作">
-              {website}
-              {downloadActions}
-              {onEditComment && !editing && <button type="button" title={rec.comment ? '修改推荐语' : '写推荐语'} aria-label={rec.comment ? '修改推荐语' : '写推荐语'} className="redesigned-beatmap-action" onClick={() => setEditing(true)}><Pencil size={15} /></button>}
-              {canDelete && onDelete && <button type="button" title="删除推荐" aria-label="删除推荐" className="redesigned-beatmap-action redesigned-beatmap-delete" onClick={() => onDelete(rec.id)}><Trash2 size={15} /></button>}
-              <div className="redesigned-beatmap-favorite">{favorite}</div>
-            </div>
-          </div>
-        </>}
       </div>
-    );
-    return (
-      <article
-        ref={cardRef}
-        className={`beatmap-card redesigned-beatmap redesigned-beatmap--${variant}${editing ? ' is-editing' : ''}${variant === 'profile' && expanded ? ' is-expanded' : ''}${variant === 'profile' && floatingHeight !== null ? ' is-floating' : ''}`}
-        style={variant === 'profile' && floatingHeight !== null ? { height: `${floatingHeight}px` } : undefined}
-      >
-        <div className="beatmap-card-body redesigned-beatmap-body">
-          {variant === 'profile' ? (
-            <>
-              <div ref={mainRef} className="redesigned-beatmap-main">
-                {coverNode}
-                {contentNode}
-              </div>
-              {difficulties.length > 0 && (
-                <div
-                  className={`profile-diff-drawer-wrap${expanded ? ' is-open' : ''}`}
-                  aria-hidden={!expanded}
-                  onTransitionEnd={(e) => {
-                    if (!expanded && e.target === e.currentTarget && e.propertyName === 'grid-template-rows') {
-                      setFloatingHeight(null);
-                    }
-                  }}
-                >
-                  <div className="profile-diff-drawer-inner">
-                    <div className="profile-diff-panel osu-scroll" data-testid="beatmap-difficulties-list">
-                      {difficulties.map((d) => {
-                        const isSelected = activeBeatmapId === d.id;
-                        const isStandard = !d.mode || d.mode === 'osu';
-                        return (
-                          <button
-                            key={d.id}
-                            type="button"
-                            tabIndex={expanded ? 0 : -1}
-                            title={isStandard ? '双击在编辑器里打开此难度' : '编辑器暂仅支持 osu!standard 模式'}
-                            className={`profile-diff-row${isSelected ? ' is-selected' : ''}${d.is_guest ? ' is-guest' : ''}`}
-                            onClick={() => setSelectedDiffId((prev) => (prev === d.id ? null : d.id))}
-                            onDoubleClick={() => openDifficultyInEditor(d)}
-                          >
-                            <span
-                              className="profile-diff-star-pill"
-                              style={{
-                                background: difficultyColor(d.stars),
-                                color: difficultyTextColor(d.stars),
-                                border: difficultyBorder(d.stars),
-                              }}
-                            >
-                              {formatDifficultyStars(d.stars)}
-                            </span>
-                            <span className="profile-diff-name" title={d.version || '未命名难度'}>
-                              {d.version || '未命名难度'}
-                            </span>
-                            {d.is_guest && <span className="profile-diff-guest-tag">客串</span>}
-                            <span className="profile-diff-stats">
-                              {formatDifficultyMode(d.mode)} · {d.bpm != null ? `${Math.round(d.bpm)} BPM` : '— BPM'} · {formatDifficultyDuration(d.length_seconds)}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </>
-          ) : <>
-            {coverNode}
-            {contentNode}
-          </>}
+      {variant === 'home' && (activeDifficultyName || activeStars != null || activeBpm != null) && <div className="redesigned-beatmap-metrics">
+        {activeDifficultyName && <span className="redesigned-beatmap-difficulty" title={activeDifficultyName}>{activeDifficultyName}</span>}
+        {activeStars != null && (
+          <span className="redesigned-beatmap-stars">
+            {`★ ${activeStars.toFixed(2)}`}
+          </span>
+        )}
+        {activeBpm != null && <span>{Math.round(activeBpm)} BPM</span>}
+      </div>}
+      {variant === 'home' && rec.mapper && <p className="redesigned-beatmap-mapper" title={rec.mapper}>mapped by {rec.mapper}</p>}
+      {editing && onEditComment ? <CommentEditor initial={rec.comment ?? ''} onCancel={() => setEditing(false)} onSave={async (v) => { await onEditComment(rec.id, v); if (mounted.current) setEditing(false); }} /> : (variant === 'home' || rec.comment) ? <div className="redesigned-beatmap-comment-space">
+        {rec.comment && <p className="redesigned-beatmap-comment" title={rec.comment} data-testid="beatmap-rec-comment">{rec.comment}</p>}
+      </div> : null}
+      {variant === 'home' ? <>
+        <div className="redesigned-beatmap-owner">
+          {owner}
+          <div className="redesigned-beatmap-favorite">{favorite}</div>
         </div>
-      </article>
-    );
-  }
-
-  return (
-    <div className="beatmap-card group">
-      <div className="beatmap-card-body">
-      {/* blurred cover + dark overlay (lighter than playfield; text readable) */}
-      {safeBackgroundUrl && imgOk ? (
-        <img
-          src={safeBackgroundUrl}
-          alt=""
-          className="absolute inset-0 h-full w-full scale-110 object-cover"
-          style={{ filter: 'blur(4px) brightness(0.75)' }}
-          onError={() => setImgOk(false)}
-        />
-      ) : (
-        <div className="absolute inset-0 bg-linear-to-br/srgb from-[#FF66AB]/25 via-[#181628] to-[#0e0d18]" />
-      )}
-      <div className="absolute inset-0 bg-black/40" />
-      <div className="beatmap-cover-blend" aria-hidden="true" />
-
-      <div className="relative flex h-full flex-col px-4 pb-3.5 pt-4">
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[15px] font-bold leading-5 text-white" title={title}>
-              {title}
-            </div>
-            {rec.artist && <div className="mt-0.5 truncate text-xs text-zinc-300">{rec.artist}</div>}
-          </div>
-          {safeOsuUrl && (
-            <a
-              href={safeOsuUrl}
-              target="_blank"
-              rel="noreferrer"
-              title="在 osu! 官网打开"
-              className="shrink-0 rounded-md bg-black/40 p-1.5 text-zinc-300 hover:text-[#FF66AB]"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-          )}
-          {onEditComment && !editing && (
-            <button
-              title={rec.comment ? '修改推荐语' : '写推荐语'}
-              aria-label={rec.comment ? '修改推荐语' : '写推荐语'}
-              className="shrink-0 rounded-md bg-black/40 p-1.5 text-zinc-300 hover:text-[#FF66AB]"
-              onClick={() => setEditing(true)}
-            >
-              <Pencil className="h-3.5 w-3.5" />
-            </button>
-          )}
-          {canDelete && onDelete && (
-            <button
-              title="删除推荐"
-              className="shrink-0 rounded-md bg-black/40 p-1.5 text-red-400 hover:text-red-300"
-              onClick={() => onDelete(rec.id)}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
+        <div className="redesigned-beatmap-toolbar" aria-label="谱面操作" data-testid="beatmap-card-actions">
+          <div className="redesigned-beatmap-tools">{website}{downloadActions}</div>
         </div>
-
-        {(rec.difficulty || rec.stars != null || rec.bpm != null) && (
-          <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px] leading-4">
-            {rec.difficulty && (
-              <span className="rounded-full bg-black/45 px-2 py-0.5 font-medium text-zinc-200">
-                {rec.difficulty}
+      </> : <>
+        {difficulties.length > 0 && (
+          <div className="profile-diff-bar">
+            <button
+              type="button"
+              className="profile-diff-toggle"
+              aria-expanded={expanded}
+              data-testid="beatmap-difficulties-toggle"
+              onClick={toggleExpanded}
+              title={expanded ? '收起难度列表' : `展开全部 ${difficulties.length} 个难度`}
+            >
+              <span className="profile-diff-dots" aria-hidden="true">
+                {difficulties.slice(0, 16).map((d) => (
+                  <span
+                    key={d.id}
+                    className={`profile-diff-dot${d.is_guest ? ' is-guest' : ''}`}
+                    style={{ background: difficultyColor(d.stars) }}
+                    title={`${d.version || '未命名难度'} (${formatDifficultyStars(d.stars)})`}
+                  />
+                ))}
+                {difficulties.length > 16 && (
+                  <span className="profile-diff-more">+{difficulties.length - 16}</span>
+                )}
               </span>
-            )}
-            {rec.stars != null && (
-              <span className="rounded-full bg-[#FF66AB]/25 px-2 py-0.5 font-medium text-[#FF9CC7]">
-                ★{rec.stars.toFixed(2)}
-              </span>
-            )}
-            {rec.bpm != null && (
-              <span className="rounded-full bg-black/45 px-2 py-0.5 font-medium text-zinc-200">
-                {Math.round(rec.bpm)} BPM
-              </span>
-            )}
+              <span className="profile-diff-count">{difficulties.length} 难度</span>
+              <ChevronDown size={13} className={`profile-diff-chevron${expanded ? ' is-open' : ''}`} />
+            </button>
           </div>
         )}
-
-        {rec.mapper && <div className="mt-2 truncate text-[11px] text-zinc-400">mapped by <span className="text-zinc-300">{rec.mapper}</span></div>}
-
-        {editing && onEditComment ? (
-          <CommentEditor
-            initial={rec.comment ?? ''}
-            onCancel={() => setEditing(false)}
-            onSave={async (v) => {
-              await onEditComment(rec.id, v);
-              if (mounted.current) setEditing(false);
-            }}
-          />
-        ) : rec.comment ? (
-          <p
-            className="mt-2 line-clamp-2 border-l-2 border-[#FF66AB]/60 pl-2 text-xs leading-[18px] whitespace-pre-line wrap-break-word text-zinc-200"
-            title={rec.comment}
-            data-testid="beatmap-rec-comment"
-          >
-            {rec.comment}
-          </p>
-        ) : null}
-
-        <div className="mt-auto flex items-center gap-2.5 pt-3">
-          <button
-            onClick={() => toggleBeatmapPreview(rec, previewKey)}
-            disabled={!rec.preview_url}
-            title={playing ? '暂停试听' : '试听预览'}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#FF66AB] text-[var(--hsb-on-accent,#2a0f1f)] shadow-[0_0_12px_#FF66AB55] transition-colors hover:bg-[#ff7fb6] disabled:opacity-40"
-          >
-            {playing ? (
-              <Pause className="h-4 w-4" />
-            ) : (
-              <Play className="ml-0.5 h-4 w-4" />
-            )}
-          </button>
-          <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-zinc-300">
-            {owner}
+        <div className="redesigned-beatmap-profile-footer">
+          {rec.mapper && <p className="redesigned-beatmap-mapper" title={rec.mapper}>mapped by {rec.mapper}</p>}
+          <div className="redesigned-beatmap-profile-actions" data-testid="beatmap-card-actions" aria-label="谱面操作">
+            {website}
+            {downloadActions}
+            {onEditComment && !editing && <button type="button" title={rec.comment ? '修改推荐语' : '写推荐语'} aria-label={rec.comment ? '修改推荐语' : '写推荐语'} className="redesigned-beatmap-action" onClick={() => setEditing(true)}><Pencil size={15} /></button>}
+            {canDelete && onDelete && <button type="button" title="删除推荐" aria-label="删除推荐" className="redesigned-beatmap-action redesigned-beatmap-delete" onClick={() => onDelete(rec.id)}><Trash2 size={15} /></button>}
+            <div className="redesigned-beatmap-favorite">{favorite}</div>
           </div>
-          {/* H2-2: beatmap favorite (id = beatmapset) */}
-          <span className="ml-auto shrink-0 rounded-md bg-black/40 px-1.5 py-1">
-            <FavoriteButton
-              targetType="beatmap"
-              targetId={String(rec.beatmapset_id)}
-              recommendationId={rec.id > 0 ? rec.id : undefined}
-              initialFavorited={initialFavorited}
-              onToggleConfirmed={onFavoriteChange}
-              showCount={false}
-            />
-          </span>
         </div>
-      </div>
-      </div>
-      <div className="beatmap-action-tray" data-testid="beatmap-action-drawer" aria-label="谱面操作">
-        <button type="button" onClick={directDownload} disabled={downloading} aria-label="下载无视频谱面" title="下载无视频谱面" className="beatmap-action-icon">
-          {downloading ? <Loader2 size={17} className="animate-spin" /> : <Download size={17} />}
-        </button>
-        <button type="button" onClick={openInEditor} aria-label="在编辑器里打开" title="在编辑器里打开" className="beatmap-action-icon">
-          <FilePenLine size={17} />
-        </button>
-      </div>
+      </>}
     </div>
+  );
+  return (
+    <article
+      ref={cardRef}
+      className={`beatmap-card redesigned-beatmap redesigned-beatmap--${variant}${editing ? ' is-editing' : ''}${variant === 'profile' && expanded ? ' is-expanded' : ''}${variant === 'profile' && floatingHeight !== null ? ' is-floating' : ''}`}
+      style={variant === 'profile' && floatingHeight !== null ? { height: `${floatingHeight}px` } : undefined}
+    >
+      <div className="beatmap-card-body redesigned-beatmap-body">
+        {variant === 'profile' ? (
+          <>
+            <div ref={mainRef} className="redesigned-beatmap-main">
+              {coverNode}
+              {contentNode}
+            </div>
+            {difficulties.length > 0 && (
+              <div
+                className={`profile-diff-drawer-wrap${expanded ? ' is-open' : ''}`}
+                aria-hidden={!expanded}
+                onTransitionEnd={(e) => {
+                  if (!expanded && e.target === e.currentTarget && e.propertyName === 'grid-template-rows') {
+                    setFloatingHeight(null);
+                  }
+                }}
+              >
+                <div className="profile-diff-drawer-inner">
+                  <div className="profile-diff-panel osu-scroll" data-testid="beatmap-difficulties-list">
+                    {difficulties.map((d) => {
+                      const isSelected = activeBeatmapId === d.id;
+                      const isStandard = !d.mode || d.mode === 'osu';
+                      return (
+                        <button
+                          key={d.id}
+                          type="button"
+                          tabIndex={expanded ? 0 : -1}
+                          title={isStandard ? '双击在编辑器里打开此难度' : '编辑器暂仅支持 osu!standard 模式'}
+                          className={`profile-diff-row${isSelected ? ' is-selected' : ''}${d.is_guest ? ' is-guest' : ''}`}
+                          onClick={() => setSelectedDiffId((prev) => (prev === d.id ? null : d.id))}
+                          onDoubleClick={() => openDifficultyInEditor(d)}
+                        >
+                          <span
+                            className="profile-diff-star-pill"
+                            style={{
+                              background: difficultyColor(d.stars),
+                              color: difficultyTextColor(d.stars),
+                              border: difficultyBorder(d.stars),
+                            }}
+                          >
+                            {formatDifficultyStars(d.stars)}
+                          </span>
+                          <span className="profile-diff-name" title={d.version || '未命名难度'}>
+                            {d.version || '未命名难度'}
+                          </span>
+                          {d.is_guest && <span className="profile-diff-guest-tag">客串</span>}
+                          <span className="profile-diff-stats">
+                            {formatDifficultyMode(d.mode)} · {d.bpm != null ? `${Math.round(d.bpm)} BPM` : '— BPM'} · {formatDifficultyDuration(d.length_seconds)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
+        ) : <>
+          {coverNode}
+          {contentNode}
+        </>}
+      </div>
+    </article>
   );
 }
 

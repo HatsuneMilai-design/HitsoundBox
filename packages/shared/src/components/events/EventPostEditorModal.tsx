@@ -1,5 +1,5 @@
-import { HsbCheckbox, HsbSwitch } from '../ui';
-import { useEffect, useRef, useState } from 'react';
+import { confirmDialog, HsbCheckbox, HsbSwitch } from '../ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Bold,
@@ -94,17 +94,47 @@ function EventPostEditorModalInner({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
 
+  const busy = saving || uploadingImage || uploadingCover;
+  const [initial] = useState(() => ({
+    title, body, category, featureType, pinned, coverImage, notifyUsers,
+    qqGroup, qqGroupNote, reviewDesc, deadlineStr, maxPerUser, isOpen,
+  }));
+  const isDirty =
+    title !== initial.title || body !== initial.body || category !== initial.category ||
+    featureType !== initial.featureType || pinned !== initial.pinned || coverImage !== initial.coverImage ||
+    notifyUsers !== initial.notifyUsers || qqGroup !== initial.qqGroup || qqGroupNote !== initial.qqGroupNote ||
+    reviewDesc !== initial.reviewDesc || deadlineStr !== initial.deadlineStr ||
+    maxPerUser !== initial.maxPerUser || isOpen !== initial.isOpen;
+  const confirmingClose = useRef(false);
+  const requestClose = useCallback(async () => {
+    if (busy || confirmingClose.current) return;
+    if (isDirty) {
+      confirmingClose.current = true;
+      try {
+        const confirmed = await confirmDialog({
+          title: '放弃未保存的编辑？',
+          description: '当前文章内容尚未保存，关闭后将丢失所有修改。',
+          confirmLabel: '放弃修改',
+          tone: 'danger',
+        });
+        if (!confirmed) return;
+      } finally {
+        confirmingClose.current = false;
+      }
+    }
+    onClose();
+  }, [busy, isDirty, onClose]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving && !uploadingImage && !uploadingCover) {
-        e.stopPropagation();
-        if (videoPopoverOpen) setVideoPopoverOpen(false);
-        else onClose();
-      }
+      if (e.key !== 'Escape' || document.querySelector('.ef-lightbox') || confirmingClose.current) return;
+      e.stopPropagation();
+      if (videoPopoverOpen) setVideoPopoverOpen(false);
+      else void requestClose();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [saving, uploadingImage, uploadingCover, videoPopoverOpen, onClose]);
+  }, [videoPopoverOpen, requestClose]);
 
   const insertSnippet = (before: string, after = '', placeholder = '') => {
     const el = textareaRef.current;
@@ -253,15 +283,13 @@ function EventPostEditorModalInner({
     }
   };
 
-  const busy = saving || uploadingImage || uploadingCover;
-
   return (
     <div
       className="mq-modal-backdrop ef-editor-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={isEdit ? '编辑文章' : '发布新文章'}
-      onClick={() => !busy && onClose()}
+      onClick={requestClose}
     >
       <div className="ef-editor-modal" onClick={(e) => e.stopPropagation()}>
         <div className="ef-editor-head">
@@ -273,7 +301,7 @@ function EventPostEditorModalInner({
             type="button"
             className="mq-icon-btn"
             disabled={busy}
-            onClick={onClose}
+            onClick={requestClose}
             aria-label="关闭"
           >
             <X size={16} />
@@ -698,7 +726,7 @@ function EventPostEditorModalInner({
         </div>
 
         <div className="ef-editor-foot">
-          <button type="button" className="mq-btn" disabled={busy} onClick={onClose}>
+          <button type="button" className="mq-btn" disabled={busy} onClick={requestClose}>
             取消
           </button>
           <button

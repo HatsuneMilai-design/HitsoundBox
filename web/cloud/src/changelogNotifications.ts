@@ -724,8 +724,11 @@ export async function apiAdminChangelogDelete(
     }
   }
 
+  const deleteNotifications = env.DB
+    .prepare("DELETE FROM notifications WHERE type = 'changelog' AND json_extract(payload, '$.changelogId') = ?")
+    .bind(entryId);
   if (builtin) {
-    await env.DB
+    const hideBuiltin = env.DB
       .prepare(
         `INSERT INTO changelog_overrides (entry_id, deleted, entry_json, updated_by, updated_at)
          VALUES (?, 1, NULL, ?, datetime('now'))
@@ -735,19 +738,16 @@ export async function apiAdminChangelogDelete(
            updated_by = excluded.updated_by,
            updated_at = datetime('now')`,
       )
-      .bind(entryId, actor.id)
-      .run();
+      .bind(entryId, actor.id);
+    await env.DB.batch([hideBuiltin, deleteNotifications]);
   } else {
-    await env.DB
-      .prepare('DELETE FROM changelog_overrides WHERE entry_id = ?')
-      .bind(entryId)
-      .run();
+    await ensureChangelogBroadcastSchema(env.DB);
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM changelog_overrides WHERE entry_id = ?').bind(entryId),
+      env.DB.prepare('DELETE FROM changelog_broadcasts WHERE entry_id = ?').bind(entryId),
+      deleteNotifications,
+    ]);
   }
-
-  await env.DB
-    .prepare("DELETE FROM notifications WHERE type = 'changelog' AND json_extract(payload, '$.changelogId') = ?")
-    .bind(entryId)
-    .run();
 
   await logAdminAction(env, actor, 'changelog_delete', entryId, targetTitle);
   return json({ ok: true, id: entryId, isBuiltin: Boolean(builtin) });

@@ -12,11 +12,6 @@ import {
 } from '@/lib/tutorial';
 import Tutorial from './Tutorial';
 
-const editorMounted = () => Boolean(document.querySelector('[data-tour="editor-file"]'));
-const workshopMounted = () => Boolean(document.querySelector('[data-tour="workshop-rack"]'));
-const noSubscription = () => () => {};
-const subscribeEditorMount = (notify: () => void) => subscribeMount(editorMounted, notify);
-const subscribeWorkshopMount = (notify: () => void) => subscribeMount(workshopMounted, notify);
 const subscribeMount = (check: () => boolean, notify: () => void) => {
   if (check()) return () => {};
   const observer = new MutationObserver(() => {
@@ -24,6 +19,18 @@ const subscribeMount = (check: () => boolean, notify: () => void) => {
   });
   observer.observe(document.body, { childList: true, subtree: true });
   return () => observer.disconnect();
+};
+
+function lazyTarget(selector: string) {
+  const ready = () => Boolean(document.querySelector(selector));
+  return { ready, subscribe: (notify: () => void) => subscribeMount(ready, notify) };
+}
+
+const mounts = {
+  editor: lazyTarget('[data-tour="editor-file"]'),
+  workshop: lazyTarget('[data-tour="workshop-rack"]'),
+  profile: lazyTarget('[data-tour="profile-info"]'),
+  library: { ready: () => true, subscribe: () => () => {} },
 };
 
 /**
@@ -40,14 +47,8 @@ export default function TutorialGate({ activeView }: { activeView?: string } = {
   const identity = osuId ?? 'guest';
   const sessionKey = page ? tutorialKey(identity, page) : null;
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
-  // DOM 就绪是外部状态；只在编辑器懒加载等待期间观察，挂载后立即断开。
-  const lazyReady = useSyncExternalStore(
-    shownView === 'editor' ? subscribeEditorMount
-      : shownView === 'workshop' ? subscribeWorkshopMount
-        : noSubscription,
-    shownView === 'workshop' ? workshopMounted : editorMounted,
-    () => false,
-  );
+  const mount = mounts[page ?? 'library'];
+  const lazyReady = useSyncExternalStore(mount.subscribe, mount.ready, () => page === 'library');
   /** 帮助弹窗「重新看一遍教程」：清标记后派发事件，nonce 变化触发重估并强制重挂载 */
   const [nonce, setNonce] = useState(0);
 
@@ -64,7 +65,7 @@ export default function TutorialGate({ activeView }: { activeView?: string } = {
 
   const instanceKey = `${sessionKey}:${nonce}`;
   if (page === null || isTutorialDone(identity, page) || dismissedKey === instanceKey
-    || ((page === 'editor' || page === 'workshop') && !lazyReady)) return null;
+    || !lazyReady) return null;
 
   return (
     <Tutorial

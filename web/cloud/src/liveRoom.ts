@@ -535,8 +535,9 @@ export class LiveRoomDO {
     if (!row) return false;
     meta.expiresAt=row.expires_at;
     await this.saveMeta(meta);
-    await this.state.storage.setAlarm(meta.hostDisconnectedAt===null ? meta.expiresAt :
-      Math.min(meta.expiresAt,meta.hostDisconnectedAt+LIVE_HOST_GRACE_MS));
+    const nextAlarm = meta.hostDisconnectedAt === null ? meta.expiresAt :
+      Math.min(meta.expiresAt, meta.hostDisconnectedAt + LIVE_HOST_GRACE_MS);
+    await this.state.storage.setAlarm(nextAlarm);
     return true;
   }
 
@@ -1813,7 +1814,7 @@ export class LiveRoomDO {
         const now = Date.now();
         meta.hostDisconnectedAt = now;
         await this.saveMeta(meta);
-        await this.state.storage.setAlarm(now + LIVE_HOST_GRACE_MS);
+        await this.state.storage.setAlarm(Math.min(meta.expiresAt, now + LIVE_HOST_GRACE_MS));
         this.broadcast({ type: 'room-settings', room: this.roomSettings(meta) });
       }
     }
@@ -1835,7 +1836,8 @@ export class LiveRoomDO {
       }
       meta.hostDisconnectedAt = null;
       await this.saveMeta(meta);
+      // syncLease already scheduled the earlier deadline unless the host just returned.
+      await this.state.storage.setAlarm(meta.expiresAt);
     }
-    await this.state.storage.setAlarm(meta.expiresAt);
   }
 }

@@ -7,7 +7,7 @@ vi.mock('../../cloud/src/guards',async original=>({
   requireWriter:async()=>({user:auth.user}),requireAuth:async()=>({user:auth.user}),
 }));
 import { apiEditorBlobPut, apiEditorBlobGet, apiEditorSaveCreate, apiEditorSaveDelete, apiEditorSaveMeta, apiEditorSavesList, ensureEditorSchema } from '../../cloud/src/editorSaves';
-import { cleanupExpiredEditorBlobs } from '../../cloud/src/editorBlobReservations';
+import { cleanupExpiredEditorBlobs, ensureEditorReservations } from '../../cloud/src/editorBlobReservations';
 import { HOT_QUERIES } from '../../cloud/src/hotQueries';
 
 const fixtures:ReturnType<typeof quotaFixture>[]=[];
@@ -253,6 +253,29 @@ describe('编辑器保存／引用与R2回收真实接口',()=>{
     expect((await apiEditorBlobPut(new Request('https://local.test',{method:'PUT',body:bytes}),f.env,sha)).status).toBe(200);
     expect(f.objects.size).toBe(1);auth.user.id=2;
     expect((await apiEditorBlobGet(new Request('https://local.test'),f.env,sha)).status).toBe(404);
+  });
+  it('scopes expired blob cleanup and account locks to the uploader until the global sweep', async () => {
+    const f = fixture();
+    await ensureEditorReservations(f.env);
+    f.sqlite.exec(`
+      CREATE TABLE locked_users(user_id INTEGER);
+      CREATE TRIGGER record_lock AFTER INSERT ON editor_account_locks
+        BEGIN INSERT INTO locked_users VALUES(NEW.user_id); END;
+      INSERT INTO editor_blob_reservations(user_id,sha256,token,size,object_key,created_at,expires_at,state)
+        VALUES (1,'a','r1',1,'writing1',0,1,'writing'), (2,'a','r2',1,'writing2',0,1,'writing'),
+               (1,'b','r3',1,'cleanup1',0,1,'cleanup'), (2,'b','r4',1,'cleanup2',0,1,'cleanup');
+      INSERT INTO editor_blob_cleanup VALUES ('o1',1,1,'orphan1',0), ('o2',2,1,'orphan2',0);
+      INSERT INTO editor_blob_deletions VALUES (1,'c','delete1','d1',0), (2,'c','delete2','d2',0);
+    `);
+    const pending = f.sqlite.prepare(`SELECT object_key FROM editor_blob_reservations
+      UNION ALL SELECT object_key FROM editor_blob_cleanup
+      UNION ALL SELECT object_key FROM editor_blob_deletions ORDER BY object_key`);
+    await cleanupExpiredEditorBlobs(f.env, 10, 1);
+    expect(f.sqlite.prepare('SELECT DISTINCT user_id FROM locked_users').all()).toEqual([{ user_id: 1 }]);
+    expect(pending.all().map(row => row.object_key)).toEqual(['cleanup2', 'delete2', 'orphan2', 'writing2']);
+    expect(f.bucket.delete.mock.calls.flat(2).sort()).toEqual(['cleanup1', 'delete1', 'orphan1', 'writing1']);
+    await cleanupExpiredEditorBlobs(f.env, 10);
+    expect(pending.all()).toEqual([]);
   });
   it('R2删除失败保持真实用量及删除标记，新增引用被拒绝，回收成功后释放',async()=>{
     const f=fixture();const{sha,bytes}=await blob(f);const saved=await(await save(f,sha)).json();

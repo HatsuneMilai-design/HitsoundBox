@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { FolderOutput, HardDrive } from 'lucide-react';
 import { HsbCheckbox } from '@/components/ui';
 import type { PresenceState } from '../lib/usePresence';
@@ -19,9 +20,10 @@ export function SaveTargetDialog(props: SaveTargetDialogProps) {
 
   useModalEscape(presence !== 'closed', onCancel, false);
 
-  return (
+  if (typeof document === 'undefined') return null;
+  return createPortal(
     <div
-      className="anim-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="anim-overlay fixed inset-0 z-[200] flex items-center justify-center bg-black/60 p-4"
       {...{ [EDITOR_MODAL_ATTR]: editorModalAttr(presence) }}
       data-wheel-scroll
       data-state={presence ?? 'open'}
@@ -91,6 +93,7 @@ export function SaveTargetDialog(props: SaveTargetDialogProps) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

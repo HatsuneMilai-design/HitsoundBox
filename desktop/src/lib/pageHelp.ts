@@ -55,7 +55,7 @@ export const PAGE_HELP_CONTENT: Record<PageHelpView, PageHelpEntry> = {
           },
           {
             term: '试听音量',
-            desc: '试听音量与客户端设置同步保存；可在「工坊」顶部「试听音量」滑条调节，立即作用于音效库、个人主页与本地谱面库预览。',
+            desc: '按住 Alt + 滚轮调整主音量，音量浮窗显示时可直接滚动调节对应声道。也可在工坊调节「试听音量」。',
           },
         ],
       },
@@ -71,7 +71,7 @@ export const PAGE_HELP_CONTENT: Record<PageHelpView, PageHelpEntry> = {
         items: [
           {
             term: '自动检测与缓存',
-            desc: '未指定目录时会自动检测本机 osu! Songs 目录，也可点击「选择文件夹」手动指定（或在「设置」中配置）。索引引擎结合本地 .osu 与 osu!.db 建立缓存，再次打开先瞬时载入列表再后台静默增量同步，也可随时点击「重新扫描」。',
+            desc: '可切换 osu! Songs 和客户端本地保存目录。保存后对应目录会重新扫描。未指定 osu! Songs 时会自动检测，也可点击「选择文件夹」手动指定（或在「设置」中配置）。索引引擎结合本地 .osu 与 osu!.db 建立缓存，再次打开先瞬时载入列表再后台静默增量同步，也可随时点击「重新扫描」。',
           },
           {
             term: '筛选语法（Ctrl+K）',
@@ -113,7 +113,7 @@ export const PAGE_HELP_CONTENT: Record<PageHelpView, PageHelpEntry> = {
           },
           {
             term: '独立调音与试听',
-            desc: '每条独立保留裁剪、音高、包络、效果器和音量，参数撤销／重做及更换素材只作用于当前一条；顶部结构撤销负责增删、换序与加入组合。卡片内试听单条，上方试听勾选后的组合整体；「试听音量」只改变监听并同步保存到客户端设置。',
+            desc: '每条独立保留裁剪、音高、包络、效果器和音量，参数撤销／重做及更换素材只作用于当前一条；顶部结构撤销负责增删、换素材、换序与加入组合。卡片内试听单条，上方试听勾选后的组合整体；「试听音量」只改变监听并同步保存到客户端设置。',
           },
           {
             term: '起始偏移与声像',
@@ -188,8 +188,8 @@ export const PAGE_HELP_CONTENT: Record<PageHelpView, PageHelpEntry> = {
             desc: '粘贴 osu! 谱面链接即可添加推荐，可随时修改推荐语或删除自己的推荐；首页「玩家推荐谱面」会展示大家推荐的谱面。',
           },
           {
-            term: 'Ranked、Pending 谱面与坟图',
-            desc: '自动显示你在 osu! 官网上传的 Ranked、Pending 谱面与坟图，无对应作品时自动隐藏该栏。支持试听、收藏、下载或在编辑器中打开。',
+            term: '官网谱面',
+            desc: '分栏显示你的 Ranked、Pending、客串谱面与坟图，无对应作品时自动隐藏该栏。支持试听、收藏、下载或在编辑器中打开。',
           },
         ],
       },
@@ -212,7 +212,7 @@ export const PAGE_HELP_CONTENT: Record<PageHelpView, PageHelpEntry> = {
         title: '谱面作品与推荐',
         items: [
           { term: 'Ta 的推荐', desc: '该用户推荐过的谱面列表，支持试听、收藏、下载或在编辑器中打开。' },
-          { term: 'Ranked、Pending 谱面与坟图', desc: '按 osu! 官网上传者展示该用户的 Ranked、Pending 谱面与坟图，空栏自动隐藏；更多作品可点击加载更多。' },
+          { term: '官网谱面', desc: '分栏显示该用户的 Ranked、Pending、客串谱面与坟图，空栏自动隐藏；更多作品可点击加载更多。' },
         ],
       },
     ],
@@ -283,7 +283,7 @@ export const PAGE_HELP_CONTENT: Record<PageHelpView, PageHelpEntry> = {
         title: '内容与审核',
         items: [
           { term: '音效库与审核队列', desc: '浏览全站音效库、切换可见状态，并在审核队列中预览待审版本后批准或驳回。' },
-          { term: '文件、举报与评论', desc: '检索与维护库内音频文件，集中处理用户举报与评论区内容。' },
+          { term: '文件、举报与评论', desc: '按路径或库 ID 检索文件，点击文件名试听。仅超级管理员可修改官方覆盖文件，官方基础文件只读。举报和评论可在各自分页处理。' },
         ],
       },
       {
@@ -291,7 +291,7 @@ export const PAGE_HELP_CONTENT: Record<PageHelpView, PageHelpEntry> = {
         title: '用户与系统',
         items: [
           { term: '用户与角色管理', desc: '管理账号状态（正常 / 警告 / 暂停 / 封禁）与日志追踪；如桌面端登录身份变更，可点击重新验证账号。' },
-          { term: '运营设置与备份', desc: '超级管理员可调整站点开关、查看存储占用、清理临时文件与执行元数据备份恢复。' },
+          { term: '运营设置与备份', desc: '超级管理员可在运维中心查看维护记录和抽检音频，也可调整站点开关、查看存储占用、清理临时文件与执行元数据备份恢复。' },
         ],
       },
     ],
@@ -313,7 +313,7 @@ export const PAGE_HELP_CONTENT: Record<PageHelpView, PageHelpEntry> = {
         title: '队列主审图流程',
         items: [
           { term: '自动标为已阅', desc: '队列主点击「在编辑器打开」后会自动将该投稿移入「已阅」选项卡，并通知投稿人。' },
-          { term: '隐私与文件清理', desc: '可自由调整大厅展示、列表可见性与待阅上限；.osz 原文件仅队列主与投稿人可打开，移入已阅后保留 14 天、未阅最长 30 天。' },
+          { term: '隐私与文件清理', desc: '可自由调整大厅展示、列表可见性与待阅上限；.osz 原文件仅队列主、投稿人及站务管理员可打开，移入已阅后保留 14 天、未阅最长 30 天。' },
         ],
       },
     ],

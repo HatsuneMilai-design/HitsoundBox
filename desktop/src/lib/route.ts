@@ -21,6 +21,7 @@ export const ADMIN_TABS = [
   'comments',
   'settings',
   'storage',
+  'operations',
   'backup',
   'changelog',
   'logs',
@@ -38,6 +39,7 @@ export const ADMIN_TAB_LABELS: Record<AdminTab, string> = {
   comments: '评论管理',
   settings: '运营设置',
   storage: '存储维护',
+  operations: '运维中心',
   backup: '备份恢复',
   changelog: '更新日志',
   logs: '日志',
@@ -96,6 +98,7 @@ export function routeFromPath(pathname: string): Route {
   if (live) {
     return { view: 'editor', viewUserId: null, liveRoomCode: live[1] };
   }
+  if (p === '/user/self') return { view: 'profile', viewUserId: null };
   const user = /^\/user\/(\d+)$/.exec(p);
   if (user) {
     const id = Number(user[1]);

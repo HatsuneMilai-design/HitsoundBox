@@ -114,17 +114,18 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     }
   }, [playingPath, myKey]);
 
+  const reqTs = playRequest?.path === myKey ? playRequest.ts : undefined;
   useEffect(() => {
-    if (!playRequest || playRequest.path !== myKey || playRequest.ts === lastReqTs.current) return;
+    if (reqTs === undefined || reqTs === lastReqTs.current) return;
     const media = mediaRef.current;
     const audio = audioRef.current;
     if (!media || !audio) return;
-    lastReqTs.current = playRequest.ts;
+    lastReqTs.current = reqTs;
     let live = true;
     const current = () => {
       const state = useStore.getState();
       return live && audioRef.current === audio && state.playingPath === myKey
-        && state.playRequest?.path === myKey && state.playRequest.ts === playRequest.ts;
+        && state.playRequest?.path === myKey && state.playRequest.ts === reqTs;
     };
     setLoading(true);
     setFailed(false);
@@ -157,8 +158,17 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     }).finally(() => {
       if (live) setLoading(false);
     });
-    return () => { live = false; };
-  }, [playRequest, myKey, sound.baseUrl, sound.path, setPlayingPath, audioActive]);
+    return () => {
+      live = false;
+      const state = useStore.getState();
+      if (state.playingPath === myKey && state.playRequest?.path !== myKey) {
+        media.pause();
+        musicDucking.releaseDuck(duckToken);
+        setLoading(false);
+        setPlayingPath(null);
+      }
+    };
+  }, [reqTs, myKey, sound.baseUrl, sound.path, setPlayingPath, audioActive]);
 
   useEffect(() => {
     if (mediaRef.current) mediaRef.current.volume = volume * normGainRef.current;
@@ -215,6 +225,11 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
           preload="none"
           className="hidden"
           aria-hidden="true"
+          onPause={({ currentTarget }) => {
+            if (!currentTarget.paused || useStore.getState().playingPath !== myKey) return;
+            musicDucking.releaseDuck(`sound-card:${myKey}`);
+            setPlayingPath(null);
+          }}
           onEnded={() => {
             musicDucking.releaseDuck(`sound-card:${myKey}`);
             if (useStore.getState().playingPath === myKey) setPlayingPath(null);

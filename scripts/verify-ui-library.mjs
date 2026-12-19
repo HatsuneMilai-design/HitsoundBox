@@ -98,6 +98,7 @@ export function scanUiSourceViolations(file, sourceText) {
 
     if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
       const tagName = node.tagName.getText(source);
+      if (tagName === 'select') report(node, 'Use AppSelect');
       if (tagName === 'input') {
         for (const attr of node.attributes.properties) {
           if (ts.isJsxAttribute(attr) && attr.name.getText(source) === 'type' && attr.initializer) {

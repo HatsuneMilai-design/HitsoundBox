@@ -15,5 +15,9 @@ export function signedInCookieClear(): string {
 }
 
 export function clearSignedInCookie(): void {
-  if (typeof document !== 'undefined') document.cookie = signedInCookieClear();
+  try {
+    if (typeof document !== 'undefined') document.cookie = signedInCookieClear();
+  } catch {
+    // A blocked cookie jar must not prevent local session cleanup.
+  }
 }

@@ -393,9 +393,10 @@ function computeDrainAndBpm(data: EditorBeatmapData): {
   let bpmMin: number | null = null;
   let bpmMax: number | null = null;
   for (const tp of data.timingPoints) {
-    if (tp.uninherited && tp.beatLength > 0) {
+    if (tp.uninherited && Number.isFinite(tp.beatLength) && tp.beatLength > 0) {
       redLineCount += 1;
       const bpm = Math.round((60_000 / tp.beatLength) * 100) / 100;
+      if (!Number.isFinite(bpm)) continue;
       if (bpmMin === null || bpm < bpmMin) bpmMin = bpm;
       if (bpmMax === null || bpm > bpmMax) bpmMax = bpm;
     } else if (!tp.uninherited) {
@@ -635,6 +636,7 @@ function parseRawOsuDiff(
       if (uninherited && Number.isFinite(beatLen) && beatLen > 0) {
         redLineCount += 1;
         const bpm = Math.round((60_000 / beatLen) * 100) / 100;
+        if (!Number.isFinite(bpm)) continue;
         if (bpmMin === null || bpm < bpmMin) bpmMin = bpm;
         if (bpmMax === null || bpm > bpmMax) bpmMax = bpm;
       } else if (!uninherited) {

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useStore } from '@/store';
+import { fetchJson } from '@/lib/api';
 import { createLatestRequest } from '@/lib/latestRequest';
 import { safeHttpUrl } from '@/lib/safeUrl';
 import { useActivePageRefresh } from '@/lib/siteEvents';
@@ -31,7 +32,7 @@ import {
   EVENT_POST_CATEGORIES,
   EVENT_POST_CATEGORY_LABELS,
   deleteEventPostApi,
-  fetchEventPostDetailApi, fetchEventCommentsPage, fetchEventReviewsPage,
+  fetchEventCommentsPage, fetchEventReviewsPage,
   fetchEventPostsApi,
   fetchEventTimeline,
   safeIsoDate,
@@ -52,6 +53,51 @@ interface EventFeedSectionProps {
   onReadyChange?: (ready: boolean) => void;
   onBrowseQueues?: () => void;
   shareOrigin?: string;
+}
+
+type Review = NonNullable<EventPostDetailResponse['review']>;
+function sameReviewAccess(a: Review['viewer'], b: Review['viewer']) {
+  return (['isAdmin', 'isLead', 'isReviewer', 'canReview', 'canFinalize', 'canManageReviewers'] as const)
+    .every(key => a[key] === b[key]);
+}
+
+interface LoadedPages {
+  postId: string;
+  viewerId?: number;
+  comments: number;
+  reviews: number;
+  access?: Review['viewer'];
+}
+
+// Replay only the loaded cursor range. An unchanged first page says nothing about later deletions.
+async function reloadPages(first: EventPostDetailResponse, loaded: LoadedPages, signal: AbortSignal) {
+  let { comments, commentsNextCursor, review } = first;
+  let commentPages = 0, reviewPages = 0;
+  // A transient failure leaves the last verified cursor available for a manual retry.
+  const pageFailed = (error: unknown) => {
+    const status = (error as { status?: number })?.status;
+    if (signal.aborted || status === 401 || status === 403 || status === 404) throw error;
+    return null;
+  };
+  while (commentsNextCursor && commentPages < loaded.comments) {
+    const page = await fetchEventCommentsPage(first.post.id, commentsNextCursor, signal).catch(pageFailed);
+    if (!page) break;
+    comments = appendUniqueItems(comments, page.comments);
+    commentsNextCursor = page.commentsNextCursor;
+    commentPages++;
+  }
+  while (review?.nextCursor && reviewPages < loaded.reviews && loaded.access && sameReviewAccess(loaded.access, review.viewer)) {
+    const page = await fetchEventReviewsPage(first.post.id, review.nextCursor, signal).catch(pageFailed);
+    if (!page) break;
+    if (!sameReviewAccess(review.viewer, page.viewer)) {
+      review = page;
+      reviewPages = 0;
+      break;
+    }
+    review = { ...page, submissions: appendUniqueItems(review.submissions, page.submissions) };
+    reviewPages++;
+  }
+  return { data: { ...first, comments, commentsNextCursor, review }, commentPages, reviewPages };
 }
 
 function formatDateYmd(ts: number): string {
@@ -107,6 +153,7 @@ export default function EventFeedSection({
   const [detailState, setDetailState] = useState<{
     postId: string;
     data: EventPostDetailResponse | null;
+    viewerId?: number;
     error: string | null;
     notFound: boolean;
   } | null>(null);
@@ -121,6 +168,7 @@ export default function EventFeedSection({
 
   const feedReqRef = useRef(createLatestRequest());
   const detailReqRef = useRef(createLatestRequest());
+  const loadedPages = useRef<LoadedPages | null>(null);
   const loadedFeedKeyRef = useRef<string | null>(null);
   const postsCountRef = useRef(0);
   const detailCacheRef = useRef<Map<string, { data: EventPostDetailResponse; expires: number }>>(new Map());
@@ -167,6 +215,11 @@ export default function EventFeedSection({
         setFeedLoading(false);
         setFeedReady(true);
       } catch (e) {
+        if (!opts?.offset && loadedFeedKeyRef.current !== `${category}\0${query}\0${userId ?? ''}`) {
+          loadedFeedKeyRef.current = null;
+          setPosts([]);
+          setFeedTotal(0);
+        }
         setFeedError(e instanceof Error ? e.message : '加载动态列表失败');
         setFeedLoading(false);
         setFeedReady(true);
@@ -394,33 +447,50 @@ export default function EventFeedSection({
     async (targetId: string, opts?: { silent?: boolean }) => {
       if (!opts?.silent) setDetailLoading(true);
       try {
-        const res = await detailReqRef.current.run((signal) =>
-          fetchEventPostDetailApi(targetId, signal),
-        );
-        if (!res.current) return;
-        if (res.value) {
-          setAdminViewer({ id: userId, allowed: res.value.post.canEdit });
-          detailCacheRef.current.delete(targetId);
-          if (detailCacheRef.current.size >= 32) detailCacheRef.current.delete(detailCacheRef.current.keys().next().value ?? '');
-          detailCacheRef.current.set(targetId, { data: res.value, expires: Date.now() + 30_000 });
-        } else {
-          detailCacheRef.current.delete(targetId);
-        }
-        setDetailState({
-          postId: targetId,
-          data: res.value,
-          error: null,
-          notFound: res.value === null,
+        // 详情刷新需要保留 HTTP 状态码，才能区分权限撤销与临时网络故障。
+        const res = await detailReqRef.current.run(async signal => {
+          const first = await fetchJson<EventPostDetailResponse>(`/api/events/posts/${encodeURIComponent(targetId)}`, {
+            credentials: 'include',
+            signal,
+          });
+          const loaded = loadedPages.current;
+          const range = first && opts?.silent && loaded?.postId === targetId && loaded.viewerId === userId
+            ? await reloadPages(first, loaded, signal)
+            : { data: first, commentPages: 0, reviewPages: 0 };
+          return { first, ...range };
         });
+        if (!res.current) return;
+        const { first, data, commentPages, reviewPages } = res.value;
+        detailCacheRef.current.delete(targetId);
+        if (first) {
+          setAdminViewer({ id: userId, allowed: first.post.canEdit });
+          if (detailCacheRef.current.size >= 32) detailCacheRef.current.delete(detailCacheRef.current.keys().next().value ?? '');
+          detailCacheRef.current.set(targetId, { data: first, expires: Date.now() + 30_000 });
+        }
+        loadedPages.current = { postId: targetId, viewerId: userId, comments: commentPages,
+          reviews: reviewPages, access: data?.review?.viewer };
+        setDetailState({ postId: targetId, viewerId: userId, data, error: null, notFound: data === null });
         setDetailLoading(false);
         setDetailReady(true);
       } catch (e) {
-        setDetailState({
-          postId: targetId,
-          data: null,
-          error: e instanceof Error ? e.message : '加载文章详情失败',
-          notFound: false,
-        });
+        const status = (e as { status?: number })?.status;
+        const denied = status === 401 || status === 403;
+        const notFound = status === 404;
+        if (denied || notFound) {
+          loadedPages.current = null;
+          detailCacheRef.current.delete(targetId);
+        }
+        setDetailState((prev) =>
+          opts?.silent && !denied && !notFound && prev?.postId === targetId && prev.viewerId === userId && prev.data !== null
+            ? prev
+            : {
+                postId: targetId,
+                viewerId: userId,
+                data: null,
+                error: notFound ? null : e instanceof Error ? e.message : '加载文章详情失败',
+                notFound,
+              },
+        );
         setDetailLoading(false);
         setDetailReady(true);
       }
@@ -449,7 +519,8 @@ export default function EventFeedSection({
     if (postId === null) return;
     const cached = detailCacheRef.current.get(postId);
     if (cached && cached.expires > Date.now()) {
-      setDetailState({ postId, data: cached.data, error: null, notFound: false });
+      loadedPages.current = { postId, viewerId: userId, comments: 0, reviews: 0, access: cached.data.review?.viewer };
+      setDetailState({ postId, viewerId: userId, data: cached.data, error: null, notFound: false });
       setDetailLoading(false);
       setDetailReady(true);
       const req = detailReqRef.current;
@@ -460,7 +531,7 @@ export default function EventFeedSection({
     }, 0);
     const request = detailReqRef.current;
     return () => { window.clearTimeout(timer); request.cancel(); };
-  }, [postId, loadDetail, user?.id]);
+  }, [postId, loadDetail, userId]);
 
   useEffect(() => {
     onReadyChange?.(postId ? detailReady : feedReady);
@@ -472,14 +543,14 @@ export default function EventFeedSection({
     scopes: ['event_posts', 'mod_queues'],
     onRefresh: () => {
       detailCacheRef.current.clear();
-      loadedFeedKeyRef.current = null;
+      if (postId) loadedFeedKeyRef.current = null;
       void loadTimeline();
       if (postId) return loadDetail(postId, { silent: true });
       return loadFeed({ silent: true });
     },
   });
 
-  const activeDetail = postId && detailState?.postId === postId ? detailState : null;
+  const activeDetail = postId && detailState?.postId === postId && detailState.viewerId === userId ? detailState : null;
 
   const [pagingPost, setPagingPost] = useState<string | null>(null);
   if (pagingPost !== null && pagingPost !== postId) setPagingPost(null);
@@ -491,7 +562,8 @@ export default function EventFeedSection({
   }, [postId]);
   async function loadMore(kind: 'comments' | 'review') {
     const previous = activeDetail?.data;
-    if (!previous || paging) return;
+    const loaded = loadedPages.current;
+    if (!previous || !loaded || paging) return;
     setPagingPost(postId);
     try {
       if (kind === 'comments' && previous.commentsNextCursor) {
@@ -499,6 +571,7 @@ export default function EventFeedSection({
         const result = await pageRequest.current.run(signal => fetchEventCommentsPage(previous.post.id, cursor, signal));
         if (!result.current) return;
         const page = result.value;
+        loaded.comments++;
         setDetailState(old => old?.data === previous ? { ...old, data: { ...previous, ...page,
           comments: appendUniqueItems(previous.comments, page.comments) } } : old);
       } else if (kind === 'review' && previous.review?.nextCursor) {
@@ -506,8 +579,13 @@ export default function EventFeedSection({
         const result = await pageRequest.current.run(signal => fetchEventReviewsPage(previous.post.id, cursor, signal));
         if (!result.current) return;
         const page = result.value;
-        const submissions = previous.review.viewer.canReview === page.viewer.canReview ? appendUniqueItems(previous.review.submissions,page.submissions) : page.submissions;
-        setDetailState(old => old?.data === previous ? { ...old, data: { ...previous, review: { ...page, submissions } } } : old);
+        const review = previous.review;
+        const sameAccess = sameReviewAccess(review.viewer, page.viewer);
+        loaded.reviews = sameAccess ? loaded.reviews + 1 : 0;
+        loaded.access = page.viewer;
+        const submissions = sameAccess ? appendUniqueItems(review.submissions, page.submissions) : page.submissions;
+        setDetailState(old => old?.data === previous ? { ...old,
+          data: { ...previous, review: { ...page, submissions } } } : old);
       }
     } catch (e) { toast.error(e instanceof Error ? e.message : '加载下一页失败'); }
     setPagingPost(null);

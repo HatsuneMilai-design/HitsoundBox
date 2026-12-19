@@ -1,3 +1,4 @@
+import { notifyLocalBeatmapSave } from '@/lib/desktopBridge';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
@@ -447,7 +448,7 @@ export async function saveLocalBeatmapFolder(
   targetSourceFolder?: string | null,
   sourceOsuNames: readonly string[] = [],
 ): Promise<LocalSaveResult> {
-  return invoke<LocalSaveResult>('save_local_beatmap_folder_cmd', zipBytes, {
+  const saved = await invoke<LocalSaveResult>('save_local_beatmap_folder_cmd', zipBytes, {
     headers: {
       'x-hsb-suggested-folder': encodeURIComponent(suggestedFolderName),
       ...(boundFolderPath ? { 'x-hsb-bound-folder-path': encodeURIComponent(boundFolderPath) } : {}),
@@ -457,6 +458,8 @@ export async function saveLocalBeatmapFolder(
       } : {}),
     },
   });
+  notifyLocalBeatmapSave(saved.rootPath);
+  return saved;
 }
 
 export async function openLocalFolder(path?: string): Promise<void> {

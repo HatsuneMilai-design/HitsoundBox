@@ -53,13 +53,13 @@ function flatten(node: ReactNode): ReactElement<Record<string, unknown>>[] {
   const element = node as ReactElement<Record<string, unknown>>;
   return [element, ...flatten(element.props.children as ReactNode)];
 }
-function card(candidate = activeSound, favorite = activeFavorite): ReactElement {
+function card(candidate = activeSound, favorite = activeFavorite): ReactElement<Record<string, unknown>> {
   activeSound = candidate;
   activeFavorite = favorite;
   harness.cursor = harness.refCursor = harness.effectCursor = 0;
   const rendered = SoundCard({ sound: candidate, favorite });
   const element = rendered.type === Symbol.for('react.fragment')
-    ? (rendered.props.children as ReactElement[])[0]
+    ? (rendered.props.children as ReactElement<Record<string, unknown>>[])[0]
     : rendered;
   for (const node of flatten(element)) {
     const ref = node.props.ref as { current: unknown } | undefined;
@@ -265,4 +265,36 @@ describe('收藏音效侧栏复用', () => {
     expect(card(sound, favorite).props['data-sound']).toBe('favorite:2:drum/hitclap.wav');
     expect(card(sound, { ...favorite, targetId: '2:__stable__/drum/hitclap.wav' }).props['data-sound']).toBe('favorite:2:__stable__/drum/hitclap.wav');
   });
+});
+
+it('keeps one audition through metadata updates and clears playing on pause', async () => {
+  card(); clickPlay(); await settle();
+  harness.audio.pause.mockClear();
+  const refreshed = card({ ...sound, tags: ['new'] });
+  expect(refreshed.props['data-playing']).toBe(true);
+  expect(harness.audio.pause).not.toHaveBeenCalled();
+  expect(harness.audio.play).toHaveBeenCalledOnce();
+  const media = flatten(refreshed).find(node => node.type === 'audio')!;
+  (media.props.onPause as (event: unknown) => void)?.({ currentTarget: { paused: true } });
+  expect(card().props['data-playing']).toBeFalsy();
+});
+
+it('finishes a pending audition after an equivalent request and tag refresh', async () => {
+  let finish!: (blob: Blob) => void;
+  harness.getAudioBlob.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  card(); clickPlay();
+  harness.store.playRequest = structuredClone(harness.store.playRequest);
+  card({ ...sound, tags: ['updated'] });
+  finish(new Blob(['audio']));
+  await settle();
+  expect(harness.audio.play).toHaveBeenCalledOnce();
+});
+
+it('clears the playing marker when the active request is withdrawn', async () => {
+  card(); clickPlay(); await settle();
+  harness.audio.pause.mockClear();
+  harness.store.playRequest = null;
+  card(); await settle();
+  expect(harness.audio.pause).toHaveBeenCalled();
+  expect(card().props['data-playing']).toBeFalsy();
 });

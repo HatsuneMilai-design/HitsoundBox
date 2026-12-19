@@ -33,6 +33,11 @@ export async function confirmFrontendBootOnMount() {
 
 let inFlightCheck: Promise<FrontendOtaCheckResult> | null = null;
 let manualRequested = false;
+let deferToNative = false;
+
+function nativeHasPriority() {
+  return ['available', 'downloading', 'ready-to-install', 'installing'].includes(useUpdaterStore.getState().status);
+}
 
 export function scheduleFrontendOtaChecks() {
   if (!isTauriRuntime()) return;
@@ -45,14 +50,16 @@ export function scheduleFrontendOtaChecks() {
   };
 }
 
-export async function checkForFrontendOta({ silent = false } = {}): Promise<FrontendOtaCheckResult | null> {
+export async function checkForFrontendOta({ silent = false, deferPrompt = false } = {}): Promise<FrontendOtaCheckResult | null> {
   if (!isTauriRuntime()) return null;
   if (!silent) manualRequested = true;
+  if (deferPrompt) deferToNative = true;
   if (inFlightCheck) return inFlightCheck;
   useFrontendOtaStore.setState({ checking: true });
   inFlightCheck = runFrontendCheck().finally(() => {
     inFlightCheck = null;
     manualRequested = false;
+    deferToNative = false;
     useFrontendOtaStore.setState({ checking: false });
   });
   return inFlightCheck;
@@ -63,16 +70,21 @@ async function runFrontendCheck() {
   const silent = !manualRequested;
   useFrontendOtaStore.setState({ lastCheck: result, otaStatus: result.otaStatus,
     ...(!result.otaStatus.pendingBundleVersion && { lastNotifiedVersion: null }) });
+  if (!deferToNative) announceFrontendOta(result, silent);
+  return result;
+}
+
+export function announceFrontendOta(result: FrontendOtaCheckResult, silent: boolean) {
+  if (useFrontendOtaStore.getState().lastCheck !== result || nativeHasPriority()) return;
   if (result.status === 'readyToApply' && result.bundleVersion) {
     const suppressed = silent && (!isDesktopUpdateNotificationsEnabled() ||
-      ['available', 'downloading', 'ready-to-install', 'installing'].includes(useUpdaterStore.getState().status) ||
       useFrontendOtaStore.getState().lastNotifiedVersion === result.bundleVersion);
     if (!suppressed) {
       useFrontendOtaStore.setState({ lastNotifiedVersion: result.bundleVersion });
       toast.info('前端更新已就绪 ' + result.bundleVersion, {
         description: result.notes ?? undefined,
         action: { label: '立即应用', onClick: () => {
-          if (useFrontendOtaStore.getState().otaStatus?.pendingBundleVersion === result.bundleVersion) {
+          if (!nativeHasPriority() && useFrontendOtaStore.getState().otaStatus?.pendingBundleVersion === result.bundleVersion) {
             void applyFrontendOtaAndReload();
           }
         } },
@@ -83,7 +95,6 @@ async function runFrontendCheck() {
   } else if (!silent && result.status === 'skippedFailed') {
     toast.info('此版本启动失败，已跳过更新');
   }
-  return result;
 }
 
 let applying: Promise<boolean> | null = null;

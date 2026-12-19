@@ -3,6 +3,7 @@ import {
   apiSiteEventsTicket,
   apiSiteEventsWs,
   classifyMutationEvents,
+  dispatchMutationSiteEvents,
   SiteEventsDO,
 } from '../../cloud/src/siteEvents';
 import { createSession, hashSessionToken } from '../../cloud/src/db';
@@ -113,6 +114,55 @@ describe('classifyMutationEvents', () => {
 });
 
 describe('SiteEventsDO', () => {
+  it('routes private mutations only to the actor and preserves public and cross-user events', async () => {
+    const f = securityDbFixture();
+    try {
+      f.sqlite.exec("INSERT INTO users(id, osu_id, username) VALUES(1, 101, 'Alice'), (2, 102, 'Bob')");
+      const token = await createSession(f.db, 1);
+      const { ctx, addMockSocket } = createMockState();
+      const events = new SiteEventsDO(ctx, f.env);
+      const env = { ...f.env, SITE_EVENTS: {
+        idFromName: () => 'global',
+        get: () => ({ fetch: (url: string, init: RequestInit) => events.fetch(new Request(url, init)) }),
+      } as unknown as DurableObjectNamespace };
+      const actor = addMockSocket({ userId: 1, isAdmin: false });
+      const other = addMockSocket({ userId: 2, isAdmin: true });
+      const guest = addMockSocket({ userId: null, isAdmin: false });
+      const dispatch = async (method: string, path: string, session = token) => {
+        const work: Promise<unknown>[] = [];
+        const execution = { waitUntil: (promise: Promise<unknown>) => work.push(promise) } as unknown as ExecutionContext;
+        dispatchMutationSiteEvents(execution, env, new Request('https://example.test/api/' + path, {
+          method, headers: { Cookie: SESSION_COOKIE + '=' + session },
+        }), new Response());
+        expect(work).toHaveLength(1);
+        await Promise.all(work);
+      };
+      const take = (socket: typeof actor) => socket.sent.splice(0).flatMap(data => JSON.parse(data).events);
+      for (const [method, path, scope] of [
+        ['POST', 'notifications/read', 'notifications'], ['PUT', 'notifications/preferences', 'notifications'],
+        ['POST', 'boards', 'boards'], ['DELETE', 'boards/7', 'boards'],
+        ...['workshop/projects', 'editor/saves', 'editor/skins'].flatMap(path => [
+          ['POST', path, 'workshop'], ['DELETE', path + '/7', 'workshop'],
+        ]),
+      ]) {
+        await dispatch(method, path);
+        expect(take(actor), path).toEqual([{ scope }]);
+        expect(take(other), path).toEqual([]);
+        expect(take(guest), path).toEqual([]);
+      }
+      await dispatch('POST', 'favorites/toggle');
+      expect(take(actor)).toEqual([{ scope: 'favorites' }, { scope: 'libraries' }]);
+      expect(take(other)).toEqual([{ scope: 'libraries' }]);
+      expect(take(guest)).toEqual([{ scope: 'libraries' }]);
+      await dispatch('POST', 'favorites/toggle', 'invalid');
+      await dispatch('POST', 'boards', 'invalid');
+      for (const socket of [actor, other, guest]) expect(take(socket)).toEqual([{ scope: 'libraries' }]);
+      await dispatch('POST', 'editor/transfers');
+      expect(take(other)).toEqual([{ scope: 'transfers' }, { scope: 'notifications' }]);
+      expect(take(guest)).toEqual([]);
+    } finally { f.sqlite.close(); }
+  });
+
   it('登出撤销本会话和旧版连接，保留其他设备，迟到票据不能重连', async () => {
     const f = securityDbFixture();
     try {

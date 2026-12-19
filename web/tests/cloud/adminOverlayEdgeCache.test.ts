@@ -74,6 +74,21 @@ const headers = (json = false) => ({
 });
 
 describe('官方 overlay 变更清理 /sounds-extra 边缘缓存', () => {
+  it('rolls back the official file deletion if replacement insertion fails', async () => {
+    fixture.sqlite.exec(`CREATE TRIGGER reject_overlay BEFORE INSERT ON library_files
+      BEGIN SELECT RAISE(ABORT, 'overlay insert failed'); END;`);
+    const row = fixture.sqlite.prepare("SELECT * FROM library_files WHERE path='__extra__/replace.wav'");
+    const before = row.get();
+    expect(before).toMatchObject({ id: 1 });
+    const form = new FormData();
+    form.append('files', new File(['replacement'], 'replace.wav'));
+    form.append('relativePaths', 'replace.wav');
+    await expect(apiAdminOfficialUpload(new Request('https://edge.example/api/admin/official/files', {
+      method: 'POST', headers: headers(), body: form,
+    }), env)).rejects.toThrow();
+    expect(row.get()).toEqual(before);
+  });
+
   it('批量上传成功后按实际写入的相对路径清理', async () => {
     const form = new FormData();
     form.append('files', new File([new Uint8Array([1, 2, 3, 4])], 'first.wav'));

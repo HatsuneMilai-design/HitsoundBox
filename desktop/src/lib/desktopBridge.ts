@@ -193,7 +193,9 @@ const subscriptions = new Set<Subscription>();
 const queuedMessages: DesktopHostMessage[] = [];
 const MAX_QUEUED_MESSAGES = 32;
 // Ephemeral lifecycle notifications must never be queued and replayed onto a newly mounted active view.
-const EPHEMERAL_HOST_MESSAGE_TYPES = new Set(['hostDeactivated', 'flushBeforeClose', 'flushWorkshopDraft']);
+const EPHEMERAL_HOST_MESSAGE_TYPES = new Set([
+  'hostDeactivated', 'flushBeforeClose', 'cancelSaveTargetPrompt', 'flushWorkshopDraft',
+]);
 
 function matchesType(sub: Subscription, type: string | undefined): boolean {
   if (!sub.types) return true;
@@ -243,7 +245,12 @@ function createFlushRequests<Args extends unknown[]>(makeRequest: (...args: Args
           pending.delete(msg.requestId);
           resolve(saved);
         };
-        const timer = setTimeout(() => finish(false), 4000);
+        // Saving may wait for a target choice and a large beatmap export.
+        const saving = msg.type === 'flushBeforeClose' && msg.save;
+        const timer = setTimeout(() => {
+          finish(false);
+          if (saving) emitDesktopHostMessage({ type: 'cancelSaveTargetPrompt', requestId: msg.requestId });
+        }, saving ? 60_000 : 4000);
         pending.set(msg.requestId, finish);
         if (!emitDesktopHostMessage(msg)) finish(msg.type === 'flushBeforeClose' && !msg.save);
       });
@@ -301,4 +308,26 @@ export function subscribeDesktopHostMessages(
   return () => {
     subscriptions.delete(sub);
   };
+}
+
+// Keep save revisions outside React so the lazy library can catch up after a save while unmounted.
+const localSaveRevisions = new Map<string, number>();
+const localSaveListeners = new Set<() => void>();
+const rootKey = (path: string) => path.trim().replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+
+export function localBeatmapSaveRevision(root: string) {
+  return localSaveRevisions.get(rootKey(root)) ?? 0;
+}
+
+export function subscribeLocalBeatmapSaves(listener: () => void) {
+  localSaveListeners.add(listener);
+  return () => { localSaveListeners.delete(listener); };
+}
+
+export function notifyLocalBeatmapSave(root: string) {
+  if (!root) return;
+  localSaveRevisions.set(rootKey(root), localBeatmapSaveRevision(root) + 1);
+  for (const listener of localSaveListeners) {
+    try { listener(); } catch { /* The disk write already succeeded. */ }
+  }
 }

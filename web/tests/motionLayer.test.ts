@@ -61,6 +61,14 @@ describe('全站统一动效层 motion.css 双端一致与护栏', () => {
     expect(desktopVite).toContain('/components/ui/');
   });
 
+  it('rejects native select elements but accepts AppSelect and JSX comments', async () => {
+    const { scanUiSourceViolations } = await import('../../scripts/verify-ui-library.mjs');
+    const source = '<><select /><select><option /></select><AppSelect />{/* <select /> */}</>';
+    expect(scanUiSourceViolations('web/src/Foo.tsx', source)).toMatchObject([
+      { message: 'Use AppSelect' }, { message: 'Use AppSelect' },
+    ]);
+  });
+
   it('verify-ui-library AST 门禁拦截裸调 confirm/globalThis.prompt、静态 spread range 与 shared/ui 非豁免文件，同时放行局部同名函数', async () => {
     const { scanUiSourceViolations } = await import('../../scripts/verify-ui-library.mjs');
     expect(scanUiSourceViolations('web/src/Foo.tsx', `confirm('del'); globalThis.prompt('name');`)).toHaveLength(2);

@@ -129,7 +129,7 @@
 }
 
 .hsb-settings-select-content {
-  z-index: 110 !important;
+  z-index: 180 !important;
   border-radius: 8px !important;
   border: 1px solid #312d4c !important;
   background: #1a172b !important;

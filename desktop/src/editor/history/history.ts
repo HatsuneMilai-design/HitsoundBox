@@ -17,6 +17,7 @@ export class EditorHistory {
   private replacementGeneration = 0;
   private objectEditingEnabled = true;
   private readOnlyFlag = false;
+  private liveReadOnly = false;
   private readonly listeners = new Set<() => void>();
 
   private readonly model: EditorBeatmap;
@@ -77,19 +78,20 @@ export class EditorHistory {
     this.notify();
   }
 
-  /** 协同直播只读观众：禁止执行及撤销／重做，防止误改本地谱面状态。 */
-  setReadOnly(readOnly: boolean): void {
-    if (this.readOnlyFlag === readOnly) return;
-    this.readOnlyFlag = readOnly;
+  /** Releasing the Live lock must not change local project permissions. */
+  setReadOnly(readOnly: boolean, source: 'project' | 'live' = 'project'): void {
+    const flag = source === 'live' ? 'liveReadOnly' : 'readOnlyFlag';
+    if (this[flag] === readOnly) return;
+    this[flag] = readOnly;
     this.notify();
   }
 
   get readOnly(): boolean {
-    return this.readOnlyFlag;
+    return this.readOnlyFlag || this.liveReadOnly;
   }
 
   private canExecute(command: EditorCommand): boolean {
-    if (this.readOnlyFlag) return false;
+    if (this.readOnly) return false;
     return this.objectEditingEnabled || !command.changesGeometry;
   }
 
@@ -106,16 +108,16 @@ export class EditorHistory {
     const gen = this.replacementGeneration;
     command.do(this.model);
     if (this.replacementGeneration !== gen) return;
+    this.recordExecuted(command);
+    this.notify();
+  }
+
+  private recordExecuted(command: EditorCommand): void {
     this.redoStack = [];
     this.dirtyFlag = true;
     this.editRevision++;
-    if (this.transactionDepth > 0) {
-      this.transactionBuffer.push(command);
-      this.notify();
-      return;
-    }
-    this.pushUndo(command);
-    this.notify();
+    if (this.transactionDepth > 0) this.transactionBuffer.push(command);
+    else this.pushUndo(command);
   }
 
   /**
@@ -124,14 +126,29 @@ export class EditorHistory {
    */
   executeBatch(commands: readonly EditorCommand[]): void {
     const gen = this.replacementGeneration;
+    const completed: EditorCommand[] = [];
+    let rolledBack = false;
     this.model.beginBatch();
     try {
-      for (const c of commands) {
-        this.execute(c);
-        if (this.replacementGeneration !== gen) break;
+      // Stage history until every command succeeds, including inside an outer transaction.
+      try {
+        for (const command of commands) {
+          if (!this.canExecute(command)) continue;
+          command.do(this.model);
+          if (this.replacementGeneration !== gen) return;
+          completed.push(command);
+        }
+      } catch (error) {
+        for (let i = completed.length - 1; i >= 0 && this.replacementGeneration === gen; i--) {
+          completed[i].undo(this.model);
+        }
+        rolledBack = this.replacementGeneration === gen;
+        throw error;
       }
+      for (const command of completed) this.recordExecuted(command);
+      if (completed.length) this.notify();
     } finally {
-      this.model.endBatch();
+      this.model.endBatch(rolledBack);
     }
   }
 

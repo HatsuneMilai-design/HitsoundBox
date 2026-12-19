@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isAdminOnlyChangelogEntry, type ChangelogEntry } from '../../src/lib/changelog';
 import { CHANGELOG } from '../../src/data/changelog';
 import { safeNextPath } from '../../cloud/src/auth';
-import { apiChangelog, syncChangelogNotifications } from '../../cloud/src/changelogNotifications';
+import {
+  apiAdminChangelogCreate, apiAdminChangelogDelete, apiAdminChangelogRestore,
+  apiChangelog, syncChangelogNotifications,
+} from '../../cloud/src/changelogNotifications';
 import { ensureNotificationPrefsSchema } from '../../cloud/src/notificationPrefs';
 import { createSession } from '../../cloud/src/db';
 import { apiNotifications, apiNotificationsRead } from '../../cloud/src/social';
@@ -34,6 +37,59 @@ beforeEach(() => {
 afterEach(() => f.sqlite.close());
 
 describe('更新日志全员通知广播（changelogNotifications）', () => {
+  it('keeps notifications from a custom entry recreated immediately after the delete batch commits', async () => {
+    f.sqlite.exec("UPDATE users SET role='admin' WHERE id=1");
+    await ensureNotificationPrefsSchema(f.db);
+    f.sqlite.exec("INSERT INTO user_notification_prefs(user_id,notify_updates) VALUES(2,1)");
+    const token = await createSession(f.db, 1);
+    const id = 'recreate-after-commit';
+    const url = 'https://example.test/api/admin/changelog';
+    const headers = { Cookie: `osl_session=${token}`, 'Content-Type': 'application/json' };
+    const create = (title: string) => apiAdminChangelogCreate(new Request(url, {
+      method: 'POST', headers, body: JSON.stringify({ ...entry(id, title), notify: true }),
+    }), f.env);
+    const titles = f.sqlite.prepare(`SELECT json_extract(payload, '$.title') AS title FROM notifications
+      WHERE user_id=2 AND type='changelog' AND json_extract(payload, '$.changelogId')=?`);
+    expect((await create('Original')).status).toBe(201);
+    expect(titles.all(id)).toEqual([{ title: 'Original' }]);
+
+    // Run the competing request after COMMIT but before the delete handler resumes.
+    const batch = f.db.batch.bind(f.db);
+    f.db.batch = async <T>(statements: D1PreparedStatement[]) => {
+      const result = await batch<T>(statements);
+      f.db.batch = batch;
+      expect((await create('Replacement')).status).toBe(201);
+      return result;
+    };
+    const deletion = new Request(`${url}/${id}`, { method: 'DELETE', headers });
+    expect((await apiAdminChangelogDelete(deletion, f.env, id)).status).toBe(200);
+    expect(titles.all(id)).toEqual([{ title: 'Replacement' }]);
+  });
+
+  it('broadcasts a recreated custom ID again but preserves a restored builtin broadcast', async () => {
+    f.sqlite.exec("UPDATE users SET role='admin' WHERE id=1");
+    const token = await createSession(f.db, 1);
+    const request = (method: string) => new Request('https://example.test/api/admin/changelog', {
+      method, headers: { Cookie: `osl_session=${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...entry('custom-reuse', '新功能'), notify: true }),
+    });
+    await ensureNotificationPrefsSchema(f.db);
+    f.sqlite.exec("INSERT INTO user_notification_prefs(user_id,notify_updates) VALUES(2,1)");
+    const builtin = CHANGELOG[0];
+    await syncChangelogNotifications(f.db, [builtin]);
+    const notifications = f.sqlite.prepare("SELECT * FROM notifications WHERE user_id=2 AND type='changelog'");
+    expect((await apiAdminChangelogCreate(request('POST'), f.env)).status).toBe(201);
+    expect(notifications.all()).toHaveLength(1);
+    expect((await apiAdminChangelogDelete(request('DELETE'), f.env, 'custom-reuse')).status).toBe(200);
+    expect(notifications.all()).toHaveLength(0);
+    expect((await apiAdminChangelogCreate(request('POST'), f.env)).status).toBe(201);
+    expect(notifications.all()).toHaveLength(1);
+    expect((await apiAdminChangelogDelete(request('DELETE'), f.env, builtin.id)).status).toBe(200);
+    expect((await apiAdminChangelogRestore(request('POST'), f.env, builtin.id)).status).toBe(200);
+    expect(f.sqlite.prepare('SELECT seeded FROM changelog_broadcasts WHERE entry_id=?').get(builtin.id))
+      .toEqual({ seeded: 1 });
+  });
+
   it('首次初始化仅记录历史基线，不向用户补发老日志刷屏', async () => {
     const initial = [entry('old-2', '旧更新二', '2026-11-22'), entry('old-1', '旧更新一', '2026-11-21')];
     const r1 = await syncChangelogNotifications(f.db, initial);

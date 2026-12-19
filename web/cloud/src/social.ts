@@ -12,6 +12,8 @@ import {
   queryAll,
   toggleFavorite,
   listFavorites,
+  favoriteTargetSql,
+  favoriteTargetArgs,
   upsertRating,
   insertComment,
   getComment,
@@ -214,29 +216,23 @@ export async function apiFavoritesMine(request: Request, env: Env, url: URL) {
   if ('res' in a) return a.res;
   if (url.searchParams.get('keys_only') === '1') {
     const rows = await queryAll<{ key: string }>(env.DB, `
-      SELECT DISTINCT target_type || ':' || CASE
-        WHEN target_type = 'file' AND sep > 1 AND sep < length(target_id)
-          AND substr(target_id, sep + 1, length(?)) <> ?
-          AND substr(target_id, sep + 1, length(?)) <> ?
-          AND EXISTS (
-            SELECT 1 FROM libraries l
-            WHERE substr(target_id, 1, sep - 1) NOT GLOB '*[^0-9]*'
-              AND l.id = CAST(substr(target_id, 1, sep - 1) AS INTEGER) AND l.is_system = 1
-          )
-        THEN substr(target_id, 1, sep) || ? || substr(target_id, sep + 1)
-        ELSE target_id END AS key
+      SELECT DISTINCT target_type || ':' || ${favoriteTargetSql} AS key
       FROM (
         SELECT target_type, target_id, instr(target_id, ':') AS sep
         FROM favorites WHERE user_id = ?
-      )`, [STABLE_INDEX_PREFIX, STABLE_INDEX_PREFIX, '__extra__/', '__extra__/', STABLE_INDEX_PREFIX, a.user.id]);
+      )`, [...favoriteTargetArgs, a.user.id]);
     return json({ keys: rows.map(r => r.key) });
   }
   const typeQ = url.searchParams.get('type');
   const type = typeQ && FAVORITE_TYPES.has(typeQ) ? typeQ : null;
   const includeCounts = url.searchParams.get('include_counts') === '1';
+  const limit = type === 'file' ? Number(url.searchParams.get('limit') || 25) : 25;
+  const offset = type === 'file' ? Number(url.searchParams.get('offset')) : 0;
+  const fileLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, Math.trunc(limit))) : 25;
+  const fileOffset = Number.isFinite(offset) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(offset))) : 0;
   const [libraries, files, beatmaps] = await Promise.all([
     !type || type === 'library' ? listFavorites(env.DB, a.user.id, 'library', 500) : [],
-    !type || type === 'file' ? listFavorites(env.DB, a.user.id, 'file', 25) : [],
+    !type || type === 'file' ? listFavorites(env.DB, a.user.id, 'file', fileLimit, fileOffset) : [],
     !type || type === 'beatmap' ? listFavoriteBeatmaps(env.DB, a.user.id) : [],
   ]);
   type FavoriteFile = { target_id: string; libraryId: number | null; path: string; available: boolean };
@@ -337,23 +333,12 @@ export async function apiFavoritesMine(request: Request, env: Env, url: URL) {
     "SELECT target_type, COUNT(*) AS total FROM favorites WHERE user_id = ? AND target_type IN ('library','beatmap') GROUP BY target_type", [a.user.id]);
   const counts = { library: 0, file: 0, beatmap: 0 };
   for (const row of totals) counts[row.target_type] = row.total;
-  // Match the list's digit-only library lookup while preserving the original prefix in each ID.
   const fileCount = await queryOne<{ total: number }>(env.DB, `
-    SELECT COUNT(DISTINCT CASE
-      WHEN sep > 1 AND sep < length(target_id)
-        AND substr(target_id, sep + 1, length(?)) <> ?
-        AND substr(target_id, sep + 1, length(?)) <> ?
-        AND EXISTS (
-          SELECT 1 FROM libraries l
-          WHERE substr(target_id, 1, sep - 1) NOT GLOB '*[^0-9]*'
-            AND l.id = CAST(substr(target_id, 1, sep - 1) AS INTEGER) AND l.is_system = 1
-        )
-      THEN substr(target_id, 1, sep) || ? || substr(target_id, sep + 1)
-      ELSE target_id END) AS total
+    SELECT COUNT(DISTINCT ${favoriteTargetSql}) AS total
     FROM (
-      SELECT target_id, instr(target_id, ':') AS sep
+      SELECT target_type, target_id, instr(target_id, ':') AS sep
       FROM favorites WHERE user_id = ? AND target_type = 'file'
-    )`, [STABLE_INDEX_PREFIX, STABLE_INDEX_PREFIX, '__extra__/', '__extra__/', STABLE_INDEX_PREFIX, a.user.id]);
+    )`, [...favoriteTargetArgs, a.user.id]);
   counts.file = fileCount?.total ?? 0;
   return json({ ...result, counts });
 }

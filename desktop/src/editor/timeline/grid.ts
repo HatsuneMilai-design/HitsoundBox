@@ -161,7 +161,9 @@ export function activeRedLineIndex(t: number, redLines: readonly GridRedLine[]):
 export function snapTimeWithinSegment(t: number, { time: origin, beatLength }: GridRedLine, divisor: number): number {
   if (!(beatLength > 0) || !Number.isFinite(beatLength)) return t;
   const step = beatLength / divisor;
-  return origin + Math.round((t - origin) / step) * step;
+  if (!(step > 0) || !Number.isFinite(step) || divisor < 1) return t;
+  const snapped = origin + Math.round((t - origin) / step) * step;
+  return Number.isFinite(snapped) ? snapped : t;
 }
 
 const EPS = 1e-6;
@@ -196,12 +198,13 @@ export function generateGridTicks(
     // 第一段向前延伸到 −∞（timingPointAt 首行回退语义）；后续段不越过自身起点。
     const kMin = Math.max(i === 0 ? Number.NEGATIVE_INFINITY : 0, Math.ceil((from - segStart) / step - EPS));
     const kMax = Math.floor((to - segStart) / step + EPS);
+    if (!Number.isSafeInteger(kMin) || !Number.isSafeInteger(kMax)) continue;
     const measureStep = meter > 0 ? divisor * meter : 0;
 
     for (let k = kMin; k <= kMax; k++) {
       if (++totalTicks > 20000) break outer;
       const time = segStart + k * step;
-      if (time < t0 - EPS || time > t1 + EPS) continue;
+      if (!Number.isFinite(time) || time < t0 - EPS || time > t1 + EPS) continue;
       if (time >= segEnd - EPS) continue; // 边界 tick 归下一段（避免重复）
 
       const level =

@@ -11,7 +11,7 @@
 // 与 src/lib/audio/audioCache.ts 无关：编辑器音频不入库缓存（本期为合成/导入音频，
 // Phase 9 接 .osz）。AudioContext 与 Phase 6 的 sampleCache 共用（getSharedAudioContext）。
 
-import { AudioClock, MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, type AudioSourceHandle } from './audioClock';
+import { AudioClock, type AudioSourceHandle } from './audioClock';
 import { audioDebug } from './debugAudio';
 import { getMasterBus } from './outputBus';
 import { TimeStretcher, type StretchFactory, type TimeStretchState } from './timeStretch';
@@ -158,8 +158,14 @@ export class TrackPlayer {
     this.unsubClock = this.clock.subscribe(() => {
       // HeardClock 也能直接暂停时钟，使上一轮播放的异步恢复失效。
       if (!this.clock.isPlaying) this.resumeToken++;
-      if (this.buffer && this.clock.playbackRate !== 1 && !this.stretcher) {
-        this.prepareStretch(this.buffer);
+      if (this.clock.playbackRate !== 1) {
+        this.clearStretchIdleTimer();
+        if (this.buffer && !this.stretcher) this.prepareStretch(this.buffer);
+      } else if (this.stretcher && this.stretchIdleTimer === null) {
+        this.stretchIdleTimer = setTimeout(() => {
+          this.stretchIdleTimer = null;
+          if (this.clock.playbackRate === 1) this.disposeStretcher();
+        }, 30_000);
       }
     });
   }
@@ -343,20 +349,6 @@ export class TrackPlayer {
 
   /** 变速（0.25–2；rate≠1 按需走 time-stretch 不变调，worklet 不可用或预备中时回退变调）。 */
   setRate(rate: number): void {
-    const next = Number.isFinite(rate)
-      ? Math.min(MAX_PLAYBACK_RATE, Math.max(MIN_PLAYBACK_RATE, rate))
-      : this.clock.playbackRate;
-    if (next !== 1) {
-      this.clearStretchIdleTimer();
-      if (this.buffer && !this.stretcher) {
-        this.prepareStretch(this.buffer);
-      }
-    } else if (this.stretcher && this.stretchIdleTimer === null) {
-      this.stretchIdleTimer = setTimeout(() => {
-        this.stretchIdleTimer = null;
-        if (this.clock.playbackRate === 1) this.disposeStretcher();
-      }, 30_000);
-    }
     this.clock.setRate(rate);
   }
 

@@ -45,6 +45,29 @@ async function send(f:Fixture,saveId:string,recipientOsuId=202) {
 afterEach(()=>{vi.restoreAllMocks();as(1);fixtures.splice(0).forEach(f=>f.sqlite.close());});
 
 describe('编辑器发送的权限／快照／配额与生命周期',()=>{
+  it.each(['reject', 'expired accept', 'cron'] as const)('releases the sender lock before R2 deletion on %s', async action => {
+    const f = fixture();
+    const saved = await cloudSave(f, await upload(f, 'source'));
+    const transfer = await send(f, saved.id);
+    await apiEditorSaveDelete(request(), f.env, saved.id);
+    as(2);
+    const locks: unknown[] = [];
+    const remove = f.bucket.delete.getMockImplementation()!;
+    f.bucket.delete.mockImplementation(async keys => {
+      locks.push(f.sqlite.prepare('SELECT 1 FROM editor_account_locks WHERE user_id=1').get());
+      return remove(keys);
+    });
+    if (action === 'reject') {
+      expect((await apiEditorTransferRespond(request(), f.env, transfer.id, 'reject')).status).toBe(200);
+    } else {
+      f.sqlite.prepare('UPDATE editor_transfers SET expires_at=0 WHERE id=?').run(transfer.id);
+      if (action === 'cron') await cleanupExpiredEditorTransfers(f.env);
+      else expect((await apiEditorTransferAccept(request(), f.env, transfer.id)).status).toBe(410);
+    }
+    expect(locks).toEqual([undefined]);
+    expect(f.objects.size).toBe(0);
+  });
+
   it('发送前重新校验旧云存快照；无效难度关联不进入收件箱，也不发布pin',async()=>{
     const f=fixture();const hash=await upload(f,'source');const saved=await cloudSave(f,hash);
     const bad=editorManifestFixture('old-invalid');bad.difficulties=[{id:'orphan',sha:hash}];

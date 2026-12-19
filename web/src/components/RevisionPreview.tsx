@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { claimAudition, releaseAudition, stopAllAuditions } from '@/lib/audio/auditionGate';
+import { musicDucking } from '@/lib/audio/musicDucking';
 import { Download, Loader2, Play } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -16,6 +18,26 @@ export default function RevisionPreview({ libraryId, libraryName, revisionId, ve
   const [loaded, setLoaded] = useState<{ key: string; data: PreviewData } | null>(null);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
   const [playing, setPlaying] = useState<{ key: string; path: string } | null>(null);
+  const active = useRef<{ audio: HTMLAudioElement; stop: () => void } | null>(null);
+  const start = (audio: HTMLAudioElement) => {
+    if (active.current?.audio === audio) return;
+    // The gate treats all library players as one owner, including search previews.
+    stopAllAuditions();
+    const token = `revision:${key}:${playing?.path}`;
+    const stop = () => {
+      if (active.current?.audio !== audio) return;
+      active.current = null;
+      audio.pause();
+      releaseAudition('library-audition');
+      musicDucking.releaseDuck(token);
+    };
+    active.current = { audio, stop };
+    claimAudition('library-audition', stop);
+    void musicDucking.requestDuck(token);
+  };
+  const finish = (audio: HTMLAudioElement) => {
+    if (active.current?.audio === audio) active.current.stop();
+  };
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -28,6 +50,10 @@ export default function RevisionPreview({ libraryId, libraryName, revisionId, ve
   }, [open, key, libraryId, revisionId]);
   const data = loaded?.key === key ? loaded.data : null;
   const message = error?.key === key ? error.message : null;
+  useEffect(() => {
+    const playback = active;
+    return () => playback.current?.stop();
+  }, [open, key, playing?.path, message]);
   const fileUrl = (path: string, download = false) => revisionFileUrl(libraryId, revisionId ?? 'initial', path, download);
   const close = (next: boolean) => {
     if (!next) setPlaying(null);
@@ -64,7 +90,12 @@ export default function RevisionPreview({ libraryId, libraryName, revisionId, ve
             {open && playing?.key === key && (
               <div className="space-y-2 border-t border-[#28243c] pt-3">
                 <p className="truncate text-xs text-zinc-400">{playing.path}</p>
-                <audio key={`${key}:${playing.path}`} src={fileUrl(playing.path)} controls autoPlay preload="none" className="h-9 w-full" />
+                <audio key={`${key}:${playing.path}`} src={fileUrl(playing.path)}
+                  onPlay={event => start(event.currentTarget)}
+                  onPause={event => { if (event.currentTarget.paused) finish(event.currentTarget); }}
+                  onEnded={event => finish(event.currentTarget)}
+                  onError={event => finish(event.currentTarget)}
+                  controls autoPlay preload="none" className="h-9 w-full" />
               </div>
             )}
           </>

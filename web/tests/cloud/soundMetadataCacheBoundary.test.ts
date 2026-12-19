@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Worker边界使用真实SQLite及最小R2索引夹具 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { edgeCacheable } from '../../cloud/src/edgeCache';
 import type { Env } from '../../cloud/src/env';
 import { securityDbFixture } from './securityDbFixture';
 import { recordSoundLocation } from '../../cloud/src/soundContents';
@@ -39,6 +40,13 @@ beforeEach(async () => {
 afterEach(() => f.sqlite.close());
 
 describe('可持久缓存的音效索引不含个人可见来源', () => {
+  it('重建索引无需清理共享缓存，两个索引始终回源检查可见性', () => {
+    const enabled = { ...env, EDGE_CACHE: 'on' };
+    const cacheable = (path: string) => edgeCacheable(enabled, new Request('https://local.test' + path), path);
+    expect(cacheable('/api/settings')).toBe(true);
+    expect(cacheable('/api/sounds')).toBe(false);
+    expect(cacheable('/api/tree')).toBe(false);
+  });
   it('树索引只在带验证头时查询 R2 条件，权限撤回后相同 ETag 也不能返回 304', async () => {
     const read=vi.fn(async (_key:string,opts?:R2GetOptions) => opts?.onlyIf
       ? {httpEtag:'"tree"'} : {httpEtag:'"tree"',body:new Response('{}').body,json:async()=>({})});

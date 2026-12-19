@@ -32,7 +32,7 @@ import {
 import { useStore } from '@/store';
 import { claimAudition, releaseAudition } from '@/lib/audio/auditionGate';
 import { musicDucking } from '@/lib/audio/musicDucking';
-import { emitDesktopHostMessage } from '@/lib/desktopBridge';
+import { emitDesktopHostMessage, localBeatmapSaveRevision, subscribeLocalBeatmapSaves } from '@/lib/desktopBridge';
 import { requestLeave } from '@/lib/leaveGuard';
 import { difficultyColor } from './beatmapColors';
 import { buildLocalBeatmapWebUrl } from './beatmapWebUrl';
@@ -492,6 +492,11 @@ export function LocalBeatmapLibraryPage() {
       ? (settings.localSavedSongsFolder || resolvedSavedSongsDir)
       : settings.localSongsFolder
   ).trim();
+  const saveRevision = useSyncExternalStore(
+    subscribeLocalBeatmapSaves,
+    () => localBeatmapSaveRevision(songsFolder),
+    () => 0,
+  );
   const trimmedQuery = queryText.trim();
   const effectiveMyMapsOnly = Boolean(myMapsOnly && loggedInUsername);
   const effectiveExpression = catalogExpression(trimmedQuery, myMapsOnly, loggedInUsername);
@@ -567,6 +572,7 @@ export function LocalBeatmapLibraryPage() {
       offset: number;
       limit: number;
       append: boolean;
+      scanRequest?: number;
     }): Promise<BeatmapPageResponse | null> {
       const clean = opts.folder.trim();
       if (!clean) return null;
@@ -580,9 +586,11 @@ export function LocalBeatmapLibraryPage() {
         ).trim();
       };
       const generation = useDesktopStore.getState().beatmapFolderGeneration;
+      const revision = localBeatmapSaveRevision(clean);
       const isCurrent = () => {
         const state = useDesktopStore.getState();
-        return !unmountedRef.current && reqId === pageReqIdRef.current &&
+        return !unmountedRef.current && reqId === pageReqIdRef.current && revision === localBeatmapSaveRevision(clean) &&
+          (opts.scanRequest === undefined || opts.scanRequest === latestScanRequest) &&
           state.beatmapFolderGeneration === generation && getActiveFolder() === clean &&
           opts.expression === catalogExpression(state.beatmapQueryText, state.beatmapMyMapsOnly, useStore.getState().user?.username ?? '') &&
           opts.mode === state.beatmapModeFilter && opts.status === state.beatmapStatusFilter && opts.sort === state.beatmapSortBy;
@@ -651,6 +659,9 @@ export function LocalBeatmapLibraryPage() {
             beatmapTotalSets: res.totalSets,
             beatmapTotalDiffs: res.totalDiffs,
             beatmapRevision: res.revision,
+            // Commit save acknowledgement with the full catalog, never with a scan or preview alone.
+            ...(opts.scanRequest !== undefined && !res.isPreview
+              ? { beatmapSyncedFolder: clean, beatmapSyncedSaveRevision: revision } : {}),
             beatmapDbReady: res.dbReady,
             beatmapLastFolder: clean,
             beatmapFilterSignature: buildFilterSignature(
@@ -688,8 +699,9 @@ export function LocalBeatmapLibraryPage() {
           : cur.settings.localSongsFolder
       ).trim();
       if (curActiveFolder !== clean) return;
+      const revision = localBeatmapSaveRevision(clean);
       const request = ++latestScanRequest;
-      const isCurrent = () => request === latestScanRequest &&
+      const isCurrent = () => request === latestScanRequest && revision === localBeatmapSaveRevision(clean) &&
         cur.beatmapFolderGeneration === useDesktopStore.getState().beatmapFolderGeneration;
       if (!silent) {
         stopPreviewAudio();
@@ -752,7 +764,7 @@ export function LocalBeatmapLibraryPage() {
           latest.beatmapSortBy,
         );
         const needsRefresh =
-          res.changed ||
+          res.changed || latest.beatmapRevision !== res.revision || latest.beatmapSyncedSaveRevision !== revision ||
           latest.beatmapSets.length === 0 ||
           latest.beatmapFilterSignature !== latestSig;
 
@@ -763,7 +775,7 @@ export function LocalBeatmapLibraryPage() {
           beatmapScannedCount: res.totalDiffs,
           beatmapDbReady: res.dbReady,
           beatmapLastFolder: clean,
-          beatmapSyncedFolder: clean,
+          beatmapSyncedFolder: needsRefresh ? '' : clean,
           beatmapError: null,
           // If the page unmounted while scan found changes, clear signature so re-entry refreshes cleanly.
           ...(unmountedRef.current && needsRefresh ? { beatmapFilterSignature: '' } : {}),
@@ -780,6 +792,7 @@ export function LocalBeatmapLibraryPage() {
             offset: 0,
             limit: keepCount,
             append: false,
+            scanRequest: request,
           });
         }
       } catch (err) {
@@ -875,6 +888,14 @@ export function LocalBeatmapLibraryPage() {
     prevNonQueryKeyRef.current = nonQueryKey;
 
     const cur = useDesktopStore.getState();
+    // A successful save supersedes even a scan that was already running for this folder.
+    if (saveRevision && (cur.beatmapSyncedFolder !== songsFolder || cur.beatmapSyncedSaveRevision !== saveRevision)) {
+      let disposed = false;
+      queueMicrotask(() => {
+        if (!disposed) void runScan(songsFolder, true);
+      });
+      return () => { disposed = true; };
+    }
     const alreadyHydrated =
       cur.beatmapLastFolder === songsFolder &&
       cur.beatmapFilterSignature === filterSignature &&
@@ -934,7 +955,7 @@ export function LocalBeatmapLibraryPage() {
     return () => {
       cancelled = true;
     };
-  }, [songsFolder, trimmedQuery, effectiveExpression, modeFilter, statusFilter, sortBy, effectiveMyMapsOnly, loggedInUsername, filterSignature, fetchPage, runScan]);
+  }, [songsFolder, saveRevision, trimmedQuery, effectiveExpression, modeFilter, statusFilter, sortBy, effectiveMyMapsOnly, loggedInUsername, filterSignature, fetchPage, runScan]);
 
   const selectedGroup = useMemo(() => {
     if (!sets.length) return null;

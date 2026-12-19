@@ -98,6 +98,7 @@ export function routeFromPath(pathname: string): Route {
   if (live) {
     return { view: 'editor', viewUserId: null, liveRoomCode: live[1] };
   }
+  if (p === '/user/self') return { view: 'profile', viewUserId: null };
   const user = /^\/user\/(\d+)$/.exec(p);
   if (user) {
     const id = Number(user[1]);
@@ -171,4 +172,9 @@ export function loginUrlFor(pathname: string): string {
     path = buildChangelogUrl(parseChangelogEntryFromSearch(search));
   }
   return path === '/' ? '/api/auth/osu' : `/api/auth/osu?next=${encodeURIComponent(path)}`;
+}
+
+/** Match the profile actually rendered, including a numeric link to yourself. */
+export function profileView<T extends string>(view: T, target: number | null, self: number | null): T | 'profile' {
+  return view === 'user' && self !== null && target === self ? 'profile' : view;
 }

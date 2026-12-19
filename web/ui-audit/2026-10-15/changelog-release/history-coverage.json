@@ -2,9 +2,26 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 315,
+  "publicEntries": 316,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "full-audit-stability-live-editor-and-ui-polish",
+      "sources": [
+        "desktop/src/editor/timeline/TimelineCanvas.ts",
+        "web/src/editor/timeline/TimelineCanvas.ts",
+        "packages/shared/src/editor/TimingPointsPanel.tsx",
+        "packages/shared/src/workshop/trackRender.ts",
+        "desktop/src/pages/ModQueuePage.tsx",
+        "web/src/pages/ModQueuePage.tsx",
+        "desktop/src/desktop/updater.ts",
+        "desktop/src/desktop/frontendOta.ts",
+        "packages/shared/src/components/AdminOperationsPanel.tsx"
+      ],
+      "basis": "Full dual-end audit remediation across editor live/timeline/timing, workshop dry-PCM caching, community/events/mod-queue state consistency, global z-index and performance mode fallbacks, desktop OTA/updater priority, local beatmap save refresh, and admin operations center.",
+      "evidence": "编辑器协同与拖拽体验优化，社区、工坊、后台与桌面端多项问题修复",
+      "sourceTimestamp": "2026-12-19T09:45:00.000Z"
+    },
     {
       "id": "editor-my-favorites-my-sounds-and-folder-organizer",
       "sources": [

@@ -6,6 +6,7 @@ vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState: (value: unknown) => [typeof value === 'function' ? value() : value, vi.fn()],
   useEffect: () => {},
+  useCallback: (fn: unknown) => fn,
   useRef: (value: unknown) => ({ current: value }),
   useLayoutEffect: (effect: () => void) => effect(),
 }));

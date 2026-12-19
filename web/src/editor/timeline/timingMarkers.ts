@@ -8,6 +8,7 @@
 // 本文件为纯函数（布局 / 命中 / 动画推进），绘制在 TimelineCanvas.drawTimingMarkers。
 
 import type { SampleSetName, TimingPointRow } from '../beatmap/types';
+import { bpmFromBeatLength } from '../timing/timingPanelModel';
 import { COLOURS } from './lanes';
 
 /** 标签几何（控制条高见 lanes.LAYOUT.controlRowHeight = 32：红线道 3..15、绿线道 17..29）。 */
@@ -45,7 +46,7 @@ export interface MarkerLabels {
 const BANK_CODE: Record<SampleSetName, string> = { normal: 'N', soft: 'S', drum: 'D' };
 
 function formatBpm(beatLength: number): string {
-  const bpm = Math.round((60000 / beatLength) * 100) / 100;
+  const bpm = Math.round(bpmFromBeatLength(beatLength) * 100) / 100;
   return String(bpm);
 }
 
