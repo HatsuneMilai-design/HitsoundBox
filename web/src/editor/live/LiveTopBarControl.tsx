@@ -24,6 +24,7 @@ export interface LiveTopBarControlProps {
   chatVisible: boolean;
   onToggleChatVisible: () => void;
   onReturnToHostDifficulty?: () => void;
+  onRejoinRoom?: (code: string) => void;
   onAfterStop?: () => void;
 }
 
@@ -35,6 +36,7 @@ export function LiveTopBarControl({
   chatVisible,
   onToggleChatVisible,
   onReturnToHostDifficulty,
+  onRejoinRoom,
   onAfterStop,
 }: LiveTopBarControlProps) {
   const [open, setOpen] = useState(false);
@@ -195,7 +197,7 @@ export function LiveTopBarControl({
           onClick={() => session.togglePen()}
           title={
             canDraw
-              ? `画笔（松手后自动淡出${penHotkey ? `，快捷键 ${penHotkey}` : ''}）`
+              ? `画笔（点击常驻${penHotkey ? `，按住 ${penHotkey} 临时画画，常驻时按 ${penHotkey} / Esc 关闭` : ''}；笔迹松手后自动淡出）`
               : viewingOtherDifficulty
                 ? '正在查看其他难度，切回主播当前难度后可使用画笔'
                 : '主播已暂停观众画笔'
@@ -332,7 +334,9 @@ export function LiveTopBarControl({
                   className="mt-2 flex h-7 w-full cursor-pointer items-center justify-center rounded bg-[#ff66ab] text-[11px] font-semibold text-black hover:bg-[#ff7fb8]"
                   onClick={() => {
                     const code = snapshot.code;
-                    if (code) void session.joinRoom(code);
+                    if (!code) return;
+                    if (onRejoinRoom) onRejoinRoom(code);
+                    else void session.joinRoom(code);
                   }}
                   data-testid="live-reclaim-btn"
                 >

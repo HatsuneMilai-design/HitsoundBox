@@ -62,6 +62,51 @@ describe('createCloudApi', () => {
     ]);
   });
 
+  it('deleteFile：优先走批量 DELETE；遇到旧后端 404 not found 时分页逐条删除降级', async () => {
+    const direct = fakeFetch(() => jsonRes({ ok: true, deletedCount: 3 }));
+    const res = await createCloudApi(direct.fetchImpl).deleteFile('p_1');
+    expect(res).toEqual({ deletedCount: 3 });
+    expect(direct.calls.map((c) => [c.init?.method ?? 'GET', c.url])).toEqual([
+      ['DELETE', '/api/editor/saves?fileKey=p_1'],
+    ]);
+
+    const legacy = fakeFetch((url, init) => {
+      if (init?.method === 'DELETE' && url.includes('?fileKey=')) {
+        return jsonRes({ error: 'not found' }, 404);
+      }
+      if (init?.method === 'DELETE') {
+        return jsonRes({ ok: true });
+      }
+      if (url.includes('cursor=c1')) {
+        return jsonRes({ saves: [{ id: 'v3', fileKey: 'p_1', name: 'A', size: 1, createdAt: 1 }], nextCursor: null, usedBytes: 0, capBytes: 10 });
+      }
+      return jsonRes({
+        saves: [
+          { id: 'v1', fileKey: 'p_1', name: 'A', size: 1, createdAt: 3 },
+          { id: 'v2', fileKey: 'p_1', name: 'A', size: 1, createdAt: 2 },
+          { id: 'other', fileKey: 'p_other', name: 'B', size: 1, createdAt: 2 },
+        ],
+        nextCursor: 'c1',
+        usedBytes: 0,
+        capBytes: 10,
+      });
+    });
+    const fallbackRes = await createCloudApi(legacy.fetchImpl).deleteFile('p_1');
+    expect(fallbackRes).toEqual({ deletedCount: 3 });
+    expect(legacy.calls.map((c) => [c.init?.method ?? 'GET', c.url])).toEqual([
+      ['DELETE', '/api/editor/saves?fileKey=p_1'],
+      ['GET', '/api/editor/saves?fileKey=p_1'],
+      ['GET', '/api/editor/saves?fileKey=p_1&cursor=c1'],
+      ['DELETE', '/api/editor/saves/v3'],
+      ['DELETE', '/api/editor/saves/v2'],
+      ['DELETE', '/api/editor/saves/v1'],
+    ]);
+
+    const missing = fakeFetch(() => jsonRes({ error: '记录不存在' }, 404));
+    await expect(createCloudApi(missing.fetchImpl).deleteFile('p_missing')).rejects.toMatchObject({ status: 404, message: '记录不存在' });
+    expect(missing.calls).toHaveLength(1);
+  });
+
   it('文件页、单文件历史与分页游标分别编码，保留默认旧客户端路径', async () => {
     const { calls, fetchImpl } = fakeFetch(() => jsonRes({ saves: [], nextCursor: null, usedBytes: 0, capBytes: 1 }));
     const api = createCloudApi(fetchImpl);

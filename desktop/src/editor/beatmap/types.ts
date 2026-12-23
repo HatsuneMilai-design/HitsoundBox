@@ -23,6 +23,8 @@ export type BeatmapSampleSource =
 
 /** 与 .osu [TimingPoints] 行一一对应。 */
 export interface TimingPointRow {
+  /** 内部稳定行 ID，不写入 .osu。 */
+  id?: string;
   /** ms，可为小数。 */
   time: number;
   /** >0 红线；<0 绿线（SV = -100/beatLength）。 */
@@ -91,6 +93,8 @@ export interface ObjectRawPreservation {
 }
 
 export interface BaseObject {
+  /** 导入顺序，用于等时物件的跨端排序。 */
+  sortOrder?: number;
   /** 编辑器内部 id（选择/undo 用）。 */
   id: string;
   /** osu!px。 */
@@ -229,6 +233,8 @@ export interface EditorBeatmapData {
   sampleGroupNames?: Record<string, string>;
   /** 固定显示在 Tab 圆盘的常用音效序号（编辑器扩展，不写入 .osu）。 */
   pinnedSampleIndices?: number[];
+  /** 已刻意卸下/清空的标准音效槽位键（编辑器扩展，不写入 .osu；防止重开工程或导入 .hsb 时被自动补挂恢复）。 */
+  unmountedSampleKeys?: string[];
   raw?: RawPreservation;
 }
 
@@ -262,4 +268,8 @@ export function createEmptyBeatmapData(): EditorBeatmapData {
     events: { videos: [], breaks: [] },
     sampleFiles: {},
   };
+}
+
+export function compareObjects(a: HitObject, b: HitObject): number {
+  return a.time - b.time || (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }

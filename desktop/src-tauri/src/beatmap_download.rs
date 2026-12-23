@@ -256,7 +256,11 @@ pub fn is_trusted_source_url(source: BeatmapDownloadSource, url: &Url, set_id: u
                 return url.path() == format!("/api/d/{set_id}");
             }
             if host == "storage.osu.direct" && url.port().is_none() {
-                if let Some(raw_name) = url.path().strip_prefix("/osudirect/osz/") {
+                if let Some(raw_name) = url
+                    .path()
+                    .strip_prefix("/osudirect/osz/")
+                    .or_else(|| url.path().strip_prefix("/osudirect/oszn/"))
+                {
                     if !raw_name.contains('/') {
                         let decoded =
                             percent_encoding::percent_decode_str(raw_name).decode_utf8_lossy();
@@ -1140,6 +1144,8 @@ async fn finish_source_download(
         if res.status() != StatusCode::OK {
             return Err(SourceAttemptError::Retryable("无法重新完整下载谱面".into()));
         }
+        *speed_tracker.lock().unwrap_or_else(|e| e.into_inner()) = SpeedTracker::new();
+        speed_tracker.clear_poison();
     }
 
     let declared_total = res
@@ -1437,6 +1443,20 @@ mod tests {
     }
 
     #[test]
+    fn trusted_oszn_url_requires_matching_set_and_exact_directory() {
+        let trusted = |path: &str| {
+            let url = Url::parse(&format!("https://storage.osu.direct/osudirect/{path}")).unwrap();
+            is_trusted_source_url(BeatmapDownloadSource::OsuDirect, &url, 68864)
+        };
+        assert!(trusted(
+            "oszn/68864%20Artist%20-%20Title%20%5Bno%20video%5D.osz"
+        ));
+        assert!(!trusted("oszn/688641%20Other.osz"));
+        assert!(!trusted("osz2/68864%20Artist.osz"));
+        assert!(!trusted("osznn/68864%20Artist.osz"));
+    }
+
+    #[test]
     fn dynamic_in_half_split_divides_largest_active_segment() {
         let total = 4 * 1024 * 1024;
         let probe_end = PROBE_RANGE_BYTES - 1;
@@ -1594,13 +1614,19 @@ mod tests {
                 .send()
                 .await
                 .unwrap();
-            let retry = async { Ok((client.get(url.clone()).send().await.unwrap(), url.clone())) };
+            let retry = async {
+                // Waiting for full-response headers must not consume its transfer grace period.
+                if tag.is_none() {
+                    tokio::time::sleep(SLOW_GRACE_PERIOD).await;
+                }
+                Ok((client.get(url.clone()).send().await.unwrap(), url.clone()))
+            };
             let result = finish_source_download(
                 &test_pool(None),
                 BeatmapDownloadSource::OsuDirect,
                 (probe, url.clone()),
                 retry,
-                false,
+                true,
                 Arc::new(CancellationToken::new()),
                 Arc::new(|_, _, _, _| {}),
             )
@@ -1856,8 +1882,9 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            for chunk in body.chunks(body.len().div_ceil(20)) {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+            // Keep the average above 32 KiB/s even at the first partial read of each burst.
+            for chunk in body.chunks(body.len().div_ceil(200)) {
+                tokio::time::sleep(Duration::from_millis(500)).await;
                 socket.write_all(chunk).await.unwrap();
             }
         });

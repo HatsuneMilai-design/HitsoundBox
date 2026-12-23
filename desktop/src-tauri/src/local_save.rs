@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use crate::files::OsuDigests;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
@@ -20,6 +20,8 @@ pub struct LocalSaveResult {
     pub root_path: String,
     pub written_files: usize,
     pub written_osu_names: Vec<String>,
+    #[serde(skip)]
+    pub written_osu_digests: OsuDigests,
 }
 
 pub fn resolve_saved_songs_root(default_saved_root: &Path, configured: &str) -> PathBuf {
@@ -622,6 +624,7 @@ fn register_source_save(
     root: &Path,
     staging: &Path,
     journal: &mut SaveJournal,
+    allowed: &OsuDigests,
 ) -> io::Result<PathBuf> {
     let root = fs::canonicalize(root)?;
     let record = source_record_path(data_root, &root)?;
@@ -631,7 +634,26 @@ fn register_source_save(
     for file in &mut journal.files {
         if file.had_original {
             let relative = safe_journal_relative_path(&file.relative).map_err(io::Error::other)?;
-            file.original_digest = Some(digest_file(&target.join(relative))?);
+            // Validate the same locked preimage used for rollback, before publishing any file.
+            let name = file.relative.to_lowercase();
+            let expected = if name.ends_with(".osu") {
+                Some(allowed.get(&name).ok_or_else(|| {
+                    io::Error::other(format!(
+                        "源目录中已有未导入的同名谱面「{}」，已取消保存，未覆盖任何文件",
+                        file.relative
+                    ))
+                })?)
+            } else {
+                None
+            };
+            let original = digest_file(&target.join(relative))?;
+            if expected.is_some_and(|digest| *digest != original) {
+                return Err(io::Error::other(format!(
+                    "源目录中的谱面文件「{}」已被外部程序修改，已取消覆盖。请重新加载或另存为新副本。",
+                    file.relative
+                )));
+            }
+            file.original_digest = Some(original);
         }
     }
     let mut draft = tempfile::NamedTempFile::new_in(directory)?;
@@ -818,10 +840,11 @@ fn publish_overwrite(
     staging: tempfile::TempDir,
     target: &Path,
     mut journal: SaveJournal,
-    source_data_root: Option<&Path>,
+    source: Option<(&OsuDigests, &Path)>,
+    #[cfg(test)] after_backup: impl Fn(&Path, &Path),
 ) -> io::Result<()> {
-    let pending = if let Some(data_root) = source_data_root {
-        register_source_save(data_root, root, staging.path(), &mut journal)?
+    let pending = if let Some((allowed, data_root)) = source {
+        register_source_save(data_root, root, staging.path(), &mut journal, allowed)?
     } else {
         let draft = staging.path().join("journal.tmp");
         let mut file = fs::File::create_new(&draft)?;
@@ -834,7 +857,7 @@ fn publish_overwrite(
     };
     let transaction = staging.keep();
     let result = (|| {
-        for file in &journal.files {
+        for file in &mut journal.files {
             let relative = safe_journal_relative_path(&file.relative).map_err(io::Error::other)?;
             let destination = target.join(&relative);
             fs::create_dir_all(destination.parent().unwrap())?;
@@ -842,17 +865,33 @@ fn publish_overwrite(
                 let backup = transaction.join("originals").join(&relative);
                 fs::create_dir_all(backup.parent().unwrap())?;
                 move_save_file(&destination, &backup)?;
+                #[cfg(test)]
+                after_backup(&destination, &backup);
+                if let Some(expected) = file.original_digest {
+                    let actual = digest_file(&backup)?;
+                    if actual != expected {
+                        // Only the in-flight rollback can trust what we just moved. On
+                        // restart the original recovery record must remain conservative.
+                        if !destination.try_exists()? {
+                            file.original_digest = Some(actual);
+                        }
+                        return Err(io::Error::other(format!(
+                            "源文件「{}」已被外部程序修改，已取消覆盖，请重新打开或另存为副本",
+                            file.relative
+                        )));
+                    }
+                }
             }
             move_save_file(&transaction.join("files").join(&relative), &destination)?;
         }
-        if source_data_root.is_some() {
+        if source.is_some() {
             fs::remove_file(&pending)
         } else {
             move_save_file(&pending, &transaction.join("committed.json"))
         }
     })();
     if result.is_err() {
-        let rollback = if source_data_root.is_some() {
+        let rollback = if source.is_some() {
             restore_save_files(root, &transaction, &journal)
                 .and_then(|()| fs::remove_file(&pending))
         } else {
@@ -869,9 +908,7 @@ fn publish_overwrite(
     result
 }
 
-/// Unpack a Stored (level-0) ZIP beatmap bundle into `<songs_root>/<folder_name>/`,
-/// overwriting only the files included in the bundle while preserving any extra
-/// user-placed files already in that folder.
+/// Preserve the original Rust API for callers that use normal folder matching.
 pub fn save_beatmap_zip_to_folder_checked(
     songs_root: &Path,
     existing_folder_name: Option<&str>,
@@ -879,7 +916,7 @@ pub fn save_beatmap_zip_to_folder_checked(
     zip_bytes: &[u8],
     allow_target: impl FnOnce(&Path) -> bool,
 ) -> Result<LocalSaveResult, String> {
-    save_beatmap_zip_inner(
+    save_beatmap_to_local_folder(
         songs_root,
         existing_folder_name,
         suggested_folder_name,
@@ -889,11 +926,33 @@ pub fn save_beatmap_zip_to_folder_checked(
     )
 }
 
+/// Unpack a Stored (level-0) ZIP beatmap bundle into `<songs_root>/<folder_name>/`,
+/// overwriting only the files included in the bundle while preserving any extra
+/// user-placed files already in that folder.
+pub fn save_beatmap_to_local_folder(
+    songs_root: &Path,
+    existing_folder_name: Option<&str>,
+    suggested_folder_name: &str,
+    zip_bytes: &[u8],
+    force_new_folder: Option<bool>,
+    allow_target: impl FnOnce(&Path) -> bool,
+) -> Result<LocalSaveResult, String> {
+    save_beatmap_zip_inner(
+        songs_root,
+        existing_folder_name,
+        suggested_folder_name,
+        zip_bytes,
+        force_new_folder.unwrap_or(false),
+        None,
+        allow_target,
+    )
+}
+
 pub fn save_beatmap_zip_to_source(
     data_root: &Path,
     songs_root: &Path,
     source: &Path,
-    original_osu_names: &HashSet<String>,
+    original_osu_digests: &OsuDigests,
     folder_name: &str,
     zip_bytes: &[u8],
 ) -> Result<LocalSaveResult, String> {
@@ -903,7 +962,8 @@ pub fn save_beatmap_zip_to_source(
         Some(source),
         folder_name,
         zip_bytes,
-        Some((original_osu_names, data_root)),
+        false,
+        Some((original_osu_digests, data_root)),
         |target| target == Path::new(source),
     )
 }
@@ -913,7 +973,8 @@ fn save_beatmap_zip_inner(
     existing_folder_name: Option<&str>,
     suggested_folder_name: &str,
     zip_bytes: &[u8],
-    source: Option<(&HashSet<String>, &Path)>,
+    force_new_folder: bool,
+    source: Option<(&OsuDigests, &Path)>,
     allow_target: impl FnOnce(&Path) -> bool,
 ) -> Result<LocalSaveResult, String> {
     if zip_bytes.is_empty() {
@@ -995,7 +1056,15 @@ fn save_beatmap_zip_inner(
         remaining -= size;
     }
 
-    let incoming_set_id = extract_beatmap_set_id_from_dir(&staged);
+    // A first save of a copy must ignore both a stale binding and any embedded set ID.
+    let (existing_folder_name, incoming_set_id) = if force_new_folder {
+        (None, None)
+    } else {
+        (
+            existing_folder_name,
+            extract_beatmap_set_id_from_dir(&staged),
+        )
+    };
 
     let _lock = lock_save_root(songs_root).map_err(|e| format!("锁定本地保存目录失败：{e}"))?;
     if let Some((_, data_root)) = source {
@@ -1020,25 +1089,23 @@ fn save_beatmap_zip_inner(
     if is_symlink_or_reparse(&target_dir) {
         return Err(format!("拒绝写入符号链接目录：{}", target_dir.display()));
     }
+    let mut written_osu_digests = OsuDigests::new();
     if !target_dir.try_exists().map_err(|e| e.to_string())? {
         if source.is_some() {
             return Err("源路径已不存在，已取消写入".into());
         }
         move_save_file(&staged, &target_dir).map_err(|e| format!("提交谱面文件夹失败：{e}"))?;
+    } else if force_new_folder {
+        return Err("新谱面目录已被占用，已取消覆盖，请重试".into());
     } else {
         let journal = pending_save(&target_dir, &staged, &folder_name, &entries)
             .map_err(|e| format!("准备本地保存失败：{e}"))?;
-        // Check the same locked, symlink-checked preimage that the transaction will publish.
-        if let Some((allowed, _)) = source {
+        if source.is_some() {
+            // Only report our staged bytes after commit. A later disk read could absorb an external edit.
             for file in &journal.files {
-                if file.had_original
-                    && file.relative.to_ascii_lowercase().ends_with(".osu")
-                    && !allowed.contains(&file.relative)
-                {
-                    return Err(format!(
-                        "源目录中已有未导入的同名谱面「{}」，已取消保存，未覆盖任何文件",
-                        file.relative
-                    ));
+                let name = file.relative.to_lowercase();
+                if name.ends_with(".osu") {
+                    written_osu_digests.insert(name, file.digest);
                 }
             }
         }
@@ -1047,7 +1114,9 @@ fn save_beatmap_zip_inner(
             staging,
             &target_dir,
             journal,
-            source.map(|(_, data_root)| data_root),
+            source,
+            #[cfg(test)]
+            |_, _| {},
         )
         .map_err(|e| format!("本地保存失败：{e}"))?;
     }
@@ -1058,6 +1127,7 @@ fn save_beatmap_zip_inner(
         folder_path: target_dir.to_string_lossy().replace('\\', "/"),
         root_path: songs_root.to_string_lossy().replace('\\', "/"),
         written_files,
+        written_osu_digests,
         written_osu_names: entries
             .iter()
             .map(|(_, path)| path_to_journal_string(path))
@@ -1182,6 +1252,63 @@ mod tests {
     }
 
     #[test]
+    fn force_new_folder_never_reuses_a_matching_set_or_a_previous_binding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let songs = tmp.path();
+        let original = songs.join("Map");
+        fs::create_dir(&original).unwrap();
+        let before = b"[Metadata]\nBeatmapSetID:12345\nTitle:Original";
+        fs::write(original.join("map.osu"), before).unwrap();
+        let after = b"[Metadata]\nBeatmapSetID:12345\nTitle:Copy";
+        let zip = make_stored_zip(&[("map.osu", after)]);
+        let copy =
+            save_beatmap_to_local_folder(songs, None, "Map", &zip, Some(true), |_| true).unwrap();
+        assert_eq!(copy.folder_name, "Map (2)");
+        assert_eq!(fs::read(original.join("map.osu")).unwrap(), before);
+        assert_eq!(fs::read(songs.join("Map (2)/map.osu")).unwrap(), after);
+        let named =
+            save_beatmap_to_local_folder(songs, None, "Map (Live Copy)", &zip, Some(true), |_| {
+                true
+            })
+            .unwrap();
+        assert_eq!(named.folder_name, "Map (Live Copy)");
+        let next =
+            save_beatmap_to_local_folder(songs, original.to_str(), "Map", &zip, Some(true), |_| {
+                true
+            })
+            .unwrap();
+        assert_eq!(next.folder_name, "Map (3)");
+        let rebound = save_beatmap_to_local_folder(
+            songs,
+            Some(&copy.folder_path),
+            "Map",
+            &zip,
+            Some(false),
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(rebound.folder_path, copy.folder_path);
+        assert_eq!(fs::read(original.join("map.osu")).unwrap(), before);
+    }
+
+    #[test]
+    fn force_new_folder_refuses_a_directory_created_during_target_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = make_stored_zip(&[("map.osu", b"copy")]);
+        let result =
+            save_beatmap_to_local_folder(tmp.path(), None, "Map", &zip, Some(true), |path| {
+                fs::create_dir(path).unwrap();
+                fs::write(path.join("map.osu"), b"external").unwrap();
+                true
+            });
+        assert!(result.unwrap_err().contains("已被占用"));
+        assert_eq!(
+            fs::read(tmp.path().join("Map/map.osu")).unwrap(),
+            b"external"
+        );
+    }
+
+    #[test]
     fn matches_existing_folder_by_beatmap_set_id_even_with_different_folder_name() {
         let tmp = tempfile::tempdir().unwrap();
         let songs = tmp.path().join("Songs");
@@ -1283,28 +1410,125 @@ mod tests {
         let map = tmp.path().join("Map");
         fs::create_dir(&map).unwrap();
         fs::write(map.join("other.osu"), b"unrelated").unwrap();
-        let mut allowed = HashSet::new();
-        let save = |names: &HashSet<String>, entries: &[(&str, &[u8])]| {
+        let mut allowed = OsuDigests::new();
+        let save = |digests: &OsuDigests, entries: &[(&str, &[u8])]| {
             save_beatmap_zip_to_source(
                 &tmp.path().join("data"),
                 tmp.path(),
                 &map,
-                names,
+                digests,
                 "Map",
                 &make_stored_zip(entries),
             )
         };
         let receipt = save(&allowed, &[("new.osu", b"first"), ("a.wav", b"sample")]).unwrap();
-        let json = serde_json::to_value(receipt).unwrap();
+        let json = serde_json::to_value(&receipt).unwrap();
         assert_eq!(json["writtenOsuNames"], serde_json::json!(["new.osu"]));
-        allowed.extend(
-            serde_json::from_value::<Vec<String>>(json["writtenOsuNames"].clone()).unwrap(),
-        );
-        save(&allowed, &[("new.osu", b"second")]).unwrap();
+        assert!(json.get("writtenOsuDigests").is_none());
+        assert_eq!(receipt.written_osu_digests.len(), 1);
+        allowed.extend(receipt.written_osu_digests);
+        let second = save(&allowed, &[("new.osu", b"second")]).unwrap();
+        assert!(save(&allowed, &[("new.osu", b"stale")])
+            .unwrap_err()
+            .contains("外部程序修改"));
+        allowed.extend(second.written_osu_digests);
         let err = save(&allowed, &[("new.osu", b"third"), ("other.osu", b"wrong")]).unwrap_err();
         assert!(err.contains("未导入"));
         assert_eq!(fs::read(map.join("new.osu")).unwrap(), b"second");
         assert_eq!(fs::read(map.join("other.osu")).unwrap(), b"unrelated");
+    }
+
+    #[test]
+    fn source_save_rechecks_the_moved_original_before_publishing() {
+        for occupied in [false, true] {
+            let data = tempfile::tempdir().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let target = root.path().join("Map");
+            let staging = tempfile::Builder::new()
+                .prefix(SOURCE_PREFIX)
+                .tempdir_in(root.path())
+                .unwrap();
+            let staged = staging.path().join("files");
+            let backup = staging.path().join("originals/b.osu");
+            fs::create_dir(&target).unwrap();
+            fs::create_dir(&staged).unwrap();
+            let mut allowed = OsuDigests::new();
+            for name in ["a.osu", "b.osu"] {
+                fs::write(target.join(name), b"old").unwrap();
+                fs::write(staged.join(name), b"ours").unwrap();
+                allowed.insert(name.into(), Sha256::digest(b"old").into());
+            }
+            let journal = pending_save(
+                &target,
+                &staged,
+                "Map",
+                &[(0, "a.osu".into()), (1, "b.osu".into())],
+            )
+            .unwrap();
+            let result = publish_overwrite(
+                root.path(),
+                staging,
+                &target,
+                journal,
+                Some((&allowed, data.path())),
+                |dest, moved| {
+                    if moved == backup {
+                        // The external editor wrote the file after registration.
+                        fs::write(moved, b"latest").unwrap();
+                        if occupied {
+                            fs::write(dest, b"another writer").unwrap();
+                        }
+                    }
+                },
+            );
+            assert!(result.is_err());
+            if occupied {
+                assert_eq!(fs::read(target.join("b.osu")).unwrap(), b"another writer");
+                assert_eq!(fs::read(&backup).unwrap(), b"latest");
+                assert!(recover_source_saves(data.path()).is_err());
+                assert_eq!(fs::read(&backup).unwrap(), b"latest");
+            } else {
+                assert_eq!(fs::read(target.join("a.osu")).unwrap(), b"old");
+                assert_eq!(fs::read(target.join("b.osu")).unwrap(), b"latest");
+                recover_source_saves(data.path()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn source_save_blocks_external_edits_to_a_sibling_before_any_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let map = tmp.path().join("Map");
+        fs::create_dir(&map).unwrap();
+        let before = b"[General]\nAudioFilename: a.mp3\n[Metadata]\nTitle:Old";
+        let external = b"[General]\nAudioFilename: a.mp3\n[Metadata]\nTitle:New";
+        fs::write(map.join("a.osu"), before).unwrap();
+        fs::write(map.join("Hard.osu"), before).unwrap();
+        let imported = crate::files::pack_local_osu_with_audio(&map.join("a.osu"))
+            .unwrap()
+            .original_osu_digests;
+        fs::write(map.join("Hard.osu"), external).unwrap();
+        let zip = make_stored_zip(&[
+            ("a.osu", b"edited"),
+            ("sample.wav", b"added"),
+            ("Hard.osu", b"edited sibling"),
+        ]);
+        let err = save_beatmap_zip_to_source(
+            &tmp.path().join("data"),
+            tmp.path(),
+            &map,
+            &imported,
+            "Map",
+            &zip,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("Hard.osu") && err.contains("外部程序修改"),
+            "{err}"
+        );
+        assert_eq!(fs::read(map.join("a.osu")).unwrap(), before);
+        assert_eq!(fs::read(map.join("Hard.osu")).unwrap(), external);
+        assert!(!map.join("sample.wav").exists());
     }
 
     #[test]
@@ -1320,7 +1544,7 @@ mod tests {
         ]);
         let imported = crate::files::pack_local_osu_with_audio(&map.join("original.osu"))
             .unwrap()
-            .original_osu_names;
+            .original_osu_digests;
         let err = save_beatmap_zip_to_source(
             &tmp.path().join("data"),
             tmp.path(),
@@ -1368,7 +1592,10 @@ mod tests {
             &tmp.path().join("data"),
             root,
             &wrong,
-            &HashSet::from(["map.osu".into()]),
+            &OsuDigests::from([(
+                "map.osu".into(),
+                digest_file(&wrong.join("map.osu")).unwrap()
+            )]),
             "Map",
             &zip
         )
@@ -1432,7 +1659,9 @@ mod tests {
             &[(0, "a.osu".into()), (1, "b.wav".into())],
         )
         .unwrap();
-        let record = register_source_save(data.path(), root, &transaction, &mut journal).unwrap();
+        let allowed = OsuDigests::from([("a.osu".into(), Sha256::digest(b"original").into())]);
+        let record =
+            register_source_save(data.path(), root, &transaction, &mut journal, &allowed).unwrap();
         move_save_file(&target.join("a.osu"), &originals.join("a.osu")).unwrap();
         move_save_file(&staged.join("b.wav"), &target.join("b.wav")).unwrap();
         // A third-party change must stop recovery without discarding the backup.
@@ -1452,7 +1681,7 @@ mod tests {
             data.path(),
             root,
             &target,
-            &HashSet::from(["a.osu".into()]),
+            &allowed,
             "Map",
             &make_stored_zip(&[("a.osu", b"saved")]),
         )
@@ -1480,7 +1709,14 @@ mod tests {
         fs::write(target.join(&relative), b"original").unwrap();
         fs::write(staged.join(&relative), b"new").unwrap();
         let mut journal = pending_save(&target, &staged, "Map", &[(0, relative.clone())]).unwrap();
-        let record = register_source_save(data.path(), root, &transaction, &mut journal).unwrap();
+        let record = register_source_save(
+            data.path(),
+            root,
+            &transaction,
+            &mut journal,
+            &OsuDigests::new(),
+        )
+        .unwrap();
         move_save_file(&target.join(&relative), &backup).unwrap();
         move_save_file(&staged.join(&relative), &target.join(&relative)).unwrap();
         fs::write(&backup, b"changed").unwrap();

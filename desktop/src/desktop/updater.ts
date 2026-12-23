@@ -22,9 +22,9 @@ export type UpdaterStatus =
 const SKIPPED_VERSION_KEY = 'hsb.updater.skippedVersion.v1';
 
 export function loadSkippedVersion(storage?: Pick<Storage, 'getItem'>): string | null {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-  if (!store) return null;
   try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+    if (!store) return null;
     const val = store.getItem(SKIPPED_VERSION_KEY);
     return val && val.trim() ? val.trim() : null;
   } catch {
@@ -36,9 +36,9 @@ export function saveSkippedVersion(
   version: string | null,
   storage?: Pick<Storage, 'setItem' | 'removeItem'>,
 ): void {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-  if (!store) return;
   try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+    if (!store) return;
     if (version && version.trim()) {
       store.setItem(SKIPPED_VERSION_KEY, version.trim());
     } else {
@@ -141,8 +141,14 @@ const defaultDeps: UpdaterRuntimeDeps = {
 let activeDeps: UpdaterRuntimeDeps = defaultDeps;
 let pendingUpdate: Update | null = null;
 let pendingUpdateDownloaded = false;
+let installIntent = 0;
 let inFlightCheck: Promise<Update | null> | null = null;
 let inFlightManual: Promise<void> | null = null;
+
+// Closing and reopening the modal must not restore consent for an earlier download.
+useUpdaterStore.subscribe((state, previous) => {
+  if (previous.modalOpen && !state.modalOpen) installIntent++;
+});
 
 export function setUpdaterDepsForTests(deps: Partial<UpdaterRuntimeDeps> | null): void {
   activeDeps = deps ? { ...defaultDeps, ...deps } : defaultDeps;
@@ -392,7 +398,8 @@ export async function downloadAndInstallUpdate(
   }
 
   const st = useUpdaterStore.getState();
-  if (st.status === 'downloading' || st.status === 'installing') return;
+  if (!st.modalOpen || st.status === 'downloading' || st.status === 'installing') return;
+  const intent = ++installIntent;
 
   try {
     if (!pendingUpdateDownloaded && st.status !== 'ready-to-install') {
@@ -424,8 +431,9 @@ export async function downloadAndInstallUpdate(
       useUpdaterStore.setState({ status: 'ready-to-install' });
     }
 
+    if (intent !== installIntent) return;
     const proceed = await confirmBeforeInstall();
-    if (!proceed) {
+    if (!proceed || intent !== installIntent) {
       return;
     }
 

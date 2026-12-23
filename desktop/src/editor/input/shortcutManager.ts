@@ -144,7 +144,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutActionDef[] = [
   { id: 'toggle-position-grid', label: '开关网格', keywords: 'grid snap toggle 网格 开关 吸附', category: '工具', defaults: [{ key: 'g', shift: true }] },
   { id: 'cycle-grid-spacing', label: '切换网格大小', keywords: 'grid spacing size 网格 间距 大小', category: '工具', defaults: [{ key: 'g' }] },
   { id: 'toggle-distance-snap', label: '开关固定间距（DS）', keywords: 'distance snap ds toggle 固定间距 间距 吸附', category: '工具', defaults: [{ key: 't' }] },
-  { id: 'live-pen', label: '直播画笔（自动淡出）', keywords: 'live pen brush draw 直播 画笔 涂鸦', category: '工具', defaults: [{ key: 'p' }] },
+  { id: 'live-pen', label: '直播画笔（按住临时画画，自动淡出）', keywords: 'live pen brush draw 直播 画笔 涂鸦', category: '工具', defaults: [{ key: 'b' }] },
   { id: 'live-chat', label: '直播聊天（聚焦输入框）', keywords: 'live chat message 直播 聊天 发言 弹幕 enter', category: '工具', defaults: [{ key: 'Enter' }] },
   // ---- 视图 ----
   { id: 'toggle-timing-panel', label: '开关时间点面板（红绿线）', keywords: 'timing points f6 红绿线 时间点 面板 sv bpm', category: '视图', defaults: [{ key: 'F6' }] },
@@ -467,8 +467,10 @@ export interface EditorShortcutHandlers {
   onCycleGridSpacing?: () => void;
   onTogglePositionGrid?: () => void;
   onToggleDistanceSnap?: () => void;
-  /** P：直播期间开关游玩区自动消失画笔。 */
+  /** 未提供按住回调时沿用旧的画笔开关。 */
   onToggleLivePen?: () => boolean | void;
+  onLivePenHoldStart?: () => boolean | void;
+  onLivePenHoldEnd?: () => void;
   /** Enter：直播期间聚焦并展开右下角聊天输入框（非直播或按钮获焦时返回 false 不拦截）。 */
   onFocusLiveChat?: () => boolean | void;
   onSelectAll?: () => void;
@@ -679,6 +681,24 @@ export function attachEditorShortcuts(
   handlers: EditorShortcutHandlers,
   options: { isSuspended?: () => boolean } = {},
 ): () => void {
+  let heldLivePen: {
+    key: string; code: string; ctrl: boolean; shift: boolean; alt: boolean; meta: boolean;
+  } | null = null;
+
+  const releaseLivePen = () => {
+    if (!heldLivePen) return;
+    heldLivePen = null;
+    handlers.onLivePenHoldEnd?.();
+  };
+  const onKeyUp = (e: KeyboardEvent) => {
+    if (!heldLivePen) return;
+    if (
+      (heldLivePen.code && e.code === heldLivePen.code) ||
+      normalizeBindingKey(e.key) === heldLivePen.key ||
+      (heldLivePen.ctrl && !e.ctrlKey) || (heldLivePen.shift && !e.shiftKey) ||
+      (heldLivePen.alt && !e.altKey) || (heldLivePen.meta && !e.metaKey)
+    ) releaseLivePen();
+  };
   const onKeyDown = (e: KeyboardEvent) => {
     if (options.isSuspended?.()) return;
     const el = e.target as HTMLElement | null;
@@ -687,6 +707,23 @@ export function attachEditorShortcuts(
     if (!action) return;
     // 页面上选中了文字（如导入报告里的警告）：Ctrl+C / X / A 交还浏览器原生文字操作（2026-10-11 交互审查）。
     if (NATIVE_TEXT_ACTIONS.has(action) && hasTextSelection(target)) return;
+    if (action === 'live-pen' && handlers.onLivePenHoldStart) {
+      if (e.repeat) {
+        e.preventDefault();
+        return;
+      }
+      const res = handlers.onLivePenHoldStart();
+      if (res !== false) {
+        e.preventDefault();
+        if (handlers.onLivePenHoldEnd) {
+          heldLivePen = {
+            key: normalizeBindingKey(e.key), code: e.code || '',
+            ctrl: e.ctrlKey, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey,
+          };
+        }
+      }
+      return;
+    }
     const handler = dispatch(action, handlers);
     if (!handler) return;
     if (e.repeat && !requireAction(action).repeatable) {
@@ -696,7 +733,14 @@ export function attachEditorShortcuts(
     if (handler() !== false) e.preventDefault();
   };
   target.addEventListener('keydown', onKeyDown);
-  return () => target.removeEventListener('keydown', onKeyDown);
+  target.addEventListener('keyup', onKeyUp, true);
+  target.addEventListener('blur', releaseLivePen);
+  return () => {
+    target.removeEventListener('keydown', onKeyDown);
+    target.removeEventListener('keyup', onKeyUp, true);
+    target.removeEventListener('blur', releaseLivePen);
+    releaseLivePen();
+  };
 }
 
 let sharedManager: ShortcutManager | null = null;

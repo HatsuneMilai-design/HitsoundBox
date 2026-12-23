@@ -22,7 +22,11 @@ describe('保存到云端', () => {
 
   it('只在编辑器激活时上传一次', () => {
     let fire!: (event: Partial<KeyboardEvent>) => void;
-    const target = { addEventListener: (_: string, listener: typeof fire) => { fire = listener; } };
+    const target = {
+      addEventListener(type: string, listener: typeof fire) {
+        if (type === 'keydown') fire = listener;
+      },
+    };
     const onSaveCloud = vi.fn();
     const preventDefault = vi.fn();
     let suspended = false;
@@ -39,5 +43,83 @@ describe('保存到云端', () => {
     fire({ ...chord, preventDefault });
     expect(preventDefault).toHaveBeenCalledTimes(2);
     expect(onSaveCloud).toHaveBeenCalledOnce();
+  });
+});
+
+describe('live-pen hold', () => {
+  function setup(accepted = true) {
+    const target = new EventTarget();
+    const manager = new ShortcutManager();
+    const start = vi.fn(() => accepted);
+    const end = vi.fn();
+    const toggle = vi.fn();
+    let suspended = false;
+    const dispose = attachEditorShortcuts(target as Window, manager, {
+      onLivePenHoldStart: start, onLivePenHoldEnd: end, onToggleLivePen: toggle,
+    }, { isSuspended: () => suspended });
+    function fire(type: 'keydown' | 'keyup' | 'blur', init: KeyboardEventInit = {}) {
+      const event = Object.assign(new Event(type, { cancelable: true }), {
+        key: 'b', code: 'KeyB', ctrlKey: false, shiftKey: false, metaKey: false, altKey: false, ...init,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    }
+    return { fire, manager, start, end, toggle, dispose, suspend: () => { suspended = true; } };
+  }
+
+  it('只响应首次按下，松键一次结束，不再走旧的 toggle', () => {
+    const { fire, start, end, toggle } = setup();
+    expect(fire('keydown')).toBe(true);
+    expect(fire('keydown', { repeat: true })).toBe(true);
+    expect(start).toHaveBeenCalledOnce();
+    expect(toggle).not.toHaveBeenCalled();
+    fire('keyup', { key: 'x', code: 'KeyX' });
+    expect(end).not.toHaveBeenCalled();
+    fire('keyup', { key: 'B', code: '' });
+    fire('keyup');
+    expect(end).toHaveBeenCalledOnce();
+  });
+
+  it('挂起后即使字符发生变化也按原物理键释放', () => {
+    const { fire, end, suspend } = setup();
+    fire('keydown');
+    suspend();
+    fire('keyup', { key: 'β', code: 'KeyB' });
+    expect(end).toHaveBeenCalledOnce();
+  });
+
+  it('自定义 Ctrl+B 先松 Ctrl 就结束，不等 B 抬起', () => {
+    const { fire, manager, end } = setup();
+    expect(manager.setBinding('bookmark-add', { key: 'F13' }).ok).toBe(true);
+    expect(manager.setBinding('live-pen', { key: 'b', ctrl: true }).ok).toBe(true);
+    expect(fire('keydown', { ctrlKey: true })).toBe(true);
+    fire('keyup', { key: 'Control', code: 'ControlLeft' });
+    expect(end).toHaveBeenCalledOnce();
+    fire('keyup');
+    expect(end).toHaveBeenCalledOnce();
+  });
+
+  it('失焦和解绑分别释放一次，解绑后不再响应', () => {
+    const { fire, dispose, start, end } = setup();
+    fire('keydown');
+    fire('blur');
+    fire('keyup');
+    expect(end).toHaveBeenCalledOnce();
+    fire('keydown');
+    dispose();
+    fire('keydown');
+    fire('keyup');
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(end).toHaveBeenCalledTimes(2);
+  });
+
+  it('拒绝开启时保留默认行为且不登记释放', () => {
+    const { fire, start, end, dispose } = setup(false);
+    expect(fire('keydown')).toBe(false);
+    expect(start).toHaveBeenCalledOnce();
+    fire('keyup');
+    fire('blur');
+    dispose();
+    expect(end).not.toHaveBeenCalled();
   });
 });

@@ -341,7 +341,7 @@ export function BeatmapSamplesPanelView(
     drag.draggingKey !== null &&
     isGroupDroppableDrag &&
     parseSampleFileKey(drag.draggingKey) !== null;
-  const nextIndex = nextNewSampleIndex(groups);
+  const nextIndex = nextNewSampleIndex(groups, props.view.referencedIndices);
   const newGroupTargetId = `new-group-${nextIndex}`;
   const pinnedSet = new Set(props.pinnedSampleIndices ?? []);
   const groupIndices = new Set(groups.map((g) => g.index));

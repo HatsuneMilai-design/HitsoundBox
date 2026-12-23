@@ -10,12 +10,13 @@ import { createCircle } from '@/editor/objects/hitObject';
 import { samplePathKey } from '@/editor/import/fileNames';
 import { parseOsu } from '@/editor/import/osuParser';
 import { parseSampleFileKey, sampleFileKey } from '@/editor/hitsound/beatmapSamples';
-import { collectEmbeddedFilenames, sameSampleSource } from '@/editor/hitsound/compositeSamples';
+import { sameSampleSource } from '@/editor/hitsound/compositeSamples';
 import { createSampleStashCommands, type StashedSampleEntry, type StashUpdater } from '@/editor/hitsound/sampleGroups';
 import { applyOpsAsTransaction } from '@/editor/hitsound/soundEditOps';
 import { addEmbeddedSampleFileOps, previewSampleFileName } from '@/editor/hitsound/addSample';
 import {
   buildCollisionSafeTransferredFilename,
+  canRemoveEmbeddedSampleInSiblings,
   collectStoryboardSamplePathKeys, collectUnreferencedEmbeddedFilenamesForRemoval, commitEmbeddedDelete,
   BEATMAP_SAMPLE_DRAG_TYPE, buildCompositeTransferOps, buildSampleTransferOps, buildTransferredFilename,
   commitEmbeddedEdit, decodeBeatmapSampleDrag, encodeBeatmapSampleDrag, nextNewSampleIndex,
@@ -261,6 +262,92 @@ describe('embedded sample removal', () => {
   });
 });
 
+describe('embedded samples across difficulties', () => {
+  const sourceKey = 'normal-hitclap';
+  const filename = 'normal-hitclap.wav';
+  const target = 'soft-hitclap.wav';
+  const set = {
+    currentId: 'a',
+    entries: ['a', 'b'].map(id => ({ id, version: id, mode: 0, objectCount: 0, filename: id + '.osu' })),
+  };
+
+  async function move(assets: ProjectAssetStore) {
+    const model = new EditorBeatmap(createEmptyBeatmapData());
+    const history = new EditorHistory(model);
+    model.setSampleFile(sourceKey, { kind: 'embedded', filename });
+    await assets.saveEmbeddedSample('p', filename, new Blob(['clap']));
+    const plan = buildCompositeTransferOps(model.data, { kind: 'cell-key', sourceKey },
+      { kind: 'cell', bank: 'soft', name: 'hitclap', index: 1 }, 'move', 'replace')!;
+    expect(plan.deleteEmbeddedSourceFilename).toBe(filename);
+    expect(plan.nextSource).toEqual({ kind: 'embedded', filename: target });
+    await commitEmbeddedEdit({
+      assets,
+      current: () => ({ projectId: 'p', difficultyId: set.currentId, serial: 1, data: model.data, valid: true }),
+      sourceKey, sourceFilename: plan.needsEmbeddedCopyFromFilename, removeSourceFilename: plan.deleteEmbeddedSourceFilename,
+      canRemoveSource: name => canRemoveEmbeddedSampleInSiblings(assets, 'p', set, name),
+      dstKey: plan.dstKey, filename: target, preview: vi.fn(), report: vi.fn(),
+      commit: cmd => applyOpsAsTransaction(history, 'move sample', [cmd, ...plan.ops]),
+    });
+    expect(await (await assets.loadEmbeddedSample('p', target))?.text()).toBe('clap');
+    return history;
+  }
+
+  it('renames and undoes a move despite an unvisited sibling’s stale sampleFiles', async () => {
+    const assets = new ProjectAssetStore(createMemoryBackend());
+    const beatmap = createEmptyBeatmapData();
+    beatmap.sampleFiles[sourceKey] = { kind: 'embedded', filename };
+    await assets.saveDifficulty('p', 'b', { kind: 'beatmap', beatmap, formatVersion: 14, sampleMap: {} });
+
+    const history = await move(assets);
+    expect(await assets.listEmbeddedSamples('p')).toEqual([target]);
+    history.undo();
+    await vi.waitFor(async () => expect(await assets.listEmbeddedSamples('p')).toEqual([filename]));
+    expect(await (await assets.loadEmbeddedSample('p', filename))?.text()).toBe('clap');
+  });
+
+  it.each(['storyboard', 'storyboard-numeric', 'hitObject', 'raw'])('keeps the source for an explicit sibling %s reference', async kind => {
+    const assets = new ProjectAssetStore(createMemoryBackend());
+    const text = kind === 'storyboard-numeric'
+      ? `osu file format v14\n[Events]\n5,1000,0,"${filename}",100`
+      : `osu file format v14\n[Events]\nSample,1000,0,"${filename}",100`;
+    if (kind === 'raw') {
+      await assets.saveDifficulty('p', 'b', { kind: 'raw', text });
+    } else {
+      const beatmap = kind === 'storyboard' || kind === 'storyboard-numeric'
+        ? parseOsu(text).data
+        : createEmptyBeatmapData();
+      if (kind === 'hitObject') {
+        const circle = createCircle({ x: 256, y: 192, time: 0 });
+        circle.hitSample.rawFilename = filename;
+        beatmap.hitObjects.push(circle);
+      }
+      await assets.saveDifficulty('p', 'b', { kind: 'beatmap', beatmap, formatVersion: 14, sampleMap: {} });
+    }
+    expect(await canRemoveEmbeddedSampleInSiblings(assets, 'p', set, filename)).toBe(false);
+    await move(assets);
+    expect(await (await assets.loadEmbeddedSample('p', filename))?.text()).toBe('clap');
+  });
+
+  it.each(['Sample', '5'])('does not delete moved source when current difficulty storyboard (%s) still references it', eventType => {
+    const data = parseOsu(`osu file format v14\n[Events]\n${eventType},1000,0,"${filename}",100`).data;
+    data.sampleFiles[sourceKey] = { kind: 'embedded', filename };
+    const plan = buildCompositeTransferOps(
+      data,
+      { kind: 'cell-key', sourceKey },
+      { kind: 'cell', bank: 'soft', name: 'hitclap', index: 1 },
+      'move',
+      'replace',
+    )!;
+    expect(plan.nextSource).toEqual({ kind: 'embedded', filename: target });
+    expect(plan.deleteEmbeddedSourceFilename).toBeUndefined();
+  });
+
+  it('blocks removal when a sibling snapshot is missing', async () => {
+    const assets = new ProjectAssetStore(createMemoryBackend());
+    expect(await canRemoveEmbeddedSampleInSiblings(assets, 'p', set, filename)).toBe(false);
+  });
+});
+
 describe('editor sample removal transactions', () => {
   const key = 'soft-hitfinish';
   const filename = key + '.wav';
@@ -281,7 +368,7 @@ describe('editor sample removal transactions', () => {
       beatmap, history, assetStore, stashedSamplesRef, updateStashedSamples, samplePathKey,
       ...createSampleStashCommands(updateStashedSamples, () => 'new'),
       collectUnreferencedEmbeddedFilenamesForRemoval, commitEmbeddedDelete, parseSampleFileKey, sameSampleSource,
-      collectEmbeddedFilenames, collectStoryboardSamplePathKeys,
+      canRemoveEmbeddedSampleInSiblings,
       applyOpsAsTransaction, SetSampleFileCommand, useRef: (current: unknown) => ({ current }),
       liveReadOnlyRef: { current: false }, liveSession: {
         isActive: false, canEdit: true, getSnapshot: () => ({}), invalidateEmbeddedSample: vi.fn(),
@@ -352,7 +439,22 @@ describe('editor sample removal transactions', () => {
     expect(s.bumpBeatmapFiles).not.toHaveBeenCalled();
   });
 
-  it.each(['slot', 'storyboard', 'raw'])('preserves a sibling %s reference across path aliases', async kind => {
+  it('deletes an unmounted sample despite a stale sibling composite and restores it on undo', async () => {
+    const s = await setup([entry], false);
+    s.difficultySetRef.current.entries.push({ id: 'b' });
+    const beatmap = createEmptyBeatmapData();
+    beatmap.sampleFiles.other = { kind: 'composite', layers: [source, { kind: 'embedded', filename: 'other.wav' }] };
+    await s.assetStore.saveDifficulty('p', 'b', { kind: 'beatmap', beatmap, formatVersion: 14, sampleMap: {} });
+    s.api.doDismissStashedSample(entry.id);
+    await s.finish();
+    expect(s.stashedSamplesRef.current).toEqual([]);
+    expect(await s.read()).toBeNull();
+    s.history.undo();
+    expect(s.stashedSamplesRef.current).toEqual([entry]);
+    expect(await (await s.read())?.text()).toBe('removed');
+  });
+
+  it.each(['storyboard', 'raw'])('preserves a sibling %s reference across path aliases', async kind => {
     const s = await setup([]);
     const path = 'sounds/kick.wav';
     s.beatmap.setSampleFile(key, { kind: 'embedded', filename: path });
@@ -361,9 +463,6 @@ describe('editor sample removal transactions', () => {
     s.difficultySetRef.current.entries.push({ id: 'b' });
     const text = 'osu file format v14\n[Events]\nSample,1000,0,"Sounds\\KICK.WAV",100';
     const beatmap = kind === 'storyboard' ? parseOsu(text).data : createEmptyBeatmapData();
-    if (kind === 'slot') beatmap.sampleFiles.other = {
-      kind: 'composite', layers: [source, { kind: 'embedded', filename: 'Sounds\\KICK.WAV' }],
-    };
     await s.assetStore.saveDifficulty('p', 'b', kind === 'raw' ? { kind: 'raw', text }
       : { kind: 'beatmap', beatmap, formatVersion: 14, sampleMap: {} });
     s.api.doRemoveSampleFile(key);

@@ -52,11 +52,17 @@ export interface CreateSaveBody {
   blobs: string[];
 }
 
+export interface CloudFileDeleteOptions {
+  expectedLatestId?: string;
+  expectedVersionCount?: number;
+}
+
 export interface CloudApi {
   listSaves: (query?: CloudSaveQuery, signal?: AbortSignal) => Promise<CloudSaveList>;
   getSave: (id: string, signal?: AbortSignal) => Promise<CloudSaveDetail>;
   getSaveMeta: (id: string, signal?: AbortSignal) => Promise<CloudSaveMeta | null>;
-  deleteSave: (id: string) => Promise<void>;
+  deleteSave: (id: string) => Promise<{ deletedLastVersion?: boolean }>;
+  deleteFile: (fileKey: string, opts?: CloudFileDeleteOptions) => Promise<{ deletedCount: number }>;
   /** 这些哈希里本账号还没有的。 */
   missingBlobs(shas: string[]): Promise<string[]>;
   putBlob(sha: string, blob: Blob): Promise<void>;
@@ -126,7 +132,7 @@ export function createCloudApi(fetchImpl: FetchLike = (input, init) => fetch(inp
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  return {
+  const api: CloudApi = {
     listSaves: (query = {}, signal) => {
       const params = new URLSearchParams();
       if (query.files) params.set('files', '1');
@@ -137,8 +143,45 @@ export function createCloudApi(fetchImpl: FetchLike = (input, init) => fetch(inp
     },
     getSave: async (id, signal) => (await json<{ save: CloudSaveDetail }>(`/api/editor/saves/${encodeURIComponent(id)}`, signal ? { signal } : undefined)).save,
     getSaveMeta: async (id, signal) => (await json<{ meta: CloudSaveMeta | null }>(`/api/editor/saves/${encodeURIComponent(id)}/meta`, signal ? { signal } : undefined)).meta,
-    deleteSave: async (id) => {
-      await json(`/api/editor/saves/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    deleteSave: (id) => json<{ deletedLastVersion?: boolean }>(
+      `/api/editor/saves/${encodeURIComponent(id)}`, { method: 'DELETE' },
+    ),
+    deleteFile: async (fileKey, opts) => {
+      if (!fileKey) throw new CloudApiError('参数不合法', 400);
+      const params = new URLSearchParams();
+      if (opts?.expectedLatestId !== undefined) params.set('expectedLatestId', opts.expectedLatestId);
+      if (opts?.expectedVersionCount !== undefined) params.set('expectedVersionCount', String(opts.expectedVersionCount));
+      // Older Workers ignore extra query parameters on /saves. Never downgrade a guarded delete.
+      const url = params.size ? `/api/editor/files/${encodeURIComponent(fileKey)}?${params}`
+        : `/api/editor/saves?fileKey=${encodeURIComponent(fileKey)}`;
+      try {
+        const r = await json<{ deletedCount?: number }>(url, { method: 'DELETE' });
+        return { deletedCount: Number(r.deletedCount ?? 0) };
+      } catch (err) {
+        if (params.size || !(err instanceof CloudApiError && err.status === 404 && err.message === 'not found')) throw err;
+        // 兼容尚未部署批量删除路由的线上后端：分页拉取并逐条删除。
+        const ids: string[] = [];
+        const seenIds = new Set<string>();
+        const seenCursors = new Set<string>();
+        let cursor: string | undefined;
+        for (let page = 0; page < 20; page++) {
+          const list = await api.listSaves({ fileKey, cursor });
+          for (const save of list.saves) {
+            if (save.fileKey === fileKey && !seenIds.has(save.id)) {
+              seenIds.add(save.id);
+              ids.push(save.id);
+            }
+          }
+          if (!list.nextCursor || seenCursors.has(list.nextCursor)) break;
+          seenCursors.add(list.nextCursor);
+          cursor = list.nextCursor;
+        }
+        if (ids.length === 0) throw new CloudApiError('记录不存在', 404);
+        for (const id of [...ids].reverse()) {
+          await api.deleteSave(id);
+        }
+        return { deletedCount: ids.length };
+      }
     },
     missingBlobs: async (shas) => {
       if (shas.length === 0) return [];
@@ -157,4 +200,5 @@ export function createCloudApi(fetchImpl: FetchLike = (input, init) => fetch(inp
       return readCloudBlob(res, maxBytes);
     },
   };
+  return api;
 }

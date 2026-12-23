@@ -331,12 +331,15 @@ describe('composite edits', () => {
     bm.setSampleFile(key, src);
     src.layers.pop();
     expect.soft(bm.data.sampleFiles[key]).toEqual(composite(embedded, builtin));
-    command.do(bm);
+    bm.setSampleFile(key, null, { recordUnmounted: false });
+    expect(command.do(bm).applied).toBe(true);
     expect.soft(bm.data.sampleFiles[key]).toEqual(composite(embedded, builtin));
     const copy = buildBeatmapFromSongSetup(bm.data, draftFromBeatmap(bm.data, 'edit'), { mode: 'edit' });
     const current = bm.data.sampleFiles[key];
     if (current.kind === 'composite') current.layers.length = 0;
-    command.undo(bm);
+    expect(command.undo(bm)).toMatchObject({ applied: false, skippedConflicts: 1 });
+    expect(bm.data.sampleFiles[key]).toEqual({ kind: 'composite', layers: [] });
+    bm.setSampleFile(key, null, { recordUnmounted: false });
     command.do(bm);
     expect.soft(copy.sampleFiles[key]).toEqual(composite(embedded, builtin));
     expect(bm.data.sampleFiles[key]).toEqual(composite(embedded, builtin));
@@ -931,6 +934,8 @@ describe('composite normalization and PCM', () => {
       beatmap: diffA,
       sampleMap: {},
       otherDifficulties: [{ kind: 'beatmap', beatmap: diffB, sampleMap: {} }],
+      // 兄弟快照不再隐式贡献槽位，需通过显式增量传入（如多难度 MIDI 烘焙新增槽位）。
+      extraSampleFiles: diffB.sampleFiles,
       fetchSample: async url => (url === 'skin:drum/hitnormal' ? oggHeader : Uint8Array.of(9)),
       resolveDefaultSampleUrl: (bank, name) => `skin:${bank}/${name}`,
       loadEmbeddedSample: async filename =>

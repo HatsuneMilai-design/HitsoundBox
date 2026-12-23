@@ -324,6 +324,44 @@
   cursor: not-allowed;
 }
 
+.hsb-cloud-set-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.hsb-cloud-delete-file-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid #3c375c;
+  background: #24203b;
+  color: #8c86ab;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease, transform 100ms ease;
+}
+
+.hsb-cloud-delete-file-btn:hover:not(:disabled) {
+  background: #2a1820;
+  border-color: #ff6677;
+  color: #ff8866;
+}
+
+.hsb-cloud-delete-file-btn:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+.hsb-cloud-delete-file-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .hsb-cloud-set-artist {
   font-size: 11px;
   color: #a5a0c0;

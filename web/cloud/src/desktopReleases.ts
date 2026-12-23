@@ -1,23 +1,27 @@
-import { separateDesktopReleaseNotes } from '../../src/lib/releaseNotes';
+import {
+  DESKTOP_LATEST_MANIFEST_KEY,
+  SHA256_RE,
+  type DesktopReleaseManifest,
+  isValidInstallerFilename,
+  isValidReleaseVersion,
+  parseDesktopReleaseManifest,
+  releaseDownloadPath,
+  releaseInstallerKey,
+  separateDesktopReleaseNotes,
+} from '../../src/lib/releaseNotes';
 import type { Env } from './env';
 import { json, requireRole } from './guards';
 
-export const DESKTOP_RELEASE_PREFIX = 'releases/desktop';
-export const DESKTOP_LATEST_MANIFEST_KEY = `${DESKTOP_RELEASE_PREFIX}/latest.json`;
-
-export interface DesktopReleaseManifest {
-  version: string;
-  notes: string;
-  adminNotes?: string;
-  pubDate: string;
-  minOs: string;
-  arch: string;
-  filename: string;
-  size: number;
-  sha256: string;
-  signature: string;
-  r2Key: string;
-}
+export {
+  DESKTOP_RELEASE_PREFIX,
+  DESKTOP_LATEST_MANIFEST_KEY,
+  type DesktopReleaseManifest,
+  isValidInstallerFilename,
+  isValidReleaseVersion,
+  parseDesktopReleaseManifest,
+  releaseDownloadPath,
+  releaseInstallerKey,
+} from '../../src/lib/releaseNotes';
 
 export interface DesktopPublicReleaseInfo {
   version: string;
@@ -35,69 +39,6 @@ export interface DesktopPublicReleaseInfo {
 export interface DesktopAdminReleaseInfo extends DesktopPublicReleaseInfo {
   adminNotes: string;
   hasPublicNotes: boolean;
-}
-
-const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-const FILENAME_RE = /^HitsoundBox_[0-9A-Za-z._-]+\.exe$/;
-const SHA256_RE = /^[a-f0-9]{64}$/;
-
-export function isValidReleaseVersion(version: string): boolean {
-  return VERSION_RE.test(version) && version.length <= 48;
-}
-
-export function isValidInstallerFilename(filename: string): boolean {
-  return FILENAME_RE.test(filename) && !filename.includes('..') && filename.length <= 128;
-}
-
-export function releaseInstallerKey(version: string, filename: string): string {
-  return `${DESKTOP_RELEASE_PREFIX}/v${version}/${filename}`;
-}
-
-export function releaseDownloadPath(version: string, filename: string): string {
-  return `/api/desktop/download/v${version}/${encodeURIComponent(filename)}`;
-}
-
-export function parseDesktopReleaseManifest(raw: unknown): DesktopReleaseManifest | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  const version = typeof obj.version === 'string' ? obj.version.trim() : '';
-  const notes = typeof obj.notes === 'string' ? obj.notes : '';
-  const adminNotes = typeof obj.adminNotes === 'string' ? obj.adminNotes : '';
-  const pubDate = typeof obj.pubDate === 'string' ? obj.pubDate.trim() : '';
-  const minOs = typeof obj.minOs === 'string' && obj.minOs.trim() ? obj.minOs.trim() : 'Windows 10 / 11 (64-bit)';
-  const arch = typeof obj.arch === 'string' && obj.arch.trim() ? obj.arch.trim() : 'x86_64';
-  const filename = typeof obj.filename === 'string' ? obj.filename.trim() : '';
-  const size = typeof obj.size === 'number' && Number.isFinite(obj.size) && obj.size > 0 ? Math.floor(obj.size) : 0;
-  const sha256 = typeof obj.sha256 === 'string' ? obj.sha256.trim().toLowerCase() : '';
-  const signature = typeof obj.signature === 'string' ? obj.signature.trim() : '';
-  const expectedKey = releaseInstallerKey(version, filename);
-  const r2Key = typeof obj.r2Key === 'string' ? obj.r2Key.trim() : expectedKey;
-
-  if (
-    !isValidReleaseVersion(version) ||
-    !isValidInstallerFilename(filename) ||
-    !pubDate ||
-    size <= 0 ||
-    !SHA256_RE.test(sha256) ||
-    !signature ||
-    r2Key !== expectedKey
-  ) {
-    return null;
-  }
-
-  return {
-    version,
-    notes,
-    ...(adminNotes ? { adminNotes } : {}),
-    pubDate,
-    minOs,
-    arch,
-    filename,
-    size,
-    sha256,
-    signature,
-    r2Key,
-  };
 }
 
 async function loadLatestManifest(env: Env): Promise<DesktopReleaseManifest | null> {

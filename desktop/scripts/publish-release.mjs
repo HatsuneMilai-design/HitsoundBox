@@ -1,9 +1,12 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  rmSync, statSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cloudDir = path.resolve(repoRoot, '..', 'web', 'cloud');
@@ -54,34 +57,51 @@ function separateNotes(rawNotes, rawAdminNotes) {
   };
 }
 
-function parseArgs(argv) {
-  let skipBuild = false;
-  let dryRun = false;
-  let notes = '';
-  let notesFile = '';
-  let adminNotes = '';
-  let adminNotesFile = '';
+export function parseArgs(argv) {
+  const options = { skipBuild: false, dryRun: false, requireAuthenticode: false, exe: '', notes: '', adminNotes: '' };
+  const values = new Map([
+    ['--notes', 'notes'], ['--notes-file', 'notesFile'],
+    ['--admin-notes', 'adminNotes'], ['--admin-notes-file', 'adminNotesFile'], ['--exe', 'exe'],
+  ]);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--skip-build') skipBuild = true;
-    else if (arg === '--dry-run') dryRun = true;
-    else if (arg === '--notes' && i + 1 < argv.length) notes = argv[++i];
-    else if (arg.startsWith('--notes=')) notes = arg.slice('--notes='.length);
-    else if (arg === '--notes-file' && i + 1 < argv.length) notesFile = argv[++i];
-    else if (arg.startsWith('--notes-file=')) notesFile = arg.slice('--notes-file='.length);
-    else if (arg === '--admin-notes' && i + 1 < argv.length) adminNotes = argv[++i];
-    else if (arg.startsWith('--admin-notes=')) adminNotes = arg.slice('--admin-notes='.length);
-    else if (arg === '--admin-notes-file' && i + 1 < argv.length) adminNotesFile = argv[++i];
-    else if (arg.startsWith('--admin-notes-file=')) adminNotesFile = arg.slice('--admin-notes-file='.length);
-    else throw new Error(`未知参数: ${arg}`);
+    if (arg === '--skip-build') options.skipBuild = true;
+    else if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--require-authenticode') options.requireAuthenticode = true;
+    else {
+      const eq = arg.indexOf('=');
+      const flag = eq < 0 ? arg : arg.slice(0, eq);
+      const key = values.get(flag);
+      if (!key) throw new Error(`未知参数: ${arg}`);
+      const value = eq < 0 ? argv[++i] : arg.slice(eq + 1);
+      if (!value?.trim() || value.trimStart().startsWith('--')) {
+        throw new Error(`${flag} 需要非空参数，不能以 -- 开头`);
+      }
+      options[key] = value;
+    }
   }
-  if (notesFile) {
-    notes = readFileSync(path.resolve(repoRoot, notesFile), 'utf8').trim();
-  }
-  if (adminNotesFile) {
-    adminNotes = readFileSync(path.resolve(repoRoot, adminNotesFile), 'utf8').trim();
-  }
-  return { skipBuild, dryRun, notes, adminNotes };
+  const { notesFile, adminNotesFile, ...result } = options;
+  if (notesFile) result.notes = readFileSync(path.resolve(repoRoot, notesFile), 'utf8').trim();
+  if (adminNotesFile) result.adminNotes = readFileSync(path.resolve(repoRoot, adminNotesFile), 'utf8').trim();
+  return result;
+}
+
+export function releasePlan(options, thumbprint = process.env.HSB_SIGNING_THUMBPRINT) {
+  const signingThumbprint = thumbprint?.trim().toUpperCase() || '';
+  const requireAuthenticode = Boolean(options.requireAuthenticode || signingThumbprint);
+  const buildArgs = requireAuthenticode ? ['release-windows'] : ['build', '--', '--locked'];
+  return { ...options, signingThumbprint, requireAuthenticode, buildArgs };
+}
+
+export function selectInstaller(target, filename, plan) {
+  const bundle = path.join('release', 'bundle', 'nsis', filename);
+  const standard = path.join(target, bundle);
+  const signed = path.join(target, 'x86_64-pc-windows-msvc', bundle);
+  if (plan.skipBuild && plan.exe) return path.resolve(plan.exe);
+  if (plan.requireAuthenticode) return signed;
+  if (!plan.skipBuild || !existsSync(signed)) return standard;
+  if (existsSync(standard)) throw new Error('发现多个安装包，请使用 --exe 指定要发布的文件');
+  return signed;
 }
 
 function readSyncedVersion() {
@@ -170,20 +190,32 @@ function verifyUpdaterSignature(exeBytes, signatureText, pubkeyBase64) {
   }
 }
 
-function warnIfExeAuthenticodeInvalid(exePath) {
-  if (process.platform !== 'win32') return;
-  const escapedPath = exePath.replace(/'/g, "''");
-  const psRes = spawnSync(
-    'powershell.exe',
-    ['-NoProfile', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${escapedPath}').Status`],
-    { encoding: 'utf8' },
-  );
-  const status = (psRes.stdout || '').trim();
-  if (psRes.status !== 0 || status !== 'Valid') {
-    console.warn(`[publish-release] 警告：安装包 Authenticode 状态为 "${status || 'Unknown'}"（非 Valid 签名）`);
-  } else {
-    console.log('  authenticode: Valid');
+function readAuthenticode(exePath) {
+  if (process.platform !== 'win32') return { status: 'Unavailable' };
+  const command = [
+    '$ErrorActionPreference = "Stop"',
+    '$sig = Get-AuthenticodeSignature -LiteralPath $env:HSB_VERIFY_SETUP',
+    '@{status=$sig.Status.ToString(); timestamped=[bool]$sig.TimeStamperCertificate; thumbprint=$sig.SignerCertificate.Thumbprint} | ConvertTo-Json -Compress',
+  ].join('\n');
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8', env: { ...process.env, HSB_VERIFY_SETUP: exePath },
+  });
+  if (result.status === 0) {
+    try { return JSON.parse(result.stdout); } catch { /* Treat unreadable output as unverified. */ }
   }
+  return { status: 'Unknown' };
+}
+
+export function enforceAuthenticode(signature, { requireAuthenticode, signingThumbprint }) {
+  const { status, timestamped, thumbprint } = signature;
+  let reason;
+  if (status !== 'Valid') reason = `签名状态为 ${status}`;
+  else if (timestamped !== true) reason = '缺少时间戳证书';
+  else if (signingThumbprint && thumbprint?.toUpperCase() !== signingThumbprint) reason = '签名证书指纹不匹配';
+  if (!reason) return;
+  const message = `安装包 Authenticode 校验失败：${reason}`;
+  if (requireAuthenticode) throw new Error(message);
+  console.warn('[publish-release] ' + message);
 }
 
 function resolveTargetDir() {
@@ -220,29 +252,182 @@ function runR2Put(r2Key, filePath, contentType) {
   }
 }
 
+function downloadIfPresent(key, existing) {
+  rmSync(existing, { force: true });
+  const result = spawnSync(process.execPath, [
+    wranglerRunner, 'r2', 'object', 'get', `${r2Bucket}/${key}`,
+    '--file', existing, '--remote', '--config', wranglerConfig,
+  ], { cwd: cloudDir, encoding: 'utf8' });
+  if (result.status === 1 && result.stderr?.includes('The specified key does not exist.')) return false;
+  if (result.status !== 0) {
+    throw new Error(`读取 R2 对象失败 (${key})：${result.error || result.stderr || result.status}`);
+  }
+  return true;
+}
+
+function assertVersionNotPublishedWithDifferentSha(manifest, tmpDir) {
+  const file = path.join(tmpDir, 'existing-latest.json');
+  if (!downloadIfPresent('releases/desktop/latest.json', file)) return;
+  const existing = JSON.parse(readFileSync(file, 'utf8'));
+  if (existing?.version === manifest.version && existing?.sha256 && existing.sha256 !== manifest.sha256) {
+    throw new Error(`${manifest.version} 已发布且 SHA-256 不同，拒绝覆盖同版本号发布`);
+  }
+}
+
+function installerMissing(manifest, tmpDir) {
+  const existing = path.join(tmpDir, 'existing-setup.exe');
+  if (!downloadIfPresent(manifest.r2Key, existing)) return true;
+  const bytes = readFileSync(existing);
+  if (bytes.length !== manifest.size || createHash('sha256').update(bytes).digest('hex') !== manifest.sha256) {
+    throw new Error(`${manifest.r2Key} 已存在且大小或 SHA-256 不同，拒绝覆盖`);
+  }
+  return false;
+}
+
+function assertRemoteInstallerMatches(manifest, tmpDir) {
+  if (installerMissing(manifest, tmpDir)) {
+    throw new Error(`R2 安装包回读失败：${manifest.r2Key} 不存在`);
+  }
+}
+
+function readLock(file) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (error instanceof SyntaxError || ['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
+function sameFile(file, held) {
+  const current = statSync(file, { bigint: true, throwIfNoEntry: false });
+  return current?.ino === held.ino && current.dev === held.dev;
+}
+
+// Link only complete owner records into the shared namespace, including reaper claims.
+function tryClaim(file, owner) {
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(owner), { flag: 'wx' });
+    try {
+      linkSync(tmp, file);
+    } catch (error) {
+      if (error.code === 'EEXIST') return null;
+      throw error;
+    }
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+
+  const fd = openSync(file, 'r');
+  const held = fstatSync(fd, { bigint: true });
+  return () => {
+    try {
+      const current = readLock(file);
+      if (Object.entries(owner).every(([key, value]) => current?.[key] === value) && sameFile(file, held)) {
+        unlinkSync(file);
+      }
+    } finally {
+      closeSync(fd);
+    }
+  };
+}
+
+function staleRecord(file, version) {
+  const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return null;
+  const owner = readLock(file);
+  if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0 || owner.pid > 0x7fffffff ||
+      (version !== undefined && owner.version !== version)) {
+    return Date.now() - Number(stat.mtimeMs) >= 1500 ? stat : null;
+  }
+  try {
+    process.kill(owner.pid, 0);
+    return null;
+  } catch (error) {
+    if (error.code === 'ESRCH') return stat;
+    if (error.code === 'EPERM') return null;
+    throw error;
+  }
+}
+
+function removeIfStale(file, version) {
+  const stale = staleRecord(file, version);
+  if (!stale || !sameFile(file, stale)) return;
+  try {
+    unlinkSync(file);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+function recoverStaleLock(lockFile, version) {
+  if (!staleRecord(lockFile, version)) return;
+  const claim = `${lockFile}.reap`;
+  const release = tryClaim(claim, { pid: process.pid, startedAt: Date.now() });
+  if (!release) {
+    removeIfStale(claim);
+    return;
+  }
+  try {
+    // Another reaper may have finished and a new publisher acquired the lock.
+    removeIfStale(lockFile, version);
+  } finally {
+    release();
+  }
+}
+
+function acquireReleaseLock(manifest) {
+  const dir = process.env.HSB_RELEASE_LOCK_DIR || path.join(os.tmpdir(), 'hsb-release-locks');
+  mkdirSync(dir, { recursive: true });
+  const hash = createHash('sha256').update(`${r2Bucket}:releases/desktop/v${manifest.version}`).digest('hex');
+  const lockFile = path.join(dir, hash + '.lock');
+  const delay = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const release = tryClaim(lockFile, {
+      pid: process.pid, startedAt: Date.now(), version: manifest.version, r2Key: manifest.r2Key,
+    });
+    if (release) return release;
+    if (Date.now() >= deadline) throw new Error(`等待发布锁超时：${lockFile} (${manifest.r2Key})`);
+    recoverStaleLock(lockFile, manifest.version);
+    Atomics.wait(delay, 0, 0, 100);
+  }
+}
+
+function publishVerifiedRelease(manifest, tmpDir, snapshot, manifestPath) {
+  const release = acquireReleaseLock(manifest);
+  try {
+    if (installerMissing(manifest, tmpDir)) {
+      assertVersionNotPublishedWithDifferentSha(manifest, tmpDir);
+      runR2Put(manifest.r2Key, snapshot, 'application/octet-stream');
+      assertRemoteInstallerMatches(manifest, tmpDir);
+    }
+    assertVersionNotPublishedWithDifferentSha(manifest, tmpDir);
+    runR2Put('releases/desktop/latest.json', manifestPath, 'application/json');
+    assertRemoteInstallerMatches(manifest, tmpDir);
+  } finally {
+    release();
+  }
+}
+
 function main() {
-  const { skipBuild, dryRun, notes, adminNotes } = parseArgs(process.argv.slice(2));
+  const plan = releasePlan(parseArgs(process.argv.slice(2)));
+  const { skipBuild, dryRun, notes, adminNotes } = plan;
   const { version, productName, updaterPubkey } = readSyncedVersion();
+  const targetDir = resolveTargetDir();
 
   if (!skipBuild) {
     const buildRes = spawnSync(
       process.execPath,
-      [path.join(repoRoot, 'scripts', 'run-tauri.mjs'), 'build', '--', '--locked'],
-      { cwd: repoRoot, stdio: 'inherit' },
+      [path.join(repoRoot, 'scripts', 'run-tauri.mjs'), ...plan.buildArgs],
+      { cwd: repoRoot, stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: targetDir } },
     );
-    if (buildRes.status !== 0) {
-      process.exit(buildRes.status ?? 1);
-    }
+    if (buildRes.status !== 0) process.exit(buildRes.status ?? 1);
   }
 
-  const targetDir = resolveTargetDir();
-  const filename = `${productName}_${version}_x64-setup.exe`;
-  const candidateExes = [
-    path.join(targetDir, 'x86_64-pc-windows-msvc', 'release', 'bundle', 'nsis', filename),
-    path.join(targetDir, 'release', 'bundle', 'nsis', filename),
-  ].filter((p) => existsSync(p));
-  candidateExes.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-  const exePath = candidateExes[0] ?? path.join(targetDir, 'release', 'bundle', 'nsis', filename);
+  const localFilename = `${productName}_${version}_x64-setup.exe`;
+  const exePath = selectInstaller(targetDir, localFilename, plan);
   const sigPath = `${exePath}.sig`;
 
   if (!existsSync(exePath)) throw new Error(`找不到安装包: ${exePath}`);
@@ -250,12 +435,12 @@ function main() {
 
   const exeBytes = readFileSync(exePath);
   const sha256 = createHash('sha256').update(exeBytes).digest('hex');
-  const size = statSync(exePath).size;
+  const size = exeBytes.length;
   const signature = readFileSync(sigPath, 'utf8').trim();
   if (!signature) throw new Error(`签名文件为空: ${sigPath}`);
   verifyUpdaterSignature(exeBytes, signature, updaterPubkey);
-  warnIfExeAuthenticodeInvalid(exePath);
 
+  const filename = `${productName}_${version}_${sha256.slice(0, 12)}_x64-setup.exe`;
   const r2Key = `releases/desktop/v${version}/${filename}`;
   const separated = separateNotes(notes, adminNotes);
   const manifest = {
@@ -282,32 +467,28 @@ function main() {
     console.log(`  adminNotes: ${manifest.adminNotes}`);
   }
 
-  if (dryRun) {
-    console.log('[publish-release] dry-run 模式，跳过上传。');
-    return;
-  }
-
-  if (!existsSync(wranglerRunner)) {
-    throw new Error(`找不到 wrangler-run.cjs: ${wranglerRunner}`);
-  }
-
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'hsb-release-'));
-  const manifestPath = path.join(tmpDir, 'latest.json');
   try {
+    const snapshot = path.join(tmpDir, localFilename);
+    writeFileSync(snapshot, exeBytes, { flag: 'wx' });
+    enforceAuthenticode(readAuthenticode(snapshot), plan);
+    if (dryRun) {
+      console.log('[publish-release] dry-run 模式，跳过上传。');
+      return;
+    }
+    if (!existsSync(wranglerRunner)) throw new Error(`找不到 wrangler-run.cjs: ${wranglerRunner}`);
+
+    const manifestPath = path.join(tmpDir, 'latest.json');
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-    // Upload installer binary first so latest.json never points to a missing object.
-    runR2Put(r2Key, exePath, 'application/octet-stream');
-    runR2Put('releases/desktop/latest.json', manifestPath, 'application/json');
+    publishVerifiedRelease(manifest, tmpDir, snapshot, manifestPath);
     console.log('[publish-release] 发布完成！');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
-import { pathToFileURL } from 'node:url';
-
 export { verifyUpdaterSignature };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main();
 }

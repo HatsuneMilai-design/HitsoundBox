@@ -3,6 +3,7 @@
 // 点选 / Ctrl 加选 / 框选保留；在物件上按下并拖动只选中，不移动、不产生历史。
 // 2026-10-08：右键删除物件删除，改为右键快速加音效（单击 / 按住右键框选 → onQuickHitsound）。
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { QuickHitsoundGesture } from '@/editor/hitsound/quickHitsound';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
@@ -92,6 +93,7 @@ function setup(
     selection,
     clock,
     placement,
+    history,
     onBoxChange: opts.onBoxChange,
     onEmptyClick: opts.onEmptyClick,
     isQuickHitsoundEnabled: opts.isQuickHitsoundEnabled,
@@ -300,6 +302,35 @@ describe('右键不再删除物件（2026-10-08 用户定）', () => {
 });
 
 describe('右键快速加音效（2026-10-08：右键单击物件 / 按住右键框选 → onQuickHitsound）', () => {
+  it.each(['web', 'desktop'])('%s 两个画布与音效写入、试听共用当前模式判断，切换时不写偏好', (client) => {
+    const view = readFileSync(new URL(`../../../${client}/src/editor/EditorView.tsx`, import.meta.url), 'utf8');
+    expect(view.match(/const isQuickHitsoundActive = (.*);/)?.[1]).toBe("() => editModeRef.current === 'sound' && quickHitsoundEnabledRef.current");
+    expect(view.match(/isQuickHitsoundEnabled: \(\) => isQuickHitsoundActive\(\)/g)).toHaveLength(2);
+    expect(view.match(/if \(!isQuickHitsoundActive\(\)\) return;/g)).toHaveLength(2);
+    expect(view.match(/const toggleQuickHitsound = \(\) => \{\s*(.*)/)?.[1]).toBe("if (editModeRef.current !== 'sound') return;");
+    const switchMode = view.slice(view.indexOf('const setEditMode ='), view.indexOf('setEditModeState(mode)'));
+    expect(switchMode).toContain('cancelPlayfieldGestureRef.current()');
+    expect(switchMode).toContain('if (isQuickHitsoundActive()) auditioner.stopUrl();');
+    expect(switchMode).not.toMatch(/saveFeaturePrefs|setFeaturePrefs|quickHitsoundEnabledRef/);
+  });
+
+  it('同一画布在物件编辑时右键删除，回到音效专注后右键恢复快速音效', () => {
+    const onQuickHitsound = vi.fn();
+    let enabled = false;
+    const s = setup({ isQuickHitsoundEnabled: () => enabled, onQuickHitsound });
+    s.placement.setEditMode('objects');
+    s.rightClick(100, 100);
+    expect(onQuickHitsound).not.toHaveBeenCalled();
+    expect(s.bm.objects.map(o => o.id)).toEqual([s.ids.b]);
+
+    s.placement.setEditMode('sound');
+    enabled = true;
+    s.rightClick(300, 200);
+    expect(onQuickHitsound).toHaveBeenCalledExactlyOnceWith({ kind: 'part', hit: { objectId: s.ids.b, part: { kind: 'whole' } } });
+    expect(s.bm.objects.map(o => o.id)).toEqual([s.ids.b]);
+    s.interaction.dispose();
+  });
+
   function setupQuick(enabled = true) {
     const gestures: QuickHitsoundGesture[] = [];
     const rects: BoxRect[] = [];

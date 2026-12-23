@@ -50,6 +50,8 @@ describe('userSoundDownload', () => {
   it('sanitizes Windows forbidden characters, trailing dots, and reserved device names', () => {
     expect(sanitizeDownloadSegment('CON')).toBe('_CON');
     expect(sanitizeDownloadSegment('nul.wav')).toBe('_nul.wav');
+    expect(sanitizeDownloadSegment('CON .wav')).toBe('_CON .wav');
+    expect(sanitizeDownloadSegment('lpt1  .multi.wav')).toBe('_lpt1  .multi.wav');
     expect(sanitizeDownloadSegment('a<b>c:d/e\\f|g?h*i')).toBe('a_b_c_d_e_f_g_h_i');
     expect(sanitizeDownloadSegment('  Player..  ')).toBe('Player');
     expect(sanitizeDownloadSegment('...', 'fallback')).toBe('fallback');
@@ -65,6 +67,16 @@ describe('userSoundDownload', () => {
     expect(map.get(1)).toBe('Hitsounds (#1)');
     expect(map.get(2)).toBe('hitsounds (#2)');
     expect(map.get(3)).toBe('Drums');
+  });
+
+  it.each([['ß', 'ss'], ['Café', 'Cafe\u0301']])('folds %s and %s in paths and folder names', (a, b) => {
+    const plan = buildUserSoundDownloadPlan(
+      { kind: 'user', username: 'Alice', libraries: [makeLib(1, 'kit')] },
+      { 1: [makeSound(a + '.wav'), makeSound(b + '.wav')] },
+    );
+    expect(plan.map(item => item.relativePath)).toEqual([`kit/${a}.wav`, `kit/${b} (2).wav`]);
+    const folders = buildLibraryFolderNames([makeLib(1, a), makeLib(2, b)]);
+    expect([...folders.values()]).toEqual([a + ' (#1)', b + ' (#2)']);
   });
 
   it('builds plans for official sounds and multi-library users with path deduplication', () => {

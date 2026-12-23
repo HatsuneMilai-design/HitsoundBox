@@ -1,3 +1,4 @@
+import { CommandGroup } from '../history/commands';
 // 右键快速加音效（2026-10-08 用户定，取代右键删除物件）：没选中物件时在 Hitsound 面板设好的
 // 「放置默认值」同时就是右键预设；开关在「功能」菜单（默认关）。
 // - 右键单击物件 / 按住右键框选 → 预设**覆盖**到物件：Whistle/Finish/Clap 整组换成预设，
@@ -236,15 +237,19 @@ export class QuickHitsoundToggle {
         }
       }
     };
+    const group = new CommandGroup('右键加音效', cmds);
     return [{
-      label: '右键加音效',
+      label: group.label,
+      get conflictKeys() { return group.conflictKeys; },
       do(bm) {
-        for (const command of cmds) command.do(bm);
-        update('after');
+        const result = group.do(bm);
+        if (result.applied) update('after');
+        return result;
       },
       undo(bm) {
-        for (let index = cmds.length - 1; index >= 0; index--) cmds[index].undo(bm);
-        update('before');
+        const result = group.undo(bm);
+        if (result.applied) update('before');
+        return result;
       },
     }];
   }

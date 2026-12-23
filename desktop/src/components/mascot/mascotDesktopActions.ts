@@ -285,7 +285,7 @@ export async function openLocalBeatmapCardInEditor(card: MascotLocalBeatmapCard)
         filename: payload.filename,
         ...(payload.preferredDifficulty ? { preferredDifficulty: payload.preferredDifficulty } : {}),
         ...(payload.localFolderPath ? { localFolderPath: payload.localFolderPath } : {}),
-        ...(payload.localSourceFolder ? { localSourceFolder: payload.localSourceFolder } : {}),
+        ...(payload.localSourceFolder ? { localSourceFolder: payload.localSourceFolder, sourceGeneration: payload.sourceGeneration } : {}),
       });
       toast.success(`正在打开「${card.title} [${card.version}]」`);
     };

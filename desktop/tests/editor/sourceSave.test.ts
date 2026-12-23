@@ -39,9 +39,12 @@ it('passes only explicitly imported names in the binary source save request', as
   vi.mocked(invoke).mockResolvedValueOnce({
     folderName: 'Set', folderPath: 'D:/Songs/Set', rootPath: 'D:/Songs', writtenFiles: originals.length,
   });
-  await saveLocalBeatmapFolder(new Uint8Array([1]), 'Song', null, 'D:/Songs/Set', originals);
+  await saveLocalBeatmapFolder(new Uint8Array([1]), 'Song', null, 'D:/Songs/Set', originals, { sourceGeneration: 41 });
   expect(invoke).toHaveBeenCalledWith('save_local_beatmap_folder_cmd', expect.any(Uint8Array), {
-    headers: expect.objectContaining({ 'x-hsb-source-osu-names': encodeURIComponent(JSON.stringify(originals)) }),
+    headers: expect.objectContaining({
+      'x-hsb-source-osu-names': encodeURIComponent(JSON.stringify(originals)),
+      'x-hsb-source-generation': '41',
+    }),
   });
 });
 
@@ -118,7 +121,7 @@ it('keeps a restored source path for audio but saves to the client without promp
 it.each([true, false])('prompts again after source save failure (previously remembered=%s)', async remembered => {
   const save = vi.fn<NonNullable<ProjectOpsDeps['saveLocalFolder']>>().mockResolvedValue(saved);
   const { ops, data, chooseLocalSaveTarget } = projectHarness(save);
-  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/approved' });
+  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/approved', sourceGeneration: 11 });
   if (remembered) expect(await ops.saveNowRef.current()).toBe(true);
   save.mockRejectedValueOnce(new Error('approval revoked'));
   expect(await ops.saveNowRef.current()).toBe(false);
@@ -139,7 +142,7 @@ it('keeps the active difficulty and binds the source receipt while native saving
   });
   data.metadata.version = 'N';
   difficultySetRef.current!.entries.push({ id: 'b', version: 'B', mode: 0, filename: 'b.osu', objectCount: 0 });
-  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/map' });
+  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/map', sourceGeneration: 10 });
   const saving = ops.saveNowRef.current();
   await started;
   const draft = draftFromBeatmap(data, 'edit');
@@ -160,7 +163,7 @@ it('keeps the active difficulty and binds the source receipt while native saving
 it.each(['source', 'client'] as const)('keeps a newly opened project active during a late %s binding', async target => {
   const save = vi.fn<NonNullable<ProjectOpsDeps['saveLocalFolder']>>();
   const { ops, data, projectStore } = projectHarness(save);
-  ops.applyBeatmapData(data, 14, target === 'source' ? { localSourceFolder: 'D:/map' } : {});
+  ops.applyBeatmapData(data, 14, target === 'source' ? { localSourceFolder: 'D:/map', sourceGeneration: 10 } : {});
   save.mockImplementationOnce(async ({ record }) => {
     const openImported = async () => {
       const imported = { ...record, id: 'imported', localSourceFolder: undefined };
@@ -193,7 +196,7 @@ it.each(['source', 'client'] as const)('keeps a newly opened project active duri
 
 it('blocks mutations during source target selection and releases the lock on cancellation', async () => {
   const { ops, data, chooseLocalSaveTarget } = projectHarness(vi.fn().mockResolvedValue(saved));
-  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/map' });
+  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/map', sourceGeneration: 10 });
   chooseLocalSaveTarget.mockResolvedValueOnce(null);
   const saving = ops.saveNowRef.current();
   expect.soft(await ops.doDeleteDifficulty('n')).toEqual({ ok: false, error: '上一次保存还未完成，请稍候重试' });
@@ -203,7 +206,7 @@ it('blocks mutations during source target selection and releases the lock on can
 
 it('refuses a source save before prompting when a difficulty switch is active', async () => {
   const { ops, data, chooseLocalSaveTarget } = projectHarness(vi.fn().mockResolvedValue(saved));
-  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/map' });
+  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/map', sourceGeneration: 10 });
   const switching = ops.doSwitchDifficulty('other');
   expect(await ops.saveNowRef.current()).toBe(false);
   await switching;
@@ -218,11 +221,33 @@ it('persists the first committed name in the live set, local cache and save poin
       sourceReceipt: { ids: ['n'], osuNames: ['actual.osu'], writtenOsuNames: ['actual.osu'] } };
   };
   const { ops, data, difficultySetRef, projectStore } = projectHarness(saveLocalFolder);
-  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/map' });
+  ops.applyBeatmapData(data, 14, { localSourceFolder: 'D:/map', sourceGeneration: 10 });
   expect(await ops.saveNowRef.current()).toBe(true);
   for (const set of [difficultySetRef.current, (await projectStore.load('p'))?.difficultySet, (await projectStore.loadSnapshot('p'))?.difficultySet]) {
     expect.soft(set?.entries[0].sourceOsuFilename).toBe('actual.osu');
   }
   expect(await ops.saveNowRef.current()).toBe(true);
   expect(submitted).toEqual([[undefined], ['actual.osu']]);
+});
+
+it('saves with the generation held by the open project even after another import of the same path', async () => {
+  const save = vi.fn<NonNullable<ProjectOpsDeps['saveLocalFolder']>>().mockResolvedValue(saved);
+  const first = projectHarness(save), second = projectHarness(save);
+  const localSourceFolder = 'D:/Songs/same';
+  first.ops.applyBeatmapData(first.data, 14, { localSourceFolder, sourceGeneration: 41 });
+  second.ops.applyBeatmapData(second.data, 14, { localSourceFolder, sourceGeneration: 42 });
+  expect(await first.ops.saveNowRef.current()).toBe(true);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ target: 'source', sourceGeneration: 41 }));
+  expect(await second.ops.saveNowRef.current()).toBe(true);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ target: 'source', sourceGeneration: 42 }));
+  const cached = (await first.projectStore.load('p'))!;
+  await first.ops.applyProject({ ...cached, id: 'unrelated' });
+  expect(await first.ops.saveNowRef.current()).toBe(true);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ target: 'client' }));
+});
+
+it('never sends a source write without a valid import generation', async () => {
+  vi.mocked(invoke).mockClear();
+  await expect(saveLocalBeatmapFolder(new Uint8Array([1]), 'Song', null, 'D:/Songs/Set', ['A.osu'])).rejects.toThrow();
+  expect(invoke).not.toHaveBeenCalled();
 });

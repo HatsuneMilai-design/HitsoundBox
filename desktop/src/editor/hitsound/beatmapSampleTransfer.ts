@@ -6,6 +6,7 @@ import {
   removeCompositeLayer,
   sameSampleSource,
 } from './compositeSamples';
+import type { DifficultySet } from '../beatmap/difficultySet';
 import type { BeatmapSampleSource, EditorBeatmapData, SampleSetName } from '../beatmap/types';
 import type { ProjectAssetStore } from '../persistence/localStore';
 import { SetSampleFileCommand, type EditorCommand } from '../history/commands';
@@ -15,6 +16,7 @@ import {
   BEATMAP_SAMPLE_NAMES,
   parseSampleFileKey,
   sampleFileKey,
+  storyboardSampleFilename,
   type BeatmapSampleName,
 } from './beatmapSamples';
 import { SAMPLE_GROUP_BANKS, type SampleGroup } from './sampleGroups';
@@ -302,6 +304,7 @@ export function buildCompositeTransferOps(
         for (const obj of data.hitObjects) {
           if (obj.hitSample?.rawFilename) usedAfterMove.add(samplePathKey(obj.hitSample.rawFilename));
         }
+        for (const sbPath of collectStoryboardSamplePathKeys(data.raw)) usedAfterMove.add(sbPath);
         if (!usedAfterMove.has(srcPathKey)) {
           deleteSource = srcSource.filename;
         }
@@ -323,8 +326,11 @@ export function buildCompositeTransferOps(
   };
 }
 
-export function nextNewSampleIndex(groups: readonly SampleGroup[]): number {
-  return Math.max(1, ...groups.map(group => group.index)) + 1;
+export function nextNewSampleIndex(
+  groups: readonly SampleGroup[],
+  reservedIndices: readonly number[] = [],
+): number {
+  return Math.max(1, ...groups.map(group => group.index), ...reservedIndices) + 1;
 }
 
 export function exceedsDragThreshold(startX: number, startY: number, x: number, y: number): boolean {
@@ -379,12 +385,35 @@ export function resolveDropHitAtPoint(sourceKey: string, x: number, y: number, a
 export function collectStoryboardSamplePathKeys(raw: EditorBeatmapData['raw']): Set<string> {
   const keys = new Set<string>();
   for (const { line } of raw?.extraLines.Events ?? []) {
-    // Sample,time,layer,filename,volume. A quoted filename can contain commas.
-    const match = /^\s*Sample,[^,]*,[^,]*,\s*(?:"([^"]*)"|([^",]*))/i.exec(line);
-    const filename = (match?.[1] ?? match?.[2])?.trim();
+    const filename = storyboardSampleFilename(line);
     if (filename) keys.add(samplePathKey(filename));
   }
   return keys;
+}
+
+export async function canRemoveEmbeddedSampleInSiblings(
+  assets: Pick<ProjectAssetStore, 'loadDifficulty'>,
+  projectId: string | null,
+  set: Pick<DifficultySet, 'currentId' | 'entries'> | null,
+  name: string,
+): Promise<boolean> {
+  if (!projectId || !set || set.entries.length <= 1) return true;
+  const targetPath = samplePathKey(name);
+  for (const entry of set.entries) {
+    if (entry.id === set.currentId) continue;
+    const stored = await assets.loadDifficulty(projectId, entry.id);
+    if (!stored) return false;
+    if (stored.kind === 'beatmap') {
+      // sampleFiles 由谱面集共用，兄弟难度快照可能过期，只检查该难度的显式引用。
+      if (collectStoryboardSamplePathKeys(stored.beatmap.raw).has(targetPath)) return false;
+      for (const obj of stored.beatmap.hitObjects) {
+        if (obj.hitSample?.rawFilename && samplePathKey(obj.hitSample.rawFilename) === targetPath) return false;
+      }
+    } else if (stored.text.replaceAll('\\', '/').toLowerCase().includes(targetPath)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function collectUnreferencedEmbeddedFilenamesForRemoval(
@@ -536,6 +565,7 @@ export async function commitEmbeddedDelete(edit: EmbeddedDelete): Promise<void> 
 
   let initial = true;
   const replay = (forward: boolean) => {
+    if (!initial && edit.current().projectId !== projectId) return;
     const active = deleted.filter(file => isOwned(file.name));
     const shouldWrite = !initial && active.length > 0;
     initial = false;
@@ -738,6 +768,7 @@ export async function commitEmbeddedEdit(edit: EmbeddedEdit): Promise<void> {
   let activeReplays = 0;
   let lastScheduledRemoveOwned = false;
   const replay = (forward: boolean) => {
+    if (!initial && current().projectId !== projectId) return;
     const blob = forward ? next : previous;
     let versionListener: ((version: number) => void) | undefined;
     const setVersion = (nextVersion: number) => {

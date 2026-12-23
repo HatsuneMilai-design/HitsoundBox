@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../cloud/src/archiveReader', () => ({ openArchive: vi.fn() }));
 import { entryKey } from '../../src/lib/api';
+import { LiveRtcMesh } from '../../src/editor/live/rtcMesh';
 import { LiveRoomDO } from '../../cloud/src/liveRoom';
 import {
   apiLiveBlobGet,
@@ -22,13 +23,16 @@ import { ensureEditorReservations } from '../../cloud/src/editorBlobReservations
 import type { Env } from '../../cloud/src/env';
 import { securityDbFixture } from './securityDbFixture';
 import { createEmptyBeatmapData } from '../../src/editor/beatmap/types';
-import { createCircle } from '../../src/editor/objects/hitObject';
+import { createCircle, createSlider } from '../../src/editor/objects/hitObject';
 import {
   applyLiveOpToData,
   LIVE_MAX_HIT_OBJECTS,
   LIVE_MAX_ROOM_BLOBS,
   LIVE_MAX_SNAPSHOT_BYTES,
   parseLiveRoomCodeFromInput,
+  LIVE_MAX_PARTICIPANTS,
+  type LiveParticipant,
+  type LiveRtcSignal,
   type LiveAtomicOp,
   type LiveMapSnapshot,
   type LiveServerToClientMessage,
@@ -160,10 +164,10 @@ describe('live protocol helpers', () => {
     applyLiveOpToData(data, assets, { kind: 'add-objects', objects: [c1, c2] });
     expect(data.hitObjects.map((o) => o.id)).toEqual(['obj-2', 'obj-1']);
 
-    applyLiveOpToData(data, assets, { kind: 'update-objects', objects: [{ ...c1, x: 300 }] });
+    applyLiveOpToData(data, assets, { kind: 'patch-objects', patches: [{ id: c1.id, x: 300 }] });
     expect(data.hitObjects.find((o) => o.id === 'obj-1')?.x).toBe(300);
 
-    applyLiveOpToData(data, assets, { kind: 'set-bookmarks', bookmarks: [3000, 1000, 1000] });
+    applyLiveOpToData(data, assets, { kind: 'patch-bookmarks', add: [3000, 1000] });
     expect(data.editor.bookmarks).toEqual([1000, 3000]);
 
     const sha = 'a'.repeat(64);
@@ -216,11 +220,11 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
       assets: { audio: null, background: null, embeddedSamples: {} },
     };
     await state.storage.put('map', snapshot);
-    await state.storage.put('meta', { code:'abc123', closed: false });
+    await state.storage.put('meta', { code:'abc123', closed: false, protocolVersion: 2 });
     const host = new FakeSocket();
-    host.serializeAttachment({ clientId: 'host', isHost: true, userId: 1, sessionHash });
+    host.serializeAttachment({ clientId: 'host', isHost: true, userId: 1, sessionHash, patchOps: true });
     const viewer = new FakeSocket();
-    viewer.serializeAttachment({ clientId: 'viewer', userId: null, isGuest: true });
+    viewer.serializeAttachment({ clientId: 'viewer', userId: null, isGuest: true, patchOps: true });
     sockets.add(host);
     sockets.add(viewer);
     const room = new LiveRoomDO(state, env);
@@ -244,7 +248,7 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
   it('超限的嵌套批次整批拒绝，不修改谱面或版本，不广播也不记日志', async () => {
     const { room, state, circle, submit, checkpoint, host, viewer, snapshot } = await roomAtObjectLimit();
     await submit('edit', { kind: 'batch', ops: [
-      { kind: 'set-bookmarks', bookmarks: [400] },
+      { kind: 'patch-bookmarks', add: [400] },
       { kind: 'batch', ops: [{ kind: 'add-objects', objects: [circle('new')] }] },
     ] });
     expect(host.sent).toEqual([expect.objectContaining({ type: 'error', opId: 'edit' })]);
@@ -290,20 +294,102 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
   });
 
   it('旧日志按当时每个版本的排序与截断规则恢复，然后按序重放后续编辑', async () => {
-    const { room, state, circle, checkpoint } = await roomAtObjectLimit();
-    const oldLog: { rev: number; op: LiveAtomicOp }[] = [
-      { rev: 2, op: { kind: 'batch', ops: [
+    const { room, state, circle } = await roomAtObjectLimit();
+    await state.storage.put('oplog', [
+      { rev: 2, op: { kind: 'set-bookmarks', bookmarks: [999] } },
+      { rev: 3, op: { kind: 'batch', ops: [
         { kind: 'add-objects', objects: [circle('early', 0)] },
-        { kind: 'set-bookmarks', bookmarks: [400] },
+        { kind: 'patch-bookmarks', add: [400] },
       ] } },
-      { rev: 3, op: { kind: 'remove-objects', ids: ['early'] } },
-    ];
-    await state.storage.put('oplog', oldLog);
-    const map = await checkpoint(room);
-    expect(map.rev).toBe(3);
-    expect(map.beatmap.editor.bookmarks).toEqual([400]);
+      { rev: 4, op: { kind: 'remove-objects', ids: ['early'] } },
+      { rev: 5, op: { kind: 'replace-timing-points', timingPoints: [] } },
+    ]);
+    const map = (await room['loadMap']())!;
+    expect(map.rev).toBe(5);
+    expect(map.beatmap.editor.bookmarks).toEqual([400, 999]);
     expect(map.beatmap.hitObjects).toHaveLength(LIVE_MAX_HIT_OBJECTS - 1);
     expect(map.beatmap.hitObjects.at(-1)?.id).toBe(String(LIVE_MAX_HIT_OBJECTS - 2));
+  });
+
+  const oldRow = { time: 10, beatLength: 500, meter: 4, sampleSet: 'normal' as const, sampleIndex: 0,
+    uninherited: true, effects: 0, volume: 80 };
+  async function recoveringRoom(oplog: unknown, protocolVersion?: number) {
+    const { env } = setupEnv();
+    const { state } = createFakeDoState();
+    const beatmap = createEmptyBeatmapData();
+    beatmap.timingPoints = [{ ...oldRow }];
+    beatmap.hitObjects = [createCircle({ id: 'z', time: 5, x: 10, y: 10 })];
+    const map: LiveMapSnapshot = { mapId: 'm', rev: 1, beatmap, formatVersion: 14, sampleMap: {},
+      assets: { audio: null, background: null, embeddedSamples: {} } };
+    const meta = { code: 'abc123', title: 'keep', protocolVersion };
+    await state.storage.put({ map, meta, oplog });
+    const wake = () => new LiveRoomDO(state, env);
+    return { storage: state.storage, room: wake(), wake, map, meta };
+  }
+
+  it('旧房间嵌套日志按旧语义恢复，原子迁移后再次唤醒仍能按原 ID 应用补丁', async () => {
+    const changed = createCircle({ id: 'z', time: 15, x: 40, y: 10 });
+    const { room, storage, wake } = await recoveringRoom([
+      { rev: 2, op: { kind: 'batch', ops: [
+        { kind: 'update-objects', objects: [changed] },
+        { kind: 'batch', ops: [
+          { kind: 'replace-timing-points', timingPoints: [{ ...oldRow, uninherited: false, beatLength: -100 }, oldRow] },
+          { kind: 'set-bookmarks', bookmarks: [99, 22.1, 99] },
+        ] },
+      ] } },
+      { rev: 3, mapId: 'm', op: { kind: 'add-objects', objects: [{ ...changed, id: 'a' }] } },
+    ]);
+    const put = vi.spyOn(storage, 'put');
+    const recovered = (await room['loadMap']())!;
+    expect(recovered.beatmap.editor.bookmarks).toEqual([22, 99]);
+    expect(recovered.beatmap.hitObjects).toEqual([changed, { ...changed, id: 'a' }]);
+    const rows = recovered.beatmap.timingPoints;
+    expect(rows.map(r => r.uninherited)).toEqual([true, false]);
+    expect(rows.every(r => r.id)).toBe(true);
+    expect(new Set(rows.map(r => r.id)).size).toBe(2);
+    expect(put).toHaveBeenCalledExactlyOnceWith({ map: recovered, meta: expect.objectContaining({ title: 'keep', protocolVersion: 2 }), oplog: [] });
+    await storage.put('oplog', [{ rev: 4, mapId: 'm', op: { kind: 'patch-timing-points', patch: {
+      update: [{ id: rows[0].id, after: { ...rows[0], volume: 30 } }],
+    } } }]);
+    expect(await wake()['loadMap']()).toMatchObject({ rev: 4, beatmap: { timingPoints: [{ ...rows[0], volume: 30 }, rows[1]] } });
+  });
+
+  it.each([undefined, 2])('仅补齐 ID 也立即持久化且并发加载只生成一份快照 (proto=%s)', async version => {
+    const { room, storage, wake } = await recoveringRoom([], version);
+    const put = vi.spyOn(storage, 'put');
+    const [a, b] = await Promise.all([room['loadMap'](), room['loadMap']()]);
+    expect(a?.beatmap.timingPoints[0].id).toBeTruthy();
+    expect(b).toEqual(a);
+    expect(await wake()['loadMap']()).toEqual(a);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(await storage.get('map')).toEqual(a);
+    expect(await storage.get('meta')).toMatchObject({ protocolVersion: 2 });
+  });
+
+  it.each([
+    { rev: 3, op: { kind: 'future-operation' } },
+    { rev: 3, op: { kind: 'batch', ops: [{ kind: 'set-bookmarks', bookmarks: [] }, { kind: 'unknown' }] } },
+    { rev: 3, op: { kind: 'replace-timing-points', timingPoints: [{}] } },
+    { rev: 2, op: { kind: 'patch-bookmarks', add: [42] } },
+    { rev: 4, op: { kind: 'patch-bookmarks', add: [42] } },
+    { rev: 3, mapId: 'another-map', op: { kind: 'patch-bookmarks', add: [42] } },
+  ])('旧日志遇到无效操作、断层或混图时拒绝整次恢复，不覆盖原始数据 %#', async bad => {
+    const log = [{ rev: 2, op: { kind: 'set-bookmarks', bookmarks: [1] } }, bad];
+    const { room, storage, map, meta } = await recoveringRoom(log);
+    await expect(room['loadMap']()).rejects.toThrow(/日志/);
+    expect(await storage.get('map')).toEqual(map);
+    expect(await storage.get('meta')).toEqual(meta);
+    expect(await storage.get('oplog')).toEqual(log);
+    await expect(room['loadMap']()).rejects.toThrow(/日志/);
+  });
+
+  it('迁移写入失败不发布临时 ID，后续恢复可重试', async () => {
+    const { room, storage, map, wake } = await recoveringRoom([]);
+    vi.spyOn(storage, 'put').mockRejectedValueOnce(new Error('disk busy'));
+    await expect(room['loadMap']()).rejects.toThrow('disk busy');
+    expect(await storage.get('map')).toEqual(map);
+    const recovered = await room['loadMap']();
+    expect(await wake()['loadMap']()).toEqual(recovered);
   });
 
   it('建房、免登进房、协同授权、R2 去重上传/Range 读取与定时清理全流程', async () => {
@@ -358,7 +444,7 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
     const { room } = envCtx.getRoom(created.code);
     const hostTicket = new URL(created.wsUrl).searchParams.get('ticket')!;
     const hostWsRes = await room.fetch(
-      new Request(`https://live.internal/ws?ticket=${hostTicket}`, { headers: { Upgrade: 'websocket' } }),
+      new Request(`https://live.internal/ws?ticket=${hostTicket}&proto=2&patchOps=1`, { headers: { Upgrade: 'websocket' } }),
     );
     expect((hostWsRes as unknown as { webSocket: FakeSocket }).webSocket).toBeDefined();
     const hostServerWs = createdPairs.at(-1)![1];
@@ -399,7 +485,7 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
     expect(guestJoined.self.isGuest).toBe(true);
 
     const guestTicket = new URL(guestJoined.wsUrl).searchParams.get('ticket')!;
-    await room.fetch(new Request(`https://live.internal/ws?ticket=${guestTicket}`, { headers: { Upgrade: 'websocket' } }));
+    await room.fetch(new Request(`https://live.internal/ws?ticket=${guestTicket}&proto=2&patchOps=1`, { headers: { Upgrade: 'websocket' } }));
     const guestServerWs = createdPairs.at(-1)![1];
     const guestWelcome = guestServerWs.sent[0];
     expect(guestWelcome?.type).toBe('welcome');
@@ -415,7 +501,7 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
         type: 'op',
         opId: 'op-denied',
         mapId: 'map-1',
-        op: { kind: 'set-bookmarks', bookmarks: [2000] },
+        op: { kind: 'patch-bookmarks', add: [2000] },
       }),
     );
     expect(guestServerWs.sent.at(-1)).toMatchObject({ type: 'error', opId: 'op-denied' });
@@ -436,7 +522,7 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
         type: 'op',
         opId: 'op-ok',
         mapId: 'map-1',
-        op: { kind: 'set-bookmarks', bookmarks: [2000] },
+        op: { kind: 'patch-bookmarks', add: [2000] },
       }),
     );
     expect(hostServerWs.sent.at(-1)).toMatchObject({ type: 'op', rev: 2, opId: 'op-ok' });
@@ -1916,13 +2002,211 @@ describe('直播切谱、权限与跨存储状态回归', () => {
       return ((await res.json()) as {wsUrl:string}).wsUrl;
     };
     const redeem=(url:string) => room.fetch(new Request('https://room/ws'+new URL(url).search,{headers:{Upgrade:'websocket'}}));
-    const connect=async(url:string)=>{expect((await redeem(url)).status).toBe(200); return pairs.at(-1)!;};
+    const connect = async (url: string, capabilities = '&proto=2&patchOps=1') => {
+      expect((await redeem(url + capabilities)).status).toBe(200);
+      return pairs.at(-1)!;
+    };
     const verify=(token:string) => room.fetch(new Request('https://room/internal/verify-edit-token',{method:'POST',body:JSON.stringify({token})}));
     const message=(ws:FakeSocket,value:unknown,instance=room) => instance.webSocketMessage(ws as unknown as WebSocket,JSON.stringify(value));
     const snapshot=(mapId:string)=>({type:'map-snapshot',snapshot:{mapId,rev:1,beatmap:createEmptyBeatmapData(),formatVersion:14,sampleMap:{},assets:{audio:null,background:null,embeddedSamples:{}}}});
-    const op=(mapId:string,n:number)=>({type:'op',opId:'mark',mapId,op:{kind:'set-bookmarks',bookmarks:[n]}});
+    const op=(mapId:string,n:number)=>({type:'op',opId:'mark',mapId,op:{kind:'patch-bookmarks', add:[n]}});
     return {...ctx,room,fake,code,hostCookie,editorCookie,cookieFor,hostUrl:wsUrl,editToken,issue,redeem,connect,verify,message,snapshot,op};
   }
+
+  it('B-P1-10 routes LiveRtcMesh ICE through the DO to a receiving mesh', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const viewer = await f.connect(await f.issue(f.editorCookie));
+    const hostId = (host.attachment as LiveParticipant).clientId;
+    const viewerId = (viewer.attachment as LiveParticipant).clientId;
+    const peers: Peer[] = [];
+    class Peer {
+      constructor() { peers.push(this); }
+      onicecandidate!: (event: { candidate: RTCIceCandidateInit }) => void;
+      createDataChannel = () => ({ close: vi.fn() });
+      createOffer = async () => ({ sdp: 'offer' });
+      createAnswer = async () => ({ sdp: 'answer' });
+      setLocalDescription = vi.fn();
+      setRemoteDescription = vi.fn();
+      addIceCandidate = vi.fn(async () => {});
+      close = vi.fn();
+    }
+    vi.stubGlobal('RTCPeerConnection', Peer);
+    const callbacks = { onMessage: vi.fn(), onPeerStateChange: vi.fn() };
+    const receiver = new LiveRtcMesh({ ...callbacks, isHost: false, selfClientId: viewerId, sendSignal: vi.fn() });
+    const route = async (to: string, signal: LiveRtcSignal) => {
+      const before = viewer.sent.length;
+      await f.message(host, { type: 'rtc-signal', to, signal });
+      const msg = viewer.sent[before];
+      if (msg?.type === 'rtc-signal') receiver.handleSignal(msg.from, msg.signal);
+    };
+    const sender = new LiveRtcMesh({ ...callbacks, isHost: true, selfClientId: hostId, sendSignal: route });
+    sender.connectToViewer(viewerId);
+    await vi.waitFor(() => expect(peers).toHaveLength(2));
+    const candidate = { candidate: 'candidate:1 1 udp 1 192.0.2.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+    const legacy = { ...candidate, usernameFragment: 'ufrag' };
+    await route(viewerId, { kind: 'ice', candidate: legacy });
+    expect(peers[1].addIceCandidate).toHaveBeenLastCalledWith(legacy);
+    peers[0].onicecandidate({ candidate });
+    await vi.waitFor(() => expect(peers[1].addIceCandidate).toHaveBeenCalledWith(candidate));
+    sender.dispose();
+    receiver.dispose();
+  });
+
+  it('B-P1-10 checks both ICE representations at their wire limits', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const viewer = await f.connect(await f.issue(f.editorCookie));
+    const to = (viewer.attachment as LiveParticipant).clientId;
+    const send = (data: object) => f.message(host, { type: 'rtc-signal', to, signal: { kind: 'ice', ...data } });
+    viewer.sent.length = 0;
+    for (const invalid of [
+      { candidate: 'c'.repeat(4097) }, { candidate: 'c', sdpMid: 'x'.repeat(129) }, { candidate: 'c', sdpMid: 1 },
+      ...[-1, 1.5, 65, '1'].map(sdpMLineIndex => ({ candidate: 'c', sdpMLineIndex })),
+      { candidate: [] }, { candidate: {} }, { candidate: { candidate: 1 } }, { candidate: { candidate: 'x'.repeat(8192) } },
+    ]) await send(invalid);
+    expect(viewer.sent).toHaveLength(0);
+    await send({ candidate: 'c'.repeat(4096), sdpMid: 'x'.repeat(128), sdpMLineIndex: 64 });
+    await send({ candidate: 'c', sdpMid: null, sdpMLineIndex: null });
+    await send({ candidate: 'c' });
+    expect(viewer.sent).toHaveLength(3);
+  });
+
+  it('B-P1-08 serializes host replacement and consumes each ticket only once', async () => {
+    const f = await openRoom();
+    const second = await f.issue(f.hostCookie);
+    const results = await Promise.all([f.redeem(f.hostUrl), f.redeem(second), f.redeem(second)]);
+    expect(results.map(r => r.status)).toEqual([200, 200, 401]);
+    const [first, last] = [...f.fake.sockets];
+    expect(first.attachment).toMatchObject({ replaced: true });
+    expect(first.closeCode).toBe(4001);
+    expect(f.fake.state.getWebSockets()).toEqual([last]);
+    const meta = await f.fake.state.storage.get<{ hostClientId: string }>('meta');
+    expect(last.attachment).toMatchObject({ clientId: meta!.hostClientId, isHost: true });
+  });
+
+  it('B-P1-08 counts sockets again after map recovery', async () => {
+    const f = await openRoom();
+    const url = await f.issue(f.editorCookie);
+    const room = f.room as unknown as { loadMap(): Promise<null> };
+    vi.spyOn(room, 'loadMap').mockImplementationOnce(async () => {
+      for (let i = 0; i < LIVE_MAX_PARTICIPANTS; i++) {
+        const ws = new FakeSocket();
+        ws.serializeAttachment({ clientId: 'guest' + i, isGuest: true, userId: null });
+        f.fake.sockets.add(ws);
+      }
+      return null;
+    });
+    expect((await f.redeem(url)).status).toBe(409);
+  });
+
+  it('B-P1-08 replaces a host visible only after lease renewal', async () => {
+    const f = await openRoom();
+    const old = new FakeSocket();
+    const room = f.room as unknown as { syncLease(): Promise<boolean> };
+    vi.spyOn(room, 'syncLease').mockImplementationOnce(async () => {
+      old.serializeAttachment({ clientId: 'old', isHost: true, userId: 1 });
+      f.fake.sockets.add(old);
+      return true;
+    });
+    const host = await f.connect(f.hostUrl);
+    expect(old.closeCode).toBe(4001);
+    expect(f.fake.state.getWebSockets()).toEqual([host]);
+  });
+
+  it('B-P1-08 releases the admission queue after a failed recovery', async () => {
+    const f = await openRoom();
+    const next = await f.issue(f.hostCookie);
+    const room = f.room as unknown as { loadMap(): Promise<null> };
+    vi.spyOn(room, 'loadMap').mockRejectedValueOnce(new Error('recovery'));
+    const [failed, accepted] = await Promise.allSettled([f.redeem(f.hostUrl), f.redeem(next)]);
+    expect(failed).toMatchObject({ status: 'rejected', reason: new Error('recovery') });
+    expect(accepted).toMatchObject({ status: 'fulfilled', value: { status: 200 } });
+  });
+
+  async function relayFixture() {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const author = await f.connect(await f.issue(f.editorCookie));
+    f.sqlite.exec("INSERT INTO users(id,osu_id,username) VALUES(3,103,'Observer')");
+    const observer = await f.connect(await f.issue(await f.cookieFor(3)));
+    const { clientId: from, color } = author.attachment as LiveParticipant;
+    const relay = (payload: object) => f.message(host, { type: 'ephemeral', payload: { from, ...payload } });
+    const messages = (ws: FakeSocket) => ws.sent.filter(m => m.type === 'ephemeral').map(m => m.payload);
+    return { ...f, host, author, observer, from, color, relay, messages };
+  }
+
+  it('B-P1-11 attributes presence to the viewer without echo or host mutations', async () => {
+    const { host, author, observer, from, relay, messages } = await relayFixture();
+    const before = structuredClone(host.attachment);
+    const presence = { kind: 'presence', timeMs: 45, isPlaying: true, rate: 1.5, difficultyId: 'easy' };
+    await relay(presence);
+    expect(host.attachment).toEqual(before);
+    expect(author.attachment).toMatchObject({ timeMs: 45, isPlaying: true, rate: 1.5, difficultyId: 'easy' });
+    expect(messages(observer)).toMatchObject([{ ...presence, from }]);
+    expect([...messages(author), ...messages(host)]).toEqual([]);
+  });
+
+  it('B-P1-11 drops unknown and replaced relay authors', async () => {
+    const { author, observer, relay, messages } = await relayFixture();
+    await relay({ kind: 'presence', from: 'missing' });
+    author.serializeAttachment({ ...author.attachment as object, replaced: true });
+    await relay({ kind: 'presence' });
+    expect(messages(observer)).toEqual([]);
+  });
+
+  it('B-P1-11 enforces viewer draw and editor grants and stamps the author color', async () => {
+    const { message, host, author, observer, from, color, relay, messages } = await relayFixture();
+    const brush = { kind: 'brush', strokeId: 's', phase: 'move', timeMs: 15, points: [[1, 2]], color: 'fake' };
+    const preview = { kind: 'preview', mapId: 'm', objects: null };
+    await message(host, { type: 'set-permissions', allowViewerDraw: false, allowAllEdit: false });
+    await relay(brush);
+    await relay(preview);
+    expect(messages(observer)).toEqual([]);
+    await message(host, { type: 'set-permissions', allowViewerDraw: true, targetClientId: from, canEdit: true });
+    await relay(brush);
+    await relay(preview);
+    expect(messages(observer)).toEqual([{ ...brush, from, color }, { ...preview, from }]);
+    expect([...messages(author), ...messages(host)]).toEqual([]);
+  });
+
+  it('B-P1-11 does not escalate a suspended viewer through a host relay', async () => {
+    const { sqlite, message, host, observer, relay, messages } = await relayFixture();
+    sqlite.exec("UPDATE users SET status='suspended' WHERE id=2");
+    await message(host, { type: 'set-permissions', allowViewerDraw: true, allowAllEdit: true });
+    await relay({ kind: 'preview', mapId: 'm', objects: null });
+    await relay({ kind: 'brush', strokeId: 's', phase: 'end', timeMs: 15, points: [] });
+    await relay({ kind: 'presence', timeMs: 42 });
+    expect(messages(observer).map(m => m.kind)).toEqual(['presence']);
+  });
+
+  it('B-P1-11 checks the viewer is still online after loading preview grants', async () => {
+    const { room, author, observer, from, relay, messages } = await relayFixture();
+    const state = room as unknown as { loadEditors(): Promise<Set<string>> };
+    vi.spyOn(state, 'loadEditors').mockImplementationOnce(async () => {
+      author.close();
+      return new Set([from]);
+    });
+    await relay({ kind: 'preview', mapId: 'm', objects: null });
+    expect(messages(observer)).toEqual([]);
+  });
+
+  it('B-P1-08 checks capacity after issuing an editor token and revokes it on rejection', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    await f.message(host, { type: 'set-permissions', allowAllEdit: true });
+    const url = await f.issue(f.editorCookie);
+    const room = f.room as unknown as { issueEditTokenForClient(id: string): Promise<string> };
+    const issue = room.issueEditTokenForClient.bind(room);
+    const before = await f.fake.state.storage.get('tokens');
+    vi.spyOn(room, 'issueEditTokenForClient').mockImplementationOnce(async id => {
+      const token = await issue(id);
+      for (let i = 1; i < LIVE_MAX_PARTICIPANTS; i++) {
+        const ws = new FakeSocket();
+        ws.serializeAttachment({ clientId: 'guest' + i, isGuest: true, userId: null });
+        f.fake.sockets.add(ws);
+      }
+      return token;
+    });
+    expect((await f.redeem(url)).status).toBe(409);
+    expect(await f.fake.state.storage.get('tokens')).toEqual(before);
+  });
 
   it.each([false, true])('presence 等待期间保留并发改名、降权和顶号 replaced=%s', async replaced => {
     const f = await openRoom(), host = await f.connect(f.hostUrl);
@@ -1966,10 +2250,165 @@ describe('直播切谱、权限与跨存储状态回归', () => {
   const samples = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [i + '.wav', sample]));
 
   const timingOp = (count: number) => ({
-    kind: 'replace-timing-points',
-    timingPoints: Array.from({ length: count }, (_, time) => ({
-      time, beatLength: 500, meter: 4, sampleSet: 'normal', sampleIndex: 0, volume: 80, uninherited: true, effects: 0,
-    })),
+    kind: 'patch-timing-points',
+    patch: { add: Array.from({ length: count }, (_, time) => ({
+      id: 't' + time, time, beatLength: 500, meter: 4, sampleSet: 'normal', sampleIndex: 0, volume: 80, uninherited: true, effects: 0,
+    })) },
+  });
+
+  it.each(['', '&proto=2', '&patchOps=1', '&proto=1&patchOps=1'])('sends committed snapshots to viewers without negotiated patches (%s)', async flags => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const viewer = await f.connect(await f.issue(f.editorCookie) + '&fullTiming=1&libraryPipe=1', flags);
+    const snapshot = f.snapshot('map');
+    snapshot.snapshot.beatmap.hitObjects = [createCircle({ id: 'c', x: 0, y: 0, time: 0 })];
+    await f.message(host, snapshot);
+    const resumed = new LiveRoomDO(f.fake.state, f.env);
+    let rev = 1;
+    for (const op of [
+      { kind: 'batch', ops: [{ kind: 'batch', ops: [f.op('map', 10).op] }] },
+      { kind: 'patch-objects', patches: [{ id: 'c', x: 33 }] },
+      timingOp(2),
+      { kind: 'set-sample-file', key: 'normal-hitnormal', source: null, unmounted: false },
+    ]) {
+      await f.message(host, { ...f.op('map', 1), op }, resumed);
+      expect(host.sent.at(-1)).toMatchObject({ type: 'op', rev: ++rev });
+      expect(viewer.sent.at(-1)).toMatchObject({ type: 'map-snapshot', snapshot: { rev, beatmap: { editor: { bookmarks: [10] } } } });
+    }
+    await f.message(host, { ...f.op('map', 1), op: { kind: 'remove-objects', ids: ['c'] } }, resumed);
+    expect(viewer.sent.at(-1)).toMatchObject({ type: 'op', rev: rev + 1 });
+  });
+
+  it.each([false, true])('does not commit a patch that the legacy host cannot apply (grace=%s)', async grace => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl, '&fullTiming=1&libraryPipe=1');
+    const editor = await f.connect(await f.issue(f.editorCookie));
+    await f.message(host, { type: 'set-permissions', allowAllEdit: true });
+    await f.message(host, f.snapshot('map'));
+    if (grace) {
+      host.close();
+      await f.room.webSocketClose(host as unknown as WebSocket);
+    }
+    const resumed = new LiveRoomDO(f.fake.state, f.env);
+    await f.message(editor, f.op('map', 12), resumed);
+    expect(editor.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark',
+      message: expect.stringContaining('主播客户端版本较旧'), authoritativeMap: { rev: 1 } });
+    expect((await resumed['loadMap']())?.rev).toBe(1);
+  });
+
+  it('keeps unanchored volume changes and restored slider nodes across commit and hibernation', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const snapshot = f.snapshot('map');
+    const rows = [20, 40, 90].map((volume, i) => ({ ...timingOp(1).patch.add[0], sampleSet: 'normal' as const,
+      id: 'abc'[i], volume, uninherited: false, beatLength: -100 }));
+    snapshot.snapshot.beatmap.timingPoints = rows;
+    snapshot.snapshot.beatmap.hitObjects = [createSlider({ id: 's', x: 1, y: 2, time: 120, spanCount: 3, pixelLength: 100 })];
+    await f.message(host, snapshot);
+    await f.message(host, { ...f.op('map', 1), op: { kind: 'patch-timing-points', patch: { remove: ['a'] } } });
+    const raw = { hitSample: '0:0:0:0:', edgeSounds: '0|0', edgeSets: '0:0|0:0' };
+    await f.message(host, { ...f.op('map', 2), op: { kind: 'batch', ops: [
+      { kind: 'patch-timing-points', patch: { update: [{ id: 'b', after: { ...rows[1], volume: 72 } }] } },
+      { kind: 'patch-objects', patches: [{ id: 's', spanCount: 1, raw: JSON.stringify(raw) }] },
+    ] } });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'op', rev: 3 });
+    for (const room of [f.room, new LiveRoomDO(f.fake.state, f.env)]) {
+      const map = (await room['loadMap']())!.beatmap;
+      expect(map.timingPoints.map(p => p.volume)).toEqual([72, 90]);
+      expect(map.hitObjects[0].raw).toEqual(raw);
+    }
+  });
+
+  it('restores inherited NaN on snapshot, patch add/update and cold replay', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const frame = f.snapshot('map');
+    const green = { ...timingOp(1).patch.add[0], sampleSet: 'normal' as const, uninherited: false, beatLength: NaN };
+    frame.snapshot.beatmap.timingPoints = [green, { ...green, id: 'b', time: 10, beatLength: -100 }];
+    await f.message(host, frame);
+    expect((await f.room['loadMap']())?.beatmap.timingPoints[0].beatLength).toBeNaN();
+    // Simulate a JSON-backed checkpoint, including the null sentinel in the base row.
+    await f.fake.state.storage.put('map', JSON.parse(JSON.stringify(frame.snapshot)));
+    await f.message(host, { ...f.op('map', 1), op: { kind: 'patch-timing-points', patch: {
+      add: [{ ...green, id: 'c', time: 20 }],
+      update: [{ id: 'b', after: { ...green, id: 'b', time: 10 } }],
+    } } });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'op', rev: 2, op: { patch: {
+      add: [{ beatLength: null }], update: [{ after: { beatLength: null } }],
+    } } });
+    for (const room of [f.room, new LiveRoomDO(f.fake.state, f.env)]) {
+      const rows = (await room['loadMap']())!.beatmap.timingPoints;
+      expect(rows.map(row => row.id)).toEqual(['t0', 'b', 'c']);
+      for (const row of rows) expect(row.beatLength).toBeNaN();
+    }
+  });
+
+  it('rejects red NaN serialized as null in a cold checkpoint', async () => {
+    const f = await openRoom();
+    const { snapshot } = f.snapshot('bad');
+    snapshot.rev = 1;
+    snapshot.beatmap.timingPoints = [{ ...timingOp(1).patch.add[0], sampleSet: 'normal', uninherited: true, beatLength: NaN }];
+    await f.fake.state.storage.put('map', JSON.parse(JSON.stringify(snapshot)));
+    const cold = new LiveRoomDO(f.fake.state, f.env);
+    await expect(cold['loadMap']()).rejects.toThrow('直播基础快照格式损坏');
+  });
+
+  it('rejects red NaN sent as JSON null in snapshots and patches', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const frame = f.snapshot('bad');
+    const red = { ...timingOp(1).patch.add[0], sampleSet: 'normal' as const, beatLength: NaN };
+    frame.snapshot.beatmap.timingPoints = [red];
+    await f.message(host, frame);
+    expect(host.sent.at(-1)).toMatchObject({ type: 'error', snapshotMapId: 'bad' });
+    await f.message(host, f.snapshot('map'));
+    await f.message(host, { ...f.op('map', 1), op: { kind: 'patch-timing-points', patch: { add: [red] } } });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark' });
+    expect((await f.room['loadMap']())?.rev).toBe(1);
+  });
+
+  it('applies timing slots identically on commit and hibernated replay', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    const snapshot = f.snapshot('map');
+    const row = { ...timingOp(1).patch.add[0], sampleSet: 'normal' as const };
+    snapshot.snapshot.beatmap.timingPoints = [{ ...row, id: 'winner' }, { ...row, time: 30, id: 'moved' }];
+    await f.message(host, snapshot);
+    await f.message(host, { ...f.op('map', 1), op: { kind: 'patch-timing-points', patch: {
+      add: [{ ...row, id: 'restored', slot: 0 }],
+      update: [{ id: 'moved', after: { ...row, id: 'moved' }, slot: 1 }],
+    } } });
+    expect(host.sent.at(-1)).toMatchObject({ type: 'op', rev: 2 });
+    for (const room of [f.room, new LiveRoomDO(f.fake.state, f.env)]) {
+      const rows = (await room['loadMap']())!.beatmap.timingPoints;
+      expect(rows.map(r => r.id)).toEqual(['restored', 'moved', 'winner']);
+      expect(rows.every(r => !('slot' in r))).toBe(true);
+    }
+  });
+
+  it('marks v2 rooms, normalizes snapshot ids and rejects legacy or malformed patches atomically', async () => {
+    const f = await openRoom(), host = await f.connect(f.hostUrl);
+    expect(await f.fake.state.storage.get('meta')).toMatchObject({ protocolVersion: 2 });
+    const snap = f.snapshot('v2');
+    const row = { time: 0, beatLength: 500, meter: 4, sampleSet: 'normal' as const, sampleIndex: 0, volume: 70, uninherited: true, effects: 0 };
+    snap.snapshot.beatmap.timingPoints = [row, { ...row }];
+    snap.snapshot.beatmap.hitObjects = [createCircle({ id: 'c', time: 10, x: 2, y: 3 })];
+    await f.message(host, snap);
+    const base = await f.room['loadMap']();
+    const rows = base!.beatmap.timingPoints;
+    expect(new Set(rows.map(r => r.id)).size).toBe(2);
+    const id = rows[0].id!;
+    for (const op of [
+      { kind: 'update-objects', objects: [] },
+      { kind: 'patch-objects', patches: [{ id: 'c', x: 5, extra: true }] },
+      { kind: 'patch-timing-points', patch: { update: [{ id, after: rows[1] }] } },
+    ]) {
+      await f.message(host, { ...f.op('v2', 1), op });
+      expect(host.sent.at(-1)).toMatchObject({ type: 'error', authoritativeMap: { rev: 1 } });
+    }
+    await f.message(host, { ...f.op('v2', 1), op: { kind: 'batch', ops: [
+      { kind: 'patch-objects', patches: [{ id: 'c', x: 99 }] },
+      { kind: 'patch-timing-points', patch: { update: [{ id, after: { ...rows[0], volume: 88 } }] } },
+    ] } });
+    expect(base!.beatmap.hitObjects[0].x).toBe(2);
+    expect(rows[0].volume).toBe(70);
+    expect(await f.room['loadMap']()).toMatchObject({ rev: 2, beatmap: {
+      hitObjects: [{ id: 'c', x: 99, y: 3 }], timingPoints: [{ id, volume: 88 }, rows[1]],
+    } });
   });
 
   it('accepts snapshot-sized timing changes and sends old viewers a readable snapshot', async () => {
@@ -1992,7 +2431,7 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     snap.snapshot.beatmap.metadata.title = '谱'.repeat(235_000);
     await f.message(host, snap);
     const overBudget = timingOp(9500);
-    expect(new TextEncoder().encode(JSON.stringify([snap.snapshot, overBudget.timingPoints])).length).toBeGreaterThan(LIVE_MAX_SNAPSHOT_BYTES);
+    expect(new TextEncoder().encode(JSON.stringify([snap.snapshot, overBudget.patch.add])).length).toBeGreaterThan(LIVE_MAX_SNAPSHOT_BYTES);
     for (const op of [overBudget, timingOp(10_001), { kind: 'set-metadata', metadata: { title: '谱'.repeat(180_000) } }]) {
       await f.message(host, { ...f.op('map', 1), op });
       const reply = host.sent.at(-1);
@@ -2046,7 +2485,7 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     if (!nested) return { kind: 'set-sample-file', key: 'kick', source };
     const circle = createCircle({ id: 'c', x: 10, y: 20, time: 100 });
     circle.hitSample.sampleRef = source;
-    return { kind: 'batch', ops: [{ kind: 'set-bookmarks', bookmarks: [15] },
+    return { kind: 'batch', ops: [{ kind: 'patch-bookmarks', add: [15] },
       { kind: 'batch', ops: [{ kind: 'add-objects', objects: [circle] }] }] };
   }
 
@@ -2218,7 +2657,7 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     const snap = f.snapshot('map');
     snap.snapshot.beatmap.metadata.title = '谱'.repeat(Math.floor((LIVE_MAX_SNAPSHOT_BYTES - 5000) / 3));
     await f.message(host, snap);
-    const op = { kind: 'set-bookmarks', bookmarks: Array.from({ length: 1000 }, (_, i) => i + 100000) };
+    const op = { kind: 'patch-bookmarks', add: Array.from({ length: 1000 }, (_, i) => i + 100000) };
     await f.message(host, { ...f.op('map', 1), op });
     expect(host.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark', authoritativeMap: { rev: 1 } });
     await f.message(host, f.op('map', 2));
@@ -2299,7 +2738,7 @@ describe('直播切谱、权限与跨存储状态回归', () => {
       if (message.type === 'op') expect(host.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark', authoritativeMap: { rev: 1 } });
     }
     await f.message(host,f.op('map',2));
-    expect(await storage.get('oplog')).toEqual([expect.objectContaining({rev:2,op:{kind:'set-bookmarks',bookmarks:[2]}})]);
+    expect(await storage.get('oplog')).toEqual([expect.objectContaining({rev:2,op:{kind:'patch-bookmarks', add:[2]}})]);
     await f.message(host,{type:'assets-updated',mapId:'map',assets:{}});
     const saved=await storage.get<LiveMapSnapshot>('map');
     expect(saved?.assets.mirrorSetId).toBeUndefined();
@@ -2321,8 +2760,8 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     expect(host.sent.at(-1)).toMatchObject({ type: 'error', opId: 'mark', authoritativeMap: { rev: 2 } });
     await f.message(host,f.op('map',2));
     expect(await storage.get('oplog')).toEqual([
-      expect.objectContaining({rev:2,op:{kind:'set-bookmarks',bookmarks:[1]}}),
-      expect.objectContaining({rev:3,op:{kind:'set-bookmarks',bookmarks:[2]}}),
+      expect.objectContaining({rev:2,op:{kind:'patch-bookmarks', add:[1]}}),
+      expect.objectContaining({rev:3,op:{kind:'patch-bookmarks', add:[2]}}),
     ]);
   });
 
@@ -2379,7 +2818,7 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     await f.message(host,f.snapshot('replacement'));
     expect(host.closed).toBe(true);
     expect((await f.fake.state.storage.get<LiveMapSnapshot>('map'))?.mapId).toBe('song');
-    expect(await f.fake.state.storage.get('oplog')).toEqual([expect.objectContaining({mapId:'song',rev:2,op:{kind:'set-bookmarks',bookmarks:[42]}})]);
+    expect(await f.fake.state.storage.get('oplog')).toEqual([expect.objectContaining({mapId:'song',rev:2,op:{kind:'patch-bookmarks', add:[42]}})]);
   });
 
   it('上传已写入 R2 但尚未提交时封禁主播，清理本次对象并释放配额',async()=>{

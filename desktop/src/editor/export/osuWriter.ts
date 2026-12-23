@@ -90,7 +90,7 @@ function rawTailIntact(model: HitSample, raw: string): boolean {
   }
 }
 
-function rawEdgeSoundsIntact(model: HitSoundFlags[], objectSound: HitSoundFlags, raw: string): boolean {
+export function rawEdgeSoundsIntact(model: HitSoundFlags[], objectSound: HitSoundFlags, raw: string): boolean {
   try {
     const parsed = parseEdgeSounds(raw, model.length, objectSound);
     return parsed.length === model.length && parsed.every((f, i) => flagsEqual(f, model[i]));
@@ -99,7 +99,7 @@ function rawEdgeSoundsIntact(model: HitSoundFlags[], objectSound: HitSoundFlags,
   }
 }
 
-function rawEdgeSetsIntact(model: SampleBankPair[], objectBanks: SampleBankPair, raw: string): boolean {
+export function rawEdgeSetsIntact(model: SampleBankPair[], objectBanks: SampleBankPair, raw: string): boolean {
   try {
     const parsed = parseEdgeSets(raw, model.length, objectBanks);
     return parsed.length === model.length && parsed.every((s, i) => banksEqual(s, model[i]));

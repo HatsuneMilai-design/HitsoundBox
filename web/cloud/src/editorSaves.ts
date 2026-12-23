@@ -480,23 +480,75 @@ export async function apiEditorSaveDelete(request: Request, env: Env, id: string
   if (!SAVE_ID_RE.test(id)) return notFound();
   await ensureEditorSchema(env.DB);
   const userId: number = a.user.id;
-  const result = await withEditorAccountLock(env,userId,async(_checkLease,token)=>{
-  const row = await env.DB.prepare('SELECT blobs FROM editor_saves WHERE id = ? AND user_id = ?')
-    .bind(id, userId)
-    .first<{ blobs: string }>();
-  if (!row) return notFound();
-  const candidates = (JSON.parse(row.blobs) as string[]).concat(await oldEditorOrphans(env,userId));
-  const [deleted, , marked] = await env.DB.batch<EditorBlobDeletion>([
-    env.DB.prepare(`DELETE FROM editor_saves WHERE id = ? AND user_id = ?
-      AND EXISTS (SELECT 1 FROM editor_account_locks WHERE user_id = ? AND token = ? AND lease_until > ?)`)
-      .bind(id, userId, userId, token, Date.now()),
-    env.DB.prepare(`DELETE FROM editor_save_meta WHERE save_id = ? AND user_id = ?
-      AND NOT EXISTS (SELECT 1 FROM editor_saves s WHERE s.id = editor_save_meta.save_id AND s.user_id = editor_save_meta.user_id)`)
-      .bind(id, userId),
-    editorBlobDeletionStatement(env,userId,candidates,token),
-  ]);
-  if (!deleted.meta.changes) throw Object.assign(new Error('云端文件正在更新，请重试'), { status: 409 });
-  return {body:{ok:true},status:200,marked:marked.results,token};
+  const result = await withEditorAccountLock(env, userId, async (_checkLease, token) => {
+    const row = await env.DB.prepare('SELECT file_key, blobs FROM editor_saves WHERE id = ? AND user_id = ?')
+      .bind(id, userId)
+      .first<{ file_key: string; blobs: string }>();
+    if (!row) return notFound();
+    const candidates = (JSON.parse(row.blobs) as string[]).concat(await oldEditorOrphans(env, userId));
+    const [deleted, , marked, remaining] = await env.DB.batch<EditorBlobDeletion>([
+      env.DB.prepare(`DELETE FROM editor_saves WHERE id = ? AND user_id = ?
+        AND EXISTS (SELECT 1 FROM editor_account_locks WHERE user_id = ? AND token = ? AND lease_until > ?)`)
+        .bind(id, userId, userId, token, Date.now()),
+      env.DB.prepare(`DELETE FROM editor_save_meta WHERE save_id = ? AND user_id = ?
+        AND NOT EXISTS (SELECT 1 FROM editor_saves s WHERE s.id = editor_save_meta.save_id AND s.user_id = editor_save_meta.user_id)`)
+        .bind(id, userId),
+      editorBlobDeletionStatement(env, userId, candidates, token),
+      env.DB.prepare('SELECT 1 FROM editor_saves WHERE user_id = ? AND file_key = ? LIMIT 1')
+        .bind(userId, row.file_key),
+    ]);
+    if (!deleted.meta.changes) throw Object.assign(new Error('云端文件正在更新，请重试'), { status: 409 });
+    const body = { ok: true, deletedLastVersion: remaining.results.length === 0 };
+    return { body, status: 200, marked: marked.results, token };
   });
   return finishSaveCleanup(env,userId,result,ctx);
+}
+
+/** DELETE /api/editor/files/:fileKey or the legacy /api/editor/saves?fileKey=<key>. */
+export async function apiEditorFileDelete(request: Request, env: Env, ctx?: SaveContext): Promise<Response> {
+  const a = await requireWriter(request, env);
+  if ('res' in a) return a.res;
+  const { pathname, searchParams } = new URL(request.url);
+  const pathKey = /^\/api\/editor\/files\/([^/]+)$/.exec(pathname)?.[1];
+  const fileKey = pathKey ?? searchParams.get('fileKey');
+  const latest = searchParams.get('expectedLatestId');
+  const count = searchParams.get('expectedVersionCount');
+  if (!fileKey || !FILE_KEY_RE.test(fileKey) || (pathKey && searchParams.has('fileKey')) ||
+      ['fileKey', 'expectedLatestId', 'expectedVersionCount'].some(key => searchParams.getAll(key).length > 1) ||
+      (latest !== null && (!latest.trim() || latest.length > 128)) ||
+      (count !== null && (!/^(0|[1-9]\d*)$/.test(count) || !Number.isSafeInteger(Number(count))))) {
+    return json({ error: '参数不合法' }, 400);
+  }
+  await ensureEditorSchema(env.DB);
+  const userId: number = a.user.id;
+  const result = await withEditorAccountLock(env, userId, async (_checkLease, token) => {
+    // Same tie-break as SQL_EDITOR_SAVE_FILES. Check before collecting any garbage.
+    const rows = await env.DB.prepare('SELECT id, blobs FROM editor_saves WHERE file_key = ? AND user_id = ? ORDER BY created_at DESC, rowid DESC')
+      .bind(fileKey, userId)
+      .all<{ id: string; blobs: string }>();
+    if ((latest !== null && latest !== rows.results[0]?.id) ||
+        (count !== null && Number(count) !== rows.results.length)) {
+      return json({ error: '云端版本已变化，请刷新后再试' }, 409);
+    }
+    if (!rows.results.length) return notFound();
+    const saveIds = rows.results.map((r) => r.id);
+    const blobSet = new Set<string>();
+    for (const r of rows.results) {
+      for (const sha of JSON.parse(r.blobs ?? '[]') as string[]) blobSet.add(sha);
+    }
+    for (const sha of await oldEditorOrphans(env, userId)) blobSet.add(sha);
+    const candidates = [...blobSet];
+    const [deleted, , marked] = await env.DB.batch<EditorBlobDeletion>([
+      env.DB.prepare(`DELETE FROM editor_saves WHERE file_key = ? AND user_id = ?
+        AND EXISTS (SELECT 1 FROM editor_account_locks WHERE user_id = ? AND token = ? AND lease_until > ?)`)
+        .bind(fileKey, userId, userId, token, Date.now()),
+      env.DB.prepare(`DELETE FROM editor_save_meta WHERE user_id = ? AND save_id IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM editor_saves s WHERE s.id = editor_save_meta.save_id AND s.user_id = editor_save_meta.user_id)`)
+        .bind(userId, JSON.stringify(saveIds)),
+      editorBlobDeletionStatement(env, userId, candidates, token),
+    ]);
+    if (!deleted.meta.changes) throw Object.assign(new Error('云端文件正在更新，请重试'), { status: 409 });
+    return { body: { ok: true, deletedCount: deleted.meta.changes }, status: 200, marked: marked.results, token };
+  });
+  return finishSaveCleanup(env, userId, result, ctx);
 }

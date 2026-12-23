@@ -1,6 +1,6 @@
 // 谱面音效组面板的数据（2026-10-08 自定义音效重做 阶段 2）：纯函数，可单测。
 //
-// - 分组 = 有文件或未挂载项的序号 ∪ 被绿线 / 物件使用的序号（序号 0 = 只用默认，不列）；升序；
+// - 分组 = 有已挂载文件或未挂载暂存项的序号（序号 0 不列；仅被绿线/物件引用但无音效文件的空序号不列）；升序；
 // - 每组格子 = 子音效（BEATMAP_SAMPLE_NAMES）× 组（normal/soft/drum），按独立序号查找
 //   （beatmapSamples.sampleLookupKeys）给出该序号实际会播放的来源：
 //   custom = 本序号自己的文件；fallback = 仅序号 1 使用的无组名文件；default = 默认音效；
@@ -12,8 +12,16 @@
 
 import type { BeatmapSampleSource, EditorBeatmapData, SampleSetName, TimingPointRow } from '../beatmap/types';
 import type { EditorCommand } from '../history/commands';
-import { sameSampleSource } from './compositeSamples';
+import { collectEmbeddedFilenames, sameSampleSource } from './compositeSamples';
+import { embeddedSampleSlotKey, samplePathKey } from '../import/fileNames';
 import { BEATMAP_SAMPLE_NAMES, parseSampleFileKey, sampleFileKey, sampleLookupKeys, type BeatmapSampleName } from './beatmapSamples';
+
+const FORBIDDEN_SAMPLE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SAMPLE_EXT_RANK: Record<string, number> = { wav: 0, ogg: 1, mp3: 2, flac: 3 };
+const sampleExtRank = (filename: string) => {
+  const dot = filename.lastIndexOf('.');
+  return dot >= 0 ? (SAMPLE_EXT_RANK[filename.slice(dot + 1).toLowerCase()] ?? 9) : 9;
+};
 
 export const SAMPLE_GROUP_BANKS: readonly SampleSetName[] = ['normal', 'soft', 'drum'];
 
@@ -130,6 +138,8 @@ export interface SampleGroupsView {
   groups: SampleGroup[];
   others: SampleFileEntry[];
   othersStashed?: StashedSampleEntry[];
+  /** 仅被红绿线/物件引用但当前可能未展示的序号，供新建分组分配新序号时避让。 */
+  referencedIndices?: number[];
 }
 
 export function buildSampleGroups(
@@ -178,7 +188,12 @@ export function buildSampleGroups(
     const idx = o.hitSample.customIndex;
     if (o.kind !== 'slider' && idx > 0) objUsage.set(idx, (objUsage.get(idx) ?? 0) + 1);
   }
-  for (const i of [...tpUsage.keys(), ...objUsage.keys()]) indices.add(i);
+  if (
+    (tpUsage.has(1) || objUsage.has(1)) &&
+    BEATMAP_SAMPLE_NAMES.some((name) => Object.hasOwn(files, name))
+  ) {
+    indices.add(1);
+  }
 
   const groups = [...indices]
     .sort((a, b) => a - b)
@@ -200,7 +215,13 @@ export function buildSampleGroups(
       };
     });
 
-  return { groups, others, othersStashed };
+  const referencedIndices = [...new Set([...tpUsage.keys(), ...objUsage.keys()])].sort((a, b) => a - b);
+  return {
+    groups,
+    others,
+    othersStashed,
+    ...(referencedIndices.length > 0 ? { referencedIndices } : {}),
+  };
 }
 
 /**
@@ -242,4 +263,66 @@ export function collectOrphanedSampleFileKeysAfterRemovingTimings(
     }
   }
   return keys;
+}
+
+export function collectReferencedSampleIndices(
+  data: Pick<EditorBeatmapData, 'timingPoints' | 'hitObjects'>,
+): number[] {
+  const referenced = new Set<number>();
+  for (const tp of data.timingPoints) {
+    if (tp.sampleIndex > 0) referenced.add(tp.sampleIndex);
+  }
+  for (const o of data.hitObjects) {
+    if (o.kind !== 'slider' && o.hitSample.customIndex > 0) {
+      referenced.add(o.hitSample.customIndex);
+    }
+  }
+  return [...referenced].sort((a, b) => a - b);
+}
+
+/**
+ * 将谱面资源中合法命名但尚未被 sampleFiles 引用的内嵌音效（例如删除红/绿线导致解绑的历史文件）
+ * 自动补挂回对应槽位，避免文件仍在「谱面文件」中却在「谱面音效组」不可见。
+ * 不会覆盖已有绑定，也不会把已被其他槽位或组合音效层引用的文件重新挂回原名槽位。
+ */
+export function reconcileUnlinkedEmbeddedSampleFiles(
+  sampleFiles: EditorBeatmapData['sampleFiles'],
+  embeddedNames: readonly string[],
+  options?: {
+    excludeFilenames?: readonly string[];
+    excludeSlotKeys?: readonly string[];
+    excludeIndices?: readonly number[];
+  },
+): boolean {
+  if (embeddedNames.length === 0) return false;
+  const referencedPaths = new Set(
+    Object.values(sampleFiles).flatMap(collectEmbeddedFilenames).map(samplePathKey),
+  );
+  const excludedPaths = new Set((options?.excludeFilenames ?? []).map(samplePathKey));
+  const excludedSlots = new Set(options?.excludeSlotKeys ?? []);
+  const excludedIndices = new Set(options?.excludeIndices ?? []);
+  const candidates = new Map<string, string>();
+  for (const filename of embeddedNames) {
+    const key = embeddedSampleSlotKey(filename);
+    if (!key || FORBIDDEN_SAMPLE_KEYS.has(key)) continue;
+    const parsed = parseSampleFileKey(key);
+    if (parsed === null || excludedIndices.has(parsed.index)) continue;
+    if (Object.hasOwn(sampleFiles, key) || excludedSlots.has(key)) continue;
+    const pathKey = samplePathKey(filename);
+    if (referencedPaths.has(pathKey) || excludedPaths.has(pathKey)) continue;
+    const prev = candidates.get(key);
+    if (!prev) {
+      candidates.set(key, filename);
+      continue;
+    }
+    const rankDiff = sampleExtRank(filename) - sampleExtRank(prev);
+    if (rankDiff < 0 || (rankDiff === 0 && filename.localeCompare(prev) < 0)) {
+      candidates.set(key, filename);
+    }
+  }
+  if (candidates.size === 0) return false;
+  for (const [key, filename] of candidates) {
+    sampleFiles[key] = { kind: 'embedded', filename };
+  }
+  return true;
 }

@@ -27,6 +27,7 @@ export const TOPBAR_ALLOWED = ['back', 'menus', 'beatmap-link', 'fullscreen', 'e
 export type FileMenuItemId =
   | 'file.save'
   | 'file.save-cloud'
+  | 'file.local-history'
   | 'file.history'
   | 'file.send'
   | 'file.inbox'
@@ -103,6 +104,7 @@ export const EDITOR_MENUS: EditorMenuDef[] = [
     items: [
       { id: 'file.save', label: '保存', desc: '存到本机（客户端同步写入本地 Songs 文件夹）' },
       { id: 'file.save-cloud', label: '保存到云端', desc: '手动上传当前版本到云端历史记录' },
+      { id: 'file.local-history', label: '本地图谱', desc: '浏览与切换本机浏览器缓存的图谱', dynamic: true },
       { id: 'file.history', label: '云端图谱', desc: '浏览已上传到云端的图谱与历史版本', dynamic: true },
       { id: 'file.send', label: '发送给玩家', desc: '发送一份云端保存的版本' },
       { id: 'file.inbox', label: '收到的地图', desc: '接收或拒收玩家发送的地图' },
@@ -238,6 +240,20 @@ export interface MenuState {
   cloudLoggedIn?: boolean;
 }
 
+export function isMenuItemVisible(id: MenuItemId, s?: Pick<MenuState, 'objectEditing'>): boolean {
+  return !(id === 'feature.quick-hitsound' && Boolean(s?.objectEditing));
+}
+
+export function visibleMenusForState(
+  menus: readonly EditorMenuDef[],
+  s?: Pick<MenuState, 'objectEditing'>,
+): EditorMenuDef[] {
+  return menus.map((menu) => ({
+    ...menu,
+    items: menu.items.filter((item) => isMenuItemVisible(item.id, s)),
+  }));
+}
+
 /**
  * 菜单项是否可点（2026-10-08 用户定：点了也没用的就灰掉）：null = 可点；字符串 = 灰掉的原因（悬停提示）。
  * 还没有谱面时保存 / 导出没有意义；内容没变时再「保存」由云端判定「已是最新」（不新增版本），不灰。
@@ -254,6 +270,9 @@ export function menuItemDisabledReason(id: MenuItemId, s: MenuState): string | n
     case 'edit.scale':
       if (s.objectEditing === false) return '请切换到物件编辑模式后再变换选区';
       if (!s.selectedCount) return '请先选中物件';
+      return null;
+    case 'feature.quick-hitsound':
+      if (s.objectEditing) return '仅音效专注模式可用';
       return null;
     case 'feature.live-broadcast':
       if (s.liveActive && !s.liveIsHost) return '正在观看他人直播，请先退出当前直播间';

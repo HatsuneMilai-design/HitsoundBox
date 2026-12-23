@@ -48,7 +48,7 @@ import { TitleBar } from './TitleBar';
 import { Sidebar } from './Sidebar';
 import { CustomCursor } from './CustomCursor';
 import { DesktopLoginModal } from './DesktopLoginModal';
-import { UpdateModal } from './UpdateModal';
+import { UpdateModal, type InstallFlushMode } from './UpdateModal';
 import { DesktopExitOverlay, type DesktopExitPromptMode } from './DesktopExitOverlay';
 import { getBlurrableTypingTarget, hasBlockingOverlayForDesktopEscape } from './desktopExitGuard';
 import { clearSilentAvailableUpdate, checkForAppUpdate, useUpdaterStore } from './updater';
@@ -156,6 +156,12 @@ interface DesktopShellProps {
   shownUserId: number | null;
 }
 
+// This effect runs only when Suspense commits its primary children.
+function InitialViewMounted({ onMounted }: { onMounted: (mounted: boolean) => void }) {
+  useEffect(() => { onMounted(true); }, [onMounted]);
+  return null;
+}
+
 export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
   const user = useStore((s) => s.user);
   const view = useStore((s) => s.view);
@@ -231,6 +237,9 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
   }, [workshopMounted]);
   const prevViewRef = useRef<string>(shownView);
   const routeKey = shownView === 'user' ? `user:${shownUserId ?? ''}` : shownView;
+  const [initialViewMounted, setInitialViewMounted] = useState(false);
+  const bootMarker = !initialViewMounted
+    ? <InitialViewMounted onMounted={setInitialViewMounted} /> : null;
   const [transition, setTransition] = useState<{
     activeKey: string;
     exitingKey: string | null;
@@ -355,7 +364,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
               filename: imported.filename,
               ...(imported.preferredDifficulty ? { preferredDifficulty: imported.preferredDifficulty } : {}),
               ...(imported.localFolderPath ? { localFolderPath: imported.localFolderPath } : {}),
-              ...(imported.localSourceFolder ? { localSourceFolder: imported.localSourceFolder } : {}),
+              ...(imported.localSourceFolder ? { localSourceFolder: imported.localSourceFolder, sourceGeneration: imported.sourceGeneration } : {}),
             });
           }
         });
@@ -786,19 +795,27 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
   }, [closeAfterWorkshopFlush]);
 
   const flushAllBeforeExitOrUpdate = useCallback(
-    async (saveBeforeClose: boolean): Promise<boolean> => {
+    async (request: InstallFlushMode | boolean): Promise<boolean> => {
+      // Window close and frontend OTA still pass an explicit save/discard boolean.
+      const mode = typeof request === 'boolean' ? (request ? 'save' : 'discard') : request;
+      const before = useDesktopStore.getState();
+      if (mode === 'auto' && before.editorDirty) return false;
       let editorOk: boolean;
       try {
         // Discard rolls the local cache back immediately. Confirm the workshop draft first.
         const workshopOk = await flushWorkshopDraftIfMounted();
         if (!workshopOk) return false;
-        if (!useDesktopStore.getState().editorDirty) return true;
-        editorOk = await editorFlush.request(saveBeforeClose);
+        const after = useDesktopStore.getState();
+        if (mode === 'auto') {
+          return !after.editorDirty && before.editorRevision === after.editorRevision;
+        }
+        if (!after.editorDirty) return true;
+        editorOk = await editorFlush.request(mode === 'save');
       } catch {
         return false;
       }
       if (!editorOk) {
-        if (saveBeforeClose) toast.error('保存未完成，已取消操作，请重试或选择「不保存」');
+        if (mode === 'save') toast.error('保存未完成，已取消操作，请重试或选择「不保存」');
         return false;
       }
       setEditorDirty(false);
@@ -825,9 +842,15 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    void confirmFrontendBootOnMount();
     return registerFrontendOtaReloadFlush(flushAllBeforeExitOrUpdate);
   }, [flushAllBeforeExitOrUpdate]);
+
+  useEffect(() => {
+    if (!ready || !initialViewMounted) return;
+    // Let the surrounding error boundary cancel confirmation on a failed mount.
+    const timer = setTimeout(() => { void confirmFrontendBootOnMount(); }, 0);
+    return () => clearTimeout(timer);
+  }, [ready, initialViewMounted]);
 
   useEffect(scheduleFrontendOtaChecks, []);
 
@@ -1048,6 +1071,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
             <div className={`hsb-stage-slot ${librarySlotClass}`} aria-hidden={!isLibraryActive || undefined}>
               <Suspense fallback={slotFallback}>
                 <LibraryPage />
+                {isLibraryActive && bootMarker}
               </Suspense>
             </div>
           )}
@@ -1057,6 +1081,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
             <div className={`hsb-stage-slot hsb-stage-slot--edge ${editorSlotClass}`} aria-hidden={!isEditorActive || undefined}>
               <Suspense fallback={slotFallback}>
                 <EditorView />
+                {isEditorActive && bootMarker}
               </Suspense>
             </div>
           )}
@@ -1066,6 +1091,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
             <div className={`hsb-stage-slot ${workshopSlotClass}`} aria-hidden={!isWorkshopActive || undefined}>
               <Suspense fallback={slotFallback}>
                 <WorkshopPage />
+                {isWorkshopActive && bootMarker}
               </Suspense>
             </div>
           )}
@@ -1075,6 +1101,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
             <div className={`hsb-stage-slot ${beatmapsSlotClass}`} aria-hidden={!isBeatmapsActive || undefined}>
               <Suspense fallback={slotFallback}>
                 <LocalBeatmapLibraryPage />
+                {isBeatmapsActive && bootMarker}
               </Suspense>
             </div>
           )}
@@ -1084,6 +1111,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
             <div className={`hsb-stage-slot ${settingsSlotClass}`} aria-hidden={!isSettingsActive || undefined}>
               <Suspense fallback={slotFallback}>
                 <ClientSettingsPage />
+                {isSettingsActive && bootMarker}
               </Suspense>
             </div>
           )}
@@ -1093,6 +1121,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
             <div className={`hsb-stage-slot ${changelogSlotClass}`} aria-hidden={!isChangelogActive || undefined}>
               <Suspense fallback={slotFallback}>
                 <ChangelogPage />
+                {isChangelogActive && bootMarker}
               </Suspense>
             </div>
           )}
@@ -1102,6 +1131,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
             <div className={`hsb-stage-slot ${profileSlotClass}`} aria-hidden={!isProfileActive || undefined}>
               <Suspense fallback={slotFallback}>
                 <ProfilePage />
+                {isProfileActive && bootMarker}
               </Suspense>
             </div>
           )}
@@ -1111,6 +1141,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
             <div className={`hsb-stage-slot ${modQueueSlotClass}`} aria-hidden={!isModQueueActive || undefined}>
               <Suspense fallback={slotFallback}>
                 <ModQueuePage />
+                {isModQueueActive && bootMarker}
               </Suspense>
             </div>
           )}
@@ -1120,6 +1151,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
             <div className={`hsb-stage-slot ${adminSlotClass}`} aria-hidden={!isAdminActive || undefined}>
               <Suspense fallback={slotFallback}>
                 <AdminPage />
+                {isAdminActive && bootMarker}
               </Suspense>
             </div>
           )}
@@ -1137,7 +1169,10 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
               key={activeKey}
               className={`hsb-stage-slot is-active${enteringKey === activeKey ? ' is-entering' : ''}`}
             >
-              <Suspense fallback={slotFallback}>{renderNonKeepAliveView(activeKey)}</Suspense>
+              <Suspense fallback={slotFallback}>
+                {renderNonKeepAliveView(activeKey)}
+                {bootMarker}
+              </Suspense>
             </div>
           )}
         </main>

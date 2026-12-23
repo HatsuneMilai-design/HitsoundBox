@@ -15,7 +15,8 @@ it.each(['omit-barline-control-points.osu', 'overlapping-control-points.osu'])(
     const parsed = parseOsu(out1).data;
     const out2 = serializeOsu(parsed);
     expect(out2).toBe(out1);
-    expect(parsed.timingPoints).toEqual(expected);
+    expect(parsed.timingPoints.map(row => ({ ...row, id: undefined })))
+      .toEqual(expected.map(row => ({ ...row, id: undefined })));
     expect(buildTimingListItems(original.timingPoints, 'all').map(item => item.row)).toEqual(expected);
   },
 );

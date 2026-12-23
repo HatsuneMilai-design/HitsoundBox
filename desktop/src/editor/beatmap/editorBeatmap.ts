@@ -1,3 +1,4 @@
+import { compareObjects } from './types';
 // 可变谱面模型：物件按 time 稳定有序插入；增/删/改后重算 combo；
 // 控制点走 ControlPoints 统一模型；对外发订阅事件供未来 UI 层使用。
 
@@ -6,11 +7,12 @@ import {
   clampSliderMultiplier,
   clampSliderTickRate,
 } from '../core/difficulty';
-import { ControlPoints } from './controlPoints';
+import { compareTimingPoints, ControlPoints } from './controlPoints';
 import { comboColourOf as resolveComboColour, computeCombo, DEFAULT_COMBO_COLOURS } from './combo';
 import { reserveObjectIds } from '../objects/hitObject';
 import type { TransformObjectState } from '../playfield/selectionTransforms';
 import { normalizeBookmarks } from './bookmarks';
+import { parseSampleFileKey } from '../hitsound/beatmapSamples';
 import type {
   BeatmapMetadata,
   BeatmapSampleSource,
@@ -32,18 +34,18 @@ export type EdgeSets = { normalSet: SampleSetName; additionSet: SampleSetName };
 export type EditorBeatmapEvent =
   | { type: 'objects-added'; objects: HitObject[] }
   | { type: 'objects-removed'; objects: HitObject[] }
-  | { type: 'objects-updated'; objects: HitObject[] }
+  | { type: 'objects-updated'; objects: HitObject[]; before: HitObject[] }
   | { type: 'combo-recalculated' }
-  | { type: 'control-points-changed' }
-  | { type: 'sample-files-changed' }
-  | { type: 'bookmarks-changed' }
+  | { type: 'control-points-changed'; added: TimingPointRow[]; updated: TimingPointRow[]; removedIds: string[]; orderedIds?: ReadonlySet<string> }
+  | { type: 'sample-files-changed'; changedKeys?: string[] }
+  | { type: 'bookmarks-changed'; before: number[] }
   | { type: 'difficulty-changed' }
   | { type: 'metadata-changed' }
   | { type: 'general-changed' | 'colours-changed' | 'background-changed' };
 
 export type EditorBeatmapListener = (event: EditorBeatmapEvent) => void;
 
-const DIFFICULTY_CLAMPS: Record<keyof DifficultySettings, (v: number) => number> = {
+export const DIFFICULTY_CLAMPS: Record<keyof DifficultySettings, (v: number) => number> = {
   hp: clampDifficultyValue,
   cs: clampDifficultyValue,
   od: clampDifficultyValue,
@@ -56,7 +58,25 @@ const DIFFICULTY_CLAMPS: Record<keyof DifficultySettings, (v: number) => number>
 function mergeEvents(events: readonly EditorBeatmapEvent[]): EditorBeatmapEvent[] {
   const byType = new Map<EditorBeatmapEvent['type'], EditorBeatmapEvent>();
   const seen = new Map<EditorBeatmapEvent['type'], Set<HitObject>>();
+  const orderedIds = new Set<string>();
+  const timing = new Map<string, { existed: boolean; row?: TimingPointRow }>();
+  const before = new Map<string, HitObject>();
+  const samples = new Set<string>();
   for (const e of events) {
+    if (e.type === 'control-points-changed') {
+      for (const id of e.orderedIds ?? []) orderedIds.add(id);
+      for (const id of e.removedIds) timing.set(id, { existed: timing.get(id)?.existed ?? true });
+      for (const row of e.added) {
+        const existed = timing.get(row.id!)?.existed ?? false;
+        if (existed) orderedIds.add(row.id!);
+        timing.set(row.id!, { existed, row });
+      }
+      for (const row of e.updated) timing.set(row.id!, { existed: timing.get(row.id!)?.existed ?? true, row });
+    }
+    if (e.type === 'objects-updated') for (const obj of e.before) {
+      if (!before.has(obj.id)) before.set(obj.id, obj);
+    }
+    if (e.type === 'sample-files-changed') for (const key of e.changedKeys ?? []) samples.add(key);
     let merged = byType.get(e.type);
     if (!merged) {
       merged = 'objects' in e ? { ...e, objects: [] } : e;
@@ -72,19 +92,38 @@ function mergeEvents(events: readonly EditorBeatmapEvent[]): EditorBeatmapEvent[
       }
     }
   }
+  if (timing.size) {
+    const added: TimingPointRow[] = [], updated: TimingPointRow[] = [], removedIds: string[] = [];
+    for (const [id, { existed, row }] of timing) {
+      if (row) (existed ? updated : added).push(row);
+      else if (existed) removedIds.push(id);
+    }
+    byType.set('control-points-changed', { type: 'control-points-changed', added, updated, removedIds,
+      ...(orderedIds.size ? { orderedIds } : {}) });
+  }
+  const changes = byType.get('objects-updated');
+  if (changes?.type === 'objects-updated') changes.before = [...before.values()];
+  if (samples.size) byType.set('sample-files-changed', { type: 'sample-files-changed', changedKeys: [...samples] });
   return [...byType.values()];
 }
 
-/** 第一个 time > obj.time 的下标（等时插到已有物件之后，保持稳定序）。 */
-function insertionIndex(objects: readonly HitObject[], time: number): number {
+function insertionIndex(objects: readonly HitObject[], obj: HitObject): number {
   let lo = 0;
   let hi = objects.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (objects[mid].time <= time) lo = mid + 1;
+    if (compareObjects(objects[mid], obj) <= 0) lo = mid + 1;
     else hi = mid;
   }
   return lo;
+}
+
+/** 转盘起止时间成对生效。只传起点时也必须校验保留的终点。 */
+export function validObjectTime(obj: HitObject, time: number, endTime?: number): boolean {
+  if (!Number.isFinite(time)) return false;
+  if (obj.kind !== 'spinner') return true;
+  const end = endTime === undefined ? obj.endTime : endTime;
+  return Number.isFinite(end) && end >= time;
 }
 
 /** 节点数变化后原始尾串不再对应模型；保留会被导出 raw 直通按旧节点数原样写回（osuWriter rawEdgeSoundsIntact 按模型长度截取解析，多余项不可见）。 */
@@ -105,11 +144,31 @@ export class EditorBeatmap {
    */
   readonly data: EditorBeatmapData;
   readonly controlPoints: ControlPoints;
-  private timingGeneration = 0;
+  private nextOrder = 0;
+  private readonly removedTiming = new Map<string, number>();
 
-  /** Only wholesale replacements invalidate earlier add/remove history. */
-  get timingPointGeneration(): number {
-    return this.timingGeneration;
+  captureRemovedTiming(): Map<string, number> {
+    return new Map(this.removedTiming);
+  }
+
+  restoreRemovedTiming(snapshot: ReadonlyMap<string, number>): void {
+    this.removedTiming.clear();
+    for (const [id, v] of snapshot) this.removedTiming.set(id, v);
+  }
+
+  timingRemovalVersion(id: string): number {
+    return this.removedTiming.get(id) ?? 0;
+  }
+
+  private indexObjects(): void {
+    this.objectIndex.clear();
+    this.nextOrder = 0;
+    for (const o of this.data.hitObjects) {
+      o.sortOrder ??= this.nextOrder;
+      this.nextOrder = Math.max(this.nextOrder, o.sortOrder + 1);
+      this.objectIndex.set(o.id, o);
+    }
+    this.data.hitObjects.sort(compareObjects);
   }
 
   private comboInfo = new Map<string, ComboInfo>();
@@ -124,8 +183,7 @@ export class EditorBeatmap {
     this.data = data;
     this.controlPoints = new ControlPoints(data.timingPoints);
     data.timingPoints = this.controlPoints.rows;
-    data.hitObjects.sort((a, b) => a.time - b.time);
-    for (const o of data.hitObjects) this.objectIndex.set(o.id, o);
+    this.indexObjects();
     reserveObjectIds(data.hitObjects.map((o) => o.id));
     this.recalculateCombo();
   }
@@ -163,8 +221,23 @@ export class EditorBeatmap {
   }
 
   private dispatch(events: readonly EditorBeatmapEvent[]): void {
-    for (const l of this.changeListeners) l(events);
-    for (const e of events) for (const l of this.listeners) l(e);
+    const changeListeners = [...this.changeListeners];
+    const listeners = [...this.listeners];
+    let hasError = false;
+    let firstError: unknown;
+    const invoke = <T>(listener: (value: T) => void, value: T) => {
+      try {
+        listener(value);
+      } catch (error) {
+        if (!hasError) {
+          firstError = error;
+          hasError = true;
+        }
+      }
+    };
+    for (const listener of changeListeners) invoke(listener, events);
+    for (const event of events) for (const listener of listeners) invoke(listener, event);
+    if (hasError) throw firstError;
   }
 
   /**
@@ -205,18 +278,43 @@ export class EditorBeatmap {
 
   // ---- 物件增删改 ----
 
-  addObject(obj: HitObject): void {
-    this.data.hitObjects.splice(insertionIndex(this.data.hitObjects, obj.time), 0, obj);
+  addObject(obj: HitObject): boolean {
+    if (this.objectIndex.has(obj.id)) return false;
+    obj.sortOrder ??= this.nextOrder;
+    this.nextOrder = Math.max(this.nextOrder, obj.sortOrder + 1);
+    this.data.hitObjects.splice(insertionIndex(this.data.hitObjects, obj), 0, obj);
     this.objectIndex.set(obj.id, obj);
     this.emit({ type: 'objects-added', objects: [obj] });
     this.recalculateCombo();
+    return true;
   }
 
-  /** 按原下标恢复（undo 删除用），保持等时物件的原始相对顺序。 */
-  restoreObject(obj: HitObject, index: number): void {
-    this.data.hitObjects.splice(Math.min(index, this.data.hitObjects.length), 0, obj);
-    this.objectIndex.set(obj.id, obj);
-    this.emit({ type: 'objects-added', objects: [obj] });
+  // Older callers still pass the deletion index. It cannot describe the current time order.
+  restoreObject(obj: HitObject, index?: number): boolean;
+  restoreObject(obj: HitObject): boolean {
+    return this.addObject(obj);
+  }
+
+  /** Commit remote field patches without replacing unrelated object references. */
+  applyPatchedObjects(objects: HitObject[]): void {
+    const before: HitObject[] = [], updated: HitObject[] = [];
+    for (const next of objects) {
+      const cur = this.objectIndex.get(next.id);
+      if (!cur) continue;
+      before.push({ ...cur });
+      if (cur.kind === next.kind) {
+        if (!next.raw) delete cur.raw;
+        Object.assign(cur, next);
+      } else {
+        this.data.hitObjects[this.data.hitObjects.indexOf(cur)] = next;
+        this.objectIndex.set(next.id, next);
+      }
+      this.nextOrder = Math.max(this.nextOrder, (next.sortOrder ?? 0) + 1);
+      updated.push(this.objectIndex.get(next.id)!);
+    }
+    if (!updated.length) return;
+    this.data.hitObjects.sort(compareObjects);
+    this.emit({ type: 'objects-updated', objects: updated, before });
     this.recalculateCombo();
   }
 
@@ -262,15 +360,17 @@ export class EditorBeatmap {
    * 整体替换谱面内容（Phase 8 导入/工程恢复）。就地变更以保持 data.hitObjects 与
    * data.timingPoints 的数组身份（共享引用语义）；调用方负责清空 history/selection。
    */
-  replaceData(next: EditorBeatmapData): void {
+  replaceData(next: EditorBeatmapData, options?: { preserveTimingHistory?: boolean }): void {
     const d = this.data;
     d.hitObjects.length = 0;
-    d.hitObjects.push(...[...next.hitObjects].sort((a, b) => a.time - b.time));
-    this.objectIndex.clear();
-    for (const o of d.hitObjects) this.objectIndex.set(o.id, o);
+    d.hitObjects.push(...next.hitObjects);
+    this.indexObjects();
+    // 同一工程的协作校正仍有可撤销的删除操作，其版本号必须与历史命令一致。
+    if (!options?.preserveTimingHistory) this.removedTiming.clear();
     reserveObjectIds(next.hitObjects.map((o) => o.id));
+    const oldTiming = this.controlPoints.rows.slice();
+    const oldBookmarks = d.editor.bookmarks;
     this.controlPoints.replaceAll(next.timingPoints);
-    this.timingGeneration++;
     d.general = next.general;
     d.editor = next.editor;
     d.metadata = next.metadata;
@@ -282,14 +382,16 @@ export class EditorBeatmap {
     else delete d.sampleGroupNames;
     if (next.pinnedSampleIndices) d.pinnedSampleIndices = [...next.pinnedSampleIndices];
     else delete d.pinnedSampleIndices;
+    if (next.unmountedSampleKeys?.length) d.unmountedSampleKeys = [...next.unmountedSampleKeys];
+    else delete d.unmountedSampleKeys;
     d.raw = next.raw;
     this.beginBatch();
     try {
       this.emit({ type: 'objects-removed', objects: [] });
       this.emit({ type: 'objects-added', objects: [...d.hitObjects] });
-      this.emit({ type: 'control-points-changed' });
+      this.emitTimingDiff(oldTiming);
       this.emit({ type: 'sample-files-changed' });
-      this.emit({ type: 'bookmarks-changed' });
+      this.emit({ type: 'bookmarks-changed', before: oldBookmarks });
       this.recalculateCombo();
     } finally {
       this.endBatch();
@@ -301,8 +403,9 @@ export class EditorBeatmap {
     const next = normalizeBookmarks(bookmarks);
     const current = this.data.editor.bookmarks;
     if (current.length === next.length && current.every((time, index) => time === next[index])) return false;
+    const before = current.slice();
     current.splice(0, current.length, ...next);
-    this.emit({ type: 'bookmarks-changed' });
+    this.emit({ type: 'bookmarks-changed', before });
     return true;
   }
 
@@ -313,48 +416,46 @@ export class EditorBeatmap {
   setObjectPosition(id: string, x: number, y: number): void {
     const obj = this.getObject(id);
     if (!obj) return;
+    const before = [{ ...obj }];
     const dx = x - obj.x;
     const dy = y - obj.y;
     obj.x = x;
     obj.y = y;
     if (obj.kind === 'slider') {
-      for (const p of obj.curvePoints) {
-        p.x += dx;
-        p.y += dy;
-      }
+      obj.curvePoints = obj.curvePoints.map(p => ({ ...p, x: p.x + dx, y: p.y + dy }));
     }
-    this.emit({ type: 'objects-updated', objects: [obj] });
+    this.emit({ type: 'objects-updated', before, objects: [obj] });
   }
 
   setObjectTime(id: string, time: number): void {
     const obj = this.getObject(id);
-    if (!obj) return;
+    if (!obj || !validObjectTime(obj, time)) return;
+    const before = [{ ...obj }];
     this.data.hitObjects.splice(this.data.hitObjects.indexOf(obj), 1);
     obj.time = time;
-    this.data.hitObjects.splice(insertionIndex(this.data.hitObjects, time), 0, obj);
-    this.emit({ type: 'objects-updated', objects: [obj] });
+    this.data.hitObjects.splice(insertionIndex(this.data.hitObjects, obj), 0, obj);
+    this.emit({ type: 'objects-updated', before, objects: [obj] });
     this.recalculateCombo();
   }
 
   /**
    * 选区变换批量写入：时间、转盘 endTime、位置/滑条路径、New Combo 一次完成。
-   * 同刻排序 rank 默认取调用前数组顺序；传入 order（操作前 id 顺序）可让 undo 恢复同刻原顺序。
+   * 同刻按物件的稳定排序锚点和 ID 排序。
    * 整批只派发一轮 objects-updated + combo 重算。
    */
   applyTransformStates(
     states: readonly { id: string; state: TransformObjectState }[],
-    order?: readonly string[],
   ): void {
     if (!states.length) return;
     const byId = new Map(states.map(({ id, state }) => [id, state]));
-    const orderIds = order ?? this.data.hitObjects.map((object) => object.id);
-    const rank = new Map(orderIds.map((id, index) => [id, index]));
+    const before: HitObject[] = [];
     const updated: HitObject[] = [];
     this.beginBatch();
     try {
       for (const object of this.data.hitObjects) {
         const state = byId.get(object.id);
-        if (!state) continue;
+        if (!state || !validObjectTime(object, state.time, state.endTime)) continue;
+        before.push({ ...object });
         object.time = state.time;
         object.newCombo = state.newCombo;
         object.x = state.x;
@@ -370,10 +471,8 @@ export class EditorBeatmap {
         updated.push(object);
       }
       if (!updated.length) return;
-      this.data.hitObjects.sort(
-        (a, b) => a.time - b.time || (rank.get(a.id) ?? orderIds.length) - (rank.get(b.id) ?? orderIds.length),
-      );
-      this.emit({ type: 'objects-updated', objects: updated });
+      this.data.hitObjects.sort(compareObjects);
+      this.emit({ type: 'objects-updated', objects: updated, before });
       this.recalculateCombo();
     } finally {
       this.endBatch();
@@ -381,22 +480,23 @@ export class EditorBeatmap {
   }
 
   /** 时间轴整组平移：一次排序和通知；同刻顺序按手势开始前的列表保留，撤销也不倒序。 */
-  setObjectTimes(changes: readonly { id: string; time: number; endTime?: number }[], order: readonly string[]): void {
+  setObjectTimes(changes: readonly { id: string; time: number; endTime?: number }[]): void {
+    const before: HitObject[] = [];
     const byId = new Map(changes.map(change => [change.id, change]));
     const updated: HitObject[] = [];
     for (const object of this.data.hitObjects) {
       const change = byId.get(object.id);
-      if (!change) continue;
+      if (!change || !validObjectTime(object, change.time, change.endTime)) continue;
+      before.push({ ...object });
       object.time = change.time;
       if (object.kind === 'spinner' && change.endTime !== undefined) object.endTime = change.endTime;
       updated.push(object);
     }
     if (!updated.length) return;
-    const rank = new Map(order.map((id, index) => [id, index]));
-    this.data.hitObjects.sort((a, b) => a.time - b.time || (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length));
+    this.data.hitObjects.sort(compareObjects);
     this.beginBatch();
     try {
-      this.emit({ type: 'objects-updated', objects: updated });
+      this.emit({ type: 'objects-updated', objects: updated, before });
       this.recalculateCombo();
     } finally { this.endBatch(); }
   }
@@ -405,18 +505,20 @@ export class EditorBeatmap {
   setSliderGeometry(id: string, curvePoints: readonly PathPoint[], pixelLength: number | null): void {
     const object = this.getObject(id);
     if (!object || object.kind !== 'slider' || curvePoints.length < 2) return;
+    const before = [{ ...object }];
     object.curvePoints = curvePoints.map((point) => ({ ...point }));
     object.x = curvePoints[0].x;
     object.y = curvePoints[0].y;
     object.pixelLength = pixelLength;
-    this.emit({ type: 'objects-updated', objects: [object] });
+    this.emit({ type: 'objects-updated', before, objects: [object] });
   }
 
   setNewCombo(id: string, value: boolean): void {
     const obj = this.getObject(id);
     if (!obj) return;
+    const before = [{ ...obj }];
     obj.newCombo = value;
-    this.emit({ type: 'objects-updated', objects: [obj] });
+    this.emit({ type: 'objects-updated', before, objects: [obj] });
     this.recalculateCombo();
   }
 
@@ -424,7 +526,10 @@ export class EditorBeatmap {
   setSliderSpanCount(id: string, spanCount: number): void {
     const obj = this.getObject(id);
     if (!obj || obj.kind !== 'slider') return;
+    const before = [{ ...obj }];
     const next = Math.max(1, Math.round(spanCount));
+    obj.edgeSounds = obj.edgeSounds.slice();
+    obj.edgeSets = obj.edgeSets.slice();
     const previous = obj.spanCount;
     obj.spanCount = next;
     if (previous !== next) invalidateRawNodeStrings(obj);
@@ -439,7 +544,7 @@ export class EditorBeatmap {
         ...(obj.hitSample.additionSetInherit ? { additionSetInherit: true } : null),
       });
     obj.edgeSets.length = next + 1;
-    this.emit({ type: 'objects-updated', objects: [obj] });
+    this.emit({ type: 'objects-updated', before, objects: [obj] });
   }
 
   /** 拖尾提交：spanCount/pixelLength 与完整节点音效表一次写入、一次事件（撤还原表不丢自定义节点音效）。 */
@@ -449,23 +554,31 @@ export class EditorBeatmap {
     pixelLength: number | null,
     edgeSounds: readonly HitSoundFlags[],
     edgeSets: readonly EdgeSets[],
+    rawNodes?: Pick<NonNullable<HitObject['raw']>, 'edgeSounds' | 'edgeSets'>,
   ): void {
     const obj = this.getObject(id);
     if (!obj || obj.kind !== 'slider') return;
+    const before = [{ ...obj }];
     const nextSpans = Math.max(1, Math.round(spanCount));
-    if (obj.raw && obj.spanCount !== nextSpans) invalidateRawNodeStrings(obj);
+    if (obj.spanCount !== nextSpans) {
+      invalidateRawNodeStrings(obj);
+      if (rawNodes?.edgeSounds !== undefined || rawNodes?.edgeSets !== undefined) {
+        obj.raw = { ...obj.raw, ...rawNodes };
+      }
+    }
     obj.spanCount = nextSpans;
     obj.pixelLength = pixelLength;
     obj.edgeSounds = edgeSounds.map((flags) => ({ ...flags }));
     obj.edgeSets = edgeSets.map((sets) => ({ ...sets }));
-    this.emit({ type: 'objects-updated', objects: [obj] });
+    this.emit({ type: 'objects-updated', before, objects: [obj] });
   }
 
   setHitSound(id: string, hitSound: HitSoundFlags): void {
     const obj = this.getObject(id);
     if (!obj) return;
+    const before = [{ ...obj }];
     obj.hitSound = { ...hitSound };
-    this.emit({ type: 'objects-updated', objects: [obj] });
+    this.emit({ type: 'objects-updated', before, objects: [obj] });
   }
 
   /** 滑条节点级 hitSound（edgeSounds[nodeIndex]）；越界/非滑条无操作。 */
@@ -473,8 +586,10 @@ export class EditorBeatmap {
     const obj = this.getObject(id);
     if (!obj || obj.kind !== 'slider') return;
     if (nodeIndex < 0 || nodeIndex >= obj.edgeSounds.length) return;
+    const before = [{ ...obj }];
+    obj.edgeSounds = obj.edgeSounds.slice();
     obj.edgeSounds[nodeIndex] = { ...flags };
-    this.emit({ type: 'objects-updated', objects: [obj] });
+    this.emit({ type: 'objects-updated', before, objects: [obj] });
   }
 
   /** 滑条节点级 bank 组（edgeSets[nodeIndex]）；越界/非滑条无操作。 */
@@ -482,25 +597,48 @@ export class EditorBeatmap {
     const obj = this.getObject(id);
     if (!obj || obj.kind !== 'slider') return;
     if (nodeIndex < 0 || nodeIndex >= obj.edgeSets.length) return;
+    const before = [{ ...obj }];
+    obj.edgeSets = obj.edgeSets.slice();
     obj.edgeSets[nodeIndex] = { ...sets };
-    this.emit({ type: 'objects-updated', objects: [obj] });
+    this.emit({ type: 'objects-updated', before, objects: [obj] });
   }
 
   setHitSample(id: string, hitSample: HitSample): void {
     const obj = this.getObject(id);
     if (!obj) return;
+    const before = [{ ...obj }];
     obj.hitSample = { ...hitSample };
-    this.emit({ type: 'objects-updated', objects: [obj] });
+    this.emit({ type: 'objects-updated', before, objects: [obj] });
   }
 
   /**
    * 写谱面音效文件表（2026-10-08）：key = 查找键（小写文件名去扩展名，如 soft-hitclap2）；
    * source = null → 删除该文件。来源按值拷贝。
    */
-  setSampleFile(key: string, source: BeatmapSampleSource | null): void {
-    if (source) this.data.sampleFiles[key] = structuredClone(source);
-    else delete this.data.sampleFiles[key];
-    this.emit({ type: 'sample-files-changed' });
+  setSampleFile(key: string, source: BeatmapSampleSource | null, opts?: { recordUnmounted?: boolean }): void {
+    if (source) {
+      this.data.sampleFiles[key] = structuredClone(source);
+      if (this.data.unmountedSampleKeys?.length) {
+        const next = this.data.unmountedSampleKeys.filter((k) => k !== key);
+        if (next.length > 0) this.data.unmountedSampleKeys = next;
+        else delete this.data.unmountedSampleKeys;
+      }
+    } else {
+      delete this.data.sampleFiles[key];
+      if (opts?.recordUnmounted === false) {
+        if (this.data.unmountedSampleKeys?.length) {
+          const next = this.data.unmountedSampleKeys.filter((k) => k !== key);
+          if (next.length > 0) this.data.unmountedSampleKeys = next;
+          else delete this.data.unmountedSampleKeys;
+        }
+      } else if (parseSampleFileKey(key) !== null) {
+        const prev = this.data.unmountedSampleKeys ?? [];
+        if (!prev.includes(key)) {
+          this.data.unmountedSampleKeys = [...prev, key];
+        }
+      }
+    }
+    this.emit({ type: 'sample-files-changed', changedKeys: [key] });
   }
 
   /** 设置或清除音效序号组自定义名称（编辑器扩展，触发面板/圆盘刷新）。 */
@@ -524,35 +662,98 @@ export class EditorBeatmap {
 
   // ---- 控制点 ----
 
-  addTimingPoint(row: TimingPointRow): void {
-    this.controlPoints.add(row);
-    this.emit({ type: 'control-points-changed' });
+  getTimingPointById(id: string) { return this.controlPoints.getTimingPointById(id); }
+
+  addTimingPoint(row: TimingPointRow, slot = -1): boolean {
+    const added = this.controlPoints.addAtSlot(row, slot);
+    this.emit({ type: 'control-points-changed', added: [added], updated: [], removedIds: [] });
+    return true;
+  }
+
+  private emitTimingDiff(previous: TimingPointRow[]): void {
+    const old = new Map(previous.map(row => [row.id, row]));
+    const rows = this.controlPoints.rows;
+    this.emit({
+      type: 'control-points-changed',
+      added: rows.filter(row => !old.has(row.id)),
+      updated: rows.filter(row => old.has(row.id) && JSON.stringify(old.get(row.id)) !== JSON.stringify(row)),
+      orderedIds: new Set(rows.filter(row => old.has(row.id) && compareTimingPoints(old.get(row.id)!, row) !== 0)
+        .map(row => row.id!)),
+      removedIds: previous.filter(row => !this.getTimingPointById(row.id!)).map(row => row.id!),
+    });
   }
 
   replaceTimingPoints(rows: TimingPointRow[]): void {
+    const previous = this.controlPoints.rows.slice();
     this.controlPoints.replaceAll(structuredClone(rows));
-    this.timingGeneration++;
-    this.emit({ type: 'control-points-changed' });
+    const removed = new Set<string>();
+    for (const { id } of previous) {
+      if (id && !removed.has(id) && !this.getTimingPointById(id)) {
+        removed.add(id);
+        this.removedTiming.set(id, this.timingRemovalVersion(id) + 1);
+      }
+    }
+    this.emitTimingDiff(previous);
   }
 
   removeTimingPoint(row: TimingPointRow): boolean {
-    if (!this.controlPoints.remove(row)) return false;
-    this.emit({ type: 'control-points-changed' });
+    return !!row.id && this.removeTimingPointById(row.id);
+  }
+
+  removeTimingPointById(id: string): boolean {
+    if (!this.controlPoints.removeTimingPointById(id)) return false;
+    this.removedTiming.set(id, this.timingRemovalVersion(id) + 1);
+    this.emit({ type: 'control-points-changed', added: [], updated: [], removedIds: [id] });
     return true;
+  }
+
+  recordRemoteTimingRemoval(id: string): boolean {
+    if (this.removeTimingPointById(id)) return true;
+    // Invalidate a pending local undo without tracking unknown remote IDs.
+    if (this.removedTiming.has(id)) this.removedTiming.set(id, this.timingRemovalVersion(id) + 1);
+    return false;
+  }
+
+  pruneRemovedTiming(retainedIds: ReadonlySet<string>): void {
+    for (const id of this.removedTiming.keys()) if (!retainedIds.has(id)) this.removedTiming.delete(id);
+  }
+
+  updateTimingPoints(updates: ReadonlyMap<string, { after: TimingPointRow; slot?: number }>): Map<string, number> {
+    const orderedIds = new Set<string>();
+    for (const [id, { after }] of updates) {
+      const before = this.getTimingPointById(id);
+      if (before && compareTimingPoints(before, after) !== 0) orderedIds.add(id);
+    }
+    const slots = this.controlPoints.updateTimingPoints(updates);
+    const updated = [...slots.keys()].map(id => this.getTimingPointById(id)!);
+    if (updated.length) this.emit({ type: 'control-points-changed', added: [], removedIds: [], updated, orderedIds });
+    return slots;
   }
 
   updateTimingPoint(before: TimingPointRow, after: TimingPointRow): boolean {
-    if (!this.controlPoints.remove(before)) return false;
-    this.controlPoints.add(after);
-    this.emit({ type: 'control-points-changed' });
+    return !!before.id && this.updateTimingPointById(before.id, after);
+  }
+
+  updateTimingPointById(id: string, after: TimingPointRow): boolean {
+    const before = this.getTimingPointById(id);
+    if (!before || !this.controlPoints.updateTimingPointById(id, after)) return false;
+    this.emit({ type: 'control-points-changed', added: [], updated: [this.getTimingPointById(id)!], removedIds: [],
+      ...(compareTimingPoints(before, after) !== 0 ? { orderedIds: new Set([id]) } : {}) });
     return true;
   }
 
-  restoreTimingPointAtSlot(before: TimingPointRow, after: TimingPointRow, slotIndex: number): boolean {
-    if (!this.controlPoints.remove(before)) return false;
-    this.controlPoints.addAtSlot(after, slotIndex);
-    this.emit({ type: 'control-points-changed' });
+  restoreTimingPointAtSlot(before: TimingPointRow, after: TimingPointRow, slot: number): boolean {
+    return !!before.id && this.restoreTimingPointAtSlotById(before.id, after, slot);
+  }
+
+  restoreTimingPointAtSlotById(id: string, after: TimingPointRow, slot: number): boolean {
+    if (!this.controlPoints.restoreTimingPointAtSlotById(id, after, slot)) return false;
+    this.emit({ type: 'control-points-changed', added: [], updated: [this.getTimingPointById(id)!], removedIds: [], orderedIds: new Set([id]) });
     return true;
+  }
+
+  restoreTimingPointById(id: string, after: TimingPointRow, slot = -1): boolean {
+    return this.restoreTimingPointAtSlotById(id, after, slot);
   }
 
   // ---- 元数据 / 难度 ----
@@ -569,14 +770,21 @@ export class EditorBeatmap {
 
   /** 更新 [General] 谱面常规设置。 */
   setGeneralSettings(patch: Partial<GeneralSettings>): void {
-    const prevStack = this.data.general.stackLeniency;
-    Object.assign(this.data.general, patch);
-    this.emit({ type: 'general-changed' });
-    if (this.data.general.stackLeniency !== prevStack) {
-      this.emit({ type: 'difficulty-changed' });
-    } else {
-      this.emit({ type: 'metadata-changed' });
+    const general = this.data.general as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete general[key];
+      else general[key] = value;
     }
+    this.emit({ type: 'general-changed' });
+  }
+
+  /** Live sends the full General section, omitting unset optional fields. */
+  replaceGeneralSettings(next: GeneralSettings): void {
+    this.data.general = structuredClone(next);
+    for (const key of Object.keys(this.data.general) as (keyof GeneralSettings)[]) {
+      if (this.data.general[key] === undefined) delete this.data.general[key];
+    }
+    this.emit({ type: 'general-changed' });
   }
 
   /** 更新 [Colours] Combo 与自定义滑条配色。 */

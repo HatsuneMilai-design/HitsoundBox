@@ -3,12 +3,22 @@
 // 最外层 end() 把缓冲折叠为一步；缓冲为空（无实际变化）则不入栈。
 
 import type { EditorBeatmap } from '../beatmap/editorBeatmap';
-import type { EditorCommand } from './commands';
+import { conflictKeysIntersect } from '../live/protocol';
+import { CommandGroup, outcome, type CommandApplyResult, type EditorCommand } from './commands';
+
+export interface EditorHistorySnapshot {
+  undoStack: EditorCommand[];
+  redoStack: EditorCommand[];
+  removedTiming: Map<string, number>;
+  dirtyFlag: boolean;
+  editRevision: number;
+}
 
 export class EditorHistory {
   private undoStack: EditorCommand[] = [];
   private redoStack: EditorCommand[] = [];
   private transactionDepth = 0;
+  private closedTransactions = 0;
   private transactionBuffer: EditorCommand[] = [];
   private transactionLabel: string | undefined;
   private dirtyFlag = false;
@@ -38,8 +48,22 @@ export class EditorHistory {
   }
 
   private notify(): void {
-    for (const l of this.listeners) l();
+    let hasError = false;
+    let firstError: unknown;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        if (!hasError) {
+          firstError = error;
+          hasError = true;
+        }
+      }
+    }
+    if (hasError) throw firstError;
   }
+
+  public notifyListeners(): void { this.notify(); }
 
   get dirty(): boolean {
     return this.dirtyFlag;
@@ -83,6 +107,7 @@ export class EditorHistory {
     const flag = source === 'live' ? 'liveReadOnly' : 'readOnlyFlag';
     if (this[flag] === readOnly) return;
     this[flag] = readOnly;
+    if (readOnly) this.finishTransactions();
     this.notify();
   }
 
@@ -106,18 +131,31 @@ export class EditorHistory {
   execute(command: EditorCommand): void {
     if (!this.canExecute(command)) return;
     const gen = this.replacementGeneration;
-    command.do(this.model);
+    if (command.do(this.model)?.applied === false) return;
     if (this.replacementGeneration !== gen) return;
-    this.recordExecuted(command);
+    this.recordExecuted([command]);
     this.notify();
   }
 
-  private recordExecuted(command: EditorCommand): void {
+  private pruneTiming(): void {
+    const retained = new Set<string>();
+    for (const stack of [this.undoStack, this.redoStack, this.transactionBuffer]) {
+      for (const command of stack) command.referencedTimingIds?.forEach(id => retained.add(id));
+    }
+    this.model.pruneRemovedTiming(retained);
+  }
+
+  private recordExecuted(commands: EditorCommand[]): void {
+    if (!commands.length) return;
+    const discarded = this.redoStack.length > 0;
     this.redoStack = [];
     this.dirtyFlag = true;
-    this.editRevision++;
-    if (this.transactionDepth > 0) this.transactionBuffer.push(command);
-    else this.pushUndo(command);
+    this.editRevision += commands.length;
+    const stack = this.transactionDepth ? this.transactionBuffer : this.undoStack;
+    for (const command of commands) stack.push(command);
+    const overflow = this.undoStack.length - this.capacity;
+    if (overflow > 0) this.undoStack.splice(0, overflow);
+    if (discarded || overflow > 0) this.pruneTiming();
   }
 
   /**
@@ -134,61 +172,59 @@ export class EditorHistory {
       try {
         for (const command of commands) {
           if (!this.canExecute(command)) continue;
-          command.do(this.model);
+          const result = command.do(this.model);
           if (this.replacementGeneration !== gen) return;
-          completed.push(command);
+          if (result?.applied !== false) completed.push(command);
         }
       } catch (error) {
         for (let i = completed.length - 1; i >= 0 && this.replacementGeneration === gen; i--) {
           completed[i].undo(this.model);
         }
         rolledBack = this.replacementGeneration === gen;
+        if (rolledBack) this.pruneTiming();
         throw error;
       }
-      for (const command of completed) this.recordExecuted(command);
+      this.recordExecuted(completed);
       if (completed.length) this.notify();
     } finally {
       this.model.endBatch(rolledBack);
     }
   }
 
-  undo(): void {
-    if (this.transactionDepth > 0) throw new Error('事务进行中不能 undo');
-    if (!this.canUndo) return;
-    const command = this.undoStack.pop();
-    if (!command) return;
-    // 复合步（事务折叠）撤销 = 逐条反向回放，事件合并派发。
+  undo(): CommandApplyResult { return this.replay(true); }
+
+  redo(): CommandApplyResult { return this.replay(false); }
+
+  private replay(reverse: boolean): CommandApplyResult {
+    if (this.transactionDepth > 0) throw new Error('事务进行中不能 ' + (reverse ? 'undo' : 'redo'));
+    if (reverse ? !this.canUndo : !this.canRedo) return outcome(false);
+    const command = (reverse ? this.undoStack : this.redoStack).pop()!;
     const gen = this.replacementGeneration;
     this.model.beginBatch();
+    let result: CommandApplyResult;
     try {
-      command.undo(this.model);
+      result = (reverse ? command.undo(this.model) : command.do(this.model)) ?? outcome(true);
     } finally {
       this.model.endBatch();
     }
-    if (this.replacementGeneration !== gen) return;
-    this.redoStack.push(command);
-    this.dirtyFlag = true;
-    this.editRevision++;
+    if (this.replacementGeneration !== gen) return outcome(false);
+    if (result.applied) {
+      if (reverse) this.redoStack.push(command);
+      else this.pushUndo(command);
+      this.dirtyFlag = true;
+      this.editRevision++;
+    }
+    if (!result.applied || result.skippedConflicts) this.pruneTiming();
     this.notify();
+    return result;
   }
 
-  redo(): void {
-    if (this.transactionDepth > 0) throw new Error('事务进行中不能 redo');
-    if (!this.canRedo) return;
-    const command = this.redoStack.pop();
-    if (!command) return;
-    const gen = this.replacementGeneration;
-    this.model.beginBatch();
-    try {
-      command.do(this.model);
-    } finally {
-      this.model.endBatch();
-    }
-    if (this.replacementGeneration !== gen) return;
-    this.pushUndo(command);
-    this.dirtyFlag = true;
-    this.editRevision++;
-    this.notify();
+  /** A revoked gesture may still deliver its matching pointer-up after the lock. */
+  finishTransactions(): void {
+    if (!this.transactionDepth) return;
+    this.closedTransactions += this.transactionDepth;
+    this.transactionDepth = 1;
+    this.end();
   }
 
   begin(label?: string): void {
@@ -199,13 +235,42 @@ export class EditorHistory {
     this.transactionDepth++;
   }
 
+  captureSnapshot(): EditorHistorySnapshot {
+    if (this.transactionDepth > 0) this.finishTransactions();
+    return {
+      undoStack: [...this.undoStack],
+      redoStack: [...this.redoStack],
+      removedTiming: this.model.captureRemovedTiming(),
+      dirtyFlag: this.dirtyFlag,
+      editRevision: this.editRevision,
+    };
+  }
+
+  restoreSnapshot(snap: EditorHistorySnapshot, options?: { silent?: boolean }): void {
+    this.replacementGeneration++;
+    this.undoStack = [...snap.undoStack];
+    this.redoStack = [...snap.redoStack];
+    this.transactionBuffer = [];
+    this.transactionLabel = undefined;
+    this.dirtyFlag = snap.dirtyFlag;
+    this.editRevision = snap.editRevision;
+    this.model.restoreRemovedTiming(snap.removedTiming);
+    this.pruneTiming();
+    if (!options?.silent) this.notify();
+  }
+
+  pruneRemovedTiming(): void {
+    this.pruneTiming();
+  }
+
   /** 清空双栈与 dirty（导入/恢复工程 = 新基线）。事务进行中调用会抛错。 */
-  clear(): void {
+  clear(options?: { skipPrune?: boolean }): void {
     if (this.transactionDepth > 0) throw new Error('事务进行中不能 clear');
     this.replacementGeneration++;
     this.undoStack = [];
     this.redoStack = [];
     this.transactionBuffer = [];
+    if (!options?.skipPrune) this.pruneTiming();
     this.transactionLabel = undefined;
     this.dirtyFlag = false;
     this.editRevision++;
@@ -213,6 +278,10 @@ export class EditorHistory {
   }
 
   end(): void {
+    if (!this.transactionDepth && this.closedTransactions) {
+      this.closedTransactions--;
+      return;
+    }
     if (this.transactionDepth === 0) throw new Error('end() 没有匹配的 begin()');
     this.transactionDepth--;
     if (this.transactionDepth > 0) return;
@@ -223,22 +292,36 @@ export class EditorHistory {
     const label = this.transactionLabel ?? commands[0].label;
     this.transactionLabel = undefined;
 
-    this.pushUndo({
-      label,
-      changesGeometry: commands.some((command) => command.changesGeometry),
-      do(bm) {
-        for (const c of commands) c.do(bm);
-      },
-      undo(bm) {
-        for (let i = commands.length - 1; i >= 0; i--) commands[i].undo(bm);
-      },
-    });
+    this.pushUndo(new CommandGroup(label, commands));
     this.notify();
   }
 
   private pushUndo(command: EditorCommand): void {
     this.undoStack.push(command);
-    if (this.undoStack.length > this.capacity) this.undoStack.shift();
+    if (this.undoStack.length > this.capacity) {
+      this.undoStack.shift();
+      this.pruneTiming();
+    }
+  }
+
+  invalidateConflictingCommands(conflictKeys: ReadonlySet<string>): void {
+    if (!conflictKeys.size) return this.discardReplacedModelCommands();
+    this.replacementGeneration++;
+    const keep = (cmd: EditorCommand): boolean => {
+      if (cmd instanceof CommandGroup) {
+        cmd.commands = cmd.commands.filter(keep);
+        return !!cmd.commands.length;
+      }
+      if (cmd.retainUnconflicted) {
+        return cmd.retainUnconflicted(key => conflictKeysIntersect(new Set([key]), conflictKeys));
+      }
+      return !cmd.conflictKeys?.length || !conflictKeysIntersect(new Set(cmd.conflictKeys), conflictKeys);
+    };
+    this.undoStack = this.undoStack.filter(keep);
+    this.redoStack = this.redoStack.filter(keep);
+    this.transactionBuffer = this.transactionBuffer.filter(keep);
+    this.pruneTiming();
+    this.markUnsaved();
   }
 
   /** A server correction invalidates commands bound to the old model, even during a drag. */
@@ -247,6 +330,7 @@ export class EditorHistory {
     this.undoStack = [];
     this.redoStack = [];
     this.transactionBuffer = [];
+    this.pruneTiming();
     this.markUnsaved();
   }
 }

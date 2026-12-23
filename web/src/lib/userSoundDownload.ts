@@ -189,7 +189,7 @@ export function sanitizeDownloadSegment(raw: string, fallback = 'untitled'): str
   if (!out || out === '.' || out === '..') {
     out = fallback;
   }
-  const stem = out.split('.')[0]?.toUpperCase() ?? '';
+  const stem = out.split('.')[0]?.trimEnd().toUpperCase() ?? '';
   if (RESERVED_WINDOWS_NAMES.has(stem)) {
     out = `_${out}`;
   }
@@ -207,8 +207,12 @@ function sanitizeRelativeArchivePath(rawPath: string): string {
     .join('/');
 }
 
+function foldCollisionKey(value: string): string {
+  return value.normalize('NFC').toUpperCase().toLowerCase();
+}
+
 function deduplicateArchivePath(path: string, seenLower: Set<string>): string {
-  const lower = path.toLowerCase();
+  const lower = foldCollisionKey(path);
   if (!seenLower.has(lower)) {
     seenLower.add(lower);
     return path;
@@ -222,7 +226,7 @@ function deduplicateArchivePath(path: string, seenLower: Set<string>): string {
   let n = 2;
   for (;;) {
     const candidate = `${dir}${stem} (${n})${ext}`;
-    const candidateLower = candidate.toLowerCase();
+    const candidateLower = foldCollisionKey(candidate);
     if (!seenLower.has(candidateLower)) {
       seenLower.add(candidateLower);
       return candidate;
@@ -239,13 +243,13 @@ export function buildLibraryFolderNames(
   for (const lib of libraries) {
     const name = sanitizeDownloadSegment(lib.library_name, `library-${lib.id}`);
     sanitized.set(lib.id, name);
-    const key = name.toLowerCase();
+    const key = foldCollisionKey(name);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const result = new Map<number, string>();
   for (const lib of libraries) {
     const base = sanitized.get(lib.id)!;
-    const isDup = (counts.get(base.toLowerCase()) ?? 0) > 1;
+    const isDup = (counts.get(foldCollisionKey(base)) ?? 0) > 1;
     result.set(lib.id, isDup ? `${base} (#${lib.id})` : base);
   }
   return result;

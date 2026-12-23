@@ -118,7 +118,7 @@ it.each(['onUndo', 'onRedo', 'undo-btn', 'redo-btn'] as const)('ends a held volu
     history.execute({ label: 'previous', do: vi.fn(), undo: vi.fn() });
     if (redo) history.undo();
     const end = vi.spyOn(history, 'end');
-    const env = { history, placement: { cancel: () => false, isPlacing: false }, a: { id: redo ? 'redo' : 'undo' },
+    const env = { history, showHistoryConflicts: vi.fn(), placement: { cancel: () => false, isPlacing: false }, a: { id: redo ? 'redo' : 'undo' },
       liveReadOnlyRef: {}, objectVolumeAbortRef: {}, objectVolumeTxnRef: {}, endVolumeDragsRef: {},
       endTimingVolumeDrag: vi.fn(), cancelVolumeLane: vi.fn(), useLayoutEffect: (fn: () => void) => fn() };
     const { handlers, begin, finish } = new Function(...Object.keys(env),
@@ -344,4 +344,128 @@ it.each(['web', 'desktop'])('routes nested lane targets to the %s timeline wheel
   expect(inTimeline({ target }, null)).toBe(true);
   expect(inTimeline({ target: document.body }, null)).toBe(false);
   expect(inTimeline({ target: document.body }, document.body)).toBe(true);
+});
+
+it('renders a fixed-center DOM playhead overlay aligned to the main timeline center', () => {
+  const strokedStyles: Array<string | CanvasGradient | CanvasPattern> = [];
+  const arcX: number[] = [];
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    scale: vi.fn(),
+    clearRect: vi.fn(),
+    beginPath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    arc: vi.fn((x: number) => {
+      arcX.push(x);
+    }),
+    fill: vi.fn(),
+    stroke: vi.fn(function (this: { strokeStyle: string | CanvasGradient | CanvasPattern }) {
+      strokedStyles.push(this.strokeStyle);
+    }),
+    strokeStyle: '',
+    fillStyle: '',
+    lineWidth: 0,
+  };
+  const rafQueue: FrameRequestCallback[] = [];
+  let canvasWidth = 200;
+  const viewportListeners = new Set<() => void>();
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+  const origGetContext = dom.window.HTMLCanvasElement.prototype.getContext;
+  const origGetRect = dom.window.HTMLCanvasElement.prototype.getBoundingClientRect;
+  globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  });
+  globalThis.cancelAnimationFrame = vi.fn();
+  dom.window.HTMLCanvasElement.prototype.getContext = vi.fn(() => ctx) as typeof origGetContext;
+  dom.window.HTMLCanvasElement.prototype.getBoundingClientRect = vi.fn(
+    () => new dom.window.DOMRect(0, 0, canvasWidth, 100),
+  );
+
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const getCurrentTime = vi.fn(() => 900);
+  const props = {
+    visible: true,
+    compact: false,
+    onClose: vi.fn(),
+    getVisibleRange: () => ({ start: 0, end: 1000 }),
+    getCenterTime: () => 500,
+    getTimelineRect: () => ({ left: 0, width: 200 }),
+    getCurrentTime,
+    subscribeViewport: (fn: () => void) => {
+      viewportListeners.add(fn);
+      return () => {
+        viewportListeners.delete(fn);
+      };
+    },
+    subscribeClock: () => () => {},
+    getObjects: () => [{ id: 'center-node', time: 500, volume: 80, selected: false }],
+    getInheritedVolume: () => 100,
+    onDragBegin: () => true,
+    onSetVolumes: vi.fn(),
+    onDragEnd: vi.fn(),
+    onDragCancel: vi.fn(),
+    viewRev: 1,
+  } satisfies TimelineVolumeLaneProps;
+
+  try {
+    flushSync(() => root.render(createElement(TimelineVolumeLane, props)));
+    const region = host.querySelector('[role="region"]')!;
+    const marker = region.querySelector<HTMLElement>('[data-testid="timeline-volume-centre-marker"]')!;
+    expect(marker).not.toBeNull();
+    expect(marker.getAttribute('aria-hidden')).toBe('true');
+    expect(marker.classList.contains('left-1/2')).toBe(true);
+    expect(marker.classList.contains('-translate-x-1/2')).toBe(true);
+    expect(marker.classList.contains('w-[1.5px]')).toBe(true);
+    expect(marker.classList.contains('pointer-events-none')).toBe(true);
+    expect(marker.classList.contains('bg-[#ff66ab]/70')).toBe(true);
+
+    // Equal widths (200 vs 200): falls back to CSS left-1/2.
+    expect(rafQueue.length).toBeGreaterThan(0);
+    while (rafQueue.length > 0) rafQueue.shift()!(0);
+    expect(marker.style.left).toBe('');
+    expect(ctx.stroke).toHaveBeenCalledTimes(4); // 3 guide lines + 1 volume stem.
+    expect(arcX[0]).toBe(100);
+    expect(strokedStyles).not.toContain('rgba(255, 102, 171, 0.7)');
+    expect(getCurrentTime).not.toHaveBeenCalled();
+
+    // Unequal widths (e.g., coarse pointer controls: volume canvas 210px vs timeline 200px).
+    canvasWidth = 210;
+    arcX.length = 0;
+    strokedStyles.length = 0;
+    expect(viewportListeners.size).toBe(1);
+    for (const fn of viewportListeners) fn();
+    while (rafQueue.length > 0) rafQueue.shift()!(0);
+    expect(marker.style.left).toBe('100px');
+    expect(arcX[0]).toBe(100);
+    expect(strokedStyles).not.toContain('rgba(255, 102, 171, 0.7)');
+    expect(getCurrentTime).not.toHaveBeenCalled();
+  } finally {
+    root.unmount();
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCaf;
+    dom.window.HTMLCanvasElement.prototype.getContext = origGetContext;
+    dom.window.HTMLCanvasElement.prototype.getBoundingClientRect = origGetRect;
+  }
+});
+
+it('shows the skipped count only for partial history conflicts and explains a fully skipped undo', () => {
+  const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('function showHistoryConflicts');
+  const { outputText } = ts.transpileModule(source.slice(start, source.indexOf('export default function EditorView', start)),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  const info = vi.fn();
+  const show = new Function('toast', outputText + 'return showHistoryConflicts;')({ info });
+  show({ applied: true });
+  expect(info).not.toHaveBeenCalled();
+  show({ applied: true, skippedConflicts: 3 });
+  expect(info).toHaveBeenLastCalledWith('已撤销本人修改，跳过 3 项他人已改动的冲突内容');
+  show({ applied: false, skippedConflicts: 1 });
+  expect(info).toHaveBeenLastCalledWith('该步骤内容已被他人修改，已跳过撤回');
+  show({ applied: true, skippedConflicts: 2 }, true);
+  expect(info).toHaveBeenLastCalledWith('已重做本人修改，跳过 2 项他人已改动的冲突内容');
 });

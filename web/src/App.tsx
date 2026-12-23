@@ -8,6 +8,8 @@ import { usePageTransition } from './lib/pageTransition'
 import LibraryPage from './pages/LibraryPage'
 import { Toaster } from '@/components/ui/sonner'
 import { cancelAll, ConfirmDialogHost } from '@/components/ui/confirm-dialog'
+import BrowserCompatibilityWarning from '@/components/BrowserCompatibilityWarning'
+import { detectUnsupportedAudioBrowser, isBrowserAudioWarningDismissed } from '@/lib/browserCompatibility'
 import TutorialGate from '@/components/tutorial/TutorialGate'
 import GlobalVolumeHud from '@/components/GlobalVolumeHud'
 import UserSoundDownloadTray from '@/components/UserSoundDownloadTray'
@@ -62,6 +64,9 @@ export default function App() {
   )
 }
 function MainApp() {
+  // Tutorial captures focus in a layout effect, so block it from the first render.
+  const [warningBrowser] = useState(() => isBrowserAudioWarningDismissed() ? null : detectUnsupportedAudioBrowser())
+  const [compatWarningOpen, setCompatWarningOpen] = useState(warningBrowser !== null)
   const adaptDevice = useDeviceAdaptation()
   const mascotSettings = useMascotSettings()
   const webSettings = useWebSettings()
@@ -197,6 +202,11 @@ function MainApp() {
         </Suspense>
       )}
       <ConfirmDialogHost />
+      <BrowserCompatibilityWarning
+        initialBrowser={warningBrowser}
+        onOpenChange={setCompatWarningOpen}
+        onOpenDownload={() => useStore.getState().setView('download')}
+      />
       <Toaster theme="dark" visibleToasts={adaptDevice && shownView === 'editor' ? 1 : undefined} position={shownView === 'editor' ? 'top-left' : 'bottom-right'} toastOptions={shownView === 'editor' ? {
         style: { maxHeight: adaptDevice ? 'var(--editor-toast-height, max(48px, calc(100dvh - var(--editor-toast-top, 56px) - 12px)))' : 'max(48px, calc(100dvh - var(--editor-toast-top, 56px) - 12px))', overflowY: 'auto' },
       } : undefined} style={shownView === 'editor' ? {
@@ -207,7 +217,7 @@ function MainApp() {
         width: 'var(--editor-toast-width, min(360px, calc(100vw - 16px)))',
         zIndex: 105,
       } : { zIndex: 105 }} />
-      <TutorialGate activeView={profileView(shownView, shownUserId, user?.osu_id ?? null)} />
+      <TutorialGate blocked={compatWarningOpen} activeView={profileView(shownView, shownUserId, user?.osu_id ?? null)} />
       {transferUserId !== null && (
         <Suspense fallback={null}>
           <EditorTransferGate key={transferUserId} userId={transferUserId} api={transferApi} onAccept={(transfer) => {

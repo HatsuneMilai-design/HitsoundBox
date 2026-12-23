@@ -36,8 +36,8 @@ it('drops missing raw and invalidates stale node strings on remote span changes'
   map.addObject({ ...circle, raw: { hitSample: 'stale' } });
   map.addObject(slider);
   const raw = { hitSample: '0:0:0:0:', edgeSounds: '0|0|0', edgeSets: '0:0|0:0|0:0' };
-  applyRemoteOpToBeatmap(map, { kind: 'update-objects', objects: [
-    circle, { ...createSlider({ ...slider, spanCount: 1, edgeSounds: undefined, edgeSets: undefined }), raw },
+  applyRemoteOpToBeatmap(map, { kind: 'patch-objects', patches: [
+    { id: circle.id, raw: null }, { id: slider.id, spanCount: 1, raw: JSON.stringify(raw) },
   ] });
   expect.soft(map.getObject('c')).not.toHaveProperty('raw');
   expect(map.getObject('s')?.raw).toEqual({ hitSample: raw.hitSample });

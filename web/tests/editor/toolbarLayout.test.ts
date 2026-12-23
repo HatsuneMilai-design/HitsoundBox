@@ -5,6 +5,9 @@
 // 数据模型在 src/editor/toolbarLayout.ts；EditorView 按 id → handler 装配
 // （Record 类型强制穷尽，缺接线即编译错误）。
 
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { EditorMenuBar } from '@/editor/EditorMenuBar';
 import { describe, expect, it } from 'vitest';
 import { EDITOR_DIVISORS } from '@/editor/timeline/grid';
 import {
@@ -17,6 +20,8 @@ import {
   TOOL_RAIL_ACTIONS,
   TOOL_RAIL_ITEMS,
   TOPBAR_ALLOWED,
+  isMenuItemVisible,
+  visibleMenusForState,
   menuBarReducer,
   menuItemDisabledReason,
   menuItemIds,
@@ -32,6 +37,7 @@ import { PANEL_IDS, PANEL_TITLES } from '@/editor/layout/panelLayout';
 const REQUIRED_FEATURE_IDS = [
   // 文件（2026-10-08 用户定：工程 → 文件；去掉新建 / 打开本地工程 / 删除当前工程，保存 + 云端历史记录）
   'file.save',
+  'file.local-history',
   'file.history',
   // 文件导入导出
   'file.import-osu',
@@ -93,6 +99,35 @@ describe('顶部菜单栏（ppy 编辑器：点击弹出下拉菜单，不整页
     expect([...TOPBAR_ALLOWED]).toEqual(['back', 'menus', 'beatmap-link', 'fullscreen', 'edit-mode']);
   });
 
+  it('物件编辑只隐藏快速音效，切回音效专注恢复原菜单', () => {
+    const feature = menu('feature');
+    const id = 'feature.quick-hitsound';
+    const original = menuItemIds(feature);
+    expect(isMenuItemVisible(id)).toBe(true);
+    expect(isMenuItemVisible(id, { objectEditing: true })).toBe(false);
+    expect(isMenuItemVisible(id, { objectEditing: false })).toBe(true);
+    const [objects] = visibleMenusForState([feature], { objectEditing: true });
+    expect(menuItemIds(objects)).toEqual(original.slice(1));
+    const [sound] = visibleMenusForState([feature], { objectEditing: false });
+    expect(menuItemIds(sound)).toEqual(original);
+  });
+
+  it('快速音效的禁用原因只取决于编辑模式', () => {
+    expect(menuItemDisabledReason('feature.quick-hitsound', { hasContent: true, objectEditing: true })).toBe('仅音效专注模式可用');
+    expect(menuItemDisabledReason('feature.quick-hitsound', { hasContent: true, objectEditing: false })).toBeNull();
+  });
+
+  it('功能菜单从位置网格开始时，首项前没有分隔线', () => {
+    const feature = menu('feature');
+    const html = renderToStaticMarkup(createElement(EditorMenuBar, {
+      menus: [{ ...feature, items: feature.items.slice(1) }],
+      demoOpen: 'feature',
+      onItem: () => {},
+      renderDynamic: () => null,
+    }));
+    expect(html).toMatch(/data-testid="menu-panel-feature"[^>]*><button[^>]*data-testid="menu-item-feature\.position-grid"/);
+  });
+
   it('功能菜单（2026-10-08）= 鼠标右键快速加音效开关、位置网格、纯本地 ppy 基础书签、协同直播', () => {
     expect(menuItemIds(menu('feature'))).toEqual([
       'feature.quick-hitsound',
@@ -122,6 +157,7 @@ describe('顶部菜单栏（ppy 编辑器：点击弹出下拉菜单，不整页
     expect(menuItemIds(menu('file'))).toEqual([
       'file.save',
       'file.save-cloud',
+      'file.local-history',
       'file.history',
       'file.send',
       'file.inbox',
@@ -136,6 +172,7 @@ describe('顶部菜单栏（ppy 编辑器：点击弹出下拉菜单，不整页
       'file.export-hsb',
     ]);
     const items = menu('file').items;
+    expect(items.find((i) => i.id === 'file.local-history')?.dynamic).toBe(true);
     expect(items.find((i) => i.id === 'file.history')?.dynamic).toBe(true);
     expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual([
       'file.new-difficulty',

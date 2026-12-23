@@ -2,9 +2,106 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 316,
+  "publicEntries": 322,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "full-audit-editor-live-desktop-hardening",
+      "sources": [
+        "desktop/src-tauri/src/local_save.rs",
+        "desktop/src-tauri/src/frontend_ota.rs",
+        "desktop/src/editor/beatmap/editorBeatmap.ts",
+        "web/src/editor/beatmap/editorBeatmap.ts",
+        "desktop/src/editor/live/beatmapSync.ts",
+        "web/src/editor/live/beatmapSync.ts",
+        "desktop/src/editor/useProjectOps.ts",
+        "web/src/editor/useProjectOps.ts",
+        "web/cloud/src/liveRoom.ts",
+        "web/cloud/src/desktopReleases.ts"
+      ],
+      "basis": "Dual-end stability, security, live collaboration, editor rollback, MIDI export, workshop autosave, and desktop native installer/save hardening across Batches 1-4.",
+      "evidence": "编辑器、协同直播、音效工坊与桌面端多项稳定性与安全体验修复",
+      "sourceTimestamp": "2026-12-23T02:05:00.000Z"
+    },
+    {
+      "id": "cloud-history-delete-all-versions",
+      "sources": [
+        "web/cloud/src/editorSaves.ts",
+        "web/cloud/src/worker.ts",
+        "desktop/src/editor/cloud/cloudApi.ts",
+        "web/src/editor/cloud/cloudApi.ts",
+        "desktop/src/editor/CloudHistory.tsx",
+        "web/src/editor/CloudHistory.tsx",
+        "desktop/src/editor/CloudHistory.css",
+        "web/src/editor/CloudHistory.css",
+        "desktop/src/editor/useProjectOps.ts",
+        "web/src/editor/useProjectOps.ts"
+      ],
+      "basis": "Added atomic bulk delete for all cloud versions of a specific beatmap fileKey (with legacy pagination fallback), card header delete icon button next to Open Latest, and unified danger confirmDialog.",
+      "evidence": "云端图谱新增一键删除整张图谱全部版本",
+      "sourceTimestamp": "2026-12-21T04:18:00.000Z"
+    },
+    {
+      "id": "multi-red-line-segment-shift",
+      "sources": [
+        "desktop/src/editor/timeline/greenLineDrag.ts",
+        "web/src/editor/timeline/greenLineDrag.ts",
+        "desktop/src/editor/timeline/TimelineCanvas.ts",
+        "web/src/editor/timeline/TimelineCanvas.ts",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx"
+      ],
+      "basis": "Scoped Shift+left-drag and Ctrl/Cmd+Shift+left-drag on red lines in multi-red-line beatmaps to only shift green lines and hit objects within the dragged red line's active interval, clamping against adjacent red lines with 1ms separation and rejecting stale collaborative drags on remote collisions or object interval moves.",
+      "evidence": "多红线图支持按当前红线区间独立平移绿线与物件",
+      "sourceTimestamp": "2026-12-20T12:05:00.000Z"
+    },
+    {
+      "id": "live-broadcast-cloud-dedup",
+      "sources": [
+        "desktop/src/editor/useProjectOps.ts",
+        "web/src/editor/useProjectOps.ts",
+        "desktop/src/editor/cloud/cloudBundle.ts",
+        "web/src/editor/cloud/cloudBundle.ts"
+      ],
+      "basis": "Reused existing cloud fileKey with a zero-upload fast path for already-synced unbound projects on live broadcast start, used deterministic live_p_ hash IDs with fixed createdAt for local maps while protecting unsynced/concurrent live copies, and isolated MIDI packing/syncing until upload success.",
+      "evidence": "修复每次开启直播重复上传已有云端图谱的问题",
+      "sourceTimestamp": "2026-12-20T11:20:00.000Z"
+    },
+    {
+      "id": "red-line-fine-offset-shift",
+      "sources": [
+        "desktop/src/editor/timeline/greenLineDrag.ts",
+        "web/src/editor/timeline/greenLineDrag.ts",
+        "desktop/src/editor/timeline/TimelineCanvas.ts",
+        "web/src/editor/timeline/TimelineCanvas.ts",
+        "desktop/src/editor/helpContent.ts",
+        "web/src/editor/helpContent.ts"
+      ],
+      "basis": "Added Ctrl/Cmd+Shift+left-drag on red lines to shift all red lines, green lines, and hit objects in 1ms steps for waveform/spectrum offset alignment, with live mid-drag modifier toggling and signed ms offset display in the drag badge.",
+      "evidence": "红线新增 Ctrl+Shift+拖动以 1ms 步进整体平移整张谱面",
+      "sourceTimestamp": "2026-12-20T09:45:00.000Z"
+    },
+    {
+      "id": "live-collaboration-isolation-and-incremental-sync",
+      "sources": [
+        "desktop/src/editor/useProjectOps.ts",
+        "web/src/editor/useProjectOps.ts",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx",
+        "desktop/src/editor/live/protocol.ts",
+        "web/src/editor/live/protocol.ts",
+        "desktop/src/editor/live/beatmapSync.ts",
+        "web/src/editor/live/beatmapSync.ts",
+        "desktop/src/editor/history/commands.ts",
+        "web/src/editor/history/commands.ts",
+        "desktop/src/editor/hitsound/beatmapSampleTransfer.ts",
+        "web/src/editor/hitsound/beatmapSampleTransfer.ts",
+        "web/cloud/src/liveRoom.ts"
+      ],
+      "basis": "Isolated host local beatmaps into independent cloud collaboration copies, hardened viewer copy saving/export/exit/join guards, deferred cloud snapshot persistence until upload success, guarded embedded sample undo across project switches, unlinked live copies from BeatmapSetID folder matching on desktop, and upgraded live sync to incremental v2 ops with optimistic per-user undo conflict skipping.",
+      "evidence": "协同直播支持本地谱面独立云端副本、观众副本保存隔离与多人安全撤回",
+      "sourceTimestamp": "2026-12-20T06:30:00.000Z"
+    },
     {
       "id": "full-audit-stability-live-editor-and-ui-polish",
       "sources": [

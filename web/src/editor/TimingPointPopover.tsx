@@ -5,8 +5,8 @@ import { HsbSlider, SampleSetPicker, HsbCheckbox } from '@/components/ui';
 // 时间轴滚动 / 播放时跟着线走（AnchoredTimingPointPopover 订阅锚点，只重渲染浮窗本身）；
 // × / 浮窗内 Esc → onClose；点击外面由 EditorView 处理（按 data-testid="timing-popover" 认浮窗）。
 // 定位 / 锚点仓库见 timingPopoverPlacement.ts。
-// 2026-10-09 底部加「标记」勾选框（区域标记，timeline/timingMarks.ts）：第一次勾 = 起点、再勾一条 = 终点；
-// 有标记时显示条数与「全部取消」。已标记的线改哪项就同步到全部已标记的线（EditorView 处理，这里只回调）。
+// 2026-10-09 底部加「标记」勾选框（区域标记，仅限绿线，timeline/timingMarks.ts）：第一次勾 = 起点、再勾一条 = 终点；
+// 有标记时显示条数与「全部取消」。已标记的绿线改哪项就同步到全部已标记的绿线（EditorView 处理，这里只回调）。
 
 import { useSyncExternalStore } from 'react';
 import { RotateCcw } from 'lucide-react';
@@ -212,47 +212,49 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
         </div>
       </div>
 
-      <div
-        className="flex h-9 items-center gap-2 rounded-b-lg border-t border-[#2b2842] bg-[#110f1c] px-3"
-        data-testid="tp-mark-row"
-      >
-        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-300">
-          <HsbCheckbox
-            className="h-3.5 w-3.5 cursor-pointer accent-[#ff66ab]"
-            checked={props.mark.checked}
-            data-testid="tp-mark"
-            onChange={(e) => props.onMark(e.target.checked)}
-          />
-          标记
-          {props.mark.role && (
-            <span
-              className="rounded px-1.5 py-px text-[10px] font-medium"
-              style={{ color: accent, background: `${accent}22` }}
-            >
-              {props.mark.role === 'start' ? '起点' : '终点'}
-            </span>
+      {!row.uninherited && (
+        <div
+          className="flex h-9 items-center gap-2 rounded-b-lg border-t border-[#2b2842] bg-[#110f1c] px-3"
+          data-testid="tp-mark-row"
+        >
+          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-300">
+            <HsbCheckbox
+              className="h-3.5 w-3.5 cursor-pointer accent-[#ff66ab]"
+              checked={props.mark.checked}
+              data-testid="tp-mark"
+              onChange={(e) => props.onMark(e.target.checked)}
+            />
+            标记
+            {props.mark.role && (
+              <span
+                className="rounded px-1.5 py-px text-[10px] font-medium"
+                style={{ color: accent, background: `${accent}22` }}
+              >
+                {props.mark.role === 'start' ? '起点' : '终点'}
+              </span>
+            )}
+          </label>
+          {props.mark.count > 0 && (
+            <>
+              <span
+                className={`ml-auto tabular-nums text-[10px] ${props.mark.checked ? '' : 'text-zinc-500'}`}
+                style={props.mark.checked ? { color: accent } : undefined}
+                data-testid="tp-mark-count"
+              >
+                {props.mark.count} 条
+              </span>
+              <button
+                type="button"
+                className="h-5 cursor-pointer rounded px-1.5 text-[10px] text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-zinc-100 active:scale-95"
+                data-testid="tp-mark-clear"
+                onClick={props.onClearMarks}
+              >
+                全部取消
+              </button>
+            </>
           )}
-        </label>
-        {props.mark.count > 0 && (
-          <>
-            <span
-              className={`ml-auto tabular-nums text-[10px] ${props.mark.checked ? '' : 'text-zinc-500'}`}
-              style={props.mark.checked ? { color: accent } : undefined}
-              data-testid="tp-mark-count"
-            >
-              {props.mark.count} 条
-            </span>
-            <button
-              type="button"
-              className="h-5 cursor-pointer rounded px-1.5 text-[10px] text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#28243c] hover:text-zinc-100 active:scale-95"
-              data-testid="tp-mark-clear"
-              onClick={props.onClearMarks}
-            >
-              全部取消
-            </button>
-          </>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

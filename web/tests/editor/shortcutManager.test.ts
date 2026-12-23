@@ -6,7 +6,7 @@
 //   Ctrl+Shift+Y → redo、Shift+Delete → delete）不再触发；显式多绑定
 //   （Ctrl+Shift+Z = redo、Delete+Backspace = delete）不受影响。
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   attachEditorShortcuts,
   isTypingTarget,
@@ -339,6 +339,8 @@ describe('matchEvent（默认绑定驱动，迁移自原 matchShortcut 语义）
   it('Y / Ctrl+上下方向键不再触发；Ctrl+B / Ctrl+Shift+B / Ctrl+左右方向键映射 ppy 基础书签', () => {
     expect(m.matchEvent(key('y'))).toBeNull();
     expect(m.matchEvent(key('Y'))).toBeNull();
+    expect(m.matchEvent(key('b'))).toBe('live-pen');
+    expect(m.matchEvent(key('p'))).toBeNull();
     expect(m.matchEvent(key('b', { ctrl: true }))).toBe('bookmark-add');
     expect(m.matchEvent(key('b', { ctrl: true, shift: true }))).toBe('bookmark-remove');
     expect(m.matchEvent(key('ArrowLeft', { ctrl: true }))).toBe('bookmark-prev');
@@ -837,8 +839,8 @@ describe('attachEditorShortcuts（DOM 薄封装）', () => {
     let listener: ((e: unknown) => void) | null = null;
     return {
       target: {
-        addEventListener: (_t: string, fn: (e: unknown) => void) => {
-          listener = fn;
+        addEventListener: (type: string, fn: (e: unknown) => void) => {
+          if (type === 'keydown') listener = fn;
         },
         removeEventListener: () => {
           listener = null;
@@ -1170,8 +1172,8 @@ describe('滑条节点聚焦快捷键（Phase 7，§十四：Tab / Shift+Tab）'
     let listener: ((e: unknown) => void) | null = null;
     return {
       target: {
-        addEventListener: (_t: string, fn: (e: unknown) => void) => {
-          listener = fn;
+        addEventListener: (type: string, fn: (e: unknown) => void) => {
+          if (type === 'keydown') listener = fn;
         },
         removeEventListener: () => {
           listener = null;
@@ -1299,7 +1301,7 @@ describe('Ctrl+C / X / A 让位给原生文字操作（2026-10-11 交互审查�
   function setup(selectionText: string) {
     let listener: ((e: unknown) => void) | null = null;
     const target = {
-      addEventListener: (_t: string, fn: (e: unknown) => void) => { listener = fn; },
+      addEventListener: (type: string, fn: (e: unknown) => void) => { if (type === 'keydown') listener = fn; },
       removeEventListener: () => { listener = null; },
       getSelection: () => ({ isCollapsed: selectionText === '', toString: () => selectionText }),
     } as unknown as Window;
@@ -1348,5 +1350,83 @@ describe('isTypingTarget：只有打字类控件才挡快捷键（2026-10-11 交
   });
   it('普通元素不挡', () => {
     expect(isTypingTarget({ tagName: 'BUTTON', isContentEditable: false }, 'w')).toBe(false);
+  });
+});
+
+describe('live-pen hold', () => {
+  function setup(accepted = true) {
+    const target = new EventTarget();
+    const manager = new ShortcutManager();
+    const start = vi.fn(() => accepted);
+    const end = vi.fn();
+    const toggle = vi.fn();
+    let suspended = false;
+    const dispose = attachEditorShortcuts(target as Window, manager, {
+      onLivePenHoldStart: start, onLivePenHoldEnd: end, onToggleLivePen: toggle,
+    }, { isSuspended: () => suspended });
+    function fire(type: 'keydown' | 'keyup' | 'blur', init: KeyboardEventInit = {}) {
+      const event = Object.assign(new Event(type, { cancelable: true }), {
+        key: 'b', code: 'KeyB', ctrlKey: false, shiftKey: false, metaKey: false, altKey: false, ...init,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    }
+    return { fire, manager, start, end, toggle, dispose, suspend: () => { suspended = true; } };
+  }
+
+  it('只响应首次按下，松键一次结束，不再走旧的 toggle', () => {
+    const { fire, start, end, toggle } = setup();
+    expect(fire('keydown')).toBe(true);
+    expect(fire('keydown', { repeat: true })).toBe(true);
+    expect(start).toHaveBeenCalledOnce();
+    expect(toggle).not.toHaveBeenCalled();
+    fire('keyup', { key: 'x', code: 'KeyX' });
+    expect(end).not.toHaveBeenCalled();
+    fire('keyup', { key: 'B', code: '' });
+    fire('keyup');
+    expect(end).toHaveBeenCalledOnce();
+  });
+
+  it('挂起后即使字符发生变化也按原物理键释放', () => {
+    const { fire, end, suspend } = setup();
+    fire('keydown');
+    suspend();
+    fire('keyup', { key: 'β', code: 'KeyB' });
+    expect(end).toHaveBeenCalledOnce();
+  });
+
+  it('自定义 Ctrl+B 先松 Ctrl 就结束，不等 B 抬起', () => {
+    const { fire, manager, end } = setup();
+    expect(manager.setBinding('bookmark-add', { key: 'F13' }).ok).toBe(true);
+    expect(manager.setBinding('live-pen', { key: 'b', ctrl: true }).ok).toBe(true);
+    expect(fire('keydown', { ctrlKey: true })).toBe(true);
+    fire('keyup', { key: 'Control', code: 'ControlLeft' });
+    expect(end).toHaveBeenCalledOnce();
+    fire('keyup');
+    expect(end).toHaveBeenCalledOnce();
+  });
+
+  it('失焦和解绑分别释放一次，解绑后不再响应', () => {
+    const { fire, dispose, start, end } = setup();
+    fire('keydown');
+    fire('blur');
+    fire('keyup');
+    expect(end).toHaveBeenCalledOnce();
+    fire('keydown');
+    dispose();
+    fire('keydown');
+    fire('keyup');
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(end).toHaveBeenCalledTimes(2);
+  });
+
+  it('拒绝开启时保留默认行为且不登记释放', () => {
+    const { fire, start, end, dispose } = setup(false);
+    expect(fire('keydown')).toBe(false);
+    expect(start).toHaveBeenCalledOnce();
+    fire('keyup');
+    fire('blur');
+    dispose();
+    expect(end).not.toHaveBeenCalled();
   });
 });

@@ -18,8 +18,13 @@ export function registerFrontendOtaReloadFlush(fn: Flush) {
   return () => { if (registeredFlush === fn) registeredFlush = undefined; };
 }
 
+function canActivateFrontendOta() {
+  if (!isTauriRuntime() || import.meta.env.DEV) return false;
+  return !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):1420$/i.test(window.location.origin);
+}
+
 export async function confirmFrontendBootOnMount() {
-  if (!isTauriRuntime()) return;
+  if (!canActivateFrontendOta()) return;
   const previous = useFrontendOtaStore.getState().otaStatus;
   try {
     const otaStatus = await confirmFrontendBootOk();
@@ -104,7 +109,7 @@ export function applyFrontendOtaAndReload(onFlushBeforeReload = registeredFlush)
 }
 
 async function applyAndReload(onFlushBeforeReload?: Flush): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
+  if (!canActivateFrontendOta()) return false;
   const pendingVersion = () => useFrontendOtaStore.getState().otaStatus?.pendingBundleVersion;
   const selected = pendingVersion();
   if (!selected) return false;

@@ -5,8 +5,6 @@ import { BeatmapLinkCache } from '@/editor/beatmapLinkCache';
 import { LiveApiError, encodeLiveBlobBatch, sha256Blob } from '@/editor/live/liveApi';
 import {
   buildLiveUploadUnits,
-  decodeP2pAssetChunk,
-  encodeP2pAssetChunk,
   hashCandidatesBounded,
   runWithTransientRetry,
 } from '@/editor/live/liveAssetTransfer';
@@ -235,16 +233,6 @@ describe('liveAssetTransfer & liveApi binary helpers', () => {
       const totalTasks = units[1].groups.reduce((sum, g) => sum + g.tasks.length, 0);
       expect(totalTasks).toBe(3);
     }
-  });
-
-  it('encodeP2pAssetChunk / decodeP2pAssetChunk round-trips and rejects truncated input', () => {
-    const payload = new Uint8Array([10, 20, 30, 40, 50]);
-    const frame = encodeP2pAssetChunk(42, payload);
-    const decoded = decodeP2pAssetChunk(frame.buffer);
-    expect(decoded).not.toBeNull();
-    expect(decoded?.reqId).toBe(42);
-    expect([...(decoded?.payload ?? [])]).toEqual([10, 20, 30, 40, 50]);
-    expect(decodeP2pAssetChunk(new ArrayBuffer(3))).toBeNull();
   });
 
   it('runWithTransientRetry retries transient 503 and fails immediately on 400', async () => {
@@ -1157,25 +1145,18 @@ describe('LiveSession non-mirror fast sync, 404 batch fallback & viewer anti-abo
   });
 });
 
-describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
+describe('LiveRtcMesh ephemeral channel and R2 downloads', () => {
   class FakeDataChannel {
     label: string;
-    id: number | null;
-    negotiated: boolean;
     readyState: RTCDataChannelState = 'connecting';
-    binaryType: BinaryType = 'blob';
     bufferedAmount = 0;
-    bufferedAmountLowThreshold = 0;
     onopen: (() => void) | null = null;
     onclose: (() => void) | null = null;
     onerror: (() => void) | null = null;
-    onmessage: ((ev: { data: string | ArrayBuffer }) => void) | null = null;
-    onbufferedamountlow: (() => void) | null = null;
+    onmessage: ((ev: { data: string }) => void) | null = null;
     peer: FakeDataChannel | null = null;
-    constructor(label: string, init?: RTCDataChannelInit) {
+    constructor(label: string) {
       this.label = label;
-      this.id = init?.id ?? null;
-      this.negotiated = Boolean(init?.negotiated);
     }
     openWith(other: FakeDataChannel) {
       this.peer = other;
@@ -1185,16 +1166,10 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
       this.onopen?.();
       other.onopen?.();
     }
-    send(data: string | ArrayBuffer | ArrayBufferView) {
+    send(data: string) {
       const target = this.peer;
       if (!target || this.readyState !== 'open') return;
-      const delivered: string | ArrayBuffer =
-        typeof data === 'string'
-          ? data
-          : data instanceof ArrayBuffer
-            ? data.slice(0)
-            : (data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
-      queueMicrotask(() => target.onmessage?.({ data: delivered }));
+      queueMicrotask(() => target.onmessage?.({ data }));
     }
     close() {
       this.readyState = 'closed';
@@ -1214,8 +1189,8 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
     constructor() {
       FakePeerConnection.instances.push(this);
     }
-    createDataChannel(label: string, init?: RTCDataChannelInit) {
-      const dc = new FakeDataChannel(label, init);
+    createDataChannel(label: string) {
+      const dc = new FakeDataChannel(label);
       this.channels.push(dc);
       return dc;
     }
@@ -1237,92 +1212,68 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
     }
   }
 
-  it('opens negotiated hsb-live-assets channel only when both peers advertise assetChannel: true', async () => {
+  function openLiveChannel() {
+    const [host, viewer] = FakePeerConnection.instances;
+    expect(host.channels.map(dc => dc.label)).toEqual(['hsb-live']);
+    expect(viewer.channels).toHaveLength(0);
+    const incoming = new FakeDataChannel('hsb-live');
+    viewer.ondatachannel?.({ channel: incoming });
+    host.channels[0]!.openWith(incoming);
+    return incoming;
+  }
+
+  it('ignores legacy assetChannel offers and answers and exchanges only hsb-live messages', async () => {
     FakePeerConnection.instances = [];
     vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
-
-    const hostSignals: Array<{ to: string; signal: LiveRtcSignal }> = [];
-    const viewerSignals: Array<{ to: string; signal: LiveRtcSignal }> = [];
-    const viewerControlMsgs: Array<Record<string, unknown>> = [];
-    const viewerBinMsgs: ArrayBuffer[] = [];
-
-    const hostMesh = new LiveRtcMesh({
-      selfClientId: 'h1',
-      isHost: true,
-      sendSignal: (to, signal) => hostSignals.push({ to, signal }),
-      onMessage: () => {},
-      onPeerStateChange: () => {},
+    const hostSignals: LiveRtcSignal[] = [];
+    const viewerSignals: LiveRtcSignal[] = [];
+    const onHostMessage = vi.fn();
+    const onViewerMessage = vi.fn();
+    const host = new LiveRtcMesh({
+      selfClientId: 'h1', isHost: true, onMessage: onHostMessage, onPeerStateChange: vi.fn(),
+      sendSignal: (_, signal) => hostSignals.push(signal),
     });
-    const viewerMesh = new LiveRtcMesh({
-      selfClientId: 'v1',
-      isHost: false,
-      sendSignal: (to, signal) => viewerSignals.push({ to, signal }),
-      onMessage: () => {},
-      onPeerStateChange: () => {},
-      onAssetControl: (_from, msg) => viewerControlMsgs.push(msg),
-      onAssetBinary: (_from, data) => viewerBinMsgs.push(data),
+    const viewer = new LiveRtcMesh({
+      selfClientId: 'v1', isHost: false, onMessage: onViewerMessage, onPeerStateChange: vi.fn(),
+      sendSignal: (_, signal) => viewerSignals.push(signal),
     });
-
-    // 1. 新版主机 -> 新版观众握手：offer 与 answer 均带 assetChannel: true
-    hostMesh.connectToViewer('v1');
+    host.connectToViewer('v1');
     await waitUntil(() => hostSignals.length > 0);
-    expect(hostSignals[0]?.signal).toMatchObject({ kind: 'offer', assetChannel: true });
-
-    viewerMesh.handleSignal('h1', hostSignals[0]!.signal);
+    expect.soft(hostSignals).toEqual([{ kind: 'offer', sdp: 'v=0-offer' }]);
+    viewer.handleSignal('h1', { kind: 'offer', sdp: 'v=0-offer', assetChannel: true });
     await waitUntil(() => viewerSignals.length > 0);
-    expect(viewerSignals[0]?.signal).toMatchObject({ kind: 'answer', assetChannel: true });
+    expect.soft(viewerSignals).toEqual([{ kind: 'answer', sdp: 'v=0-answer' }]);
+    host.handleSignal('v1', { kind: 'answer', sdp: 'v=0-answer', assetChannel: true });
+    await waitUntil(() => FakePeerConnection.instances[0]?.remoteDescription?.type === 'answer');
+    openLiveChannel();
+    expect(host.isPeerOpen('v1')).toBe(true);
+    expect(viewer.isPeerOpen('h1')).toBe(true);
 
-    hostMesh.handleSignal('v1', viewerSignals[0]!.signal);
-    await waitTick(10);
-
-    const hostPc = FakePeerConnection.instances[0]!;
-    const viewerPc = FakePeerConnection.instances[1]!;
-    const hostAssetDc = hostPc.channels.find((c) => c.label === 'hsb-live-assets');
-    const viewerAssetDc = viewerPc.channels.find((c) => c.label === 'hsb-live-assets');
-    expect(hostAssetDc?.negotiated).toBe(true);
-    expect(hostAssetDc?.id).toBe(10);
-    expect(viewerAssetDc?.negotiated).toBe(true);
-    expect(viewerAssetDc?.id).toBe(10);
-
-    hostAssetDc!.openWith(viewerAssetDc!);
-    expect(hostMesh.isAssetPeerOpen('v1')).toBe(true);
-    expect(viewerMesh.isAssetPeerOpen('h1')).toBe(true);
-
-    expect(hostMesh.sendAssetControl('v1', { type: 'asset-meta', reqId: 1 })).toBe(true);
-    const chunk = encodeP2pAssetChunk(1, new Uint8Array([7, 8, 9]));
-    expect(hostMesh.sendAssetBinary('v1', chunk)).toBe(true);
-    await waitUntil(() => viewerControlMsgs.length === 1 && viewerBinMsgs.length === 1);
-    expect(viewerControlMsgs[0]).toEqual({ type: 'asset-meta', reqId: 1 });
-    expect(decodeP2pAssetChunk(viewerBinMsgs[0]!)?.reqId).toBe(1);
-
-    // 2. 兼容老版本：如果对端 offer 不带 assetChannel: true，绝不创建 id=10 协商通道
-    FakePeerConnection.instances = [];
-    const compatViewer = new LiveRtcMesh({
-      selfClientId: 'v2',
-      isHost: false,
-      sendSignal: () => {},
-      onMessage: () => {},
-      onPeerStateChange: () => {},
-    });
-    compatViewer.handleSignal('old-host', { kind: 'offer', sdp: 'v=0-old' });
-    await waitTick(10);
-    const oldPc = FakePeerConnection.instances[0]!;
-    expect(oldPc.channels.find((c) => c.label === 'hsb-live-assets')).toBeUndefined();
-
-    hostMesh.dispose();
-    viewerMesh.dispose();
-    compatViewer.dispose();
+    const preview = { kind: 'preview' as const, from: 'h1', mapId: 'map', objects: null };
+    const presence = { kind: 'presence' as const, from: 'v1', timeMs: 100, isPlaying: false, rate: 1,
+      followClientId: null, area: 'playfield' as const, cursor: { x: 10, y: 20 }, selectedIds: [] };
+    expect(host.broadcast(preview).sentPeerIds.has('v1')).toBe(true);
+    expect(viewer.sendTo('h1', presence)).toBe(true);
+    await Promise.resolve();
+    expect(onViewerMessage).toHaveBeenCalledWith('h1', preview);
+    expect(onHostMessage).toHaveBeenCalledWith('v1', presence);
+    host.dispose();
+    viewer.dispose();
   });
 
-  it('LiveSession transfers non-mirror audio end-to-end over WebRTC P2P asset channel with 0 HTTP /blobs/ downloads', async () => {
+  it('downloads non-mirror audio and custom samples from R2 while hsb-live is open', async () => {
     FakePeerConnection.instances = [];
     vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
     const sockets: MockWebSocket[] = [];
     vi.stubGlobal('WebSocket', class extends MockWebSocket { constructor() { super(sockets); } });
     stubWindow();
 
-    const audioBytes = new TextEncoder().encode('P2P-DIRECT-AUDIO-PAYLOAD-'.repeat(400));
+    const audioBytes = new TextEncoder().encode('R2-AUDIO-PAYLOAD-'.repeat(400));
     const audioSha = await sha256Blob(new Blob([audioBytes]));
+    const sample = new Blob(['RIFF-custom'], { type: 'audio/wav' });
+    const sampleSha = await sha256Blob(sample);
+    const audioUrl = '/api/live/rooms/r2live/blobs/' + audioSha;
+    const sampleUrl = '/api/live/rooms/r2live/blobs/' + sampleSha;
     const viewerBlobFetches: string[] = [];
 
     vi.stubGlobal(
@@ -1332,9 +1283,9 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
         if (url.endsWith('/api/live/rooms') && init?.method === 'POST') {
           return new Response(
             JSON.stringify({
-              code: 'p2p123',
-              shareUrl: 'https://hitsoundbox.com/l/p2p123',
-              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/p2p123/ws?ticket=h1',
+              code: 'r2live',
+              shareUrl: 'https://hitsoundbox.com/l/r2live',
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/r2live/ws?ticket=h1',
               editToken: 'tok-host',
               self: { clientId: 'h1', username: 'Host', color: '#ff66ab', isHost: true, isGuest: false, canEdit: true },
               room: {
@@ -1353,7 +1304,7 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
         if (url.endsWith('/ticket')) {
           return new Response(
             JSON.stringify({
-              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/p2p123/ws?ticket=v1',
+              wsUrl: 'wss://hitsoundbox.com/api/live/rooms/r2live/ws?ticket=v1',
               self: { clientId: 'v1', username: 'Viewer', color: '#38bdf8', isHost: false, isGuest: true, canEdit: false },
               room: {
                 hostClientId: 'h1',
@@ -1368,12 +1319,11 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
-        if (url.endsWith('/blobs/check')) {
-          // 模拟主播端 R2 上传很慢（永不完成），验证观众纯粹靠 P2P 通道拿完音频！
-          return new Promise<Response>(() => {});
-        }
+        if (url.endsWith('/blobs/check')) return Response.json({ missing: [] });
         if (url.includes('/blobs/')) {
           viewerBlobFetches.push(url);
+          if (url === audioUrl) return new Response(audioBytes);
+          if (url === sampleUrl) return new Response(sample);
           return new Response(null, { status: 404 });
         }
         return new Response('{}', { status: 200 });
@@ -1390,6 +1340,7 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
       onReadOnlyChange: () => {},
     });
 
+    const receivedSample = vi.fn();
     let receivedAudio: { filename: string; bytes: Uint8Array } | null = null;
     const viewer = new LiveSession({
       onRemoteMapSnapshot: () => {},
@@ -1398,15 +1349,20 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
         receivedAudio = { filename, bytes: new Uint8Array(buf) };
       },
       onRemoteBackground: () => {},
-      onRemoteEmbeddedSample: () => {},
+      onRemoteEmbeddedSample: receivedSample,
       onFollowPlaybackSync: () => true,
       onReadOnlyChange: () => {},
+    });
+    const progressHasP2pFlag: boolean[] = [];
+    viewer.subscribe(() => {
+      const update = viewer.getSnapshot().uploadProgress;
+      if (update?.mode === 'download') progressHasP2pFlag.push('viaP2p' in update);
     });
 
     const beatmap = createEmptyBeatmapData();
     await host.startHosting(
       {
-        mapId: 'map-p2p',
+        mapId: 'map-r2',
         rev: 0,
         formatVersion: 14,
         beatmap,
@@ -1414,21 +1370,21 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
         assets: { audio: null, background: null, embeddedSamples: {} },
       },
       {
-        audio: { filename: 'p2p-audio.mp3', blob: new Blob([audioBytes], { type: 'audio/mpeg' }) },
+        audio: { filename: 'audio.mp3', blob: new Blob([audioBytes], { type: 'audio/mpeg' }) },
         background: null,
-        embeddedSamples: [],
+        embeddedSamples: [{ filename: 'custom.wav', blob: sample }],
       },
-      'P2P WIP Map',
+      'Local WIP Map',
     );
     const hostWs = sockets[0]!;
-    await viewer.joinRoom('p2p123');
+    await viewer.joinRoom('r2live');
     const viewerWs = sockets[1]!;
 
     // 双方交换 welcome / member-joined，触发 WebRTC 握手
     hostWs.onmessage?.({
       data: JSON.stringify({
         type: 'welcome', snapshotAck: true,
-        code: 'p2p123',
+        code: 'r2live',
         editToken: 'tok-host',
         self: {
           clientId: 'h1',
@@ -1488,7 +1444,7 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
     viewerWs.onmessage?.({
       data: JSON.stringify({
         type: 'welcome',
-        code: 'p2p123',
+        code: 'r2live',
         editToken: null,
         self: {
           clientId: 'v1',
@@ -1528,7 +1484,7 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
           },
         ],
         map: {
-          mapId: 'map-p2p',
+          mapId: 'map-r2',
           rev: 1,
           formatVersion: 14,
           beatmap,
@@ -1554,27 +1510,34 @@ describe('LiveRtcMesh dedicated P2P binary asset channel negotiation', () => {
       });
     }
 
-    await waitUntil(() => {
-      const pcs = FakePeerConnection.instances;
-      return (
-        pcs.length >= 2 &&
-        pcs.some((pc) => pc.channels.some((c) => c.label === 'hsb-live-assets')) &&
-        pcs.filter((pc) => pc.channels.some((c) => c.label === 'hsb-live-assets')).length >= 2
-      );
-    });
-
-    // 打通双方的协商二进制通道 -> 主播自动推送 asset-manifest -> 观众自动 P2P 拉取并校验 SHA-256
-    const assetChannels = FakePeerConnection.instances
-      .map((pc) => pc.channels.find((c) => c.label === 'hsb-live-assets'))
-      .filter((c): c is FakeDataChannel => Boolean(c));
-    assetChannels[0]!.openWith(assetChannels[1]!);
-
-    await waitUntil(() => receivedAudio !== null, 3000);
-    expect(receivedAudio!.filename).toBe('p2p-audio.mp3');
-    expect(receivedAudio!.bytes).toEqual(audioBytes);
-    expect(await sha256Blob(new Blob([receivedAudio!.bytes.slice()]))).toBe(audioSha);
-    // 全程 0 次 R2 HTTP 下载！
+    const channel = openLiveChannel();
+    expect(host.getSnapshot().rtcOpenCount).toBe(1);
+    expect(viewer.getSnapshot().rtcOpenCount).toBe(1);
+    await waitUntil(() => hostWs.sent.some(m => m.type === 'assets-updated' &&
+      m.assets.audio?.sha256 === audioSha && m.assets.embeddedSamples['custom.wav']?.sha256 === sampleSha));
+    const notice = hostWs.sent.find(m => m.type === 'assets-updated' &&
+      m.assets.audio && m.assets.embeddedSamples['custom.wav']);
     expect(viewerBlobFetches).toEqual([]);
+    viewerWs.onmessage?.({ data: JSON.stringify(notice) });
+    await waitUntil(() => receivedAudio !== null && receivedSample.mock.calls.length > 0);
+    expect(receivedAudio!.filename).toBe('audio.mp3');
+    expect(receivedAudio!.bytes).toEqual(audioBytes);
+    expect(receivedSample.mock.calls[0][0]).toBe('custom.wav');
+    expect(await sha256Blob(receivedSample.mock.calls[0][1])).toBe(sampleSha);
+    expect(viewerBlobFetches.sort()).toEqual([audioUrl, sampleUrl].sort());
+    expect(progressHasP2pFlag.length).toBeGreaterThan(0);
+    expect(progressHasP2pFlag).not.toContain(true);
+
+    const stroke = viewer.startBrushStroke(10, 20, 100);
+    expect(stroke).toBeTruthy();
+    await Promise.resolve();
+    expect(host.overlay.strokes.get(`${viewer.getSnapshot().self!.clientId}:${stroke!}`)?.points).toEqual([[10, 20]]);
+    expect(viewerWs.sent.some(m => m.type === 'ephemeral' && m.payload.kind === 'brush')).toBe(false);
+    channel.close();
+    viewer.endBrushStroke(stroke!);
+    expect(viewerWs.sent.at(-1)).toMatchObject({
+      type: 'ephemeral', payload: { kind: 'brush', phase: 'end', strokeId: stroke },
+    });
 
     viewer.dispose();
     host.dispose();

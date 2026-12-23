@@ -1,6 +1,7 @@
 export type TimingSampleSet = 'normal' | 'soft' | 'drum';
 
 export interface TimingPointRowLike {
+  id?: string;
   time: number;
   beatLength: number;
   meter: number;
@@ -186,6 +187,20 @@ export function selectAllVisibleTimings(
   };
 }
 
+export function resolveTimingRowKeys(
+  items: readonly TimingListItem[], selectedKeys: ReadonlySet<string>, anchorKey: string | null,
+): { selected: Set<string>; anchorId: string | null } {
+  const selected = new Set<string>();
+  let anchorId: string | null = null;
+  for (const item of items) {
+    const key = item.row.id;
+    if (key === undefined) continue;
+    if (selectedKeys.has(key)) selected.add(item.id);
+    if (key === anchorKey) anchorId = item.id;
+  }
+  return { selected, anchorId };
+}
+
 export function reconcileTimingSelection(
   items: readonly TimingListItem[], selected: ReadonlySet<string>, remap?: ReadonlyMap<string, string>,
 ): Set<string> {
@@ -330,6 +345,8 @@ export interface RedLineScope {
 
 export interface RedLineSyncPlan<T extends TimingPointRowLike = TimingPointRowLike> {
   scope: RedLineScope;
+  hasBoundaryCrossing: boolean;
+  crossedCount: number;
   linkedGreenCount: number;
   linkedObjectCount: number;
   greenUpdates: { before: T; after: T }[];
@@ -384,10 +401,23 @@ export function buildRedLineSyncPlan<T extends TimingPointRowLike>(
   rows: readonly T[], hitObjects: readonly TimingLinkedObjectLike[], beforeRed: T, afterRed: T,
 ): RedLineSyncPlan<T> {
   const { scope, greens, objects } = linkedContent(rows, hitObjects, beforeRed);
+  const nextRedTime = scope.endTime;
+  let prevRedTime = -Infinity;
+  let sameTimeRed = false;
+  for (const row of rows) {
+    if (row === beforeRed || !row.uninherited || !finite(row.time)) continue;
+    if (row.time === beforeRed.time) sameTimeRed = true;
+    if (row.time < beforeRed.time) prevRedTime = Math.max(prevRedTime, row.time);
+  }
+  // Co-located reds do not uniquely own the original linked interval.
+  let crossedCount = sameTimeRed || afterRed.time <= prevRedTime || afterRed.time >= nextRedTime ? 1 : 0;
+  const outside = (time: number) => time < afterRed.time || time >= nextRedTime;
   const mappedTime = (time: number) => Math.round(mapTimeByRedLineChange(time, beforeRed, afterRed));
   const greenUpdates = [];
   for (const row of greens) {
-    const update = buildTimingPointUpdate(row, { time: mappedTime(row.time) });
+    const time = mappedTime(row.time);
+    if (outside(time)) crossedCount++;
+    const update = buildTimingPointUpdate(row, { time });
     if (update) greenUpdates.push(update);
   }
   const objectChanges: TimingObjectTimeChange[] = [];
@@ -397,12 +427,17 @@ export function buildRedLineSyncPlan<T extends TimingPointRowLike>(
       const end = finite(obj.endTime) ? obj.endTime : obj.time;
       const minimumEnd = end > obj.time ? nextTime + 1 : nextTime;
       const nextEnd = Math.max(minimumEnd, mappedTime(end));
+      if (outside(nextTime) || outside(nextEnd)) crossedCount++;
       if (nextTime !== obj.time || nextEnd !== end) {
         objectChanges.push({ id: obj.id, time: nextTime, endTime: nextEnd });
       }
-    } else if (nextTime !== obj.time) {
-      objectChanges.push({ id: obj.id, time: nextTime });
+    } else {
+      if (outside(nextTime)) crossedCount++;
+      if (nextTime !== obj.time) objectChanges.push({ id: obj.id, time: nextTime });
     }
   }
-  return { scope, linkedGreenCount: greens.length, linkedObjectCount: objects.length, greenUpdates, objectChanges };
+  return {
+    scope, linkedGreenCount: greens.length, linkedObjectCount: objects.length, greenUpdates, objectChanges,
+    hasBoundaryCrossing: crossedCount > 0, crossedCount,
+  };
 }

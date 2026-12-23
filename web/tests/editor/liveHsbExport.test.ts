@@ -12,6 +12,7 @@ import { expect, it, vi } from 'vitest';
 import { createEmptyBeatmapData } from '@/editor/beatmap/types';
 import { AutosaveScheduler, createMemoryBackend, ProjectAssetStore } from '@/editor/persistence/localStore';
 import { watchHistoryCache } from '@/editor/persistence/localCache';
+import { AddTimingPointCommand, RemoveTimingPointCommand } from '@/editor/history/commands';
 import { EditorHistory } from '@/editor/history/history';
 import { applyRemoteOpToBeatmap } from '@/editor/live/beatmapSync';
 import { unpackHsbProject } from '@/editor/persistence/hsbProjectArchive';
@@ -113,7 +114,11 @@ const view = ts.createSourceFile('EditorView.tsx',
 
 function callback(name: string, scope: Record<string, unknown>) {
   function find(node: ts.Node): ts.Expression | undefined {
-    if ((name.startsWith('handle') || name === 'syncChangedBackground') && ts.isVariableDeclaration(node) && node.name.getText(view) === name) return node.initializer;
+    if (ts.isVariableDeclaration(node) && node.name.getText(view) === name && node.initializer &&
+        ts.isCallExpression(node.initializer) && node.initializer.expression.getText(view) === 'useCallback') {
+      return node.initializer.arguments[0];
+    }
+    if ((name.startsWith('handle') || name === 'syncChangedBackground' || name === 'waitForViewerAssets' || name === 'doSwitchLiveDifficulty') && ts.isVariableDeclaration(node) && node.name.getText(view) === name) return node.initializer;
     if (name === 'preview' && ts.isVariableDeclaration(node) && node.name.getText(view) === 'previewEmbeddedEdit') return node.initializer;
     if (ts.isPropertyAssignment(node) && node.name.getText(view) === name &&
         ts.isArrowFunction(node.initializer) &&
@@ -153,7 +158,7 @@ it.each(['onRemoteOp', 'onRemoteEmbeddedSample'])('%s schedules a cache save onl
     const beatmap = new EditorBeatmap(createEmptyBeatmapData());
     const history = new EditorHistory(beatmap);
     const saveCache = vi.fn();
-    const scheduler = new AutosaveScheduler(saveCache);
+    const scheduler = new AutosaveScheduler(() => { if (history.dirty && !viewer) saveCache(); });
     const unsubscribe = watchHistoryCache(history, scheduler);
     const setDirty = vi.fn();
     const run = callback(name, {
@@ -167,15 +172,16 @@ it.each(['onRemoteOp', 'onRemoteEmbeddedSample'])('%s schedules a cache save onl
     try {
       for (const i of [1, 2]) {
         if (name === 'onRemoteOp') {
-          run({ kind: 'set-bookmarks', bookmarks: [i] });
-          expect(beatmap.data.editor.bookmarks).toEqual([i]);
+          run({ kind: 'patch-bookmarks', add: [i] });
+          expect(beatmap.data.editor.bookmarks).toEqual(i === 1 ? [1] : [1, 2]);
         } else await run('kick.wav', new Blob([sample]));
       }
-      expect(history.dirty).toBe(!viewer);
-      expect(history.revision).toBe(viewer ? 0 : 2);
-      if (viewer) expect(setDirty).not.toHaveBeenCalled();
-      else expect(setDirty).toHaveBeenCalledWith(true);
-      expect(scheduler.pending).toBe(!viewer);
+      const edited = !viewer || name === 'onRemoteOp';
+      expect(history.dirty).toBe(edited);
+      expect(history.revision).toBe(edited ? 2 : 0);
+      if (edited) expect(setDirty).toHaveBeenCalledWith(true);
+      else expect(setDirty).not.toHaveBeenCalled();
+      expect(scheduler.pending).toBe(edited);
       scheduler.flush();
       expect(saveCache).toHaveBeenCalledTimes(viewer ? 0 : 1);
     } finally {
@@ -192,7 +198,7 @@ function hostAssets(pid: string | null) {
   data.sampleFiles.kick = { kind: 'embedded', filename: 'kick.wav' };
   const scope = { assetStore, liveViewerAssets, liveSessionRef: { current: { isActive: true, isHost: true,
     waitForPendingHostSamples: vi.fn(), hasIncompleteHostSamples: () => false } },
-    liveViewerMapRef: { current: false }, localProjectInstanceRef: { current: 0 },
+    viewerFallbackRef: { current: false }, liveViewerMapRef: { current: false }, localProjectInstanceRef: { current: 0 },
     projectIdRef: { current: pid }, addEmbeddedSample: vi.fn(),
     samplePathKey, embeddedNamesRef: { current: ['kick.wav'] }, optimisticEmbeddedEditsRef: { current: new Map() },
     history: new EditorHistory(new EditorBeatmap(data)), setDirty: vi.fn() };
@@ -306,6 +312,7 @@ it.each(['onRemoteMapSnapshot', 'onReadOnlyChange'])('ends all editor gestures b
     liveSessionRef: { current: { clearIncompleteHostSamples } },
     endVolumeDragsRef: ref('volume'), cancelPlayfieldGestureRef: ref('field'), cancelTimelineGestureRef: ref('timeline'),
     liveReadOnlyRef: {}, setLiveReadOnly: vi.fn(), history: { setReadOnly: vi.fn() }, placement: { cancel: vi.fn() },
+    resetForLiveProject: vi.fn(), viewerFallbackRef: { current: false },
     localProjectInstanceRef: { current: 0 }, remoteAudioSeqRef: {}, liveDiffSwitchSeqRef: {}, liveViewerMapRef: {}, setIsLiveViewerMap: vi.fn(),
     setLiveDiffLoadingId: vi.fn(), clock: {}, applyingRemoteLiveRef: {}, derived: { setFormatVersion: vi.fn() },
     beatmap: { replaceData() { order.push('replace'); throw new Error('stop at replace'); } },
@@ -378,7 +385,7 @@ function liveExport() {
 
 it('requires complete host downloads in the editor export hook', async () => {
   const waitForPendingHostSamples = vi.fn().mockResolvedValue(undefined);
-  await callback('waitForLiveAssets', { liveSession: { waitForPendingHostSamples } })();
+  await callback('waitForLiveAssets', { liveViewerMapRef: { current: false }, liveSession: { waitForPendingHostSamples } })();
   expect(waitForPendingHostSamples).toHaveBeenCalledWith({ requireComplete: true });
 });
 
@@ -553,7 +560,7 @@ it.each(['hsb', 'osz', 'midi'])('prefers live sample bytes to older persisted by
   let baked: Uint8Array | null | undefined;
   const bake = vi.spyOn(midiExport, 'bakeMultiDifficultyMidi').mockImplementation(async input => {
     baked = await input.loadExistingEmbedded?.('kick.wav');
-    return { difficulties: new Map(), files: new Map() };
+    return { difficulties: new Map(), files: new Map(), addedSampleFiles: {} };
   });
   if (format === 'midi') deps.getMidiSampler = vi.fn(() => ({} as ReturnType<NonNullable<ImportExportDeps['getMidiSampler']>>));
   const hook = renderExportHook(deps);
@@ -583,7 +590,7 @@ it.each(['hsb', 'osz', 'midi'])('uses exact paths before legacy live leaf matche
   const baked: Record<string, Uint8Array | null | undefined> = {};
   const bake = vi.spyOn(midiExport, 'bakeMultiDifficultyMidi').mockImplementation(async input => {
     for (const name of Object.keys(expected)) baked[name] = await input.loadExistingEmbedded?.(name);
-    return { difficulties: new Map(), files: new Map() };
+    return { difficulties: new Map(), files: new Map(), addedSampleFiles: {} };
   });
   if (format === 'midi') deps.getMidiSampler = vi.fn(() => ({} as ReturnType<NonNullable<ImportExportDeps['getMidiSampler']>>));
   const hook = renderExportHook(deps);
@@ -694,4 +701,152 @@ it('includes viewer bytes referenced only inside a moved composite', async () =>
   await renderExportHook(deps).doExportHsb();
   const archive = await unpackHsbProject(new Uint8Array(await save.mock.calls[0][0].arrayBuffer()));
   expect(archive.embeddedSamples).toMatchObject([{ filename: 'kick.wav', bytes: sample }]);
+});
+
+it.each(['doExportOsu', 'doExportOsz', 'doExportHsb'] as const)('blocks %s when viewer downloads finish without required files', async method => {
+  const { data, deps, liveViewerAssets } = liveExport();
+  const waitForPendingViewerAssets = vi.fn(async () => {});
+  data.general.audioFilename = 'required.mp3';
+  const waitForViewerAssets = callback('waitForViewerAssets', {
+    liveSessionRef: { current: { waitForPendingViewerAssets } }, liveViewerAssets, beatmap: { data },
+  });
+  deps.isLiveViewerMap = () => true;
+  deps.waitForLiveAssets = callback('waitForLiveAssets', { liveViewerMapRef: { current: true }, waitForViewerAssets });
+  await renderExportHook(deps)[method]();
+  expect(waitForPendingViewerAssets).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+  expect(deps.setNotice).toHaveBeenCalledWith(expect.stringContaining('required.mp3'));
+});
+
+it.each(['project', 'instance', 'viewer', 'sequence', 'room', 'host', 'map', 'reconnect', 'none'])(
+  'guards the final remote difficulty commit against %s changes', async change => {
+    const projectIdRef = { current: 'p' }, localProjectInstanceRef = { current: 1 };
+    const liveViewerMapRef = { current: true }, liveDiffSwitchSeqRef = { current: 0 };
+    const ui = { phase: 'connected', code: 'ABC123', self: { clientId: 'viewer', isHost: false } };
+    const applyLiveDifficultyResult = vi.fn();
+    let notify = () => {};
+    const unsubscribe = vi.fn();
+    const liveSession = {
+      isActive: true, isHost: false, mapId: 'map', getSnapshot: () => ui,
+      subscribe(fn: () => void) { notify = fn; return unsubscribe; },
+      loadRemoteDifficulty: async (_id: string, canCommit: () => boolean) => {
+        if (change === 'project') projectIdRef.current = 'other';
+        if (change === 'instance') localProjectInstanceRef.current++;
+        if (change === 'viewer') liveViewerMapRef.current = false;
+        if (change === 'sequence') liveDiffSwitchSeqRef.current++;
+        if (change === 'room') ui.code = 'OTHER';
+        if (change === 'host') liveSession.isHost = true;
+        if (change === 'map') liveSession.mapId = 'another';
+        if (change === 'reconnect') {
+          ui.phase = 'reconnecting'; notify();
+          ui.phase = 'connected'; notify();
+        }
+        expect(canCommit()).toBe(change === 'none');
+        return { ok: true, beatmap: createEmptyBeatmapData() };
+      },
+    };
+    const switchDiff = callback('doSwitchLiveDifficulty', {
+      projectIdRef, localProjectInstanceRef, editorAliveRef: { current: true }, liveViewerMapRef, liveDiffSwitchSeqRef,
+      liveSession, liveSessionRef: { current: liveSession }, applyLiveDifficultyResult, setLiveDiffLoadingId: vi.fn(),
+      difficultyDisplayName: () => 'other', toast: { success: vi.fn() }, setNotice: vi.fn(),
+    });
+    await switchDiff('other');
+    expect(applyLiveDifficultyResult).toHaveBeenCalledTimes(change === 'none' ? 1 : 0);
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  },
+);
+
+it('routes both host rejoin and top-bar reclaim through guarded editor entry points', async () => {
+  expect(view.getText().includes('onRejoinRoom={requestLiveJoin}')).toBe(true);
+  const liveViewerMapRef = { current: true };
+  const restoreLiveHostCopy = vi.fn(async (_snapshot, _ctx, commit) => { commit(vi.fn()); return true; });
+  const rejoin = callback('onHostRejoin', {
+    liveViewerMapRef, restoreLiveHostCopy, editorAliveRef: { current: true }, applyingRemoteLiveRef: { current: false },
+    remoteAudioSeqRef: { current: 0 }, setIsLiveViewerMap: vi.fn(), endVolumeDragsRef: {}, cancelPlayfieldGestureRef: {},
+    cancelTimelineGestureRef: {}, prevSampleFilesRef: {}, beatmap: { data: createEmptyBeatmapData() },
+    setLiveRoomCode: vi.fn(), viewerFallbackRef: {}, mirrorOriginRef: {},
+  });
+  expect(await rejoin({}, { isCurrent: () => false })).toBe(false);
+  expect(restoreLiveHostCopy).not.toHaveBeenCalled();
+  expect(await rejoin({}, { isCurrent: () => true })).toBe(true);
+  expect(liveViewerMapRef.current).toBe(false);
+});
+
+it('clears the previous stash in both the model and panel on loading a local project', () => {
+  const stashedSamplesRef = { current: ['old.wav'] };
+  const setStashedSamples = vi.fn();
+  callback('markLocalProjectLoaded', {
+    stashedSamplesRef, setStashedSamples, liveSessionRef: { current: null }, resetLiveViewerState: vi.fn(),
+  })();
+  expect(stashedSamplesRef.current).toEqual([]);
+  expect(setStashedSamples).toHaveBeenCalledWith([]);
+});
+
+it.each(['undo', 'redo'])('preserves timing removal history across unrelated reconciliation for %s', direction => {
+  const beatmap = new EditorBeatmap(createEmptyBeatmapData());
+  const history = new EditorHistory(beatmap);
+  const row = { id: 't', time: 400, beatLength: -100, sampleIndex: 1, sampleSet: 'normal' as const,
+    meter: 4, volume: 100, uninherited: false, effects: 0 };
+  history.execute(new AddTimingPointCommand(row));
+  if (direction === 'undo') history.execute(new RemoveTimingPointCommand(row));
+  else history.undo();
+  expect(beatmap.getTimingPointById(row.id)).toBeFalsy();
+  const correction = structuredClone(beatmap.data);
+  correction.metadata.title = 'remote';
+  callback('onReconciledBeatmap', {
+    beatmap, history, applyingRemoteLiveRef: { current: false }, prevSampleFilesRef: { current: {} },
+    syncChangedBackground: vi.fn(), selection: { clear: vi.fn() },
+  })(correction, new Set(['metadata:title']));
+  if (direction === 'undo') history.undo();
+  else history.redo();
+  expect(beatmap.getTimingPointById(row.id)).toEqual(row);
+  expect(beatmap.data.metadata.title).toBe('remote');
+  beatmap.replaceData(createEmptyBeatmapData());
+  expect(beatmap.timingRemovalVersion(row.id)).toBe(0);
+});
+
+it.each(['quota', 'rejected', 'new project', 'new host', 'later switch'])(
+  'disconnects only the affected host on failed map switch (%s)', async reason => {
+    const localProjectInstanceRef = { current: 1 }, liveSnapshotSeqRef = { current: 1 };
+    const client = { clientId: 'old' }, onRoomClosed = vi.fn();
+    const session = { isHost: true, isActive: true, disconnectHostPreservingLocal: vi.fn(() => onRoomClosed('disconnected')),
+      getSnapshot: () => ({ code: 'room', self: client, phase: 'connected' }) };
+    let run!: () => Promise<void>;
+    const schedule = callback('syncLiveHostIfNeeded', {
+      localProjectInstanceRef, liveSnapshotSeqRef, liveSessionRef: { current: session }, liveCallbacksRef: { current: { onRoomClosed } },
+      editorAliveRef: { current: true }, mapSwitchTimer: { current: null },
+      window: { setTimeout(task: typeof run) { run = task; return 1; } }, toast: { error: vi.fn() },
+      promoteLiveRef: { current: async () => {
+        if (reason === 'new project') localProjectInstanceRef.current++;
+        if (reason === 'new host') client.clientId = 'new';
+        if (reason === 'later switch') liveSnapshotSeqRef.current++;
+        if (reason === 'rejected') throw new Error('quota');
+        return { ok: false, reason: 'quota' };
+      } },
+    });
+    schedule();
+    await run();
+    if (reason === 'quota' || reason === 'rejected') {
+      expect(session.disconnectHostPreservingLocal).toHaveBeenCalledWith(expect.stringMatching(/断开.*保留.*quota/));
+      expect(onRoomClosed).toHaveBeenCalledExactlyOnceWith('disconnected');
+    } else {
+      expect(session.disconnectHostPreservingLocal).not.toHaveBeenCalled();
+      expect(onRoomClosed).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it('expires the acknowledged deletion undo when a remote deletion shifts its slot', () => {
+  const rows = [20, 40, 90].map((volume, i) => ({ id: 'abc'[i], time: 20, beatLength: -100, meter: 4,
+    sampleIndex: 0, sampleSet: 'normal' as const, volume, uninherited: false, effects: 0 }));
+  const beatmap = new EditorBeatmap({ ...createEmptyBeatmapData(), timingPoints: rows });
+  const history = new EditorHistory(beatmap);
+  history.execute(new RemoveTimingPointCommand(rows[1]));
+  const run = callback('onRemoteOp', {
+    beatmap, history, setDirty: vi.fn(), applyRemoteOpToBeatmap, applyingRemoteLiveRef: {}, prevSampleFilesRef: {},
+    syncChangedBackground: vi.fn(),
+  });
+  run({ kind: 'patch-timing-points', patch: { remove: ['a'] } }, 'other', 3, new Set(['timing-slot:g:20']));
+  expect(history.undo().applied).toBe(false);
+  expect(beatmap.data.timingPoints.map(r => r.volume)).toEqual([90]);
 });

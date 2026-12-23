@@ -9,7 +9,7 @@ import {
 export const MIDI_ROW_COUNT = MAX_MIDI_PITCH - MIN_MIDI_PITCH + 1;
 export const DEFAULT_ROW_HEIGHT = 20;
 export const RESIZE_EDGE_PX = 9;
-export const OBJECT_SNAP_THRESHOLD_PX = 11;
+export const OBJECT_SNAP_THRESHOLD_PX = 20;
 
 export interface ObjectSnapSource {
   time: number;

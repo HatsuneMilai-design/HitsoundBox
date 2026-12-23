@@ -7,6 +7,7 @@
 import type { DifficultySet } from '../beatmap/difficultySet';
 import type { BeatmapMetadata, EditorBeatmapData, RawPreservation } from '../beatmap/types';
 import { sanitizePinnedSampleIndices, sanitizeSampleGroupNames } from '../hitsound/sampleIndexWheel';
+import { parseSampleFileKey } from '../hitsound/beatmapSamples';
 
 export const PROJECT_FILE_VERSION = 1;
 
@@ -62,6 +63,11 @@ export function createProjectFile(init: CreateProjectFileInit): EditorProjectFil
 }
 
 export function serializeProjectFile(project: EditorProjectFile): string {
+  // JSON encodes NaN as null. Reserve that representation for inherited lines only.
+  for (const row of project.beatmap.timingPoints) {
+    if (row.uninherited === false && Number.isNaN(row.beatLength)) continue;
+    if (!Number.isFinite(row.beatLength)) throw new Error('工程时间点 beatLength 无效');
+  }
   return JSON.stringify(project);
 }
 
@@ -99,6 +105,10 @@ export function parseProjectFile(text: string): EditorProjectFile {
     throw new Error('工程文件不是合法 JSON');
   }
   assertShape(parsed);
+  for (const row of parsed.beatmap.timingPoints) {
+    if (row?.uninherited === false && row.beatLength === null) row.beatLength = NaN;
+    else if (!Number.isFinite(row?.beatLength)) throw new Error('工程时间点 beatLength 无效');
+  }
   const p = parsed as EditorProjectFile;
   if (p.beatmap.raw === undefined || p.beatmap.raw === null) p.beatmap.raw = defaultRaw();
   if (p.audioRef === undefined) p.audioRef = null;
@@ -114,6 +124,11 @@ export function parseProjectFile(text: string): EditorProjectFile {
   const cleanPinned = sanitizePinnedSampleIndices(bm.pinnedSampleIndices);
   if (cleanPinned) bm.pinnedSampleIndices = cleanPinned;
   else delete bm.pinnedSampleIndices;
+  const cleanUnmounted = Array.isArray(bm.unmountedSampleKeys)
+    ? [...new Set(bm.unmountedSampleKeys.filter((k): k is string => typeof k === 'string' && parseSampleFileKey(k) !== null))]
+    : [];
+  if (cleanUnmounted.length > 0) bm.unmountedSampleKeys = cleanUnmounted;
+  else delete bm.unmountedSampleKeys;
   delete bm.customSamples;
   return p;
 }

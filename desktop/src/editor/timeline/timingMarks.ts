@@ -1,6 +1,5 @@
-// 红 / 绿线区域标记（2026-10-09 用户要求；红线随后追加）：在线的浮窗里勾「标记」——第一次勾的那条是起点，
-// 再勾一条是终点，两者之间的红绿线（含两端）全部标记；中途取消个别线只去掉那一条（物件下方的粉色线从那里断开），
-// 前后的标记不受影响。打开已标记的一条改音效组 / 序号 / 音量 → 改了的那一项同步到全部已标记的线（EditorView，一步撤销）。
+// 绿线区域标记：依次勾选起点和终点，标记两端及其间的绿线。红线不参与，也不打断粉色线。
+// 取消中间绿线时粉色线从该处断开。修改已标记绿线的音效或 SV 时，同步该项到全部已标记绿线（一步撤销）。
 // 用户定：标记只在本次编辑有效——不写进文件 / 存档，不进撤销记录；切换难度 / 刷新清空。
 // 线按「类型 + 时间」键认（timingMarkerKey）：改音效后键不变，标记延续；线被删后它的键不再算数（撤销删除会回来）。
 // 纯函数（tests/editor/timingMarks.test.ts）；粉色线绘制在 TimelineCanvas.drawTimingMarkBar，浮窗在 TimingPointPopover。
@@ -13,12 +12,12 @@ export interface TimingMarkRange {
   start: string;
   /** 区间终点（timingMarkerKey）。 */
   end: string;
-  /** 本段包含的线（含两端；中途单独取消某条中间线会从中移除）。 */
+  /** 本段包含的绿线（含两端；中途单独取消某条中间线会从中移除）。 */
   members: ReadonlySet<string>;
 }
 
 export interface TimingMarks {
-  /** 已标记的线（timingMarkerKey）。 */
+  /** 已标记的绿线（timingMarkerKey）。 */
   marked: ReadonlySet<string>;
   /** 已勾了起点、还没勾终点时的起点键。 */
   pending: string | null;
@@ -42,16 +41,17 @@ export function remapTimingMarks(state: TimingMarks, keyMap: ReadonlyMap<string,
 
 export type TimingPatch = Partial<Pick<TimingPointRow, 'sampleSet' | 'sampleIndex' | 'volume' | 'beatLength'>>;
 
-/**
- * 时间升序、同一时刻红线在前（与标签排布同序）。ControlPoints.rows 内同刻顺序按插入先后，改过音效的线会挪到同刻末尾，
- * 不能直接拿来定「起止之间」。
- */
-function ordered(rows: readonly TimingPointRow[]): TimingPointRow[] {
-  return [...rows].sort((a, b) => a.time - b.time || Number(b.uninherited) - Number(a.uninherited));
+/** 标记区间和粉色线都按绿线的时间顺序计算。 */
+function orderedGreens(rows: readonly TimingPointRow[]): TimingPointRow[] {
+  return rows.filter((r) => !r.uninherited).sort((a, b) => a.time - b.time);
 }
 
-/** 勾 / 取消一条线的标记（rows = 谱面全部红绿线）。 */
+/** 勾 / 取消一条绿线的标记（rows = 谱面全部红绿线）。 */
 export function setTimingMark(state: TimingMarks, rows: readonly TimingPointRow[], key: string, on: boolean): TimingMarks {
+  const list = orderedGreens(rows);
+  const aliveGreenKeys = new Set(list.map((r) => timingMarkerKey(r)));
+  if (on && !aliveGreenKeys.has(key)) return state;
+
   const marked = new Set(state.marked);
   const prevRanges = state.ranges ?? [];
   if (!on) {
@@ -70,20 +70,21 @@ export function setTimingMark(state: TimingMarks, rows: readonly TimingPointRow[
     }
 
     marked.delete(key);
-    let nextPending = state.pending === key ? null : state.pending;
+    let nextPending = state.pending !== null && state.pending !== key && aliveGreenKeys.has(state.pending) ? state.pending : null;
     if (dissolved.length === 0) return { marked, pending: nextPending, ranges: kept };
 
-    const aliveKeys = new Set(rows.map((r) => timingMarkerKey(r)));
     const covered = new Set<string>();
     for (const range of kept) {
-      for (const member of range.members) covered.add(member);
+      for (const member of range.members) {
+        if (aliveGreenKeys.has(member)) covered.add(member);
+      }
     }
-    if (nextPending !== null && aliveKeys.has(nextPending)) covered.add(nextPending);
+    if (nextPending !== null) covered.add(nextPending);
 
     // 共享端点可能同时解散多段。每个存活的另一端都保留，最后一个成为新起点。
     for (const range of dissolved) {
       const other = range.start === key ? range.end : range.start;
-      if (other !== key && aliveKeys.has(other)) {
+      if (other !== key && aliveGreenKeys.has(other)) {
         covered.add(other);
         marked.add(other);
         nextPending = other;
@@ -96,8 +97,6 @@ export function setTimingMark(state: TimingMarks, rows: readonly TimingPointRow[
     }
     return { marked, pending: nextPending, ranges: kept };
   }
-  // 按 ordered 顺序取起止之间（含两端）：同一时刻的红线排在绿线前，起点是该时刻的绿线就不连带同刻红线。
-  const list = ordered(rows);
   const startIdx = state.pending !== null && state.pending !== key ? list.findIndex((r) => timingMarkerKey(r) === state.pending) : -1;
   const endIdx = list.findIndex((r) => timingMarkerKey(r) === key);
   if (startIdx < 0 || endIdx < 0) {
@@ -114,28 +113,31 @@ export function setTimingMark(state: TimingMarks, rows: readonly TimingPointRow[
   return { marked, pending: null, ranges: [...prevRanges, newRange] };
 }
 
-/** 谱面里还在的已标记线（按 rows 顺序）。 */
+/** 谱面里还在的已标记绿线（按 rows 顺序）。 */
 export function markedTimingRows(state: TimingMarks, rows: readonly TimingPointRow[]): TimingPointRow[] {
-  return state.marked.size === 0 ? [] : rows.filter((r) => state.marked.has(timingMarkerKey(r)));
+  return state.marked.size === 0 ? [] : rows.filter((r) => !r.uninherited && state.marked.has(timingMarkerKey(r)));
 }
 
 export interface TimingMarkStatus {
   checked: boolean;
   /** start = 这条是待定起点；end = 已有起点、勾这条就是终点。 */
   role: 'start' | 'end' | null;
-  /** 已标记条数（只算谱面里还在的）。 */
+  /** 已标记绿线条数（只算谱面里还在的）。 */
   count: number;
 }
 
 /** 浮窗里「标记」勾选框的状态。 */
 export function timingMarkStatus(state: TimingMarks, rows: readonly TimingPointRow[], key: string): TimingMarkStatus {
+  const greenList = orderedGreens(rows);
+  const count = markedTimingRows(state, rows).length;
+  if (!greenList.some((r) => timingMarkerKey(r) === key)) return { checked: false, role: null, count };
   const checked = state.marked.has(key);
-  const pendingAlive = state.pending !== null && rows.some((r) => timingMarkerKey(r) === state.pending);
+  const pendingAlive = state.pending !== null && greenList.some((r) => timingMarkerKey(r) === state.pending);
   const role = pendingAlive ? (state.pending === key ? 'start' : checked ? null : 'end') : null;
-  return { checked, role, count: markedTimingRows(state, rows).length };
+  return { checked, role, count };
 }
 
-/** 物件下方粉色线：按 ordered 顺序，连续已标记的线连成一段（单独一条起止相同），points = 每条已标记线的时间。 */
+/** 物件下方粉色线：连续已标记的绿线连成一段，红线不打断区间，也不产生标记点。 */
 export function timingMarkRuns(
   rows: readonly TimingPointRow[],
   marked: ReadonlySet<string>,
@@ -144,7 +146,7 @@ export function timingMarkRuns(
   const points: number[] = [];
   if (marked.size === 0) return { runs, points };
   let run: { start: number; end: number } | null = null;
-  for (const r of ordered(rows)) {
+  for (const r of orderedGreens(rows)) {
     if (!marked.has(timingMarkerKey(r))) {
       run = null;
       continue;
@@ -159,7 +161,7 @@ export function timingMarkRuns(
   return { runs, points };
 }
 
-/** 把改动的那几项套到每条目标线上（BPM 等其余字段不动；beatLength 仅作用于绿线，红线自动跳过）；已经一样的跳过。 */
+/** 目标由调用方选定。红绿线均可修改音效，beatLength 只改绿线 SV。跳过没有变化的行。 */
 export function timingPatchPairs(
   targets: readonly TimingPointRow[],
   patch: TimingPatch,

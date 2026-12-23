@@ -57,3 +57,9 @@ export function sampleLookupKeys(bank: SampleSetName, name: string, customIndex:
   if (customIndex <= 0) return [];
   return customIndex >= 2 ? [sampleFileKey(bank, name, customIndex)] : [sampleFileKey(bank, name, 1), name];
 }
+
+/** [Events] 中的 Sample / 5 事件，带引号的文件名可包含逗号。 */
+export function storyboardSampleFilename(line: string): string | undefined {
+  const match = /^\s*(?:Sample|5)\s*,[^,]*,[^,]*,\s*(?:"([^"]*)"|([^",]*))/i.exec(line);
+  return (match?.[1] ?? match?.[2])?.trim() || undefined;
+}

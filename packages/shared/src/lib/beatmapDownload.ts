@@ -159,9 +159,9 @@ export function subscribeNativeBeatmapSourcePref(listener: () => void): () => vo
 export function readWebBeatmapSourcePref(
   storage?: Pick<Storage, 'getItem'>,
 ): WebBeatmapDownloadSourcePref {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-  if (!store) return 'auto';
   try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+    if (!store) return 'auto';
     return normalizeWebBeatmapSourcePref(store.getItem(WEB_SOURCE_PREF_STORAGE_KEY));
   } catch {
     return 'auto';
@@ -173,13 +173,11 @@ export function writeWebBeatmapSourcePref(
   storage?: Pick<Storage, 'setItem'>,
 ): WebBeatmapDownloadSourcePref {
   const normalized = normalizeWebBeatmapSourcePref(pref);
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-  if (store) {
-    try {
-      store.setItem(WEB_SOURCE_PREF_STORAGE_KEY, normalized);
-    } catch {
-      /* ignore private mode / quota */
-    }
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+    store?.setItem(WEB_SOURCE_PREF_STORAGE_KEY, normalized);
+  } catch {
+    /* ignore blocked storage / quota */
   }
   webSourcePrefListeners.forEach((fn) => fn());
   return normalized;
@@ -301,7 +299,7 @@ function trustedResponseUrl(value: string, setId: number, source: WebBeatmapDown
     }
     if (url.origin === OSU_DIRECT_ORIGIN) return url.pathname === `/api/d/${setId}`;
     if (url.origin === OSU_DIRECT_STORAGE_ORIGIN) {
-      const m = /^\/osudirect\/osz\/([^/]+)$/.exec(url.pathname);
+      const m = /^\/osudirect\/oszn?\/([^/]+)$/.exec(url.pathname);
       if (!m) return false;
       const name = decodeURIComponent(m[1]);
       return name.startsWith(`${setId} `) || name === `${setId}.osz`;

@@ -237,6 +237,7 @@ export interface LocalImportPayload {
   preferredDifficulty?: string;
   localFolderPath?: string;
   localSourceFolder?: string;
+  sourceGeneration?: number;
 }
 
 export interface LocalSaveResult {
@@ -447,13 +448,21 @@ export async function saveLocalBeatmapFolder(
   boundFolderPath: string | null,
   targetSourceFolder?: string | null,
   sourceOsuNames: readonly string[] = [],
+  opts: { forceNewFolder?: boolean; sourceGeneration?: number } = {},
 ): Promise<LocalSaveResult> {
+  const forceNewFolder = Boolean(opts.forceNewFolder);
+  if (!forceNewFolder && targetSourceFolder &&
+      (!Number.isSafeInteger(opts.sourceGeneration) || (opts.sourceGeneration ?? 0) <= 0)) {
+    throw new Error('源目录授权已失效，请重新打开谱面或另存到客户端');
+  }
   const saved = await invoke<LocalSaveResult>('save_local_beatmap_folder_cmd', zipBytes, {
     headers: {
       'x-hsb-suggested-folder': encodeURIComponent(suggestedFolderName),
-      ...(boundFolderPath ? { 'x-hsb-bound-folder-path': encodeURIComponent(boundFolderPath) } : {}),
-      ...(targetSourceFolder ? {
+      'x-hsb-force-new-folder': String(forceNewFolder),
+      ...(!forceNewFolder && boundFolderPath ? { 'x-hsb-bound-folder-path': encodeURIComponent(boundFolderPath) } : {}),
+      ...(!forceNewFolder && targetSourceFolder ? {
         'x-hsb-target-source-folder': encodeURIComponent(targetSourceFolder),
+        'x-hsb-source-generation': String(opts.sourceGeneration),
         'x-hsb-source-osu-names': encodeURIComponent(JSON.stringify(sourceOsuNames)),
       } : {}),
     },

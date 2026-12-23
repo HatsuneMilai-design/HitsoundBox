@@ -78,8 +78,9 @@ export function prepareSwitchTarget(target: EditorBeatmapData, current: EditorBe
   return {
     ...target,
     sampleFiles: structuredClone(current.sampleFiles),
-    ...(current.sampleGroupNames ? { sampleGroupNames: { ...current.sampleGroupNames } } : {}),
-    ...(current.pinnedSampleIndices ? { pinnedSampleIndices: [...current.pinnedSampleIndices] } : {}),
+    sampleGroupNames: current.sampleGroupNames ? { ...current.sampleGroupNames } : undefined,
+    pinnedSampleIndices: current.pinnedSampleIndices ? [...current.pinnedSampleIndices] : undefined,
+    unmountedSampleKeys: current.unmountedSampleKeys ? [...current.unmountedSampleKeys] : undefined,
   };
 }
 

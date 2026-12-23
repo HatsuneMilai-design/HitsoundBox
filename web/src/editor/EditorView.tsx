@@ -75,6 +75,7 @@ import { openTransferInbox } from './cloud/transferInbox';
 import { SendMapDialog } from './SendMapDialog';
 import { useReceivedMap } from './useReceivedMap';
 import { CloudHistory } from './CloudHistory';
+import { LocalHistory } from './LocalHistory';
 import { setLeaveGuard } from '../lib/leaveGuard';
 import { requestEditorReturn } from '../lib/editorReturn';
 import { usePageReady } from '../lib/pageTransition';
@@ -84,6 +85,7 @@ import { LeaveDialog } from './LeaveDialog';
 import {
   AddObjectCommand,
   AddTimingPointCommand,
+  CommandGroup,
   MoveGreenTimingCommand,
   RemoveObjectsCommand,
   RemoveTimingPointCommand,
@@ -115,6 +117,7 @@ import { QuickTimingAdd } from './QuickTimingAdd';
 import { AppSelect } from '@/components/ui/app-select';
 import { TutorialCursorDemo } from './TutorialCursorDemo';
 import { TUTORIAL_DEMO_EVENT, type TutorialDemoDetail, type TutorialDemoId } from '../lib/tutorial';
+import type { CommandApplyResult } from './history/commands';
 import { EditorHistory } from './history/history';
 import { EditorAuditioner } from './hitsound/audition';
 import { quickHitsoundPreviewSpecs } from './hitsound/quickHitsoundPreview';
@@ -210,7 +213,7 @@ import {
   BEATMAP_SAMPLE_DRAG_TYPE,
   buildCollisionSafeTransferredFilename,
   buildCompositeTransferOps,
-  collectStoryboardSamplePathKeys,
+  canRemoveEmbeddedSampleInSiblings,
   collectUnreferencedEmbeddedFilenamesForRemoval,
   commitEmbeddedDelete,
   commitEmbeddedEdit,
@@ -234,7 +237,6 @@ function describeIndexApply(r: ApplySampleIndexResult): string {
 import {
   buildSampleGroups,
   createSampleStashCommands,
-  collectOrphanedSampleFileKeysAfterRemovingTimings,
   type StashedSampleEntry,
   type StashUpdater,
 } from './hitsound/sampleGroups';
@@ -311,7 +313,7 @@ import { OverviewCanvas } from './timeline/OverviewCanvas';
 import { TimelineCanvas, type TimingAnchor } from './timeline/TimelineCanvas';
 import { useImportExport, type MirrorOriginInfo, type OszDifficultyDialog } from './useImportExport';
 import { BeatmapLinkInput } from './BeatmapLinkInput';
-import { useProjectOps } from './useProjectOps';
+import { canKeepLocal, useProjectOps, type LocalProjectSummary } from './useProjectOps';
 import { DEFAULT_VISIBLE_MS, TimelineViewport, visibleMsToZoom } from './timeline/viewport';
 import { generateGridTicks, snapTimeToGridLine, stepDivisor } from './timeline/grid';
 import { EditorSelection } from './core/selection';
@@ -359,7 +361,7 @@ import {
   getMidiTimbreStates,
 } from './midi/midiTimbreStore';
 import { useMidiTrack } from './midi/useMidiTrack';
-import { timingMarkerKey } from './timeline/timingMarkers';
+import { resolveTimingPopover, timingMarkerKey } from './timeline/timingMarkers';
 import type { GreenLineMove } from './timeline/greenLineDrag';
 import {
   divisorOptionsFor,
@@ -369,6 +371,7 @@ import {
   TOOL_RAIL_ITEMS,
   TOOL_RAIL_MODE_TOGGLE,
   menuItemDisabledReason,
+  visibleMenusForState,
   viewMenuPanel,
   type MenuItemId,
   type DevMenuItemId,
@@ -505,6 +508,14 @@ function initEditorLayout(): EditorLayout {
   } catch {
     return l;
   }
+}
+
+function showHistoryConflicts(result: CommandApplyResult, redo = false) {
+  if (!result.skippedConflicts) return;
+  const action = redo ? '重做' : '撤销';
+  toast.info(result.applied
+    ? `已${action}本人修改，跳过 ${result.skippedConflicts} 项他人已改动的冲突内容`
+    : `该步骤内容已被他人修改，已跳过${redo ? '重做' : '撤回'}`);
 }
 
 export default function EditorView() {
@@ -1112,10 +1123,11 @@ export default function EditorView() {
   /** 上次提交基线：胶囊每次松手提交后推进，下一次拖动按增量提交。 */
   const tfCommittedRef = useRef<TransformDraft>({ rotate: 0, scale: 100 });
   /**
-   * 2026-10-08 红 / 绿线浮窗（点击时间轴上的线标签打开；null = 关闭）。按标签键（类型 + 时间）记：
+   * 2026-10-08 红 / 绿线浮窗（点击时间轴上的线标签打开；null = 关闭）。优先按行 ID 定位；旧数据无 ID 时才用类型 + 时间：
    * 改动 / 撤销把行对象换新后仍能找回同一条线。activeTimingKeyRef 同步记（时间轴逐帧读，不等 React 重渲染）。
    */
-  const [timingPopover, setTimingPopover] = useState<{ key: string } | null>(null);
+  const [timingPopover, setTimingPopover] = useState<{ key: string; rowId?: string | null } | null>(null);
+  const activeTimingRowIdRef = useRef<string | null>(null);
   const activeTimingKeyRef = useRef<string | null>(null);
   /**
    * 红 / 绿线区域标记（2026-10-09 用户要求，timeline/timingMarks.ts）：浮窗里勾起点 / 终点；时间轴物件行下沿画粉色线（读 ref）；
@@ -1133,7 +1145,7 @@ export default function EditorView() {
   /** 音量拖动结束监听（pointerup / pointercancel / blur）；结束事务时一并移除。 */
   const timingVolumeAbortRef = useRef<AbortController | null>(null);
   const timingClickRef = useRef<(hit: { row: TimingPointRow; anchor: TimingAnchor } | null) => void>(() => {});
-  const moveGreenTimingRef = useRef<(moves: readonly GreenLineMove[]) => void>(() => {});
+  const moveGreenTimingRef = useRef<(moves: readonly GreenLineMove[], opts?: { shiftObjectsDelta?: number; shiftObjectIds?: readonly string[] }) => void>(() => {});
   /** 导入报告弹窗（不静默；null=关闭）。 */
   const [importReport, setImportReport] = useState<OszImportReport | null>(null);
   /** 导出报告弹窗（文件清单 + 跳过清单；null=关闭）。 */
@@ -1145,8 +1157,10 @@ export default function EditorView() {
   const [sendOpen, setSendOpen] = useState(false);
   const [cloudSavesState, setCloudSavesState] = useState<{ userId: number | null; value: CloudSaveList | null }>({ userId: null, value: null });
   const [cloudErrorState, setCloudErrorState] = useState<{ userId: number | null; value: string | null }>({ userId: null, value: null });
+  const [localProjects, setLocalProjects] = useState<LocalProjectSummary[] | null>(null);
+  const [localProjectsError, setLocalProjectsError] = useState<string | null>(null);
   const [cloudBusy, setCloudBusy] = useState<string | null>(null);
-  const [leavePrompt, setLeavePrompt] = useState<{ proceed: () => void } | null>(null);
+  const [leavePrompt, setLeavePrompt] = useState<{ proceed: () => void; action?: 'join-live' } | null>(null);
   const [localLeaveBusy, setLocalLeaveBusy] = useState(false);
   const retainingForLeaveRef = useRef(false);
   const cloudUserId = useStore((s) => s.user?.osu_id ?? null);
@@ -1280,7 +1294,9 @@ export default function EditorView() {
     playfieldInteractionRef.current?.refreshDrag();
   };
   const [featurePrefs, setFeaturePrefs] = useState<EditorFeaturePrefs>(() => loadFeaturePrefs());
+  const effectiveQuickHitsound = editMode === 'sound' && featurePrefs.quickHitsound;
   const quickHitsoundEnabledRef = useRef(featurePrefs.quickHitsound);
+  const isQuickHitsoundActive = () => editModeRef.current === 'sound' && quickHitsoundEnabledRef.current;
   useEffect(() => {
     quickHitsoundEnabledRef.current = featurePrefs.quickHitsound;
   }, [featurePrefs.quickHitsound]);
@@ -1514,6 +1530,7 @@ export default function EditorView() {
   }, [beatmap, history, placement, selection]);
 
   const liveViewerMapRef = useRef(false);
+  const viewerFallbackRef = useRef(false);
   const [isLiveViewerMap, setIsLiveViewerMap] = useState(false);
   const liveDiffSwitchSeqRef = useRef(0);
   const [liveDiffLoadingId, setLiveDiffLoadingId] = useState<string | null>(null);
@@ -1524,6 +1541,12 @@ export default function EditorView() {
     projectId: string; filename: string; blob: Blob; sha256: string; version: number; rollback: () => void;
   }>());
   const mirrorOriginRef = useRef<MirrorOriginInfo | null>(null);
+  const waitForViewerAssets = async () => {
+    const session = liveSessionRef.current;
+    await session?.waitForPendingViewerAssets();
+    const missing = liveViewerAssets.getMissingAssets(session?.viewerManifest ?? null, beatmap.data);
+    if (missing.length) throw new Error('直播资源尚未就绪，缺少' + missing.join('、') + '，请等待下载完成后重试');
+  };
   const resetLiveViewerState = useCallback((clearAssets: boolean) => {
     optimisticEmbeddedEditsRef.current.clear();
     liveViewerMapRef.current = false;
@@ -1533,11 +1556,14 @@ export default function EditorView() {
     liveSessionRef.current?.clearRemoteMapCache();
     if (clearAssets) {
       localProjectInstanceRef.current++;
+      viewerFallbackRef.current = false;
       liveViewerAssets.clear();
       liveSessionRef.current?.clearIncompleteHostSamples();
     }
   }, [liveViewerAssets, setIsLiveViewerMap, setLiveDiffLoadingId]);
   const markLocalProjectLoaded = useCallback(() => {
+    stashedSamplesRef.current = [];
+    setStashedSamples([]);
     const session = liveSessionRef.current;
     resetLiveViewerState(true);
     // 建房或通过短码重新入房时，主播身份可能尚未确认。
@@ -1562,6 +1588,8 @@ export default function EditorView() {
     }
     cancelTimelineGestureRef.current();
     if (mode === 'objects') {
+      cancelPlayfieldGestureRef.current();
+      if (isQuickHitsoundActive()) auditioner.stopUrl();
       tfDismissedRevisionRef.current = null;
       setMidiOpen(false);
     } else {
@@ -1713,6 +1741,10 @@ export default function EditorView() {
 
   // ---- 工程管理与导入/导出（2026-10-06 拆出：useProjectOps / useImportExport，行为不变）----
   const {
+    resetForLiveProject,
+    releaseLiveProject,
+    restoreLiveHostCopy,
+    promoteLiveRef,
     saveNowRef,
     saveCloudNowRef,
     cacheNowRef,
@@ -1724,10 +1756,15 @@ export default function EditorView() {
     loadMoreCloudSaves,
     doOpenCloudSave,
     doDeleteCloudSave,
+    doDeleteCloudFile,
+    listLocalProjects,
+    doOpenLocalProject,
+    doDeleteLocalProject,
     discardUnsaved,
     doSwitchDifficulty,
     doCreateDifficulty,
     doApplySongSetup,
+    replaceMainAudio,
     doDeleteDifficulty,
   } = useProjectOps({
     onSaveStatus: patch => setSaveStatus(previous => ({ ...previous, ...patch })),
@@ -1772,7 +1809,13 @@ export default function EditorView() {
       setArmedSampleIndexSync(null);
     },
     flushMidiTrack: () => flushMidiTrackRef.current(),
+    isMidiDirty: () => midiDirtyRef.current,
     isLiveViewerMap: () => liveViewerMapRef.current,
+    isLiveHost: () => !!liveSessionRef.current?.isHost && liveSessionRef.current.isActive,
+    getLiveMapId: () => liveSessionRef.current?.mapId ?? null,
+    getLiveViewerAssets: () => liveViewerAssets.snapshot(),
+    waitForViewerAssets,
+    waitForHostAssets: async () => { await liveSessionRef.current?.waitForPendingHostSamples({ requireComplete: true }); },
     persistFallbackAssets: async (pid) => {
       const onSaveSample = (filename: string, blob: Blob, prevVersion: number, nextVersion: number) => {
         const entry = optimisticEmbeddedEditsRef.current.get(samplePathKey(filename));
@@ -1781,7 +1824,7 @@ export default function EditorView() {
           entry.version = nextVersion;
         }
       };
-      if (liveViewerMapRef.current) {
+      if (liveViewerMapRef.current || viewerFallbackRef.current) {
         const revision = history.revision;
         await liveViewerAssets.persistToAssetStore(assetStore, pid, onSaveSample);
         return { revision };
@@ -1885,7 +1928,8 @@ export default function EditorView() {
     onLocalProjectLoaded: markLocalProjectLoaded,
     onMirrorOriginLoaded: (origin) => { mirrorOriginRef.current = origin; },
     isLiveViewerMap: () => liveViewerMapRef.current,
-    waitForLiveAssets: () => liveSession.waitForPendingHostSamples({ requireComplete: true }),
+    waitForLiveAssets: () => liveViewerMapRef.current ? waitForViewerAssets()
+      : liveSession.waitForPendingHostSamples({ requireComplete: true }),
     getLiveViewerAssets: () => liveViewerAssets.snapshot(),
     getMidiTrack: () => midiTrackRef.current,
     getMidiSampler: () => midiSampler,
@@ -1928,10 +1972,10 @@ export default function EditorView() {
     () =>
       new LiveSession({
         onRemoteMapSnapshot: (snapshot, opts) => liveCallbacksRef.current.onRemoteMapSnapshot(snapshot, opts),
-        onReconciledBeatmap: data => liveCallbacksRef.current.onReconciledBeatmap?.(data),
+        onReconciledBeatmap: (data, keys) => liveCallbacksRef.current.onReconciledBeatmap?.(data, keys),
         onRemoteDifficultySetUpdate: (difficultySet) => liveCallbacksRef.current.onRemoteDifficultySetUpdate?.(difficultySet),
         onReturnToHostDifficulty: () => liveCallbacksRef.current.onReturnToHostDifficulty?.(),
-        onRemoteOp: (op, actorId, rev) => liveCallbacksRef.current.onRemoteOp(op, actorId, rev),
+        onRemoteOp: (...args) => liveCallbacksRef.current.onRemoteOp(...args),
         onRemoteAudio: (filename, bytes) => liveCallbacksRef.current.onRemoteAudio(filename, bytes),
         onRemoteBackground: (blob) => liveCallbacksRef.current.onRemoteBackground(blob),
         onRejectedEmbeddedSample: (...args) => liveCallbacksRef.current.onRejectedEmbeddedSample?.(...args),
@@ -2071,10 +2115,39 @@ export default function EditorView() {
     };
   }, [assetStore, beatmap, derived, liveViewerAssets]);
 
+  const finalizeLiveExit = async () => {
+    const viewer = liveViewerMapRef.current;
+    // Keep fallback reads enabled even if the local store fails or Ctrl+S races this handoff.
+    if (viewer) viewerFallbackRef.current = true;
+    releaseLiveProject();
+    setLiveRoomCode(null);
+    if (viewer) {
+      const pid = ensureProjectId();
+      liveViewerMapRef.current = false;
+      setIsLiveViewerMap(false);
+      liveDiffSwitchSeqRef.current++;
+      setLiveDiffLoadingId(null);
+      setDifficultySet(null);
+      history.markUnsaved();
+      setDirty(true);
+      autosaveRef.current?.trigger();
+      try {
+        await liveViewerAssets.persistToAssetStore(assetStore, pid);
+        if (projectIdRef.current === pid && !liveViewerMapRef.current) viewerFallbackRef.current = false;
+      } catch {
+        toast.error('直播资源暂存失败，已保留内存副本，请重新保存');
+      }
+    } else if (history.dirty) {
+      autosaveRef.current?.trigger();
+    }
+  };
+
   const applyLiveDifficultyResult = (
     result: Extract<LiveDifficultyLoadResult, { ok: true }>,
     opts?: { preserveTime?: boolean },
   ) => {
+    resetForLiveProject();
+    extraFilesRef.current = [];
     const seq = ++liveDiffSwitchSeqRef.current;
     const prevTime = clock.currentTime;
     const prevBg = beatmap.data.events.background?.trim().toLowerCase() ?? null;
@@ -2138,10 +2211,26 @@ export default function EditorView() {
 
   const doSwitchLiveDifficulty = async (targetId: string) => {
     if (!liveViewerMapRef.current) return;
+    const pid = projectIdRef.current, instance = localProjectInstanceRef.current;
+    const { code, self } = liveSession.getSnapshot();
+    const mapId = liveSession.mapId;
+    const seq = ++liveDiffSwitchSeqRef.current;
+    const current = () => {
+      const ui = liveSession.getSnapshot();
+      return editorAliveRef.current && liveDiffSwitchSeqRef.current === seq &&
+        localProjectInstanceRef.current === instance && projectIdRef.current === pid &&
+        liveSessionRef.current === liveSession && liveSession.isActive && liveViewerMapRef.current &&
+        !liveSession.isHost && ui.phase === 'connected' && !!code && ui.code === code &&
+        !!self && ui.self?.clientId === self.clientId && !!mapId && liveSession.mapId === mapId;
+    };
+    if (!current()) return;
+    // 同房间断线又重连也属于另一次会话，不能仅比较下载前后的房间号。
+    let stale = false;
+    const unsubscribe = liveSession.subscribe(() => { if (!current()) stale = true; });
     setLiveDiffLoadingId(targetId);
     try {
-      const result = await liveSession.loadRemoteDifficulty(targetId);
-      if (!editorAliveRef.current) return;
+      const result = await liveSession.loadRemoteDifficulty(targetId, () => !stale && current());
+      if (stale || !current()) return;
       if (!result.ok) {
         if (!result.cancelled && result.reason) {
           toast.error(result.reason);
@@ -2149,6 +2238,7 @@ export default function EditorView() {
         }
         return;
       }
+      setLiveDiffLoadingId(null);
       applyLiveDifficultyResult(result, { preserveTime: true });
       const version = difficultyDisplayName(result.beatmap.metadata.version);
       const tip = result.isHostDifficulty
@@ -2157,7 +2247,8 @@ export default function EditorView() {
       setNotice(tip);
       toast.success(tip);
     } finally {
-      if (editorAliveRef.current) {
+      unsubscribe();
+      if (editorAliveRef.current && liveDiffSwitchSeqRef.current === seq) {
         setLiveDiffLoadingId((cur) => (cur === targetId ? null : cur));
       }
     }
@@ -2185,7 +2276,29 @@ export default function EditorView() {
       }
     };
     liveCallbacksRef.current = {
-    onReconciledBeatmap: (data) => {
+    onRoomClosed: finalizeLiveExit,
+    onHostRejoin: async (snapshot, context) => {
+      if (!editorAliveRef.current || !context.isCurrent()) return false;
+      const accepted = await restoreLiveHostCopy(snapshot, context, (apply) => {
+        applyingRemoteLiveRef.current = true;
+        try {
+          endVolumeDragsRef.current?.();
+          cancelPlayfieldGestureRef.current?.();
+          cancelTimelineGestureRef.current?.();
+          remoteAudioSeqRef.current++;
+          apply();
+          liveViewerMapRef.current = false;
+          setIsLiveViewerMap(false);
+          viewerFallbackRef.current = false;
+          mirrorOriginRef.current = null;
+          prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
+        } finally {
+          applyingRemoteLiveRef.current = false;
+        }
+      });
+      return accepted && editorAliveRef.current && context.isCurrent();
+    },
+    onReconciledBeatmap: (data, conflictKeys) => {
       // This is still the same local project (especially for the host). Keep its files,
       // native save binding, media, difficulty selection and playhead in place.
       const previousBg = beatmap.data.events.background;
@@ -2199,16 +2312,19 @@ export default function EditorView() {
           sampleGroupNames: beatmap.data.sampleGroupNames ? { ...beatmap.data.sampleGroupNames } : undefined,
           pinnedSampleIndices: beatmap.data.pinnedSampleIndices ? [...beatmap.data.pinnedSampleIndices] : undefined,
           raw: beatmap.data.raw,
-        });
+        }, { preserveTimingHistory: true });
         prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
         syncChangedBackground(previousBg);
         selection.clear();
-        history.discardReplacedModelCommands();
+        if (conflictKeys) history.invalidateConflictingCommands(conflictKeys);
+        else history.discardReplacedModelCommands();
       } finally {
         applyingRemoteLiveRef.current = false;
       }
     },
     onRemoteMapSnapshot: (snapshot, opts) => {
+      resetForLiveProject();
+      viewerFallbackRef.current = false;
       liveSessionRef.current?.clearIncompleteHostSamples();
       localProjectInstanceRef.current++;
       if (!opts?.preserveAudio) remoteAudioSeqRef.current++;
@@ -2226,9 +2342,6 @@ export default function EditorView() {
         beatmap.replaceData(structuredClone(snapshot.beatmap));
         prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
         sampleMapRef.current = { ...(snapshot.sampleMap ?? {}) };
-        projectIdRef.current = null;
-        createdAtRef.current = null;
-        setCurrentProjectId(null);
         extraFilesRef.current = [];
         liveViewerAssets.resetForSnapshot(opts);
         history.clear();
@@ -2270,15 +2383,14 @@ export default function EditorView() {
     onReturnToHostDifficulty: () => {
       returnToHostLiveDifficulty(true);
     },
-    onRemoteOp: (op) => {
+    onRemoteOp: (op, _actorId, _rev, timingSlots) => {
       const previousBg = beatmap.data.events.background;
       applyingRemoteLiveRef.current = true;
       try {
         applyRemoteOpToBeatmap(beatmap, op);
-        if (!liveViewerMapRef.current) {
-          history.markUnsaved();
-          setDirty(true);
-        }
+        if (timingSlots?.size) history.invalidateConflictingCommands(timingSlots);
+        else history.markUnsaved();
+        setDirty(true);
         prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
         syncChangedBackground(previousBg);
       } finally {
@@ -2424,12 +2536,26 @@ export default function EditorView() {
   const syncLiveHostIfNeeded = useCallback(function schedule() {
     const session = liveSessionRef.current;
     if (!session?.isHost || !session.isActive) return;
-    const code = session.getSnapshot().code;
-    const active = () => editorAliveRef.current && session.isHost && session.isActive && session.getSnapshot().code === code;
+    const { code, self } = session.getSnapshot();
+    const clientId = self?.clientId;
+    const seq = ++liveSnapshotSeqRef.current;
+    const active = () => editorAliveRef.current && liveSessionRef.current === session &&
+      session.isHost && session.isActive && session.getSnapshot().code === code &&
+      session.getSnapshot().self?.clientId === clientId;
     if (mapSwitchTimer.current !== null) window.clearTimeout(mapSwitchTimer.current);
     mapSwitchTimer.current = window.setTimeout(async () => {
       mapSwitchTimer.current = null;
-      if (!active()) return;
+      if (!active() || seq !== liveSnapshotSeqRef.current) return;
+      const instance = localProjectInstanceRef.current;
+      const promoted = await promoteLiveRef.current().catch((err: unknown) => ({
+        ok: false as const, reason: err instanceof Error ? err.message : String(err),
+      }));
+      if (!active() || instance !== localProjectInstanceRef.current || seq !== liveSnapshotSeqRef.current) return;
+      if (!promoted.ok) {
+        // beginHostMapSwitch 已暂停发送旧图操作。断开只清理连接，还要释放本机直播绑定。
+        session.disconnectHostPreservingLocal('直播切图失败，已断开协作并保留本地工程：' + promoted.reason);
+        return;
+      }
       const result = await collectCurrentLiveSnapshotAndAssets();
       if (!result?.isSameProject() || !active()) return;
       if (!result.isCurrent()) {
@@ -2440,7 +2566,7 @@ export default function EditorView() {
         isSameProject: result.isSameProject, refresh: schedule,
       });
     }, 80);
-  }, [collectCurrentLiveSnapshotAndAssets]);
+  }, [collectCurrentLiveSnapshotAndAssets, promoteLiveRef]);
 
   useEffect(() => {
     let suppressingReplace = false;
@@ -2483,16 +2609,32 @@ export default function EditorView() {
     };
   }, [beatmap, liveSession, syncLiveHostIfNeeded]);
 
-  // 路由 / 粘贴短链进房：等待启动缓存初始化完毕后自动连接指定直播短码。
+  // Direct entry and short links must pass the same unsaved-project guard.
+  const joiningRef = useRef<string | null>(null);
+  const requestLiveJoin = useCallback((code: string, fromRoute = false) => {
+    if (joiningRef.current === code) return;
+    const proceed = () => {
+      joiningRef.current = code;
+      setLiveRoomCode(code);
+      void liveSession.joinRoom(code).then(ok => {
+        if (!ok && useStore.getState().liveRoomCode === code) setLiveRoomCode(null);
+      }).finally(() => {
+        if (joiningRef.current === code) joiningRef.current = null;
+      });
+    };
+    if (history.dirty && !liveViewerMapRef.current &&
+        (beatmap.objects.length > 0 || beatmap.data.timingPoints.length > 0)) {
+      if (fromRoute) setLiveRoomCode(null);
+      setLeavePrompt({ action: 'join-live', proceed });
+      return;
+    }
+    proceed();
+  }, [beatmap, history, liveSession, setLiveRoomCode]);
   useEffect(() => {
     if (!cacheReady || !liveRoomCode) return;
     if (liveSession.getSnapshot().code === liveRoomCode && liveSession.isActive) return;
-    void liveSession.joinRoom(liveRoomCode).then((ok) => {
-      if (!ok && useStore.getState().liveRoomCode === liveRoomCode) {
-        setLiveRoomCode(null);
-      }
-    });
-  }, [cacheReady, liveRoomCode, liveSession, setLiveRoomCode]);
+    if (useStore.getState().liveRoomCode === liveRoomCode) requestLiveJoin(liveRoomCode, true);
+  }, [cacheReady, liveRoomCode, liveSession, requestLiveJoin]);
 
   // 画笔模式时在游玩区切换十字准星光标。
   useEffect(() => {
@@ -2515,6 +2657,8 @@ export default function EditorView() {
     }
     // A local host may still have unpersisted samples from the previous broadcast.
     resetLiveViewerState(liveViewerMapRef.current);
+    const promoted = await promoteLiveRef.current();
+    if (!promoted.ok) { toast.error('未能开启直播：' + promoted.reason); return; }
     let result = await collectCurrentLiveSnapshotAndAssets();
     for (let retry = 0; retry < 2 && result?.isSameProject() && !result.isCurrent(); retry++) {
       result = await collectCurrentLiveSnapshotAndAssets();
@@ -2537,14 +2681,14 @@ export default function EditorView() {
     } catch {
       toast.success(`已开启直播：${shareUrl}`);
     }
-  }, [cloudUserId, collectCurrentLiveSnapshotAndAssets, setLiveRoomCode, resetLiveViewerState, syncLiveHostIfNeeded]);
+  }, [cloudUserId, promoteLiveRef, collectCurrentLiveSnapshotAndAssets, setLiveRoomCode, resetLiveViewerState, syncLiveHostIfNeeded]);
 
-  const toggleLiveBroadcast = useCallback(() => {
+  const toggleLiveBroadcast = () => {
     const session = liveSessionRef.current;
     if (!session) return;
     if (session.isHost) {
       void session.stop().then(() => {
-        setLiveRoomCode(null);
+        void finalizeLiveExit();
         toast.info('直播已结束');
       });
       return;
@@ -2554,7 +2698,7 @@ export default function EditorView() {
       return;
     }
     void startLiveBroadcast();
-  }, [setLiveRoomCode, startLiveBroadcast]);
+  };
 
   const ensureProjectId = useCallback(() => {
     if (!projectIdRef.current) {
@@ -2774,35 +2918,8 @@ export default function EditorView() {
         return { ok: false, error: '当前工程已切换' };
       }
       const pid = ensureProjectId();
-      await assetStore.saveAudio(pid, checked.filename, file);
-      if (!editorAliveRef.current || projectIdRef.current !== pid) {
-        return { ok: false, error: '当前工程已切换' };
-      }
-      player.clock.pause();
-      player.loadBuffer(prepared);
-      setTrackName(checked.filename);
-      beatmap.setGeneralSettings({ audioFilename: checked.filename });
-      const activeSet = difficultySetRef.current;
-      if (activeSet) {
-        for (const entry of activeSet.entries) {
-          if (entry.id === activeSet.currentId || entry.mode !== 0) continue;
-          const stored = await assetStore.loadDifficulty(pid, entry.id).catch(() => null);
-          if (!editorAliveRef.current || projectIdRef.current !== pid) {
-            return { ok: false, error: '当前工程已切换' };
-          }
-          if (!stored || stored.kind !== 'beatmap') continue;
-          await assetStore.saveDifficulty(pid, entry.id, {
-            ...stored,
-            beatmap: {
-              ...stored.beatmap,
-              general: { ...stored.beatmap.general, audioFilename: checked.filename },
-            },
-          });
-        }
-      }
-      history.markUnsaved();
-      setDirty(true);
-      void cacheNowRef.current();
+      const result = await replaceMainAudio(pid, checked.filename, file, prepared);
+      if (!result.ok) return result;
       bumpBeatmapFiles();
       syncLiveHostIfNeeded();
       return { ok: true };
@@ -3036,10 +3153,33 @@ export default function EditorView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const listLocalProjectsRef = useRef(listLocalProjects);
+  useLayoutEffect(() => {
+    listLocalProjectsRef.current = listLocalProjects;
+  });
+  const refreshLocalProjects = useCallback(async () => {
+    try {
+      const list = await listLocalProjectsRef.current();
+      setLocalProjects(list);
+      setLocalProjectsError(null);
+    } catch (err) {
+      setLocalProjectsError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+  const loadLocalThumb = useCallback(
+    (projectId: string) =>
+      assetStore
+        .loadBackground(projectId)
+        .then((bg) => bg?.blob ?? null)
+        .catch(() => null),
+    [assetStore],
+  );
+
   // 云端历史记录（登录后）：进入编辑器 / 登录状态变化时拉取；每次存到云端 / 删除后由 useProjectOps 刷新。
   useEffect(() => {
     if (!cacheReady) return;
     void refreshCloudSaves();
+    void refreshLocalProjects();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cacheReady, cloudUserId, currentProjectId]);
 
@@ -3242,7 +3382,7 @@ export default function EditorView() {
   const timingHitObjects = useMemo(() => [...beatmap.objects], [beatmapRev]);
   // 红 / 绿线浮窗对应的线已不在谱面里（撤销删线 / 换难度）→ 关闭；只是数值变了（含撤销 / 重做）→ 浮窗显示新值。
   const timingPopoverRow = timingPopover
-    ? (beatmap.controlPoints.rows.find((r) => timingMarkerKey(r) === timingPopover.key) ?? null)
+    ? resolveTimingPopover(beatmap, timingPopover)
     : null;
   useEffect(() => {
     if (timingPopover && !timingPopoverRow) closeTimingPopover();
@@ -3391,7 +3531,7 @@ export default function EditorView() {
         boxSelectRect = rect;
       },
       // 右键快速加音效（「功能」菜单开关；右键删除物件已删除）。
-      isQuickHitsoundEnabled: () => quickHitsoundEnabledRef.current,
+      isQuickHitsoundEnabled: () => isQuickHitsoundActive(),
       onQuickHitsound: (g) => quickHitsoundRef.current(g, 'playfield'),
     });
 
@@ -3399,6 +3539,20 @@ export default function EditorView() {
     const pfCanvas = playfield.canvasElement;
     let activeStrokeId: string | null = null;
     let activeStrokePointerId = -1;
+    let swallowStrokePointerId = -1;
+    const finishActiveStroke = (swallowRemainingPointer: boolean) => {
+      if (activeStrokeId === null) return;
+      liveSession.endBrushStroke(activeStrokeId);
+      if (swallowRemainingPointer && activeStrokePointerId !== -1) {
+        swallowStrokePointerId = activeStrokePointerId;
+        try { pfCanvas.releasePointerCapture(activeStrokePointerId); } catch { /* ignore */ }
+      }
+      activeStrokeId = null;
+      activeStrokePointerId = -1;
+    };
+    const unsubscribePen = liveSession.subscribe(() => {
+      if (!liveSession.getSnapshot().penActive && activeStrokeId !== null) finishActiveStroke(true);
+    });
     const toOsuCoords = (e: PointerEvent): { x: number; y: number } | null => {
       const rect = pfCanvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return null;
@@ -3407,6 +3561,7 @@ export default function EditorView() {
       return { x: (e.clientX - rect.left - ox) / scale, y: (e.clientY - rect.top - oy) / scale };
     };
     const onLivePointerDown = (e: PointerEvent) => {
+      swallowStrokePointerId = -1;
       if (!liveSession.getSnapshot().penActive || e.button !== 0 || editorInputBlocked()) return;
       const pt = toOsuCoords(e);
       if (!pt) return;
@@ -3419,6 +3574,16 @@ export default function EditorView() {
       try { pfCanvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     };
     const onLivePointerMove = (e: PointerEvent) => {
+      if (swallowStrokePointerId !== -1 && e.pointerId === swallowStrokePointerId) {
+        if ((e.buttons & 1) === 0) {
+          // 画布外或窗口失焦期间已松开左键，恢复后续鼠标移动处理。
+          swallowStrokePointerId = -1;
+        } else {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
       if (!liveSession.isActive) return;
       const pt = toOsuCoords(e);
       if (!pt) return;
@@ -3436,12 +3601,22 @@ export default function EditorView() {
       }
     };
     const onLivePointerUp = (e: PointerEvent) => {
-      if (activeStrokeId === null) return;
-      if (e.type !== 'lostpointercapture' && e.pointerId !== activeStrokePointerId) return;
+      if (swallowStrokePointerId !== -1 && e.pointerId === swallowStrokePointerId) {
+        // 主动释放捕获会先收到 lostpointercapture，仍需拦截后续抬起或取消。
+        if (e.type === 'lostpointercapture') return;
+        e.preventDefault();
+        e.stopPropagation();
+        swallowStrokePointerId = -1;
+        return;
+      }
+      if (activeStrokeId === null || e.pointerId !== activeStrokePointerId) return;
       e.stopPropagation();
-      liveSession.endBrushStroke(activeStrokeId);
-      activeStrokeId = null;
-      activeStrokePointerId = -1;
+      finishActiveStroke(false);
+    };
+    const onWindowLivePointerEnd = (e: PointerEvent) => {
+      if (swallowStrokePointerId === -1 || e.pointerId !== swallowStrokePointerId) return;
+      if (e.target === pfCanvas) return;
+      swallowStrokePointerId = -1;
     };
     const onLivePointerLeave = () => {
       if (!liveSession.isActive) return;
@@ -3453,16 +3628,22 @@ export default function EditorView() {
     pfCanvas.addEventListener('pointercancel', onLivePointerUp, true);
     pfCanvas.addEventListener('lostpointercapture', onLivePointerUp, true);
     pfCanvas.addEventListener('pointerleave', onLivePointerLeave);
+    window.addEventListener('pointerup', onWindowLivePointerEnd, true);
+    window.addEventListener('pointercancel', onWindowLivePointerEnd, true);
 
     playfieldInteractionRef.current = interaction;
     cancelPlayfieldGestureRef.current = interaction.cancel;
     return () => {
+      unsubscribePen();
+      finishActiveStroke(true);
       pfCanvas.removeEventListener('pointerdown', onLivePointerDown, true);
       pfCanvas.removeEventListener('pointermove', onLivePointerMove, true);
       pfCanvas.removeEventListener('pointerup', onLivePointerUp, true);
       pfCanvas.removeEventListener('pointercancel', onLivePointerUp, true);
       pfCanvas.removeEventListener('lostpointercapture', onLivePointerUp, true);
       pfCanvas.removeEventListener('pointerleave', onLivePointerLeave);
+      window.removeEventListener('pointerup', onWindowLivePointerEnd, true);
+      window.removeEventListener('pointercancel', onWindowLivePointerEnd, true);
       playfieldInteractionRef.current = null;
       dragDistanceInfoRef.current = null;
       cancelPlayfieldGestureRef.current = () => {};
@@ -3497,17 +3678,17 @@ export default function EditorView() {
       // 2026-10-08：点击红 / 绿线标签 → 浮窗（ref 取最新处理器，effect 只建一次）；打开中的线高亮 + 锚点上报。
       onTimingClick: (hit) => timingClickRef.current(hit),
       canDragGreenTiming: () => !liveReadOnlyRef.current && !history.readOnly,
-      onGreenTimingMove: (moves) => moveGreenTimingRef.current(moves),
+      onGreenTimingMove: (moves, opts) => moveGreenTimingRef.current(moves, opts),
       getActiveTiming: () => {
         const key = activeTimingKeyRef.current;
-        return key ? (derived.beatmap.controlPoints.rows.find((r) => timingMarkerKey(r) === key) ?? null) : null;
+        return key ? resolveTimingPopover(derived.beatmap, { key, rowId: activeTimingRowIdRef.current }) : null;
       },
       onActiveTimingAnchor: (a) => timingAnchorStore.set(a),
       getTimingMarks: () => timingMarksRef.current,
       // 细分线快速加红 / 绿线（2026-10-09）：光标停在细分线上 → 时间轴下边缘外出现「+」（QuickTimingAdd）
       onQuickAddHover: (hit) => quickAddStore.set(hit),
       // 右键快速加音效：物件轨道单击 = 单个节点 / 拖框 = 时间范围内物件。
-      isQuickHitsoundEnabled: () => quickHitsoundEnabledRef.current,
+      isQuickHitsoundEnabled: () => isQuickHitsoundActive(),
       onQuickHitsound: (g) => quickHitsoundRef.current(g, 'timeline'),
       onSecondaryAction: () => {
         if (!placement.isPlacing) return false;
@@ -4028,29 +4209,8 @@ export default function EditorView() {
     return blob;
   };
 
-  const canRemoveEmbeddedInSiblings = async (originalPid: string | null, name: string): Promise<boolean> => {
-    const set = difficultySetRef.current;
-    if (!originalPid || !set || set.entries.length <= 1) return true;
-    const targetPath = samplePathKey(name);
-    for (const entry of set.entries) {
-      if (entry.id === set.currentId) continue;
-      const stored = await assetStore.loadDifficulty(originalPid, entry.id);
-      if (!stored) return false;
-      if (stored.kind === 'beatmap') {
-        const filenames = Object.values(stored.beatmap.sampleFiles).flatMap(collectEmbeddedFilenames);
-        if (filenames.some(filename => samplePathKey(filename) === targetPath)) return false;
-        if (collectStoryboardSamplePathKeys(stored.beatmap.raw).has(targetPath)) return false;
-        for (const obj of stored.beatmap.hitObjects) {
-          if (obj.hitSample?.rawFilename && samplePathKey(obj.hitSample.rawFilename) === targetPath) {
-            return false;
-          }
-        }
-      } else if (stored.text.replaceAll('\\', '/').toLowerCase().includes(targetPath)) {
-        return false;
-      }
-    }
-    return true;
-  };
+  const canRemoveEmbeddedInSiblings = (originalPid: string | null, name: string): Promise<boolean> =>
+    canRemoveEmbeddedSampleInSiblings(assetStore, originalPid, difficultySetRef.current, name);
 
   const makeEmbeddedRemovalPreview = (pid: string | null, targetName: string) => {
     const live = liveSession.isActive;
@@ -4582,11 +4742,12 @@ export default function EditorView() {
     }
     endTimingVolumeDrag();
     activeTimingKeyRef.current = null;
+    activeTimingRowIdRef.current = null;
     timingAnchorStore.set(null);
     setTimingPopover(null);
   };
   useLayoutEffect(() => {
-    moveGreenTimingRef.current = (moves) => {
+    moveGreenTimingRef.current = (moves, opts) => {
       if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
       if (!moves.length || history.readOnly) return;
       endVolumeDragsRef.current();
@@ -4596,7 +4757,24 @@ export default function EditorView() {
       const cmd = new MoveGreenTimingCommand(moves, forwardMap, reverseMap, (keyMap) => {
         setTimingMarks(state => remapTimingMarks(state, keyMap));
       });
-      applyOpsAsTransaction(history, cmd.label, [cmd]);
+      const shiftDelta = opts?.shiftObjectsDelta ?? 0;
+      const cmds: EditorCommand[] = [cmd];
+      let label = cmd.label;
+      if (shiftDelta !== 0) {
+        const shiftIdSet = opts?.shiftObjectIds ? new Set(opts.shiftObjectIds) : null;
+        const targetObjects = shiftIdSet ? beatmap.data.hitObjects.filter(o => shiftIdSet.has(o.id)) : beatmap.data.hitObjects;
+        if (targetObjects.length > 0) {
+          const objectChanges = targetObjects.map(object =>
+            object.kind === 'spinner'
+              ? { id: object.id, time: object.time + shiftDelta, endTime: object.endTime + shiftDelta }
+              : { id: object.id, time: object.time + shiftDelta },
+          );
+          cmds.push(new MoveObjectTimesCommand(beatmap, objectChanges));
+          label = shiftIdSet ? '平移红线区间' : '整体平移谱面';
+        }
+      }
+      // 整组校验几何权限，避免禁止移动物件时只挪动红绿线。
+      history.executeBatch([new CommandGroup(label, cmds)]);
     };
   });
   useEffect(() => {
@@ -4606,14 +4784,16 @@ export default function EditorView() {
         return;
       }
       const key = timingMarkerKey(hit.row);
-      if (activeTimingKeyRef.current === key) {
+      const rowId = hit.row.id ?? null;
+      if (rowId != null ? activeTimingRowIdRef.current === rowId : activeTimingKeyRef.current === key) {
         closeTimingPopover(); // 再点同一条 = 收起
         return;
       }
       endTimingVolumeDrag();
       activeTimingKeyRef.current = key;
+      activeTimingRowIdRef.current = rowId;
       timingAnchorStore.set(hit.anchor);
-      setTimingPopover({ key });
+      setTimingPopover({ key, rowId });
     };
   });
   /**
@@ -4627,19 +4807,14 @@ export default function EditorView() {
     if (!existing) applyOpsAsTransaction(history, kind === 'red' ? '添加红线' : '添加绿线', [new AddTimingPointCommand(row)]);
     endTimingVolumeDrag();
     const key = timingMarkerKey(existing ?? row);
+    const rowId = (existing ?? row).id ?? null;
+    activeTimingRowIdRef.current = rowId;
     activeTimingKeyRef.current = key;
     timingAnchorStore.set(null);
-    setTimingPopover({ key });
+    setTimingPopover({ key, rowId });
   };
-  const buildRemoveTimingCommands = (targetRows: readonly TimingPointRow[]): EditorCommand[] => {
-    const cmds: EditorCommand[] = targetRows.map((r) => new RemoveTimingPointCommand(r));
-    const orphanKeys = collectOrphanedSampleFileKeysAfterRemovingTimings(beatmap.data, targetRows);
-    for (const key of orphanKeys) {
-      const prev = beatmap.data.sampleFiles[key];
-      if (prev) cmds.push(new SetSampleFileCommand(key, prev, null));
-    }
-    return cmds;
-  };
+  const buildRemoveTimingCommands = (targetRows: readonly TimingPointRow[]): EditorCommand[] =>
+    targetRows.map((r) => new RemoveTimingPointCommand(r));
   /** 靠近红 / 绿线时的「−」：删掉对准的那条（2026-10-09 用户定只认线本身、不看细分线；一步撤销；打开着它的浮窗随行消失自动关）。 */
   const doQuickRemoveTiming = (kind: QuickTimingKind, hit: QuickAddHit) => {
     if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
@@ -4666,12 +4841,13 @@ export default function EditorView() {
    * 2026-10-09：当前线已标记 → 改了的那一项同步到全部已标记的线（一步撤销；BPM / SV 等不动）。
    */
   const doChangeTimingPoint = (patch: TimingPatch, targetKey = activeTimingKeyRef.current) => {
-    const key = targetKey;
+    if (!targetKey) return;
     const rows = beatmap.controlPoints.rows;
-    const cur = key ? rows.find((r) => timingMarkerKey(r) === key) : undefined;
-    if (!key || !cur) return;
+    const cur = resolveTimingPopover(beatmap, { key: targetKey, rowId: activeTimingRowIdRef.current });
+    if (!cur) return;
+    const key = timingMarkerKey(cur);
     const marks = timingMarksRef.current;
-    const targets = marks.marked.has(key) ? markedTimingRows(marks, rows) : [cur];
+    const targets = !cur.uninherited && marks.marked.has(key) ? markedTimingRows(marks, rows) : [cur];
     const cmds = timingPatchPairs(targets, patch).map(({ before, after }) => new UpdateTimingPointCommand(before, after));
     if (cmds.length === 0) return;
     if (timingVolumeTxnRef.current) history.executeBatch(cmds);
@@ -4685,7 +4861,7 @@ export default function EditorView() {
   };
   /** 浮窗里勾 / 取消「标记」（第一次勾 = 起点，再勾一条 = 终点，区间内全部标记）。 */
   const doMarkTiming = (on: boolean) => {
-    const key = activeTimingKeyRef.current;
+    const key = timingPopoverRow && timingMarkerKey(timingPopoverRow);
     if (!key) return;
     setTimingMarks((m) => setTimingMark(m, beatmap.controlPoints.rows, key, on));
   };
@@ -4866,7 +5042,7 @@ export default function EditorView() {
   };
 
   const auditionHitsoundEdit = () => {
-    if (!quickHitsoundEnabledRef.current) return;
+    if (!isQuickHitsoundActive()) return;
     auditioner.auditionPreviewSpecs(quickHitsoundPreviewSpecs({
       beatmap,
       derived,
@@ -5065,7 +5241,7 @@ export default function EditorView() {
    * 物件已由手势层选中（2026-10-08 用户要求右键也触发选中效果）；这里写部位聚焦：点滑条节点 = 聚焦这些节点。
    */
   const doQuickHitsound = (gesture: QuickHitsoundGesture, source: 'playfield' | 'timeline') => {
-    if (!quickHitsoundEnabledRef.current) return;
+    if (!isQuickHitsoundActive()) return;
     const targets = resolveQuickHitsoundTargets(gesture, {
       getObject: (id) => beatmap.getObject(id),
       coincidentNodes:
@@ -5099,6 +5275,7 @@ export default function EditorView() {
   });
 
   const toggleQuickHitsound = () => {
+    if (editModeRef.current !== 'sound') return;
     const next = { ...featurePrefs, quickHitsound: !featurePrefs.quickHitsound };
     quickHitsoundEnabledRef.current = next.quickHitsound;
     if (!next.quickHitsound) auditioner.stopUrl();
@@ -5350,11 +5527,11 @@ export default function EditorView() {
           },
           onUndo: () => {
             endVolumeDragsRef.current();
-            if (!placement.cancel()) history.undo();
+            if (!placement.cancel()) showHistoryConflicts(history.undo());
           },
           onRedo: () => {
             endVolumeDragsRef.current();
-            if (!placement.isPlacing) history.redo();
+            if (!placement.isPlacing) showHistoryConflicts(history.redo(), true);
           },
           onSave: () => void saveNowRef.current(),
           onSaveCloud: () => void saveCloudNowRef.current(),
@@ -5433,7 +5610,13 @@ export default function EditorView() {
           onAddBookmark: doAddBookmark,
           onRemoveBookmark: doRemoveClosestBookmark,
           onSeekBookmark: doSeekBookmark,
-          onToggleLivePen: () => liveSession.togglePen(),
+          onLivePenHoldStart: () => {
+            const res = liveSession.beginPenHold();
+            return res !== 'ignored';
+          },
+          onLivePenHoldEnd: () => {
+            liveSession.endPenHold();
+          },
           onFocusLiveChat: () => {
             const snap = liveSession.getSnapshot();
             if (snap.phase !== 'connected' && snap.phase !== 'reconnecting') return false;
@@ -6027,6 +6210,7 @@ export default function EditorView() {
   const menuHandlers: Record<Exclude<MenuItemId, DevMenuItemId>, () => void> & Partial<Record<DevMenuItemId, () => void>> = {
     'file.save': () => void saveNowRef.current(),
     'file.save-cloud': () => void saveCloudNowRef.current(),
+    'file.local-history': () => {}, // 动态段（本地图谱列表渲染在菜单内）
     'file.history': () => {}, // 动态段（云端历史记录渲染在菜单内）
     'file.send': () => { setSendOpen(true); void refreshCloudSaves(); },
     'file.inbox': () => openTransferInbox(cloudUserId ?? undefined),
@@ -6108,6 +6292,25 @@ export default function EditorView() {
   const renderMenuDynamic = (id: MenuItemId, close: () => void) => {
     const rowBtn =
       'flex h-8 w-full items-center gap-2 rounded-md px-3 text-left text-[12px] text-zinc-300 transition-colors enabled:cursor-pointer enabled:hover:bg-[#28243c] disabled:cursor-default disabled:opacity-60';
+    if (id === 'file.local-history') {
+      return (
+        <LocalHistory
+          projects={localProjects}
+          currentProjectId={currentProjectId}
+          busy={!!cloudBusy || linkImportBusy || receivedBusy}
+          error={localProjectsError}
+          loadThumb={loadLocalThumb}
+          onRefresh={refreshLocalProjects}
+          onOpen={(pid) => {
+            close();
+            void doOpenLocalProject(pid).then(() => refreshLocalProjects());
+          }}
+          onDelete={(pid) => {
+            void doDeleteLocalProject(pid).then(() => refreshLocalProjects());
+          }}
+        />
+      );
+    }
     if (id === 'file.history') {
       // 云端历史记录（2026-10-08）：每次保存一版（每个文件保留 20 版）；点一条读回，可删除单条。
       if (!cloudUserId) {
@@ -6120,7 +6323,8 @@ export default function EditorView() {
       return <CloudHistory key={cloudUserId} api={cloudApi} userId={cloudUserId}
         files={cloudSaves} error={cloudError} busy={!!cloudBusy || linkImportBusy || receivedBusy}
         onRefresh={refreshCloudSaves} onLoadMore={loadMoreCloudSaves}
-        onOpen={(saveId) => { close(); void doOpenCloudSave(saveId); }} onDelete={(saveId) => void doDeleteCloudSave(saveId)} />;
+        onOpen={(saveId) => { close(); void doOpenCloudSave(saveId); }} onDelete={doDeleteCloudSave}
+        onDeleteFile={doDeleteCloudFile} />;
     }
     if (id === 'difficulty.list') {
       // 谱面集难度（lazer 文件 → 切换难度：按模式分组、组内按难度排序、当前打勾不可点）。
@@ -6372,7 +6576,16 @@ export default function EditorView() {
           controlRef={menuBarRef}
           onOpenChange={setOpenMenu}
           menuHotkeyOf={id => id === 'difficulty' ? formatBindings(shortcutManager.getBindings('open-difficulty')) : undefined}
-          menus={EDITOR_MENUS.filter((m) => !m.devOnly || import.meta.env.DEV)}
+          menus={visibleMenusForState(
+            EDITOR_MENUS.filter((m) => !m.devOnly || import.meta.env.DEV),
+            { objectEditing: editMode === 'objects' },
+          ).map(menu => !isLiveViewerMap || menu.id !== 'file' ? menu : {
+            ...menu, items: menu.items.map(item => {
+              if (item.id === 'file.save') return { ...item, label: '保存直播副本到本地', desc: '保存为独立副本' };
+              if (item.id === 'file.save-cloud') return { ...item, label: '保存直播副本到我的云端' };
+              return item;
+            }),
+          })}
           demoOpen={tutorialDemo?.id === 'feature-menu' ? 'feature' : null}
           onItem={(id) => menuHandlers[id]?.()}
           renderDynamic={renderMenuDynamic}
@@ -6430,7 +6643,7 @@ export default function EditorView() {
             if (id === 'view.timeline-volume') return layout.timeline.volumeLane;
             if (id === 'view.timeline-instant-seek') return featurePrefs.instantTimelineSeek;
             if (id === 'view.footer-autohide') return layout.footerAutoHide;
-            if (id === 'feature.quick-hitsound') return featurePrefs.quickHitsound;
+            if (id === 'feature.quick-hitsound') return effectiveQuickHitsound;
             if (id === 'feature.position-grid') return positionGrid.enabled;
             if (id === 'feature.distance-snap') return isEffectiveDistanceSnapEnabled();
             if (id === 'feature.live-broadcast') return Boolean(liveSnapshot.self?.isHost) && liveSnapshot.phase !== 'idle' && liveSnapshot.phase !== 'closed';
@@ -6472,16 +6685,8 @@ export default function EditorView() {
           chatVisible={liveChatVisible}
           onToggleChatVisible={() => setLiveChatVisible((v) => !v)}
           onReturnToHostDifficulty={() => returnToHostLiveDifficulty(true)}
-          onAfterStop={() => {
-            setLiveRoomCode(null);
-            if (liveViewerMapRef.current) {
-              liveViewerMapRef.current = false;
-              setIsLiveViewerMap(false);
-              liveDiffSwitchSeqRef.current++;
-              setLiveDiffLoadingId(null);
-              setDifficultySet(null);
-            }
-          }}
+          onRejoinRoom={requestLiveJoin}
+          onAfterStop={finalizeLiveExit}
         />
         <EditorAccountMenu onOpenSettings={() => setWebSettingsOpen(true)} />
       </header>
@@ -6700,7 +6905,7 @@ export default function EditorView() {
                   onChange: (enabled) => { void skinPrefs.setUseSkinSounds(enabled); },
                 }}
                 quickHitsound={
-                  featurePrefs.quickHitsound
+                  effectiveQuickHitsound
                     ? {
                         summary: quickHitsoundPresetSummary(
                           placementDefaults ?? { hitSound: defaultHitSound(), hitSample: defaultHitSample() },
@@ -6901,7 +7106,7 @@ export default function EditorView() {
                 onClick={() => {
                   endVolumeDragsRef.current();
                   if (placement.cancel()) return;
-                  if (a.id === 'undo') history.undo(); else history.redo();
+                  if (a.id === 'undo') showHistoryConflicts(history.undo()); else showHistoryConflicts(history.redo(), true);
                 }}
               >
                 <Icon size={20} />
@@ -7126,7 +7331,7 @@ export default function EditorView() {
       )}
       {timingPopoverRow && (
         <AnchoredTimingPointPopover
-          key={timingPopover?.key}
+          key={timingPopover?.rowId ?? timingPopover?.key}
           anchorStore={timingAnchorStore}
           row={timingPopoverRow}
           svText={`${(Math.round(beatmap.controlPoints.svAt(timingPopoverRow.time) * 100) / 100).toFixed(2)}×`}
@@ -7135,7 +7340,7 @@ export default function EditorView() {
           onVolumeBegin={beginTimingVolumeDrag}
           onVolumeEnd={endTimingVolumeDrag}
           onClose={closeTimingPopover}
-          mark={timingMarkStatus(timingMarks, beatmap.controlPoints.rows, timingPopover?.key ?? '')}
+          mark={timingMarkStatus(timingMarks, beatmap.controlPoints.rows, timingMarkerKey(timingPopoverRow))}
           onMark={doMarkTiming}
           onClearMarks={() => setTimingMarks(NO_TIMING_MARKS)}
         />
@@ -7409,25 +7614,44 @@ export default function EditorView() {
       }} />}
       {leaveShown && (
         <LeaveDialog
+          action={leaveShown.action}
           presence={leaveP.state}
           name={hasContent ? `${beatmap.data.metadata.artist} - ${beatmap.data.metadata.title} [${beatmap.data.metadata.version}]` : '当前文件'}
           busy={cloudBusy ?? (localLeaveBusy ? '正在暂存本机…' : null)}
           onCancel={() => setLeavePrompt(null)}
           onDiscard={() => {
             if (retainingForLeaveRef.current) return;
+            if (leaveShown.action === 'join-live') {
+              retainingForLeaveRef.current = true;
+              setLocalLeaveBusy(true);
+              autosaveRef.current?.cancel();
+              const revision = history.revision;
+              void discardUnsaved().then(() => {
+                if (revision !== history.revision) return;
+                setLeavePrompt(null);
+                leaveShown.proceed();
+              }).finally(() => { retainingForLeaveRef.current = false; setLocalLeaveBusy(false); });
+              return;
+            }
             retainingForLeaveRef.current = true;
             setLocalLeaveBusy(true);
             const proceed = leaveShown.proceed;
-            void Promise.all([
-              cacheNowRef.current(),
-              flushMidiTrackRef.current().catch(() => false),
-            ]).then(([record]) => {
-              // 缓存失败则留在当前页；不借「仅保留本机」清掉草稿或修改保存点。
-              if (record || !hasContent) { setLeavePrompt(null); proceed(); }
+            void canKeepLocal(cacheNowRef.current(), flushMidiTrackRef.current(), hasContent).then(ok => {
+              if (ok) { setLeavePrompt(null); proceed(); }
+              else toast.error('工程或 MIDI 轨道未能保存到本机，请检查存储后重试');
             }).finally(() => { retainingForLeaveRef.current = false; setLocalLeaveBusy(false); });
           }}
           onSave={() => {
             const proceed = leaveShown.proceed;
+            if (leaveShown.action === 'join-live') {
+              if (retainingForLeaveRef.current) return;
+              retainingForLeaveRef.current = true;
+              setLocalLeaveBusy(true);
+              void saveNowRef.current().then(ok => {
+                if (ok) { setLeavePrompt(null); proceed(); }
+              }).finally(() => { retainingForLeaveRef.current = false; setLocalLeaveBusy(false); });
+              return;
+            }
             if (!history.dirty && midiDirtyRef.current) {
               void flushMidiTrackRef.current().then((ok) => {
                 if (ok) { setLeavePrompt(null); proceed(); }
@@ -7443,7 +7667,7 @@ export default function EditorView() {
       <JoinLiveDialog
         open={joinLiveOpen}
         onClose={() => setJoinLiveOpen(false)}
-        onJoin={(code) => setLiveRoomCode(code)}
+        onJoin={requestLiveJoin}
       />
       <WebSettingsDialog open={webSettingsOpen} onOpenChange={setWebSettingsOpen} />
       <SendMapDialog key={cloudUserId ?? 'guest'} open={sendOpen} onClose={() => setSendOpen(false)} api={transferApi} cloudApi={cloudApi} saves={cloudSaves} error={cloudError}

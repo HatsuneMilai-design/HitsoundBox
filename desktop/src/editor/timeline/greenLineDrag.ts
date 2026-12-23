@@ -1,5 +1,5 @@
 import { DEFAULT_BEAT_LENGTH, DEFAULT_METER } from '../beatmap/controlPoints';
-import type { TimingPointRow } from '../beatmap/types';
+import type { HitObject, TimingPointRow } from '../beatmap/types';
 import { activeRedLineIndex, type GridRedLine } from './grid';
 import { timingMarkerKey } from './timingMarkers';
 import type { TimingMarks } from './timingMarks';
@@ -55,7 +55,7 @@ export function collectDraggableGreenLines(
   if (anchor.uninherited) return [];
   if (!marks?.marked.has(timingMarkerKey(anchor))) return [anchor];
   const moving = allRows.filter(row => !row.uninherited && marks.marked.has(timingMarkerKey(row)));
-  if (!moving.includes(anchor)) moving.push(anchor);
+  if (!moving.some(row => anchor.id ? row.id === anchor.id : row === anchor)) moving.push(anchor);
   return moving;
 }
 
@@ -77,11 +77,115 @@ export function resolveGreenLineDragDelta(params: {
   if (candidateDelta === 0) return { delta: 0, blocked: false };
 
   // 只检查落点，允许越过已占用的细分线。用原始行身份排除组内成员。
-  const movingSet = new Set(movingRows);
-  const staticGreens = allRows.filter(row => !row.uninherited && !movingSet.has(row));
+  const movingSet = new Set(movingRows.map(row => row.id ?? row));
+  const staticGreens = allRows.filter(row => !row.uninherited && !movingSet.has(row.id ?? row));
   for (const moving of movingRows) {
     const time = moving.time + candidateDelta;
     if (staticGreens.some(row => Math.abs(time - row.time) <= GREEN_LINE_COLLISION_MS)) {
+      return { delta: lastValidDelta, blocked: true };
+    }
+  }
+  return { delta: candidateDelta, blocked: false };
+}
+
+export function collectDraggableTimingLines(
+  anchor: TimingPointRow, allRows: readonly TimingPointRow[], marks?: TimingMarks,
+): TimingPointRow[] {
+  if (anchor.uninherited) return [anchor];
+  return collectDraggableGreenLines(anchor, allRows, marks);
+}
+
+export interface RedLineSegmentScope {
+  movingRows: TimingPointRow[];
+  /** null 表示整图，空数组表示本段没有物件。 */
+  movingObjectIds: string[] | null;
+  prevRedTime?: number;
+  nextRedTime?: number;
+  isWholeMap: boolean;
+}
+
+export function collectRedLineSegmentScope(
+  anchorRow: TimingPointRow, allRows: readonly TimingPointRow[], hitObjects: readonly Pick<HitObject, 'id' | 'time'>[],
+): RedLineSegmentScope {
+  // 稳定排序保留同刻红线的原始顺序，不能按时间查找锚点。
+  const reds = allRows.filter(row => row.uninherited).sort((a, b) => a.time - b.time);
+  const idx = reds.findIndex(row => anchorRow.id ? row.id === anchorRow.id : row === anchorRow);
+  if (idx < 0) return { movingRows: [anchorRow], movingObjectIds: [], isWholeMap: false };
+  if (reds.length === 1) return { movingRows: [...allRows], movingObjectIds: null, isWholeMap: true };
+
+  const prevRedTime = reds[idx - 1]?.time;
+  const nextRedTime = reds[idx + 1]?.time;
+  const lower = idx === 0 ? -Infinity : reds[idx].time;
+  const upper = nextRedTime ?? Infinity;
+  const inSegment = (time: number) => time >= lower && time < upper;
+  return {
+    movingRows: allRows.filter(row => row.uninherited ? row === reds[idx] : inSegment(row.time)),
+    movingObjectIds: hitObjects.filter(object => inSegment(object.time)).map(object => object.id),
+    prevRedTime, nextRedTime, isWholeMap: false,
+  };
+}
+
+export function resolveTimingLineDragDelta(params: {
+  anchorRow: TimingPointRow;
+  movingRows: readonly TimingPointRow[];
+  allRows: readonly TimingPointRow[];
+  pointerDeltaMs: number;
+  redLines: readonly GridRedLine[];
+  divisor: number;
+  lastValidDelta: number;
+  minObjectTime?: number;
+  maxObjectTime?: number;
+  prevRedTime?: number;
+  nextRedTime?: number;
+  stepMs?: number;
+}): { delta: number; blocked: boolean } {
+  const { anchorRow, movingRows, allRows, pointerDeltaMs, redLines, divisor, lastValidDelta } = params;
+  const { minObjectTime, maxObjectTime, prevRedTime, nextRedTime } = params;
+  const stepMs = params.stepMs && Number.isFinite(params.stepMs) && params.stepMs > 0 ? params.stepMs : undefined;
+  if (!movingRows.length) return { delta: 0, blocked: false };
+  let candidateDelta: number;
+  if (stepMs) {
+    candidateDelta = Math.round(pointerDeltaMs / stepMs) * stepMs || 0;
+  } else {
+    const reds = redLines.length ? redLines : [{ time: 0, beatLength: DEFAULT_BEAT_LENGTH, meter: DEFAULT_METER }];
+    const snapped = Math.round(snapTimeToVisibleGridLine(anchorRow.time + pointerDeltaMs, reds, divisor));
+    candidateDelta = snapped - anchorRow.time;
+  }
+  if (candidateDelta < 0) {
+    // 首段允许红线移到负时间，仅绿线和物件受零点约束。
+    let earliest = minObjectTime !== undefined && Number.isFinite(minObjectTime) ? minObjectTime : Infinity;
+    for (const row of movingRows) {
+      if (prevRedTime !== undefined || !row.uninherited) earliest = Math.min(earliest, row.time);
+    }
+    const lower = prevRedTime === undefined ? 0 : prevRedTime + GREEN_LINE_COLLISION_MS;
+    let minDelta = Math.min(0, lower - earliest);
+    if (stepMs) minDelta = Math.ceil(minDelta / stepMs) * stepMs;
+    candidateDelta = Math.max(minDelta, candidateDelta) || 0;
+  } else if (candidateDelta > 0 && nextRedTime !== undefined) {
+    let latest = maxObjectTime !== undefined && Number.isFinite(maxObjectTime) ? maxObjectTime : -Infinity;
+    for (const row of movingRows) latest = Math.max(latest, row.time);
+    let maxDelta = Math.max(0, nextRedTime - GREEN_LINE_COLLISION_MS - latest);
+    if (stepMs) maxDelta = Math.floor(maxDelta / stepMs) * stepMs;
+    candidateDelta = Math.min(maxDelta, candidateDelta) || 0;
+  }
+  if (candidateDelta === 0) return { delta: 0, blocked: false };
+
+  const movingSet = new Set(movingRows.map(row => row.id ?? row));
+  const staticReds: TimingPointRow[] = [];
+  const staticGreens: TimingPointRow[] = [];
+  for (const row of allRows) {
+    if (movingSet.has(row.id ?? row)) continue;
+    (row.uninherited ? staticReds : staticGreens).push(row);
+  }
+  for (const moving of movingRows) {
+    const time = moving.time + candidateDelta;
+    const sameKind = moving.uninherited ? staticReds : staticGreens;
+    if (sameKind.some(row => {
+      const distance = Math.abs(time - row.time);
+      // 相邻段分界处恰好留出 1ms 是合法落点，其他同类线沿用原碰撞容差。
+      if (row.time === prevRedTime || row.time === nextRedTime) return distance < GREEN_LINE_COLLISION_MS;
+      return distance <= GREEN_LINE_COLLISION_MS;
+    })) {
       return { delta: lastValidDelta, blocked: true };
     }
   }

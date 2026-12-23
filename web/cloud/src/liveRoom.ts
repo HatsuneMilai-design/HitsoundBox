@@ -1,3 +1,5 @@
+import { assignTimingPointIds, compareTimingPoints } from '../../src/editor/beatmap/controlPoints';
+import { normalizeBookmarks } from '../../src/editor/beatmap/bookmarks';
 /**
  * liveRoom.ts — 协同直播房间 SQLite Durable Object（WebSocket Hibernation API）。
  *
@@ -23,12 +25,16 @@ import {
   LIVE_MAX_DIFFICULTIES,
   LIVE_MAX_GUESTS_PER_IP,
   LIVE_MAX_HIT_OBJECTS,
+  LIVE_PROTOCOL_VERSION,
+  LIVE_MAX_TIMING_POINTS,
   fitsLiveOpBytes,
   liveOpUsesPipeLibraryKey,
-  liveTimingReplacementSize,
+  liveTimingPatchSize,
   LIVE_MAX_PARTICIPANTS,
   LIVE_MAX_SNAPSHOT_BYTES,
   isValidSnapshotBeatmap,
+  isValidLiveTimingBeatLength,
+  normalizeLiveTimingPointsInPlace,
   LIVE_ROOM_TTL_MS,
   LIVE_SHA256_RE,
   LIVE_WS_CLOSE_REPLACED,
@@ -55,6 +61,7 @@ import type { EditorBeatmapData } from '../../src/editor/beatmap/types';
 import { liveRoomAccess, liveRoomAccesses, type LiveWriter } from './liveAuthorization';
 
 interface RoomMeta {
+  protocolVersion?: number;
   code: string;
   hostUserId: number;
   hostOsuId: number;
@@ -72,6 +79,7 @@ interface RoomMeta {
   hostDisconnectedAt: number | null;
   hostFullTiming?: boolean;
   hostLibraryPipe?: boolean;
+  hostPatchOps?: boolean;
   closed: boolean;
   nextColorIndex: number;
 }
@@ -95,6 +103,7 @@ interface PendingTicket {
 interface ClientAttachment {
   fullTiming?: boolean;
   libraryPipe?: boolean;
+  patchOps?: boolean;
   generation?: number;
   clientId: string;
   identityKey?: string;
@@ -290,6 +299,66 @@ function snapshotBytes(map: LiveMapSnapshot): number {
   return new TextEncoder().encode(JSON.stringify(map)).byteLength;
 }
 
+// Only durable recovery accepts v1 operations. Never admit them on the v2 wire.
+// Return true when the log must be checkpointed instead of reused for new edits.
+function replayStoredOp(map: LiveMapSnapshot, op: unknown, legacy: boolean, depth = 0): boolean {
+  const invalid = () => new Error(`直播操作日志损坏或操作不受支持（版本 ${map.rev + 1}）`);
+  if (!isPlainRecord(op) || depth > 8) throw invalid();
+  const data = map.beatmap;
+  if (op.kind === 'batch') {
+    if (!Array.isArray(op.ops) || op.ops.length > 64 || Object.keys(op).some(k => k !== 'kind' && k !== 'ops')) throw invalid();
+    let migrated = false;
+    for (const child of op.ops) {
+      if (replayStoredOp(map, child, legacy, depth + 1)) migrated = true;
+    }
+    return migrated;
+  }
+  if (op.kind === 'set-bookmarks') {
+    if (!Array.isArray(op.bookmarks) || op.bookmarks.length > 4000 || !op.bookmarks.every(Number.isFinite)) throw invalid();
+    data.editor.bookmarks = normalizeBookmarks(op.bookmarks);
+    return true;
+  }
+  if (op.kind === 'replace-timing-points') {
+    if (!Array.isArray(op.timingPoints) || op.timingPoints.length > LIVE_MAX_TIMING_POINTS ||
+        !op.timingPoints.every(row => isPlainRecord(row) && Number.isFinite(row.time) && isValidLiveTimingBeatLength(row.beatLength, row.uninherited))) throw invalid();
+    data.timingPoints = assignTimingPointIds(structuredClone(op.timingPoints).sort(compareTimingPoints));
+    normalizeLiveTimingPointsInPlace(data.timingPoints);
+    return true;
+  }
+  if (op.kind === 'update-objects' || (legacy && op.kind === 'add-objects')) {
+    if (!Array.isArray(op.objects) || op.objects.length > 2000 || !op.objects.every(isValidLiveHitObject)) throw invalid();
+    const objects: EditorBeatmapData['hitObjects'] = structuredClone(op.objects);
+    if (op.kind === 'update-objects') {
+      const byId = new Map(objects.map(obj => [obj.id, obj]));
+      data.hitObjects = data.hitObjects.map(obj => byId.get(obj.id) ?? obj);
+    } else {
+      const ids = new Set(data.hitObjects.map(obj => obj.id));
+      for (const obj of objects) if (!ids.has(obj.id)) {
+        data.hitObjects.push(obj);
+        ids.add(obj.id);
+      }
+    }
+    // v1 used stable time order, without the v2 ID tie-breaker.
+    data.hitObjects.sort((a, b) => a.time - b.time);
+    return true;
+  }
+  if (!isValidLiveOp(op, depth)) throw invalid();
+  applyLiveOpToData(data, map.assets, op);
+  return false;
+}
+
+function needsPatchOps(op: LiveAtomicOp): boolean {
+  if (op.kind === 'batch') return op.ops.some(needsPatchOps);
+  return op.kind === 'patch-objects' || op.kind === 'patch-timing-points' || op.kind === 'patch-bookmarks' ||
+    (op.kind === 'set-sample-file' && op.unmounted !== undefined);
+}
+
+// A small spanCount patch can materialize thousands of missing node entries.
+function expandsSliderNodes(op: LiveAtomicOp): boolean {
+  return op.kind === 'batch' ? op.ops.some(expandsSliderNodes)
+    : op.kind === 'patch-objects' && op.patches.some(p => p.spanCount !== undefined);
+}
+
 // applyLiveOpToData replaces whole records except for these in-place writes.
 // Isolate only the affected containers until storage has accepted the revision.
 function draftForOp(map: LiveMapSnapshot, op: LiveAtomicOp): LiveMapSnapshot {
@@ -301,10 +370,11 @@ function draftForOp(map: LiveMapSnapshot, op: LiveAtomicOp): LiveMapSnapshot {
         for (const child of change.ops) isolate(child);
         break;
       case 'add-objects':
-      case 'update-objects':
+      case 'patch-objects':
         if (beatmap.hitObjects === map.beatmap.hitObjects) beatmap.hitObjects = beatmap.hitObjects.slice();
         break;
-      case 'set-bookmarks': beatmap.editor = { ...beatmap.editor }; break;
+      case 'patch-timing-points': break; // Shared slot-aware reducer allocates a new sorted array.
+      case 'patch-bookmarks': beatmap.editor = { ...beatmap.editor }; break;
       case 'set-background': beatmap.events = { ...beatmap.events }; break;
       case 'set-sample-file':
         if (beatmap.sampleFiles === map.beatmap.sampleFiles) {
@@ -423,7 +493,13 @@ function isValidRtcSignal(raw: unknown): boolean {
     );
   }
   if (s.kind === 'ice') {
-    if (!s.candidate || typeof s.candidate !== 'object' || Array.isArray(s.candidate)) return false;
+    if (typeof s.candidate === 'string') {
+      const index = s.sdpMLineIndex;
+      return s.candidate.length <= 4096 &&
+        (s.sdpMid == null || (typeof s.sdpMid === 'string' && s.sdpMid.length <= 128)) &&
+        (index == null || (typeof index === 'number' && Number.isInteger(index) && index >= 0 && index <= 64));
+    }
+    if (!isPlainRecord(s.candidate) || typeof s.candidate.candidate !== 'string') return false;
     try {
       return JSON.stringify(s.candidate).length <= 8_192;
     } catch {
@@ -494,6 +570,7 @@ export class LiveRoomDO {
   private readonly env: Env;
   private metaCache: RoomMeta | null | undefined = undefined;
   private mapCache: LiveMapSnapshot | null | undefined = undefined;
+  private mapLoading?: Promise<LiveMapSnapshot | null>;
   private mapBytesEstimate = 0;
   private mapHasDuplicateIds = false;
   private opLogCache: StoredOpLogEntry[] | undefined = undefined;
@@ -503,6 +580,7 @@ export class LiveRoomDO {
   private chatCache: LiveChatMessage[] | undefined = undefined;
   // Preserve the order of authenticated edits even when a D1 read yields to another WS event.
   private mutationTail: Promise<void> = Promise.resolve();
+  private wsConnectTail: Promise<void> = Promise.resolve();
   private readonly lastChatByClient = new Map<string, number>();
   private readonly ephemeralRateByClient = new Map<string, { windowStart: number; count: number }>();
   private readonly pingRateByClient = new Map<string, { windowStart: number; count: number }>();
@@ -553,27 +631,53 @@ export class LiveRoomDO {
 
   private async loadMap(): Promise<LiveMapSnapshot | null> {
     if (this.mapCache !== undefined) return this.mapCache;
-    const stored = (await this.state.storage.get<LiveMapSnapshot>(KEY_MAP)) ?? null;
-    if (stored) {
-      const opLog = (await this.state.storage.get<StoredOpLogEntry[]>(KEY_OP_LOG)) ?? [];
-      this.opLogCache = Array.isArray(opLog) ? opLog : [];
-      for (const entry of this.opLogCache) {
-        if (entry && (entry.mapId === undefined || entry.mapId === stored.mapId) && typeof entry.rev === 'number' && entry.rev > stored.rev && isValidLiveOp(entry.op)) {
-          applyLiveOpToData(stored.beatmap, stored.assets, entry.op);
-          // Before admission checked the whole batch, the live room truncated its sorted
-          // array after each accepted revision. Recover those historical revisions exactly.
-          if (stored.beatmap.hitObjects.length > LIVE_MAX_HIT_OBJECTS) {
-            stored.beatmap.hitObjects.length = LIVE_MAX_HIT_OBJECTS;
-          }
-          stored.rev = entry.rev;
-        }
-      }
-    } else {
+    // Concurrent wakeups must all observe the same durable timing IDs.
+    return this.mapLoading ??= this.recoverMap().finally(() => { this.mapLoading = undefined; });
+  }
+
+  private async recoverMap(): Promise<LiveMapSnapshot | null> {
+    const [stored, log, meta] = await Promise.all([
+      this.state.storage.get<LiveMapSnapshot>(KEY_MAP),
+      this.state.storage.get<StoredOpLogEntry[]>(KEY_OP_LOG),
+      this.loadMeta(),
+    ]);
+    const opLog = log === undefined ? [] : log;
+    if (!Array.isArray(opLog) || (!stored && opLog.length)) throw new Error('直播操作日志或基础快照损坏');
+    if (!stored) {
       this.opLogCache = [];
+      return this.mapCache = null;
     }
-    this.mapBytesEstimate = stored ? snapshotBytes(stored) : 0;
-    this.mapHasDuplicateIds = stored ? hasDuplicateIds(stored) : false;
-    this.mapCache = stored;
+    const version = meta?.protocolVersion ?? 1;
+    if (version !== 1 && version !== LIVE_PROTOCOL_VERSION) throw new Error('直播操作日志协议版本不受支持');
+    if (!Number.isSafeInteger(stored.rev) || stored.rev < 1) throw new Error('直播操作日志基础版本无效');
+    const rows = stored.beatmap.timingPoints;
+    const ids = rows.map(row => row.id);
+    normalizeLiveTimingPointsInPlace(rows);
+    assignTimingPointIds(rows);
+    if (!isValidSnapshotBeatmap(stored.beatmap)) throw new Error('直播基础快照格式损坏');
+    const legacy = version < LIVE_PROTOCOL_VERSION;
+    let migrate = legacy || rows.some((row, i) => row.id !== ids[i]);
+    for (const entry of opLog) {
+      if (!entry || (entry.mapId !== undefined && entry.mapId !== stored.mapId) ||
+          !Number.isSafeInteger(entry.rev) || entry.rev !== stored.rev + 1) {
+        throw new Error(`直播操作日志谱面不匹配或版本不连续（预期版本 ${stored.rev + 1}）`);
+      }
+      if (replayStoredOp(stored, entry.op, legacy)) migrate = true;
+      // Historical rooms truncated only after each complete revision.
+      if (stored.beatmap.hitObjects.length > LIVE_MAX_HIT_OBJECTS) stored.beatmap.hitObjects.length = LIVE_MAX_HIT_OBJECTS;
+      stored.rev = entry.rev;
+    }
+    const bytes = snapshotBytes(stored);
+    if (migrate) {
+      await this.saveMap(stored, bytes, meta ? { ...meta, protocolVersion: LIVE_PROTOCOL_VERSION } : undefined);
+      // A caller may still hold the meta read before loading the map.
+      if (meta) meta.protocolVersion = LIVE_PROTOCOL_VERSION;
+    } else {
+      this.opLogCache = opLog;
+      this.mapBytesEstimate = bytes;
+      this.mapHasDuplicateIds = hasDuplicateIds(stored);
+      this.mapCache = stored;
+    }
     return stored;
   }
 
@@ -772,10 +876,10 @@ export class LiveRoomDO {
     }
   }
 
-  private broadcast(msg: LiveServerToClientMessage, excludeClientId?: string): void {
+  private broadcast(msg: LiveServerToClientMessage, excludeClientId?: string | ReadonlySet<string>): void {
     const raw = JSON.stringify(msg);
     for (const { ws, att } of this.getSockets()) {
-      if (excludeClientId && att.clientId === excludeClientId) continue;
+      if (typeof excludeClientId === 'string' ? att.clientId === excludeClientId : excludeClientId?.has(att.clientId)) continue;
       this.sendRaw(ws, raw);
     }
   }
@@ -866,6 +970,13 @@ export class LiveRoomDO {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (request.method !== 'GET' || url.pathname !== '/ws') return this.handleRequest(request, url);
+    const admission = this.wsConnectTail.then(() => this.handleRequest(request, url));
+    this.wsConnectTail = admission.then(() => {}, () => {});
+    return admission;
+  }
+
+  private async handleRequest(request: Request, url: URL): Promise<Response> {
     const path = url.pathname;
 
     if (request.method === 'POST' && path === '/internal/sync-lease') {
@@ -891,6 +1002,7 @@ export class LiveRoomDO {
       const ticket = randomToken(24);
       const editToken = randomToken(24);
       const meta: RoomMeta = {
+        protocolVersion: LIVE_PROTOCOL_VERSION,
         code: body.code,
         hostUserId: body.hostUserId,
         hostOsuId: body.hostOsuId,
@@ -1198,9 +1310,34 @@ export class LiveRoomDO {
         return doJson({ error: '进房凭证已撤销，请重新登录' }, 403);
       }
       const pendingIdentityKey = pending.identityKey || resolveIdentityKey(pending);
+      // Recover before displacing an existing host or accepting a new socket.
+      await this.loadMap();
+      const editors = await this.loadEditors();
+      const fullTiming = url.searchParams.get('fullTiming') === '1';
+      const libraryPipe = url.searchParams.get('libraryPipe') === '1';
+      const patchOps = url.searchParams.get('proto') === String(LIVE_PROTOCOL_VERSION) &&
+        url.searchParams.get('patchOps') === '1';
+      if (pending.isHost) {
+        // syncLease publishes the candidate via saveMeta only after D1 accepts renewal.
+        const candidate = {
+          ...meta, hostClientId: pending.clientId, hostDisconnectedAt: null,
+          hostFullTiming: fullTiming, hostLibraryPipe: libraryPipe, hostPatchOps: patchOps,
+        };
+        if (!(await this.syncLease(candidate, true))) {
+          if (this.metaCache === meta) this.metaCache = undefined;
+          return doJson({ error: '直播间已结束' }, 404);
+        }
+        meta = candidate;
+      }
+
+      const canEdit = access === 'write' && (pending.isHost || meta.allowAllEdit || editors.has(pendingIdentityKey) || editors.has(pending.clientId));
+      const editToken = canEdit ? (await this.issueEditTokenForClient(pending.clientId)) : null;
+
+      // Keep the final capacity check, replacement and accept together without yielding.
       const activeSockets = this.getSockets();
       const otherSockets = activeSockets.filter((entry) => resolveIdentityKey(entry.att) !== pendingIdentityKey);
       if (!pending.isHost && otherSockets.length >= LIVE_MAX_PARTICIPANTS) {
+        if (editToken) await this.revokeEditTokensForClient(pending.clientId);
         return doJson({ error: `直播间人数已达上限（${LIVE_MAX_PARTICIPANTS} 人）` }, 409);
       }
       if (pending.isGuest && pending.ipHash) {
@@ -1211,6 +1348,7 @@ export class LiveRoomDO {
           }
         }
         if (sameIpGuests.size >= LIVE_MAX_GUESTS_PER_IP) {
+          if (editToken) await this.revokeEditTokensForClient(pending.clientId);
           return doJson({ error: '当前网络下游客数已达上限，请登录后加入或关闭其他设备页面' }, 429);
         }
       }
@@ -1219,20 +1357,6 @@ export class LiveRoomDO {
       const replacedSockets = activeSockets.filter(
         (entry) => resolveIdentityKey(entry.att) === pendingIdentityKey || (pending.isHost && entry.att.isHost),
       );
-      const fullTiming = url.searchParams.get('fullTiming') === '1';
-      const libraryPipe = url.searchParams.get('libraryPipe') === '1';
-      if (pending.isHost) {
-        // syncLease publishes the candidate via saveMeta only after D1 accepts renewal.
-        const candidate = {
-          ...meta, hostClientId: pending.clientId, hostDisconnectedAt: null,
-          hostFullTiming: fullTiming, hostLibraryPipe: libraryPipe,
-        };
-        if (!(await this.syncLease(candidate, true))) {
-          if (this.metaCache === meta) this.metaCache = undefined;
-          return doJson({ error: '直播间已结束' }, 404);
-        }
-        meta = candidate;
-      }
       for (const old of replacedSockets) {
         old.att.replaced = true;
         try {
@@ -1241,7 +1365,6 @@ export class LiveRoomDO {
           // ignore
         }
         this.lastChatByClient.delete(old.att.clientId);
-        await this.revokeEditTokensForClient(old.att.clientId);
         this.send(old.ws, { type: 'room-closed', reason: 'replaced' });
         try {
           old.ws.close(LIVE_WS_CLOSE_REPLACED, 'replaced');
@@ -1251,15 +1374,12 @@ export class LiveRoomDO {
         this.broadcast({ type: 'participant-left', clientId: old.att.clientId }, old.att.clientId);
       }
 
-      const editors = await this.loadEditors();
-      const canEdit = access === 'write' && (pending.isHost || meta.allowAllEdit || editors.has(pendingIdentityKey) || editors.has(pending.clientId));
-      const editToken = canEdit ? (await this.issueEditTokenForClient(pending.clientId)) : null;
-
       const pair = new WebSocketPair();
       const [clientWs, serverWs] = Object.values(pair);
       const attachment: ClientAttachment = {
         fullTiming,
         libraryPipe,
+        patchOps,
         clientId: pending.clientId,
         generation: meta.generation,
         identityKey: pendingIdentityKey,
@@ -1281,6 +1401,7 @@ export class LiveRoomDO {
       };
       this.state.acceptWebSocket(serverWs);
       serverWs.serializeAttachment(attachment);
+      for (const old of replacedSockets) await this.revokeEditTokensForClient(old.att.clientId);
 
       const participants = this.getSockets().map((entry) => toParticipant(entry.att));
       const map = await this.loadMap();
@@ -1418,6 +1539,8 @@ export class LiveRoomDO {
           this.send(ws, { type: 'error', snapshotMapId, message: '内嵌音效数量超过房间上限' });
           return;
         }
+        normalizeLiveTimingPointsInPlace(snap.beatmap.timingPoints);
+        assignTimingPointIds(snap.beatmap.timingPoints);
         const normalized: LiveMapSnapshot = {
           mapId: snap.mapId.slice(0, 80),
           ...(setId ? { setId } : {}),
@@ -1444,7 +1567,9 @@ export class LiveRoomDO {
             }
           : null;
         if (!(await this.syncLease(meta,true))) { await this.closeRoom('expired'); return; }
-        await this.saveMap(normalized, bytes, { ...meta, title: title ? title.slice(0, 140) : meta.title, mapSummary });
+        // An already-connected host may be the first event after hibernation.
+        await this.loadMap();
+        await this.saveMap(normalized, bytes, { ...meta, protocolVersion: LIVE_PROTOCOL_VERSION, title: title ? title.slice(0, 140) : meta.title, mapSummary });
         this.broadcast({ type: 'map-snapshot', snapshot: normalized }, att.clientId);
         this.send(ws, { type: 'map-snapshot-ack', mapId: normalized.mapId, rev: normalized.rev });
         return;
@@ -1516,19 +1641,23 @@ export class LiveRoomDO {
         const allowed = att.isHost || meta.allowAllEdit || this.isIdentityEditor(editors, att);
         if (!allowed) return reject('当前没有编辑权限');
         if (!map || map.mapId !== msg.mapId) return reject('谱面已切换，操作已忽略');
-        if (!isValidLiveOp(msg.op)) return reject('无效的协同操作');
+        if (!isValidLiveOp(msg.op)) return reject(att.patchOps ? '无效的协同操作' : '当前客户端不支持此协同协议，请升级后重试');
         if (!fitsLiveOpBytes(msg.op, rawBytes)) return reject('单次操作体积过大');
         if (!fitsHitObjectLimit(map.beatmap.hitObjects, msg.op)) return reject('房间谱面物件数已达上限');
 
         const rev = map.rev + 1;
-        const needsFullTiming = liveTimingReplacementSize(msg.op) > 5000;
+        const needsFullTiming = liveTimingPatchSize(msg.op) > 5000;
         const usesPipeLibrary = liveOpUsesPipeLibraryKey(msg.op);
+        const usesPatch = needsPatchOps(msg.op);
+        if (usesPatch && !att.patchOps) return reject('当前客户端未协商补丁协议，请更新后重新加入');
         // A legacy host cannot hydrate a viewer snapshot without losing its local project binding.
-        if (!att.isHost && (needsFullTiming || usesPipeLibrary)) {
+        if (!att.isHost && (needsFullTiming || usesPipeLibrary || usesPatch)) {
           const hosts = this.getSockets().filter(peer => peer.att.isHost);
           // During reconnect grace only the last accepted host lease survives hibernation.
           const libraryPipe = hosts.length ? hosts.every(peer => peer.att.libraryPipe) : meta.hostLibraryPipe;
           const fullTiming = hosts.length ? hosts.every(peer => peer.att.fullTiming) : meta.hostFullTiming;
+          const patchOps = hosts.length ? hosts.every(peer => peer.att.patchOps) : meta.hostPatchOps;
+          if (usesPatch && !patchOps) return reject('主播客户端版本较旧，请主播升级后再同步此操作');
           if (usesPipeLibrary && !libraryPipe) return reject('主播客户端版本较旧，暂不支持同步该音效库绑定');
           if (needsFullTiming && !fullTiming) return reject('主播客户端版本较旧，暂不能同步超过 5000 条控制点');
         }
@@ -1540,9 +1669,10 @@ export class LiveRoomDO {
         // Allow for compact numeric exponents expanding in JSON, repeated filenames,
         // lowercasing and revision growth. Legacy duplicate IDs can multiply a patch.
         let bytes = this.mapBytesEstimate + rawBytes * 8 + 64;
-        const exact = bytes >= LIVE_MAX_SNAPSHOT_BYTES || this.mapHasDuplicateIds;
+        const exact = bytes >= LIVE_MAX_SNAPSHOT_BYTES || this.mapHasDuplicateIds || expandsSliderNodes(msg.op);
         const projected = exact ? structuredClone(map) : draftForOp(map, msg.op);
         applyLiveOpToData(projected.beatmap, projected.assets, msg.op);
+        if (projected.beatmap.timingPoints.length > LIVE_MAX_TIMING_POINTS) return reject('房间谱面控制点数已达上限');
         projected.rev = rev;
         if (exact) {
           bytes = snapshotBytes(projected);
@@ -1595,14 +1725,14 @@ export class LiveRoomDO {
           opId: typeof msg.opId === 'string' ? msg.opId.slice(0, 80) : '',
           op: msg.op,
         };
-        if (needsFullTiming || usesPipeLibrary) {
+        if (needsFullTiming || usesPipeLibrary || usesPatch) {
           // Legacy viewers validate individual ops but load the server snapshot directly.
           const fallback: LiveServerToClientMessage = { type: 'map-snapshot', snapshot: projected };
           let echoRaw: string | undefined;
           let fallbackRaw: string | undefined;
           for (const peer of this.getSockets()) {
             // A legacy editor can send a pipe key even though it will ignore its own echo.
-            const needsSnapshot = (usesPipeLibrary && !peer.att.libraryPipe) ||
+            const needsSnapshot = (usesPatch && !peer.att.patchOps) || (usesPipeLibrary && !peer.att.libraryPipe) ||
               (needsFullTiming && !peer.att.fullTiming && peer.att.clientId !== att.clientId);
             const raw = !peer.att.isHost && needsSnapshot
               ? (fallbackRaw ??= JSON.stringify(fallback))
@@ -1753,24 +1883,34 @@ export class LiveRoomDO {
       }
 
       case 'ephemeral': {
-        const sanitized = sanitizeEphemeralPayload(msg.payload, rawBytes, att);
+        const editors = msg.payload?.kind === 'preview' ? await this.loadEditors() : null;
+        const sender = ws.deserializeAttachment() as ClientAttachment | null;
+        if (!sender || sender.replaced) return;
+        const from = msg.payload?.from;
+        const relay = sender.isHost && typeof from === 'string' && from !== sender.clientId;
+        const author = relay
+          ? this.getSockets().find(e => !e.att.isHost && !e.att.replaced && e.att.clientId === from)
+          : { ws, att: sender };
+        if (!author) return;
+        const sanitized = sanitizeEphemeralPayload(msg.payload, rawBytes, author.att);
         if (!sanitized) return;
-        if (sanitized.kind === 'brush' && !att.isHost && !meta.allowViewerDraw) return;
-        if (sanitized.kind === 'preview') {
-          const editors = await this.loadEditors();
-          if (!att.isHost && !meta.allowAllEdit && !this.isIdentityEditor(editors, att)) return;
+        if (!author.att.isHost && sanitized.kind !== 'presence') {
+          if (roles.get(author.att.clientId) !== 'write') return;
+          if (sanitized.kind === 'brush' && !meta.allowViewerDraw) return;
+          if (sanitized.kind === 'preview' && !meta.allowAllEdit &&
+              (!editors || !this.isIdentityEditor(editors, author.att))) return;
         }
         if (sanitized.kind === 'presence') {
-          const current = ws.deserializeAttachment() as ClientAttachment | null;
-          if (!current || current.replaced) return;
+          const current = author.att;
           current.timeMs = sanitized.timeMs;
           current.isPlaying = sanitized.isPlaying;
           current.rate = sanitized.rate;
           current.followClientId = sanitized.followClientId;
           if (sanitized.difficultyId !== undefined) current.difficultyId = sanitized.difficultyId;
-          ws.serializeAttachment(current);
+          author.ws.serializeAttachment(current);
         }
-        this.broadcast({ type: 'ephemeral', payload: sanitized }, att.clientId);
+        this.broadcast({ type: 'ephemeral', payload: sanitized },
+          relay ? new Set([sender.clientId, author.att.clientId]) : sender.clientId);
         return;
       }
     }

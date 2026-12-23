@@ -1,3 +1,4 @@
+import { assignTimingPointIds } from '../beatmap/controlPoints';
 // 协同直播多难度纯辅助模块：校验按需下载的难度 JSON、解析每难度背景引用、难度菜单状态判定与主播切图协调。
 
 import {
@@ -9,7 +10,7 @@ import {
 import type { EditorBeatmapData } from '../beatmap/types';
 import { baseName } from '../import/fileNames';
 import {
-  LIVE_MAX_DIFFICULTY_BLOB_BYTES,
+  LIVE_MAX_DIFFICULTY_BLOB_BYTES, normalizeLiveTimingPointsInPlace,
   isValidLiveHitObject, isValidLiveTimingPoint, isValidLiveSampleSource, isValidLiveColours,
   type LiveAssetManifest,
   type LiveAssetRef,
@@ -69,6 +70,10 @@ export function parseLiveStoredDifficulty(rawText: string): StoredDifficulty {
   ) {
     throw new Error('难度谱面数据不完整');
   }
+  if (!bm.timingPoints.every(isPlainObject)) throw new Error('Invalid difficulty data');
+  const rows = (bm as unknown as EditorBeatmapData).timingPoints;
+  normalizeLiveTimingPointsInPlace(rows);
+  assignTimingPointIds(rows);
   if (!bm.timingPoints.every(isValidLiveTimingPoint) || !bm.hitObjects.every(isValidLiveHitObject)) throw new Error('Invalid difficulty data');
   if (bm.colours !== undefined && !isValidLiveColours(bm.colours)) throw new Error('Invalid colours');
   const sampleFiles: Record<string, unknown> = Object.create(null);

@@ -102,9 +102,9 @@ describe('编辑器帮助内容', () => {
     for (const word of ['细分线', '+', '红线', '绿线', '−', '删']) expect(t).toContain(word);
   });
 
-  it('红 / 绿线区域标记（2026-10-09）：起点 / 终点、粉色线、取消一条会断开、改一条全部跟着改（不动 BPM）、可撤销、全部取消、不保存', () => {
+  it('绿线区域标记：跳过红线、取消中间绿线会断开、批改可撤销、全部取消、不保存', () => {
     const t = sectionText('timing');
-    for (const word of ['标记', '起点', '终点', '粉色', '断开', '跟着改', 'BPM', 'Ctrl+Z', '全部取消', '刷新']) expect(t).toContain(word);
+    for (const word of ['仅绿线可标记', '起点', '终点', '跳过中间的红线', '粉色', '断开', '已标记的绿线', 'Ctrl+Z', '全部取消', '刷新']) expect(t).toContain(word);
   });
 
   it('全屏：屏蔽浏览器快捷键、按住 Esc 退出、浏览器限制', () => {
@@ -140,8 +140,8 @@ describe('编辑器帮助内容', () => {
 
   it('模式帮助明确右键收尾、音效、删除的优先级及音效专注限制', () => {
     expect(sectionText('edit-modes')).toContain('不能增加、删除、移动或改变物件路径');
-    expect(sectionText('edit-modes')).toContain('快速音效开启则覆盖／恢复音效');
-    expect(sectionText('edit-modes')).toContain('物件模式可右键删除');
+    expect(sectionText('edit-modes')).toContain('音效专注模式下，右键快速加音效开启则覆盖／恢复音效');
+    expect(sectionText('edit-modes')).toContain('物件编辑模式下该功能已禁用并隐藏，可右键删除锚点或物件');
     expect(section('select').items.some((i) => i.keys?.includes('Delete'))).toBe(true);
   });
 });

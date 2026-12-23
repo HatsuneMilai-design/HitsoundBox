@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,9 +19,9 @@ use crate::beatmap_index::catalog::{BeatmapCatalog, IndexedBeatmapSet, SortKey};
 use crate::beatmap_index::db::{load_display_rows, open_readonly_validated, same_songs_root};
 use crate::beatmap_index::parser::DifficultyRow;
 use crate::beatmap_index::scanner::scan_local_beatmaps_smart;
-use crate::files::{pack_local_osu_with_audio, read_bounded_local_file};
+use crate::files::{pack_local_osu_with_audio, read_bounded_local_file, OsuDigests};
 use crate::local_save::{
-    resolve_saved_songs_root, save_beatmap_zip_to_folder_checked, save_beatmap_zip_to_source,
+    resolve_saved_songs_root, save_beatmap_to_local_folder, save_beatmap_zip_to_source,
     LocalSaveResult,
 };
 use crate::local_sound_cache::{
@@ -61,8 +61,23 @@ enum BeatmapRootKind {
 }
 
 pub struct ApprovedBeatmapSource {
-    pub generation: u64,
-    pub osu_names: HashSet<String>,
+    folder: String,
+    osu_digests: OsuDigests,
+}
+
+impl ApprovedBeatmapSource {
+    fn requested_digests(&self, requested: &HashSet<String>) -> Result<OsuDigests, String> {
+        let mut digests = OsuDigests::new();
+        for name in requested {
+            let key = name.to_lowercase();
+            let digest = self
+                .osu_digests
+                .get(&key)
+                .ok_or_else(|| format!("谱面「{name}」未导入或源目录授权已变化，请重新打开谱面"))?;
+            digests.insert(key, *digest);
+        }
+        Ok(digests)
+    }
 }
 
 pub struct AppState {
@@ -86,7 +101,7 @@ pub struct AppState {
     pub pending_launch: Arc<Mutex<Vec<LaunchAction>>>,
     pub approved_launch_files: Arc<Mutex<HashSet<String>>>,
     pub approved_settings_roots: Mutex<HashSet<String>>,
-    pub approved_beatmap_sources: Mutex<HashMap<String, ApprovedBeatmapSource>>,
+    pub approved_beatmap_sources: Mutex<BTreeMap<u64, ApprovedBeatmapSource>>,
     pub approved_beatmap_source_gen: AtomicU64,
     pub approved_analyzers: Mutex<HashSet<PathBuf>>,
     pub loaded_beatmap_audio: Mutex<HashSet<PathBuf>>,
@@ -428,6 +443,8 @@ pub struct LocalImportPayload {
     pub local_folder_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_source_folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_generation: Option<u64>,
 }
 
 pub(crate) fn is_unc_or_device_path(path: &Path) -> bool {
@@ -1636,11 +1653,32 @@ fn validate_open_local_beatmap_path(
     Ok(())
 }
 
+// An import can be cancelled after packaging. Each generation retains its own
+// original bytes, even when another import targets exactly the same folder.
+fn remember_approved_source(
+    sources: &mut BTreeMap<u64, ApprovedBeatmapSource>,
+    generation: u64,
+    folder: String,
+    osu_digests: OsuDigests,
+) {
+    if sources.len() >= 128 {
+        sources.pop_first();
+    }
+    sources.insert(
+        generation,
+        ApprovedBeatmapSource {
+            folder,
+            osu_digests,
+        },
+    );
+}
+
 async fn pack_loaded_beatmap(
     state: &AppState,
     path: PathBuf,
-) -> Result<(String, Vec<u8>, String), String> {
-    let source = path.parent().and_then(normalize_approval_key);
+    source_folder: Option<&str>,
+) -> Result<((String, Vec<u8>, String), Option<u64>), String> {
+    let source = source_folder.and_then(|folder| normalize_approval_key(Path::new(folder)));
     let packed = tokio::task::spawn_blocking(move || pack_local_osu_with_audio(&path))
         .await
         .map_err(|e| format!("打包谱面任务失败：{e}"))??;
@@ -1651,28 +1689,21 @@ async fn pack_loaded_beatmap(
             .map_err(|_| "音频路径锁异常")?
             .insert(audio);
     }
-    if let Some(key) = source {
+    let source_generation = if let Some(key) = source {
         let mut sources = state
             .approved_beatmap_sources
             .lock()
             .map_err(|_| "谱面源目录审批锁异常")?;
-        if sources.len() >= 128 && !sources.contains_key(&key) {
-            sources.clear();
-        }
-        // Replace, never union, when a different audio group is opened in this folder.
         let generation = state
             .approved_beatmap_source_gen
             .fetch_add(1, Ordering::Relaxed)
             + 1;
-        sources.insert(
-            key,
-            ApprovedBeatmapSource {
-                generation,
-                osu_names: packed.original_osu_names,
-            },
-        );
-    }
-    Ok(packed.archive)
+        remember_approved_source(&mut sources, generation, key, packed.original_osu_digests);
+        Some(generation)
+    } else {
+        None
+    };
+    Ok((packed.archive, source_generation))
 }
 
 #[tauri::command]
@@ -1718,7 +1749,8 @@ pub async fn open_local_beatmap_in_editor(
         .as_ref()
         .and_then(|_| path.parent())
         .map(|p| p.to_string_lossy().into_owned());
-    let (archive_name, bytes, primary_osu_name) = pack_loaded_beatmap(&state, path).await?;
+    let ((archive_name, bytes, primary_osu_name), source_generation) =
+        pack_loaded_beatmap(&state, path, local_source_folder.as_deref()).await?;
     let url = state
         .server
         .register_local_import(bytes, "application/octet-stream");
@@ -1730,6 +1762,7 @@ pub async fn open_local_beatmap_in_editor(
         local_folder_name,
         local_folder_path,
         local_source_folder,
+        source_generation,
     })
 }
 
@@ -1784,7 +1817,8 @@ pub async fn import_local_file_path(
                 .as_ref()
                 .and_then(|_| p.parent())
                 .map(|p| p.to_string_lossy().into_owned());
-            let (archive_name, bytes, primary_osu_name) = pack_loaded_beatmap(&state, p).await?;
+            let ((archive_name, bytes, primary_osu_name), source_generation) =
+                pack_loaded_beatmap(&state, p, local_source_folder.as_deref()).await?;
             let url = state
                 .server
                 .register_local_import(bytes, "application/octet-stream");
@@ -1796,6 +1830,7 @@ pub async fn import_local_file_path(
                 local_folder_name,
                 local_folder_path,
                 local_source_folder,
+                source_generation,
             })
         }
         "osz" => {
@@ -1814,6 +1849,7 @@ pub async fn import_local_file_path(
                 local_folder_name: None,
                 local_folder_path: None,
                 local_source_folder: None,
+                source_generation: None,
             })
         }
         "osk" => {
@@ -1832,6 +1868,7 @@ pub async fn import_local_file_path(
                 local_folder_name: None,
                 local_folder_path: None,
                 local_source_folder: None,
+                source_generation: None,
             })
         }
         _ => Err("仅支持导入 .osz / .osu 谱面或 .osk 皮肤文件".to_string()),
@@ -1921,18 +1958,18 @@ fn is_not_settings_root(
 
 // The same folder may have been reopened with a different audio group during the write.
 fn extend_approved_source_if_same_gen(
-    sources: &mut HashMap<String, ApprovedBeatmapSource>,
+    sources: &mut BTreeMap<u64, ApprovedBeatmapSource>,
     key: &str,
     expected_gen: u64,
-    written: &[String],
+    written: &OsuDigests,
 ) -> bool {
-    let Some(approved) = sources.get_mut(key) else {
+    let Some(approved) = sources.get_mut(&expected_gen) else {
         return false;
     };
-    if approved.generation != expected_gen {
+    if approved.folder != key {
         return false;
     }
-    approved.osu_names.extend(written.iter().cloned());
+    approved.osu_digests.extend(written.clone());
     true
 }
 
@@ -1963,7 +2000,13 @@ pub async fn save_local_beatmap_folder_cmd(
     let suggested = header_str("x-hsb-suggested-folder").unwrap_or_else(|| "beatmap".to_string());
     let existing =
         header_str("x-hsb-bound-folder-path").or_else(|| header_str("x-hsb-existing-folder"));
-    let target_source = header_str("x-hsb-target-source-folder");
+    // The request body is the raw ZIP, so optional save arguments travel in headers.
+    let force_new_folder = header_str("x-hsb-force-new-folder")
+        .map(|value| value.parse::<bool>())
+        .transpose()
+        .map_err(|_| "新建谱面目录参数无效")?;
+    let target_source =
+        header_str("x-hsb-target-source-folder").filter(|_| force_new_folder != Some(true));
 
     if let Some(raw_source) = target_source {
         let target_dir = PathBuf::from(&raw_source);
@@ -1978,13 +2021,19 @@ pub async fn save_local_beatmap_folder_cmd(
             &header_str("x-hsb-source-osu-names").ok_or("缺少源谱面文件名清单，请重新打开谱面")?,
         )
         .map_err(|_| "源谱面文件名清单无效")?;
-        let approval_gen = {
+        let approval_gen = header_str("x-hsb-source-generation")
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&generation| generation > 0)
+            .ok_or("缺少有效的源目录授权代次，请重新打开谱面")?;
+        let requested_digests = {
             let settings = state.settings.read().map_err(|_| "设置锁异常")?;
             let sources = state
                 .approved_beatmap_sources
                 .lock()
                 .map_err(|_| "谱面源目录审批锁异常")?;
-            let approved = sources.get(&key);
+            let approved = sources
+                .get(&approval_gen)
+                .filter(|source| source.folder == key);
             if !source_target_allowed(
                 &target_dir,
                 &state.data_root,
@@ -1997,12 +2046,7 @@ pub async fn save_local_beatmap_folder_cmd(
                 );
             }
             let approved = approved.ok_or("源目录授权已变化，请重新打开谱面")?;
-            if let Some(name) = requested.difference(&approved.osu_names).next() {
-                return Err(format!(
-                    "谱面「{name}」未导入或源目录授权已变化，请重新打开谱面"
-                ));
-            }
-            approved.generation
+            approved.requested_digests(&requested)?
         };
         let parent = target_dir
             .parent()
@@ -2019,7 +2063,7 @@ pub async fn save_local_beatmap_folder_cmd(
                 &data_root,
                 &parent,
                 &target_dir,
-                &requested,
+                &requested_digests,
                 &folder_name,
                 &zip_bytes,
             )
@@ -2034,7 +2078,7 @@ pub async fn save_local_beatmap_folder_cmd(
             &mut sources,
             &key,
             approval_gen,
-            &saved.written_osu_names,
+            &saved.written_osu_digests,
         );
         return Ok(saved);
     }
@@ -2049,11 +2093,12 @@ pub async fn save_local_beatmap_folder_cmd(
     let default_saved_root = state.default_saved_songs_root.clone();
     tokio::task::spawn_blocking(move || {
         // A binding or set-ID match may select a different folder than the suggested name.
-        save_beatmap_zip_to_folder_checked(
+        save_beatmap_to_local_folder(
             &songs_root,
             existing.as_deref(),
             &suggested,
             &zip_bytes,
+            force_new_folder,
             |target| {
                 is_safe_saved_songs_root(target, &data_root)
                     && is_not_settings_root(target, &default_saved_root, &settings)
@@ -2285,31 +2330,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelled_reimport_cannot_authorize_an_old_project_to_overwrite_new_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let map = tmp.path().join("Map");
+        fs::create_dir(&map).unwrap();
+        let path = map.join("a.osu");
+        let key = normalize_approval_key(&map).unwrap();
+        let mut approvals = BTreeMap::new();
+        let original = "[General]\nAudioFilename: song.mp3\n[Metadata]\nTitle: Original";
+        let external = "[General]\nAudioFilename: song.mp3\n[Metadata]\nTitle: External";
+        fs::write(&path, original).unwrap();
+        let opened = pack_local_osu_with_audio(&path).unwrap();
+        remember_approved_source(&mut approvals, 1, key.clone(), opened.original_osu_digests);
+        fs::write(&path, external).unwrap();
+        let cancelled = pack_local_osu_with_audio(&path).unwrap();
+        remember_approved_source(&mut approvals, 2, key, cancelled.original_osu_digests);
+
+        let requested = HashSet::from(["a.osu".to_owned()]);
+        let allowed = approvals[&1].requested_digests(&requested).unwrap();
+        let result = save_beatmap_zip_to_source(
+            &tmp.path().join("data"),
+            tmp.path(),
+            &map,
+            &allowed,
+            "Map",
+            &opened.archive.1,
+        );
+        assert!(result.unwrap_err().contains("外部程序修改"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), external);
+    }
+
+    #[test]
     fn source_save_receipts_only_extend_the_original_audio_group() {
         let key = "songs/set";
-        let group = |generation, name: &str| ApprovedBeatmapSource {
-            generation,
-            osu_names: HashSet::from([name.to_owned()]),
-        };
-        let mut sources = HashMap::from([(key.to_owned(), group(1, "a.osu"))]);
-        let written = ["new.osu".to_owned()];
+        let mut sources = BTreeMap::new();
+        let original = OsuDigests::from([("a.osu".into(), [1; 32])]);
+        let reopened = OsuDigests::from([("a.osu".into(), [2; 32]), ("b.osu".into(), [4; 32])]);
+        remember_approved_source(&mut sources, 1, key.into(), original.clone());
+        // A second packaging request has not been accepted by the editor.
+        remember_approved_source(&mut sources, 2, key.into(), reopened.clone());
+        let requested = HashSet::from(["A.OSU".into()]);
+        assert_eq!(sources[&1].requested_digests(&requested).unwrap(), original);
+        assert!(sources[&1]
+            .requested_digests(&HashSet::from(["b.osu".into()]))
+            .is_err());
+        let written = OsuDigests::from([
+            ("new.osu".to_owned(), [2; 32]),
+            ("a.osu".to_owned(), [3; 32]),
+        ]);
         assert!(extend_approved_source_if_same_gen(
             &mut sources,
             key,
             1,
             &written
         ));
-        assert!(sources[key].osu_names.contains("new.osu"));
-        assert!(sources[key].osu_names.contains("a.osu"));
-
-        sources.insert(key.to_owned(), group(2, "b.osu"));
+        assert_eq!(sources[&1].osu_digests, written);
+        assert_eq!(sources[&2].osu_digests, reopened);
+        assert!(!extend_approved_source_if_same_gen(
+            &mut sources,
+            "songs/other",
+            1,
+            &written
+        ));
+        sources.remove(&1);
         assert!(!extend_approved_source_if_same_gen(
             &mut sources,
             key,
             1,
             &written
         ));
-        assert_eq!(sources[key].osu_names, HashSet::from(["b.osu".to_owned()]));
+        assert_eq!(sources[&2].osu_digests, reopened);
     }
 
     #[test]
@@ -2586,11 +2676,12 @@ mod tests {
         let source = tmp.path().join("map.osu");
         fs::write(&source, "[General]\nAudioFilename: audio.mp3").unwrap();
         let (_, zip, _) = crate::files::pack_local_osu_as_osz(&source).unwrap();
-        let result = save_beatmap_zip_to_folder_checked(
+        let result = save_beatmap_to_local_folder(
             &saved,
             Some(&settings.local_skins_folder),
             "Skins",
             &zip,
+            None,
             |target| is_not_settings_root(target, &saved, &settings),
         );
         assert!(result.is_err());

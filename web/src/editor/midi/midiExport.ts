@@ -108,7 +108,7 @@ interface PlannedAnchor {
   targetName: BeatmapSampleName;
   slotFlag?: AdditionFlag;
   origCustomIndex: number;
-  signature: string;
+  audioSignature: string;
   assignedIndex: number;
 }
 
@@ -313,7 +313,6 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
     ...(beatmap.sampleFiles ?? {}),
   });
   const origCp = new ControlPoints(beatmap.timingPoints.map(tp => ({ ...tp })));
-  const liveCp = new ControlPoints(beatmap.timingPoints);
 
   const anchors: ExportAnchor[] = [];
   for (let i = 0; i < beatmap.hitObjects.length; i++) {
@@ -405,6 +404,14 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
   for (const index of input.externalUsedIndices ?? []) usedIndices.add(index);
   const signatureToIndex = new Map<string, number>();
   const candidates: PlannedAnchor[] = [];
+  // Lookup companions in the original file table, before adding generated samples.
+  const originals = { ...input.existingSampleFiles, ...beatmap.sampleFiles };
+  // A MIDI switch can also govern nearby slider bodies. Scan their +6ms
+  // windows in anchor order so unrelated sliders do not enter the slot key.
+  const sliders = beatmap.hitObjects.filter(obj => obj.kind === 'slider').sort((a, b) => a.time - b.time);
+  const bodyOffset = CONTROL_POINT_LENIENCY + 1;
+  const bodyNames = ['sliderslide', 'slidertick', 'sliderwhistle'] as const;
+  let firstSlider = 0;
 
   const sortedAnchors = [...groupedNotes.values()].sort(
     (a, b) =>
@@ -455,7 +462,7 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
             : effBanks.addition
           : requestedBank;
 
-    const signature = buildChordSignature(
+    const audioSignature = buildChordSignature(
       mode,
       targetBank,
       targetName,
@@ -465,10 +472,28 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
       anchorTime,
     );
 
-    let assignedIndex = signatureToIndex.get(signature);
+    while (firstSlider < sliders.length && sliders[firstSlider].time + bodyOffset < anchorTime) firstSlider++;
+    const bodyGroups = new Set<string>();
+    for (let i = firstSlider; i < sliders.length && sliders[i].time <= anchorTime; i++) {
+      const slider = sliders[i];
+      const origBody = origCp.samplePointAt(slider.time + bodyOffset, beatmap.general);
+      const bodyBanks = effectiveBanks(slider.hitSample, origBody);
+      if (origBody.sampleIndex <= 0) continue;
+      const profile: string[] = [];
+      for (const name of bodyNames) {
+        const bank = name === 'sliderwhistle' ? bodyBanks.addition : bodyBanks.normal;
+        const key = sampleLookupKeys(bank, name, origBody.sampleIndex).find(
+          k => Object.prototype.hasOwnProperty.call(originals, k),
+        );
+        if (key !== undefined) profile.push(`${bank}:${name}:${JSON.stringify(originals[key])}`);
+      }
+      if (profile.length) bodyGroups.add(JSON.stringify(profile));
+    }
+    const slotSignature = JSON.stringify([audioSignature, [...bodyGroups].sort()]);
+    let assignedIndex = signatureToIndex.get(slotSignature);
     if (assignedIndex === undefined) {
       assignedIndex = allocateNextIndex(usedIndices);
-      signatureToIndex.set(signature, assignedIndex);
+      signatureToIndex.set(slotSignature, assignedIndex);
     }
 
     candidates.push({
@@ -484,17 +509,15 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
       targetName,
       slotFlag,
       origCustomIndex,
-      signature,
+      audioSignature,
       assignedIndex,
     });
   }
 
-  const renderedSignatures = new Set<string>();
+  const renderedAudio = new Map<string, Uint8Array>();
   const skippedSignatures = new Set<string>();
   for (const plan of candidates) {
-    if (renderedSignatures.has(plan.signature) || skippedSignatures.has(plan.signature)) continue;
-    const sampleKey = sampleFileKey(plan.targetBank, plan.targetName, plan.assignedIndex);
-    const filename = `${sampleKey}.wav`;
+    if (renderedAudio.has(plan.audioSignature) || skippedSignatures.has(plan.audioSignature)) continue;
     const base = plan.mode === 'mount'
       ? await input.loadBase(plan.targetBank, plan.targetName, plan.origCustomIndex, plan.anchorTime)
       : null;
@@ -507,15 +530,20 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
     }
     if (pcm.renderedNotes === 0 || !pcm.channels[0]?.length) {
       report.warnings.push(`${plan.anchorTime}ms 的 MIDI 和弦未能解码，已跳过`);
-      skippedSignatures.add(plan.signature);
+      skippedSignatures.add(plan.audioSignature);
       continue;
     }
-    files.set(filename, await encodePcmToWavBytes(pcm));
-    sampleFiles[sampleKey] = { kind: 'embedded', filename };
-    renderedSignatures.add(plan.signature);
+    renderedAudio.set(plan.audioSignature, await encodePcmToWavBytes(pcm));
   }
 
-  const plans = candidates.filter(plan => renderedSignatures.has(plan.signature));
+  const plans = candidates.filter(plan => renderedAudio.has(plan.audioSignature));
+  for (const plan of plans) {
+    const sampleKey = sampleFileKey(plan.targetBank, plan.targetName, plan.assignedIndex);
+    const filename = `${sampleKey}.wav`;
+    if (files.has(filename)) continue;
+    files.set(filename, renderedAudio.get(plan.audioSignature)!);
+    sampleFiles[sampleKey] = { kind: 'embedded', filename };
+  }
   report.mountAnchors = plans.filter(p => p.mode === 'mount').length;
   report.freeSlotAnchors = plans.length - report.mountAnchors;
   report.freeSlotFallbacks = plans.filter(p => p.wasFallback).length;
@@ -523,26 +551,23 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
     report.warnings.push(`${report.freeSlotFallbacks} 处音符因 whistle/clap/finish 槽位已满，已自动混音挂载到 hitnormal`);
   }
   if (!plans.length) return { beatmap, files, report };
-  report.chordsRendered = renderedSignatures.size;
+  const liveCp = new ControlPoints(beatmap.timingPoints);
+  report.chordsRendered = renderedAudio.size;
   report.anchorsApplied = plans.length;
   report.uniqueIndicesUsed = [...new Set(plans.map((p) => p.assignedIndex))].sort((a, b) => a - b);
 
-  // Lookup companions in the original file table, before adding generated samples.
-  const originals = { ...input.existingSampleFiles, ...beatmap.sampleFiles };
   const loadLibrary = input.loadLibrarySample ?? loadLibrarySample;
-  for (const plan of plans) {
-    if (plan.origCustomIndex <= 0) continue;
-    const obj = beatmap.hitObjects[plan.objectIndex];
-    const eff = effectiveBanks(
-      rawBanksOfAnchor(obj, plan.nodeIndex),
-      origCp.samplePointAt(plan.anchorTime + CONTROL_POINT_LENIENCY, beatmap.general),
-    );
-    for (const name of BEATMAP_SAMPLE_NAMES) {
-      if (name === plan.targetName) continue;
-      const bank = name === 'hitnormal' ? eff.normal : eff.addition;
-      const dstKey = sampleFileKey(bank, name, plan.assignedIndex);
+  const copyCompanions = async (
+    eff: ReturnType<typeof effectiveBanks>, sourceIndex: number, destIndex: number,
+    names: readonly BeatmapSampleName[], skip?: BeatmapSampleName,
+  ) => {
+    if (sourceIndex <= 0) return;
+    for (const name of names) {
+      if (name === skip) continue;
+      const bank = name === 'hitnormal' || name === 'sliderslide' || name === 'slidertick' ? eff.normal : eff.addition;
+      const dstKey = sampleFileKey(bank, name, destIndex);
       if (dstKey in sampleFiles) continue;
-      for (const key of sampleLookupKeys(bank, name, plan.origCustomIndex)) {
+      for (const key of sampleLookupKeys(bank, name, sourceIndex)) {
         const entry = originals[key];
         if (!entry) continue;
         if (entry.kind === 'default' || entry.kind === 'composite') {
@@ -562,7 +587,14 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
         break;
       }
     }
-  }
+  };
+  const companions = plans.map(plan => ({
+    plan,
+    banks: effectiveBanks(
+      rawBanksOfAnchor(beatmap.hitObjects[plan.objectIndex], plan.nodeIndex),
+      origCp.samplePointAt(plan.anchorTime + CONTROL_POINT_LENIENCY, beatmap.general),
+    ),
+  }));
 
   // Phase 2: apply mutations onto the cloned beatmap.
   beatmap.sampleFiles = sampleFiles;
@@ -704,12 +736,12 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
   events.sort((a, b) => a.time - b.time || (a.isMidi ? 0 : 1) - (b.isMidi ? 0 : 1));
 
   let lastProtectedQuery = -Infinity;
-  let lastWrittenQuery = -Infinity;
+  let lastMidiQuery = -Infinity;
   for (const event of events) {
     const current = liveCp.samplePointAt(event.queryTime, beatmap.general).sampleIndex;
     if (current !== event.desiredIndex) {
-      if (!event.isMidi && event.queryTime <= lastWrittenQuery) {
-        // Degenerate simultaneous non-MIDI object at exact same ms as an already-written MIDI event.
+      if (!event.isMidi && event.queryTime === lastMidiQuery) {
+        // A MIDI anchor owns the query even when it reused the current index.
       } else {
         const liveWinner = liveCp.winnerRowAt(event.queryTime);
         const delayed =
@@ -734,10 +766,38 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
           beatmap.timingPoints.push(row);
           liveCp.add(row);
         }
-        lastWrittenQuery = Math.max(lastWrittenQuery, event.queryTime);
       }
     }
+    if (event.isMidi) lastMidiQuery = event.queryTime;
     lastProtectedQuery = Math.max(lastProtectedQuery, event.queryTime);
+  }
+
+  const signatureIndices = new Set(report.uniqueIndicesUsed);
+  const bodyIndices = new Set<number>();
+  const hitNames = BEATMAP_SAMPLE_NAMES.filter(name => name.startsWith('hit'));
+  // The body reads hitSample at +6, independently of edgeSets at +5. Resolve
+  // after all switches, since a neighbouring anchor may own this query.
+  for (const [i, obj] of beatmap.hitObjects.entries()) {
+    if (obj.kind !== 'slider') continue;
+    const query = obj.time + bodyOffset;
+    const original = origCp.samplePointAt(query, beatmap.general);
+    const actual = liveCp.samplePointAt(query, beatmap.general).sampleIndex;
+    const head = planByAnchorKey.get(`${i}:0`)?.assignedIndex;
+    // Keep the head's full companion group even when the body was restored.
+    const banks = effectiveBanks(obj.hitSample, original);
+    if (head !== undefined) {
+      bodyIndices.add(head);
+      await copyCompanions(banks, original.sampleIndex, head, bodyNames);
+    }
+    if (actual !== head && signatureIndices.has(actual)) {
+      bodyIndices.add(actual);
+      await copyCompanions(banks, original.sampleIndex, actual, bodyNames);
+    }
+  }
+  for (const { plan, banks } of companions) {
+    // Missing body samples (including index 0) must still fall back to the skin.
+    const names = bodyIndices.has(plan.assignedIndex) ? hitNames : BEATMAP_SAMPLE_NAMES;
+    await copyCompanions(banks, plan.origCustomIndex, plan.assignedIndex, names, plan.targetName);
   }
 
   beatmap.timingPoints.sort(
@@ -789,8 +849,13 @@ export async function bakeMultiDifficultyMidi(input: MultiDifficultyMidiInput) {
   for (const timbre of timbres) await input.preload(timbre);
   const files = new Map<string, Uint8Array>();
   const difficulties = new Map<string, MidiExportOutput>();
+  const addedSampleFiles: Record<string, BeatmapSampleSource> = {};
   for (const { id, beatmap, track } of maps) {
     const clone = structuredClone(beatmap);
+    if (id !== input.currentId) {
+      // 以当前权威 sampleFiles 作为烘焙基线，防止过期兄弟快照通过伴随样本复制复活。
+      clone.sampleFiles = structuredClone(input.beatmap.sampleFiles);
+    }
     const output = track ? await applyMidiTrackToExport({
       beatmap: clone, track, render: input.render, loadBase: input.createLoadBase(clone),
       externalUsedIndices: reserved, loadLibrarySample: input.loadLibrarySample,
@@ -799,8 +864,15 @@ export async function bakeMultiDifficultyMidi(input: MultiDifficultyMidiInput) {
     for (const index of output.report.uniqueIndicesUsed) reserved.add(index);
     for (const [name, bytes] of output.files) files.set(name, bytes);
     difficulties.set(id, output);
+    if (id !== input.currentId) {
+      for (const [key, source] of Object.entries(output.beatmap.sampleFiles)) {
+        if (!Object.hasOwn(input.beatmap.sampleFiles, key) && !Object.hasOwn(addedSampleFiles, key)) {
+          addedSampleFiles[key] = source;
+        }
+      }
+    }
   }
-  return { difficulties, files };
+  return { difficulties, files, addedSampleFiles };
 }
 
 /** Create a cached base-hitsound PCM loader for MIDI chord mixing in .osz export. */

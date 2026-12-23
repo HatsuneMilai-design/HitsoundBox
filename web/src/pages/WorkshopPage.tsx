@@ -33,9 +33,9 @@ import { takeWorkshopEdit } from '@/workshop/libraryRequest';
 import { WorkshopMidi, type MidiState } from '@/workshop/midi';
 import { keyboardNote, isTypingTarget } from '@/workshop/input';
 import { buildTrackWav, buildCombinationWav, buildCombinationZip, renderCombination, type CollectionInput, type CombinationExport } from '@/workshop/combination';
-import { activeTrack, createTrack, duplicateTrack, MAX_WORKSPACE_TRACKS, validateTrackAddition, validateTrackReplacement, workspaceDraft, type RuntimeTrack } from '@/workshop/workspace';
+import { activeTrack, createTrack, duplicateTrack, hasWorkspaceDraftChanges, MAX_WORKSPACE_TRACKS, validateTrackAddition, validateTrackReplacement, workspaceDraft, type RuntimeTrack } from '@/workshop/workspace';
 import { createWorkspaceHistory, workspaceHistoryReducer, type WorkspaceHistoryAction } from '@/workshop/structuralHistory';
-import { WorkspaceDraftWriter, deleteRecipe, flushUntilClean, loadWorkspaceDraft, loadRecipes, storeRecipe, type SampleAsset, type SavedRecipe, type WorkspaceDraft } from '@/workshop/storage';
+import { WorkspaceDraftConflictError, WorkspaceDraftWriter, deleteRecipe, flushUntilClean, loadWorkspaceDraft, loadRecipes, storeRecipe, type SampleAsset, type SavedRecipe, type WorkspaceDraft } from '@/workshop/storage';
 import './WorkshopPage.css';
 
 const WAVES: [Wave, string][] = [['sine', '正弦波'], ['triangle', '三角波'], ['square', '方波'], ['sawtooth', '锯齿波'], ['noise', '噪声']];
@@ -59,6 +59,7 @@ export default function WorkshopPage() {
   const workspace = workspaceHistory.present;
   const workspaceRef = useRef(workspace);
   const historyRef = useRef(workspaceHistory);
+  const lastScheduledWorkspace = useRef(workspace);
   const structuralCounts = { undo: workspaceHistory.past.length, redo: workspaceHistory.future.length };
   const updateWorkspace = useCallback((action: WorkspaceHistoryAction) => {
     const next = workspaceHistoryReducer(historyRef.current, action);
@@ -157,11 +158,18 @@ export default function WorkshopPage() {
     const unsubscribe = useStore.subscribe((state, previous) => { const next = identityOf(state); if (next !== identity || (previous.view === 'workshop' && state.view !== 'workshop')) { identity = next; combinationCache.clear(); trackPreview.current = null; cancelImport(); cancelExport(); stopPreview(); engine.stopAll(); } });
     const controller = new WorkshopMidi(setMidi, (id, note, velocity) => play(id, note, velocity), id => engine.noteOff(id), () => engine.stopAll()); midiRef.current = controller;
     let live = true;
-    const drafts = new WorkspaceDraftWriter(undefined, error => {
+    let drafts: WorkspaceDraftWriter | undefined;
+    const onDraftSaved = (error: unknown) => {
       if (!live) return;
-      setCacheFailed(!!error); setCacheStatus(error ? '本机缓存失败；请导出配方和 WAV，或点击重试' : '草稿已保存在本机');
-    });
-    writer.current = drafts;
+      setCacheFailed(!!error);
+      if (error instanceof WorkspaceDraftConflictError) {
+        setCanCache(false);
+        setCacheStatus(error.message);
+        report(error);
+        return;
+      }
+      setCacheStatus(error ? '本机缓存失败；请导出配方和 WAV，或点击重试' : '草稿已保存在本机');
+    };
     void (async () => {
       try {
         const draft = await loadWorkspaceDraft();
@@ -170,8 +178,11 @@ export default function WorkshopPage() {
           // 素材准备失败也保留原Blob；副本共享同一次解码，避免误触容量上限。
           const restored = await hydrateWorkspace(draft, engine.audioContext(), { assertCurrent() { if (!live) throw new DOMException('工坊已关闭', 'AbortError'); }, onDecodeError: report });
           if (!live) return;
+          lastScheduledWorkspace.current = restored;
           updateWorkspace({ type: 'restore', state: restored });
         }
+        drafts = new WorkspaceDraftWriter(undefined, onDraftSaved, draft?.revision ?? 0);
+        writer.current = drafts;
         setCanCache(true);
         setCacheStatus('草稿仅保存在本机，不会自动上传');
       } catch (error) { if (live) { setCacheFailed(true); setCacheStatus('无法恢复本机草稿；原记录未清除，导出前请勿关闭页面'); report(error); } }
@@ -180,7 +191,7 @@ export default function WorkshopPage() {
     })();
     return () => {
       live = false; active.current = false; importRequest.current?.abort(); exportRequest.current?.abort();
-      void drafts.flush().catch(() => {}); unsubscribe(); combinationCache.clear(); stopPreview(); rawPreview.dispose(); controller.dispose(); engine.dispose();
+      void drafts?.flush().catch(() => {}); unsubscribe(); combinationCache.clear(); stopPreview(); rawPreview.dispose(); controller.dispose(); engine.dispose();
       if (player.current === engine) player.current = null;
     };
   }, [play, report, cancelImport, cancelExport, stopPreview, updateWorkspace, combinationCache]);
@@ -210,7 +221,10 @@ export default function WorkshopPage() {
   useEffect(() => { player.current?.setVolume(volume); previewPlayer.current?.setVolume(volume); }, [volume]);
   useEffect(() => {
     if (!available) { player.current?.stopAll(); return; }
-    if (canCache) writer.current?.schedule(workspaceDraft(workspace));
+    if (canCache && writer.current && hasWorkspaceDraftChanges(lastScheduledWorkspace.current, workspace)) {
+      writer.current.schedule(workspaceDraft(workspace));
+      lastScheduledWorkspace.current = workspace;
+    }
   }, [available, canCache, workspace]);
   useEffect(() => {
     if (!available) return;

@@ -16,7 +16,7 @@ export interface LeaveDialogProps {
   /** 进 / 出场（lib/usePresence；closed = 正在播出场，不再响应按键）。 */
   presence?: PresenceState;
   /** 接收文件的替换确认沿用同一保存／放弃／取消保护。 */
-  action?: 'leave' | 'receive';
+  action?: 'leave' | 'receive' | 'join-live';
 }
 
 const ghost =
@@ -39,7 +39,7 @@ export function LeaveDialog(props: LeaveDialogProps) {
     >
       <div
         role="dialog"
-        aria-label={props.action === 'receive' ? '加载收到的地图' : '离开编辑器'}
+        aria-label={props.action === 'join-live' ? '加入直播' : props.action === 'receive' ? '加载收到的地图' : '离开编辑器'}
         className="anim-dialog w-[min(440px,100%)] rounded-xl border border-[#2f2c49] bg-[#151322] p-5 shadow-2xl shadow-black/60"
         data-state={props.presence ?? 'open'}
         onClick={(e) => e.stopPropagation()}
@@ -47,16 +47,16 @@ export function LeaveDialog(props: LeaveDialogProps) {
       >
         <h2 className="text-[15px] font-semibold text-zinc-100">有没保存的修改</h2>
         <p className="mt-2 truncate text-[13px] leading-6 text-zinc-400">{props.name}</p>
-        <p className="text-[13px] leading-6 text-zinc-400">{props.action === 'receive' ? '加载收到的地图前，要保存当前内容吗？' : '离开前要保存吗？也可以仅保留在本机，返回时继续编辑，不会上传云端。'}</p>
+        <p className="text-[13px] leading-6 text-zinc-400">{props.action === 'join-live' ? '加入直播前，要保存当前内容吗？' : props.action === 'receive' ? '加载收到的地图前，要保存当前内容吗？' : '离开前要保存吗？也可以仅保留在本机，返回时继续编辑，不会上传云端。'}</p>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <button className={ghost} disabled={!!busy} onClick={onCancel} data-testid="leave-cancel">
             取消
           </button>
           <button className={`${ghost} text-[#ff8866]`} disabled={!!busy} onClick={props.onDiscard} data-testid="leave-discard">
-            {props.action === 'receive' ? '放弃并加载' : '仅保留本机'}
+            {props.action === 'join-live' ? '不保存' : props.action === 'receive' ? '放弃并加载' : '仅保留本机'}
           </button>
           <button className={primary} disabled={!!busy} onClick={props.onSave} data-testid="leave-save">
-            {busy ?? (props.action === 'receive' ? '保存并加载' : '保存并离开')}
+            {busy ?? (props.action === 'join-live' ? '保存' : props.action === 'receive' ? '保存并加载' : '保存并离开')}
           </button>
         </div>
       </div>

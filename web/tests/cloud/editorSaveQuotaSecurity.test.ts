@@ -6,7 +6,7 @@ vi.mock('../../cloud/src/guards',async original=>({
   ...await original<typeof import('../../cloud/src/guards')>(),
   requireWriter:async()=>({user:auth.user}),requireAuth:async()=>({user:auth.user}),
 }));
-import { apiEditorBlobPut, apiEditorBlobGet, apiEditorSaveCreate, apiEditorSaveDelete, apiEditorSaveMeta, apiEditorSavesList, ensureEditorSchema } from '../../cloud/src/editorSaves';
+import { apiEditorBlobPut, apiEditorBlobGet, apiEditorSaveCreate, apiEditorSaveDelete, apiEditorFileDelete, apiEditorSaveMeta, apiEditorSavesList, ensureEditorSchema } from '../../cloud/src/editorSaves';
 import { cleanupExpiredEditorBlobs, ensureEditorReservations } from '../../cloud/src/editorBlobReservations';
 import { HOT_QUERIES } from '../../cloud/src/hotQueries';
 
@@ -315,7 +315,7 @@ describe('编辑器保存／引用与R2回收真实接口',()=>{
     const deletion=f.bucket.delete.getMockImplementation()!;f.bucket.delete.mockImplementationOnce(async keys=>{entered();await gate;return deletion(keys);});
     const work:Promise<unknown>[]=[];
     const deleting=apiEditorSaveDelete(new Request('https://local.test',{method:'DELETE'}),f.env,saved.save.id,{waitUntil(p){work.push(p);}});await started;
-    expect(await (await deleting).json()).toEqual({ok:true,cleanupPending:true});
+    expect(await (await deleting).json()).toEqual({ok:true,deletedLastVersion:true,cleanupPending:true});
     expect((await save(f,sha)).status).toBe(400);
     expect((await save(f,other.sha)).status).toBe(201);
     await cleanupExpiredEditorBlobs(f.env);
@@ -347,5 +347,110 @@ describe('编辑器保存／引用与R2回收真实接口',()=>{
     expect(f.sqlite.prepare('SELECT sha256 FROM editor_blobs WHERE user_id=1 ORDER BY sha256').all().map(r=>r.sha256)).toEqual(hashes.slice(1,5));
     expect(f.sqlite.prepare('SELECT sha256 FROM editor_blobs WHERE user_id=2').get()).toEqual({sha256:hashes[0]});
     expect(f.bucket.delete).toHaveBeenCalledOnce();
+  });
+
+  it('reports whether this deletion removed the final version of its own file', async () => {
+    const f = fixture();
+    const ids: string[] = [];
+    for (const name of ['first', 'second']) {
+      const { sha } = await blob(f, editorManifestBytes(name));
+      ids.push((await (await save(f, sha)).json()).save.id);
+    }
+    for (const [index, id] of ids.entries()) {
+      const response = await apiEditorSaveDelete(new Request('https://local.test', { method: 'DELETE' }), f.env, id);
+      expect(await response.json()).toMatchObject({ ok: true, deletedLastVersion: index === 1 });
+    }
+  });
+
+  it.each(['files/normal?', 'saves?fileKey=normal&'])('compares the confirmed version under the account lock (%s)', async path => {
+    const f = fixture();
+    const remove = (query: string) => apiEditorFileDelete(new Request('https://local.test/api/editor/' + path + query,
+      { method: 'DELETE' }), f.env);
+    const ids: string[] = [];
+    for (const name of ['first', 'second']) {
+      const { sha } = await blob(f, editorManifestBytes(name));
+      const response = await save(f, sha);
+      ids.push(((await response.json()) as { save: { id: string } }).save.id);
+    }
+    // Match the file list's rowid tie-break even for versions saved in the same millisecond.
+    f.sqlite.exec('UPDATE editor_saves SET created_at=100');
+    for (const guard of ['expectedLatestId=' + ids[0], 'expectedVersionCount=1',
+      'expectedLatestId=' + ids[0] + '&expectedVersionCount=2',
+      'expectedLatestId=' + ids[1] + '&expectedVersionCount=1']) {
+      const response = await remove(guard);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: '云端版本已变化，请刷新后再试' });
+      for (const table of ['editor_saves', 'editor_save_meta', 'editor_blobs']) {
+        expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM ' + table).get()).toEqual({ n: 2 });
+      }
+    }
+    const deleted = await remove('expectedLatestId=' + ids[1] + '&expectedVersionCount=2');
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toMatchObject({ deletedCount: 2 });
+    expect((await remove('expectedLatestId=' + ids[1])).status).toBe(409);
+  });
+
+  it('rejects ambiguous or malformed expectations without deleting any version', async () => {
+    const f = fixture();
+    await save(f, (await blob(f)).sha);
+    for (const query of ['expectedLatestId=', 'expectedVersionCount=1.5', 'expectedVersionCount=-1',
+      'expectedVersionCount=', 'expectedVersionCount=1&expectedVersionCount=2', 'expectedVersionCount=9007199254740992']) {
+      const response = await apiEditorFileDelete(new Request('https://local.test/api/editor/saves?fileKey=normal&' + query,
+        { method: 'DELETE' }), f.env);
+      expect(response.status).toBe(400);
+    }
+    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM editor_saves').get()).toEqual({ n: 1 });
+  });
+
+  it('apiEditorFileDelete 原子删除同一图谱的全部版本与元数据，回收独享 blob 并保留共享 blob', async () => {
+    const f = fixture();
+    const shared = await blob(f, editorManifestBytes('shared-audio'));
+    const onlyA1 = await blob(f, editorManifestBytes('only-a-1'));
+    const onlyA2 = await blob(f, editorManifestBytes('only-a-2'));
+    const otherB = await blob(f, editorManifestBytes('other-b'));
+
+    const createFor = (fileKey: string, manifest: string, blobs: string[]) =>
+      apiEditorSaveCreate(
+        new Request('https://local.test', {
+          method: 'POST',
+          body: JSON.stringify({ fileKey, name: fileKey, manifest, blobs }),
+        }),
+        f.env,
+      );
+
+    expect((await createFor('map_a', onlyA1.sha, [onlyA1.sha, shared.sha])).status).toBe(201);
+    expect((await createFor('map_a', onlyA2.sha, [onlyA2.sha, shared.sha])).status).toBe(201);
+    expect((await createFor('map_b', otherB.sha, [otherB.sha, shared.sha])).status).toBe(201);
+    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM editor_saves WHERE user_id=1 AND file_key=?').get('map_a')).toEqual({ n: 2 });
+
+    // 缺失 / 非法 fileKey → 400
+    expect((await apiEditorFileDelete(new Request('https://local.test/api/editor/saves', { method: 'DELETE' }), f.env)).status).toBe(400);
+    expect((await apiEditorFileDelete(new Request('https://local.test/api/editor/saves?fileKey=bad/key!', { method: 'DELETE' }), f.env)).status).toBe(400);
+
+    // 跨账号不可删（404）
+    auth.user.id = 2;
+    const crossRes = await apiEditorFileDelete(new Request('https://local.test/api/editor/saves?fileKey=map_a', { method: 'DELETE' }), f.env);
+    expect(crossRes.status).toBe(404);
+    expect(await crossRes.json()).toEqual({ error: '记录不存在' });
+    auth.user.id = 1;
+
+    // 正常批量删除 map_a 的全部 2 个版本
+    const delRes = await apiEditorFileDelete(new Request('https://local.test/api/editor/saves?fileKey=map_a', { method: 'DELETE' }), f.env);
+    expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({ ok: true, deletedCount: 2 });
+    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM editor_saves WHERE user_id=1 AND file_key=?').get('map_a')).toEqual({ n: 0 });
+    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM editor_save_meta WHERE user_id=1').get()).toEqual({ n: 1 });
+    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM editor_saves WHERE user_id=1 AND file_key=?').get('map_b')).toEqual({ n: 1 });
+
+    // 独享 blob 已回收，共享 blob 与 map_b 的 blob 完好保留
+    const remaining = f.sqlite.prepare('SELECT sha256 FROM editor_blobs WHERE user_id=1 ORDER BY sha256').all().map((r) => r.sha256);
+    expect(remaining).toEqual([otherB.sha, shared.sha].sort());
+    expect((await apiEditorBlobGet(new Request('https://local.test'), f.env, shared.sha)).status).toBe(200);
+    expect((await apiEditorBlobGet(new Request('https://local.test'), f.env, onlyA1.sha)).status).toBe(404);
+    expect((await apiEditorBlobGet(new Request('https://local.test'), f.env, onlyA2.sha)).status).toBe(404);
+
+    // 再次删除已清空的 fileKey → 404
+    const missingRes = await apiEditorFileDelete(new Request('https://local.test/api/editor/saves?fileKey=map_a', { method: 'DELETE' }), f.env);
+    expect(missingRes.status).toBe(404);
   });
 });

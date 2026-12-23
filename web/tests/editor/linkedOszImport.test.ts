@@ -88,7 +88,12 @@ describe('链接 .osz 实际导入确认与本机归属', () => {
     await settle(); controller.abort(); expect(await p).toBe('cancelled'); expect(s.dialog()).toBeNull(); expect(s.applied).not.toHaveBeenCalled();
   });
   it('快照写失败清掉已落盘的暂存记录，原谱面不变且返回failed可重试', async () => {
-    const s = setup(); vi.spyOn(s.projectStore, 'saveSnapshot').mockRejectedValue(new Error('磁盘满'));
+    const s = setup();
+    const save = s.projectStore.replaceWithAssets.bind(s.projectStore);
+    vi.spyOn(s.projectStore, 'replaceWithAssets').mockImplementationOnce(async (...args) => {
+      await save(...args);
+      throw new Error('磁盘满');
+    });
     expect(await s.hook.doImportOsz(file())).toBe('failed'); expect(s.applied).not.toHaveBeenCalled();
     expect(await s.projectStore.listAll()).toEqual([]); expect(s.deps.projectIdRef.current).toBeNull();
   });
@@ -110,8 +115,8 @@ describe('链接 .osz 实际导入确认与本机归属', () => {
     expect(await s.hook.doImportOsz(file())).toBe('cancelled'); expect(s.applied).not.toHaveBeenCalled(); expect(await s.projectStore.listAll()).toEqual([]);
   });
   it('资产写入途中离开，等写入落定后清理，避免晚写遗留', async () => {
-    const s = setup(); let current = true; const originalSave = s.assetStore.saveExtraFile.bind(s.assetStore);
-    vi.spyOn(s.assetStore, 'saveExtraFile').mockImplementation(async (...args) => { await settle(); current = false; await originalSave(...args); });
+    const s = setup(); let current = true; const originalSave = s.projectStore.replaceWithAssets.bind(s.projectStore);
+    vi.spyOn(s.projectStore, 'replaceWithAssets').mockImplementation(async (...args) => { await settle(); current = false; await originalSave(...args); });
     const archive = new File([zipSync({ 'a.osu': strToU8(text('A')), 'skin.png': new Uint8Array([1]) }).slice()], 'map.osz');
     expect(await s.hook.doImportOsz(archive, { signal: new AbortController().signal, isCurrent: () => current, beatmapId: null })).toBe('cancelled');
     expect(s.applied).not.toHaveBeenCalled(); expect(await s.projectStore.listAll()).toEqual([]); expect(await s.backend.getAssetKeys('extraFiles')).toEqual([]);
@@ -147,39 +152,83 @@ describe('链接 .osz 实际导入确认与本机归属', () => {
     expect(s.applied).not.toHaveBeenCalled(); expect(s.deps.player.playerState).toBe('ready'); expect(await s.projectStore.listAll()).toEqual([]);
   });
   it('本机快照写入期间出现新编辑，撤销暂存记录并保留旧音轨', async () => {
-    const s = setup(); const oldBuffer = buffer(90); s.deps.player.loadBuffer(oldBuffer); const originalSave = s.projectStore.saveSnapshot.bind(s.projectStore);
-    vi.spyOn(s.projectStore, 'saveSnapshot').mockImplementation(async (record) => { await originalSave(record); s.deps.history.markUnsaved(); });
+    const s = setup(); const oldBuffer = buffer(90); s.deps.player.loadBuffer(oldBuffer); const originalSave = s.projectStore.replaceWithAssets.bind(s.projectStore);
+    vi.spyOn(s.projectStore, 'replaceWithAssets').mockImplementation(async (...args) => { await originalSave(...args); s.deps.history.markUnsaved(); });
     expect(await s.hook.doImportOsz(audioFile())).toBe('cancelled'); expect(s.deps.player.audioBuffer).toBe(oldBuffer); expect(s.applied).not.toHaveBeenCalled();
     expect(await s.projectStore.listAll()).toEqual([]); expect(await s.backend.getAssetKeys('snapshots')).toEqual([]); expect(await s.backend.getAssetKeys('audio')).toEqual([]);
   });
   it('保存记录期间旧模型发生直接修改，也撤销暂存并保留新编辑', async () => {
-    const s = setup(); const originalSave = s.projectStore.save.bind(s.projectStore);
-    vi.spyOn(s.projectStore, 'save').mockImplementation(async (record) => { await originalSave(record); s.deps.beatmap.setMetadataField('title', '新编辑'); });
+    const s = setup(); const originalSave = s.projectStore.replaceWithAssets.bind(s.projectStore);
+    vi.spyOn(s.projectStore, 'replaceWithAssets').mockImplementation(async (...args) => { await originalSave(...args); s.deps.beatmap.setMetadataField('title', '新编辑'); });
     expect(await s.hook.doImportOsz(file())).toBe('cancelled'); expect(s.deps.beatmap.data.metadata.title).toBe('新编辑'); expect(s.applied).not.toHaveBeenCalled();
     expect(await s.projectStore.listAll()).toEqual([]); expect(await s.backend.getAssetKeys('snapshots')).toEqual([]);
   });
   it('选中难度后在退出动画期间取消，已开始的导入也不会晚到提交', async () => {
-    const s = setup(); const written = deferred<void>(); const originalSave = s.projectStore.saveSnapshot.bind(s.projectStore);
-    vi.spyOn(s.projectStore, 'saveSnapshot').mockImplementation(async (record) => { await originalSave(record); await written.promise; });
+    const s = setup(); const written = deferred<void>(); const originalSave = s.projectStore.replaceWithAssets.bind(s.projectStore);
+    vi.spyOn(s.projectStore, 'replaceWithAssets').mockImplementation(async (...args) => { await originalSave(...args); await written.promise; });
     const p = s.hook.doImportOsz(file(true)); await settle(); const dialog = s.dialog()!; dialog.onSelect('a.osu');
-    await vi.waitFor(() => expect(s.projectStore.saveSnapshot).toHaveBeenCalledOnce()); dialog.onCancel(); expect(await p).toBe('cancelled');
+    await vi.waitFor(() => expect(s.projectStore.replaceWithAssets).toHaveBeenCalledOnce()); dialog.onCancel(); expect(await p).toBe('cancelled');
     written.resolve(); await settle(); expect(s.applied).not.toHaveBeenCalled(); expect(await s.projectStore.listAll()).toEqual([]);
     expect(await s.backend.getAssetKeys('snapshots')).toEqual([]); expect(await s.backend.getAssetKeys('difficulties')).toEqual([]);
   });
 });
 
-it('P2-03 discards stale bare osu when scratch deletion finishes after newer import', async () => {
+it('P2-03 discards a stale .osu before committing or deleting scratch MIDI', async () => {
+  const s = setup();
+  const delay = deferred<string>();
+  const file = new File([], 'old.osu');
+  vi.spyOn(file, 'text').mockReturnValueOnce(delay.promise);
+  const remove = vi.spyOn(midi, 'deleteMidiTrack');
+  try {
+    const old = s.hook.doImportOsu(file);
+    await s.hook.doImportOsu(new File([text('new')], 'new.osu'));
+    delay.resolve(text('old'));
+    await old;
+    expect(remove).toHaveBeenCalledOnce();
+    expect(s.deps.beatmap.data.metadata.version).toBe('new');
+    expect(s.applied).toHaveBeenCalledOnce();
+    expect(s.saveNow).toHaveBeenCalledOnce();
+  } finally { remove.mockRestore(); }
+});
+
+it('keeps the scratch MIDI track intact when the user declines a bare .osu import', async () => {
+  const s = setup();
+  const key = midi.midiTrackKey('scratch', 'main')!;
+  await midi.saveMidiTrack(key, { ...DEFAULT_MIDI_TRACK, muted: true });
+  const before = await midi.loadMidiTrack(key);
+  try {
+    s.deps.history.markUnsaved();
+    vi.mocked(confirmDialog).mockResolvedValueOnce(false);
+    await s.hook.doImportOsu(new File([text('new')], 'new.osu'));
+    expect(before?.muted).toBe(true);
+    expect(await midi.loadMidiTrack(key)).toEqual(before);
+    expect(s.applied).not.toHaveBeenCalled();
+    expect(s.saveNow).not.toHaveBeenCalled();
+  } finally { midi.clearMidiMemoryStore(); }
+});
+
+it.each(['second import', 'project replacement'])('late scratch cleanup never reapplies or saves over a %s', async mode => {
   const s = setup();
   const delay = deferred<void>();
   const remove = vi.spyOn(midi, 'deleteMidiTrack').mockReturnValueOnce(delay.promise);
   try {
     const old = s.hook.doImportOsu(new File([text('old')], 'old.osu'));
     await vi.waitFor(() => expect(remove).toHaveBeenCalled());
-    await s.hook.doImportOsu(new File([text('new')], 'new.osu'));
+    expect(s.deps.beatmap.data.metadata.version).toBe('old');
+    expect(s.applied).toHaveBeenCalledOnce();
+    expect(s.saveNow).not.toHaveBeenCalled();
+    if (mode === 'second import') {
+      await s.hook.doImportOsu(new File([text('new')], 'new.osu'));
+    } else {
+      const replacement = createEmptyBeatmapData();
+      replacement.metadata.version = 'new';
+      s.applied(replacement);
+    }
     delay.resolve();
     await old;
     expect(s.deps.beatmap.data.metadata.version).toBe('new');
-    expect(s.applied).toHaveBeenCalledOnce();
+    expect(s.applied).toHaveBeenCalledTimes(2);
+    expect(s.saveNow).toHaveBeenCalledTimes(mode === 'second import' ? 1 : 0);
   } finally { remove.mockRestore(); }
 });
 

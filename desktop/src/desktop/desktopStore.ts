@@ -55,9 +55,9 @@ export const DEFAULT_BEATMAP_PREFS: BeatmapLibraryPrefs = {
 };
 
 export function loadBeatmapLibraryPrefs(storage?: Pick<Storage, 'getItem'>): BeatmapLibraryPrefs {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-  if (!store) return { ...DEFAULT_BEATMAP_PREFS };
   try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+    if (!store) return { ...DEFAULT_BEATMAP_PREFS };
     const raw = store.getItem(BEATMAP_PREFS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_BEATMAP_PREFS };
     const parsed = JSON.parse(raw) as Partial<BeatmapLibraryPrefs> | null;
@@ -90,9 +90,9 @@ export function saveBeatmapLibraryPrefs(
   prefs: BeatmapLibraryPrefs,
   storage?: Pick<Storage, 'setItem'>,
 ): void {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
-  if (!store) return;
   try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+    if (!store) return;
     store.setItem(BEATMAP_PREFS_STORAGE_KEY, JSON.stringify(prefs));
   } catch {
     /* ignore storage quota / private mode errors */
@@ -108,6 +108,7 @@ export interface DesktopState {
   loginModalOpen: boolean;
   shortcutsModalOpen: boolean;
   editorDirty: boolean;
+  editorRevision: number;
   unreadCount: number;
   isFullscreen: boolean;
   isMaximized: boolean;
@@ -226,6 +227,7 @@ export const useDesktopStore = create<DesktopState>()((set) => ({
   loginModalOpen: false,
   shortcutsModalOpen: false,
   editorDirty: false,
+  editorRevision: 0,
   unreadCount: 0,
   isFullscreen: false,
   isMaximized: false,
@@ -257,7 +259,10 @@ export const useDesktopStore = create<DesktopState>()((set) => ({
   setSidebarExpanded: (sidebarExpanded) => set({ sidebarExpanded }),
   setLoginModalOpen: (loginModalOpen) => set({ loginModalOpen }),
   setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),
-  setEditorDirty: (editorDirty) => set({ editorDirty }),
+  // Remember even a clean -> dirty -> clean transition while the workshop is saving.
+  setEditorDirty: (editorDirty) => set((state) => state.editorDirty === editorDirty
+    ? state
+    : { editorDirty, editorRevision: state.editorRevision + 1 }),
   setUnreadCount: (unreadCount) => set({ unreadCount: Math.max(0, unreadCount) }),
   setWindowState: (patch) => set(patch),
   setBeatmapSource: (source) =>

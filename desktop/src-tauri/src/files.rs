@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -332,10 +333,12 @@ pub fn pack_local_osu_as_osz(osu_path: &Path) -> Result<(String, Vec<u8>, String
     Ok(pack_local_osu_with_audio(osu_path)?.archive)
 }
 
+pub(crate) type OsuDigests = HashMap<String, [u8; 32]>;
+
 pub(crate) struct PackedBeatmap {
     pub archive: (String, Vec<u8>, String),
     pub audio: Option<PathBuf>,
-    pub original_osu_names: HashSet<String>,
+    pub original_osu_digests: OsuDigests,
 }
 
 pub(crate) fn pack_local_osu_with_audio(osu_path: &Path) -> Result<PackedBeatmap, String> {
@@ -458,8 +461,11 @@ fn pack_local_osu_as_osz_with_limit(
         }
     }
 
-    // Capture difficulties before adding any referenced sidecars.
-    let original_osu_names = entries.keys().cloned().collect();
+    // Hash exactly the difficulties being imported, before adding sidecars.
+    let original_osu_digests = entries
+        .iter()
+        .map(|(name, bytes)| (name.to_lowercase(), Sha256::digest(bytes).into()))
+        .collect();
     let map_bytes = total_bytes;
     for raw_name in names {
         let name = raw_name.replace('\\', "/");
@@ -535,7 +541,7 @@ fn pack_local_osu_as_osz_with_limit(
     Ok(PackedBeatmap {
         archive: (archive_name, zip_buf.inner.into_inner(), osu_name),
         audio,
-        original_osu_names,
+        original_osu_digests,
     })
 }
 
@@ -728,8 +734,17 @@ mod tests {
 
         let packed = pack_local_osu_with_audio(&hard).unwrap();
         assert_eq!(
-            packed.original_osu_names,
-            HashSet::from(["song [Hard].osu".into(), "song [Insane].osu".into()])
+            packed.original_osu_digests,
+            OsuDigests::from([
+                (
+                    "song [hard].osu".into(),
+                    Sha256::digest(fs::read(&hard).unwrap()).into()
+                ),
+                (
+                    "song [insane].osu".into(),
+                    Sha256::digest(fs::read(&insane).unwrap()).into()
+                ),
+            ])
         );
         let (name, bytes, primary) = packed.archive;
         assert_eq!(name, "song [Hard].osz");

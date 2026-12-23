@@ -7,10 +7,14 @@ import type {
   BeatmapSampleSource,
   DifficultySettings,
   EditorBeatmapData,
-  HitObject,
+  HitObject, HitSample, HitSoundFlags, PathPoint as CurvePoint, SampleBankPair, ObjectRawPreservation,
   TimingPointRow,
 } from '../beatmap/types';
+import { compareObjects } from '../beatmap/types';
+import { compareTimingPoints, timingSlotKey } from '../beatmap/controlPoints';
+import { rawEdgeSetsIntact, rawEdgeSoundsIntact } from '../export/osuWriter';
 import { normalizeBookmarks } from '../beatmap/bookmarks';
+import { parseSampleFileKey } from '../hitsound/beatmapSamples';
 
 export const LIVE_ROOM_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
 export const LIVE_ROOM_CODE_LEN = 6;
@@ -32,7 +36,7 @@ export const LIVE_BATCH_MAX_ITEMS = 16;
 export const LIVE_BATCH_MAX_BYTES = 4 * 1024 * 1024;
 export const LIVE_BATCH_ITEM_MAX_BYTES = 512 * 1024;
 export const LIVE_MAX_SNAPSHOT_BYTES = 1_750_000;
-// Timing replacements carry the full list, including in a batch. Keep the old
+// Large timing patches can use the snapshot ceiling. Keep the standard
 // budget for everything else and the snapshot ceiling for the whole frame.
 export const LIVE_MAX_OP_BYTES = LIVE_MAX_SNAPSHOT_BYTES;
 const LIVE_STANDARD_OP_BYTES = 512_000;
@@ -178,13 +182,44 @@ export interface LiveMapSnapshot {
   assets: LiveAssetManifest;
 }
 
+export const LIVE_PROTOCOL_VERSION = 2;
+
+export interface LiveHitObjectPatch {
+  id: string;
+  x?: number;
+  y?: number;
+  time?: number;
+  endTime?: number;
+  newCombo?: boolean;
+  comboOffset?: number;
+  hitSound?: HitSoundFlags;
+  hitSample?: HitSample;
+  pixelLength?: number | null;
+  curvePoints?: CurvePoint[];
+  spanCount?: number;
+  edgeSounds?: HitSoundFlags[];
+  edgeSets?: SampleBankPair[];
+  edgeSoundPatches?: { index: number; flags: HitSoundFlags }[];
+  edgeSetPatches?: { index: number; sets: SampleBankPair }[];
+  raw?: string | null;
+  sortOrder?: number;
+  replace?: HitObject;
+}
+
+export interface LiveTimingPointsPatch {
+  /** Zero-based final position among rows of identical time and colour. Wire only. */
+  add?: (TimingPointRow & { slot?: number })[];
+  update?: { id: string; after: TimingPointRow; slot?: number }[];
+  remove?: string[];
+}
+
 export type LiveAtomicOp =
   | { kind: 'add-objects'; objects: HitObject[] }
   | { kind: 'remove-objects'; ids: string[] }
-  | { kind: 'update-objects'; objects: HitObject[] }
-  | { kind: 'replace-timing-points'; timingPoints: TimingPointRow[] }
-  | { kind: 'set-bookmarks'; bookmarks: number[] }
-  | { kind: 'set-sample-file'; key: string; source: BeatmapSampleSource | null; asset?: LiveAssetRef }
+  | { kind: 'patch-objects'; patches: LiveHitObjectPatch[] }
+  | { kind: 'patch-timing-points'; patch: LiveTimingPointsPatch }
+  | { kind: 'patch-bookmarks'; add?: number[]; remove?: number[] }
+  | { kind: 'set-sample-file'; key: string; source: BeatmapSampleSource | null; asset?: LiveAssetRef; unmounted?: boolean }
   | { kind: 'set-difficulty'; difficulty: DifficultySettings }
   | { kind: 'set-metadata'; metadata: BeatmapMetadata }
   | { kind: 'set-general'; general: EditorBeatmapData['general'] }
@@ -192,32 +227,92 @@ export type LiveAtomicOp =
   | { kind: 'set-background'; background: string | null | undefined }
   | { kind: 'batch'; ops: LiveAtomicOp[] };
 
-/** A batch conflicts if any of its writes intersects the other operation. */
-export function liveOpsConflict(a: LiveAtomicOp, b: LiveAtomicOp): boolean {
-  const writes = new Set<string>();
-  function visit(op: LiveAtomicOp, check: boolean): boolean {
-    const touch = (key: string) => {
-      if (check) return writes.has(key);
-      writes.add(key);
-      return false;
-    };
-    switch (op.kind) {
-      case 'batch': return op.ops.some(child => visit(child, check));
-      // Stable time sorting preserves insertion order, so ties must follow server order.
-      case 'add-objects':
-      case 'update-objects': return op.objects.some(obj =>
-        touch('object:' + obj.id) || touch('time:' + Math.round(obj.time)));
-      case 'remove-objects': return op.ids.some(id => touch('object:' + id));
-      case 'set-sample-file': {
-        const slot = touch('sample:' + op.key.toLowerCase());
-        const file = op.asset ? touch('asset:' + op.asset.filename.toLowerCase()) : false;
-        return slot || file;
+export function liveOpConflictKeys(
+  op: LiveAtomicOp, keys = new Set<string>(), timingBefore?: ReadonlyMap<string, TimingPointRow>,
+): Set<string> {
+  switch (op.kind) {
+    case 'batch':
+      for (const child of op.ops) liveOpConflictKeys(child, keys, timingBefore);
+      break;
+    case 'add-objects':
+      for (const o of op.objects) {
+        keys.add(`object:${o.id}:replace`);
+        keys.add('time:' + Math.round(o.time));
       }
-      default: return touch(op.kind);
+      break;
+    case 'remove-objects':
+      for (const id of op.ids) keys.add(`object:${id}:replace`);
+      break;
+    case 'patch-objects':
+      for (const p of op.patches) {
+        const prefix = `object:${p.id}:`;
+        for (const field of Object.keys(p)) {
+          switch (field) {
+            case 'id': break;
+            case 'x': case 'y': keys.add(prefix + 'position'); break;
+            case 'curvePoints': case 'pixelLength': keys.add(prefix + 'sliderGeom'); break;
+            case 'spanCount': keys.add(prefix + 'sliderSpan'); break;
+            case 'edgeSounds': keys.add(prefix + 'edgeSound:*'); break;
+            case 'edgeSets': keys.add(prefix + 'edgeSet:*'); break;
+            case 'edgeSoundPatches': for (const e of p.edgeSoundPatches!) keys.add(prefix + 'edgeSound:' + e.index); break;
+            case 'edgeSetPatches': for (const e of p.edgeSetPatches!) keys.add(prefix + 'edgeSet:' + e.index); break;
+            default: keys.add(prefix + field);
+          }
+        }
+        const time = p.time ?? p.replace?.time;
+        if (time !== undefined) keys.add('time:' + Math.round(time));
+      }
+      break;
+    case 'patch-timing-points': {
+      for (const row of op.patch.add ?? []) {
+        keys.add('timing:' + row.id);
+        keys.add(timingSlotKey(row));
+      }
+      for (const { id, after, slot } of op.patch.update ?? []) {
+        keys.add('timing:' + id);
+        const before = timingBefore?.get(id);
+        if (slot !== undefined || (before && compareTimingPoints(before, after) !== 0)) {
+          if (before) keys.add(timingSlotKey(before));
+          keys.add(timingSlotKey(after));
+        }
+      }
+      for (const id of op.patch.remove ?? []) {
+        keys.add('timing:' + id);
+        const before = timingBefore?.get(id);
+        if (before) keys.add(timingSlotKey(before));
+      }
+      break;
     }
+    case 'patch-bookmarks':
+      for (const ms of [...op.add ?? [], ...op.remove ?? []]) keys.add('bookmark:' + ms);
+      break;
+    case 'set-sample-file':
+      keys.add('sample:' + op.key.toLowerCase());
+      if (op.asset) keys.add('asset:' + op.asset.filename.toLowerCase());
+      break;
+    default: keys.add(op.kind);
   }
-  visit(a, false);
-  return visit(b, true);
+  return keys;
+}
+
+// A replacement owns every field. Whole node arrays overlap individual nodes.
+export function conflictKeysIntersect(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  function overlaps(keys: ReadonlySet<string>, other: ReadonlySet<string>) {
+    for (const key of keys) {
+      if (other.has(key)) return true;
+      if (!key.startsWith('object:')) continue;
+      const base = key.replace(/:(?:edge(?:Sound|Set):[^:]+|[^:]+)$/, '');
+      if (other.has(base + ':replace')) return true;
+      if (/:edge(?:Sound|Set):/.test(key) &&
+          (other.has(key.replace(/:[^:]+$/, ':*')) || other.has(base + ':sliderSpan'))) return true;
+    }
+    return false;
+  }
+  return overlaps(a, b) || overlaps(b, a);
+}
+
+export function liveOpsConflict(a: LiveAtomicOp, b: LiveAtomicOp): boolean {
+  return conflictKeysIntersect(liveOpConflictKeys(a), liveOpConflictKeys(b));
 }
 
 function usesPipeLibraryKey(source: BeatmapSampleSource | null | undefined): boolean {
@@ -228,17 +323,16 @@ export function liveOpUsesPipeLibraryKey(op: LiveAtomicOp): boolean {
   switch (op.kind) {
     case 'batch': return op.ops.some(liveOpUsesPipeLibraryKey);
     case 'set-sample-file': return usesPipeLibraryKey(op.source);
-    case 'add-objects':
-    case 'update-objects': return op.objects.some(obj => usesPipeLibraryKey(obj.hitSample?.sampleRef));
+    case 'patch-objects': return op.patches.some(p => usesPipeLibraryKey((p.hitSample ?? p.replace?.hitSample)?.sampleRef));
+    case 'add-objects': return op.objects.some(obj => usesPipeLibraryKey(obj.hitSample?.sampleRef));
     default: return false;
   }
 }
 
-/** Only call on validated operations. -1 means the operation does not replace timing. */
-export function liveTimingReplacementSize(op: LiveAtomicOp): number {
-  if (op.kind === 'replace-timing-points') return op.timingPoints.length;
-  if (op.kind !== 'batch') return -1;
-  return op.ops.reduce((max, child) => Math.max(max, liveTimingReplacementSize(child)), -1);
+export function liveTimingPatchSize(op: LiveAtomicOp): number {
+  if (op.kind === 'batch') return op.ops.reduce((n, child) => n + liveTimingPatchSize(child), 0);
+  if (op.kind !== 'patch-timing-points') return 0;
+  return (op.patch.add?.length ?? 0) + (op.patch.update?.length ?? 0) + (op.patch.remove?.length ?? 0);
 }
 
 export function fitsLiveOpBytes(op: LiveAtomicOp, bytes: number): boolean {
@@ -247,8 +341,8 @@ export function fitsLiveOpBytes(op: LiveAtomicOp, bytes: number): boolean {
   // Discount only the actual timing arrays, never other children in a mixed batch.
   const timingBytes = (change: LiveAtomicOp): number => {
     if (change.kind === 'batch') return change.ops.reduce((n, child) => n + timingBytes(child), 0);
-    return change.kind === 'replace-timing-points'
-      ? new TextEncoder().encode(JSON.stringify(change.timingPoints)).byteLength - 2 : 0;
+    return change.kind === 'patch-timing-points'
+      ? new TextEncoder().encode(JSON.stringify(change.patch)).byteLength - 2 : 0;
   };
   return bytes - timingBytes(op) <= LIVE_STANDARD_OP_BYTES;
 }
@@ -300,10 +394,18 @@ export interface LiveIceServer {
   credential?: string;
 }
 
+// 与浏览器 RTCIceCandidateInit 同形，Worker 编译目标不引入 lib.dom。
+interface RTCIceCandidateInit {
+  candidate?: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+
 export type LiveRtcSignal =
   | { kind: 'offer'; sdp: string; assetChannel?: boolean }
   | { kind: 'answer'; sdp: string; assetChannel?: boolean }
-  | { kind: 'ice'; candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null }
+  | { kind: 'ice'; candidate: string | RTCIceCandidateInit; sdpMid?: string | null; sdpMLineIndex?: number | null }
   | { kind: 'asset-fallback'; mapId: string; missingSamples?: string[]; missingHashes?: string[] };
 
 export interface LivePresencePayload {
@@ -404,14 +506,128 @@ export interface LiveJoinTicketResponse {
   iceServers?: LiveIceServer[];
 }
 
-/** 将原子操作应用到纯数据对象（用于 DO 权威状态同步，不依赖 EditorBeatmap 类）。 */
+/** The wire stores the optional raw preservation record as JSON text. */
+function decodeRaw(raw: string): ObjectRawPreservation | undefined {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (isPlainRecord(value) && Object.entries(value).every(([k, v]) =>
+      ['hitSample', 'edgeSounds', 'edgeSets'].includes(k) && typeof v === 'string' && !hasControlChars(v))) return value;
+  } catch { /* malformed wire value */ }
+  return undefined;
+}
+
+/** Pure per-object reducer. Never mutate the confirmed model or a stored op. */
+export function patchedHitObject(current: HitObject, patch: LiveHitObjectPatch): HitObject {
+  if (patch.replace) {
+    const replacement = structuredClone(patch.replace);
+    replacement.sortOrder ??= current.sortOrder;
+    return replacement;
+  }
+  const next = { ...current };
+  for (const k of ['time', 'x', 'y', 'comboOffset', 'sortOrder'] as const) {
+    if (patch[k] !== undefined) next[k] = patch[k];
+  }
+  if (patch.newCombo !== undefined) next.newCombo = patch.newCombo;
+  if (patch.hitSample) next.hitSample = structuredClone(patch.hitSample);
+  if (patch.hitSound) next.hitSound = { ...patch.hitSound };
+  if (next.kind === 'spinner' && patch.endTime !== undefined) next.endTime = patch.endTime;
+  if (next.kind === 'slider') {
+    if (patch.curvePoints) {
+      next.curvePoints = structuredClone(patch.curvePoints);
+      next.x = next.curvePoints[0].x;
+      next.y = next.curvePoints[0].y;
+    } else if (next.x !== current.x || next.y !== current.y) {
+      next.curvePoints = next.curvePoints.map(pt => ({ ...pt, x: pt.x + (next.x - current.x), y: pt.y + (next.y - current.y) }));
+    }
+    if (patch.pixelLength !== undefined) next.pixelLength = patch.pixelLength;
+    const resized = patch.spanCount !== undefined && patch.spanCount !== next.spanCount;
+    if (resized) {
+      next.spanCount = patch.spanCount!;
+      if (next.raw?.hitSample !== undefined) next.raw = { hitSample: next.raw.hitSample };
+      else delete next.raw;
+    }
+    const count = next.spanCount + 1;
+    if (resized || patch.edgeSounds || patch.edgeSoundPatches) {
+      next.edgeSounds = patch.edgeSounds?.length === count ? structuredClone(patch.edgeSounds) : next.edgeSounds.slice(0, count);
+      while (next.edgeSounds.length < count) next.edgeSounds.push({ whistle: false, finish: false, clap: false });
+      for (const { index, flags } of patch.edgeSoundPatches ?? []) if (index < count) next.edgeSounds[index] = { ...flags };
+    }
+    if (resized || patch.edgeSets || patch.edgeSetPatches) {
+      next.edgeSets = patch.edgeSets?.length === count ? structuredClone(patch.edgeSets) : next.edgeSets.slice(0, count);
+      const { normalSet, additionSet, normalSetInherit, additionSetInherit } = next.hitSample;
+      while (next.edgeSets.length < count) next.edgeSets.push({ normalSet, additionSet,
+        ...(normalSetInherit && { normalSetInherit }), ...(additionSetInherit && { additionSetInherit }) });
+      for (const { index, sets } of patch.edgeSetPatches ?? []) if (index < count) next.edgeSets[index] = { ...sets };
+    }
+  }
+  // A span undo can explicitly restore the original strings. Compare each one
+  // with the final node table, including any independent changes made by a peer.
+  if (patch.raw === null) delete next.raw;
+  else if (patch.raw !== undefined) {
+    const raw = decodeRaw(patch.raw);
+    if (raw && next.kind === 'slider') {
+      const tooManyNodes = (value: string) => value.split('|').length > next.spanCount + 1;
+      if (raw.edgeSounds !== undefined && (tooManyNodes(raw.edgeSounds) ||
+          !rawEdgeSoundsIntact(next.edgeSounds, next.hitSound, raw.edgeSounds))) delete raw.edgeSounds;
+      if (raw.edgeSets !== undefined && (tooManyNodes(raw.edgeSets) ||
+          !rawEdgeSetsIntact(next.edgeSets, next.hitSample, raw.edgeSets))) delete raw.edgeSets;
+    }
+    if (raw && Object.keys(raw).length) next.raw = raw;
+    else delete next.raw;
+  }
+  return next;
+}
+
+export function patchedBookmarks(current: number[], patch: { add?: number[]; remove?: number[] }) {
+  const removed = new Set(patch.remove);
+  return normalizeBookmarks([...current.filter(ms => !removed.has(ms)), ...patch.add ?? []]);
+}
+
+/** Shared by the editor, optimistic projection and the DO (including log replay). */
+export function patchedTimingPoints(current: TimingPointRow[], patch: LiveTimingPointsPatch): TimingPointRow[] {
+  const rows = new Map(current.map(row => [row.id, row]));
+  const slots = new Map<string, number>();
+  for (const id of patch.remove ?? []) rows.delete(id);
+  for (const { id, after, slot } of patch.update ?? []) {
+    const before = rows.get(id);
+    if (!before) continue;
+    // Unanchored moves append. In-place edits keep their original order.
+    if (compareTimingPoints(before, after) !== 0) rows.delete(id);
+    rows.set(id, normalizeLiveTimingPoint({ ...after }));
+    if (slot !== undefined) slots.set(id, slot);
+  }
+  for (const { slot, ...row } of patch.add ?? []) {
+    if (rows.has(row.id)) continue;
+    rows.set(row.id, normalizeLiveTimingPoint(row));
+    if (slot !== undefined) slots.set(row.id!, slot);
+  }
+  const sorted = [...rows.values()].sort(compareTimingPoints);
+  if (!slots.size) return sorted;
+  // Merge all destinations together so a move and an undo-add can share a group.
+  // Clamp stale out-of-range slots to the end, as ControlPoints.addAtSlot does.
+  for (let start = 0, end; start < sorted.length; start = end) {
+    end = start + 1;
+    while (end < sorted.length && compareTimingPoints(sorted[start], sorted[end]) === 0) end++;
+    if (end === start + 1) continue;
+    const fixed: TimingPointRow[] = [], free: TimingPointRow[] = [];
+    for (let i = start; i < end; i++) (slots.has(sorted[i].id!) ? fixed : free).push(sorted[i]);
+    fixed.sort((a, b) => slots.get(a.id!)! - slots.get(b.id!)!);
+    let f = 0, u = 0;
+    for (let i = start; i < end; i++) {
+      sorted[i] = u === free.length || (f < fixed.length && slots.get(fixed[f].id!)! <= i - start)
+        ? fixed[f++] : free[u++];
+    }
+  }
+  return sorted;
+}
+
 export function applyLiveOpToData(
   data: EditorBeatmapData,
   assets: LiveAssetManifest,
   op: LiveAtomicOp,
   depth = 0,
 ): void {
-  if (depth > 8) return;
+  if (depth > 8 || (depth === 0 && !isValidLiveOp(op))) return;
   switch (op.kind) {
     case 'add-objects': {
       const existing = new Set(data.hitObjects.map((o) => o.id));
@@ -422,7 +638,7 @@ export function applyLiveOpToData(
         data.hitObjects.push(structuredClone(obj));
         added = true;
       }
-      if (added) data.hitObjects.sort((a, b) => a.time - b.time);
+      if (added) data.hitObjects.sort(compareObjects);
       break;
     }
     case 'remove-objects': {
@@ -431,41 +647,41 @@ export function applyLiveOpToData(
       data.hitObjects = data.hitObjects.filter((o) => !removeSet.has(o.id));
       break;
     }
-    case 'update-objects': {
-      if (op.objects.length === 0) break;
-      const patchById = new Map<string, HitObject>();
-      for (const obj of op.objects) {
-        if (obj && typeof obj.id === 'string') patchById.set(obj.id, obj);
-      }
-      let timeChanged = false;
-      for (let i = 0; i < data.hitObjects.length; i++) {
-        const cur = data.hitObjects[i];
-        const next = patchById.get(cur.id);
-        if (!next) continue;
-        if (cur.time !== next.time) timeChanged = true;
-        data.hitObjects[i] = structuredClone(next);
-      }
-      if (timeChanged) data.hitObjects.sort((a, b) => a.time - b.time);
-      break;
-    }
-    case 'replace-timing-points': {
-      data.timingPoints = structuredClone(op.timingPoints).sort((a, b) => {
-        if (a.time !== b.time) return a.time - b.time;
-        return a.uninherited === b.uninherited ? 0 : a.uninherited ? -1 : 1;
+    case 'patch-objects': {
+      const byId = new Map(op.patches.map(p => [p.id, p]));
+      data.hitObjects = data.hitObjects.map(obj => {
+        const patch = byId.get(obj.id);
+        return patch ? patchedHitObject(obj, patch) : obj;
       });
+      if (op.patches.some(p => p.time !== undefined || p.sortOrder !== undefined || p.replace)) data.hitObjects.sort(compareObjects);
       break;
     }
-    case 'set-bookmarks': {
-      data.editor.bookmarks = normalizeBookmarks(op.bookmarks);
+    case 'patch-timing-points': {
+      data.timingPoints = patchedTimingPoints(data.timingPoints, op.patch);
       break;
     }
+    case 'patch-bookmarks':
+      data.editor.bookmarks = patchedBookmarks(data.editor.bookmarks, op);
+      break;
     case 'set-sample-file': {
       const key = op.key.toLowerCase();
       if (!isSafeLiveRecordKey(key)) break;
       if (op.source === null) {
         delete data.sampleFiles[key];
+        if (op.unmounted === false) {
+          const kept = data.unmountedSampleKeys?.filter(k => k !== key);
+          if (kept?.length) data.unmountedSampleKeys = kept;
+          else delete data.unmountedSampleKeys;
+        } else if (parseSampleFileKey(key) !== null && !data.unmountedSampleKeys?.includes(key)) {
+          data.unmountedSampleKeys = [...(data.unmountedSampleKeys ?? []), key];
+        }
       } else {
         data.sampleFiles[key] = structuredClone(op.source);
+        if (data.unmountedSampleKeys?.length) {
+          const next = data.unmountedSampleKeys.filter((k) => k !== key);
+          if (next.length > 0) data.unmountedSampleKeys = next;
+          else delete data.unmountedSampleKeys;
+        }
         if (op.asset && LIVE_SHA256_RE.test(op.asset.sha256) && isSafeLiveRecordKey(op.asset.filename)) {
           assets.embeddedSamples[op.asset.filename.toLowerCase()] = { ...op.asset };
         }
@@ -598,6 +814,23 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 }
 
+// JSON encodes the inherited timing sentinel NaN as null. Red lines must always be finite.
+export function isValidLiveTimingBeatLength(beatLength: unknown, uninherited: unknown): boolean {
+  if (uninherited === true) return typeof beatLength === 'number' && Number.isFinite(beatLength);
+  if (uninherited === false) {
+    return beatLength === null || (typeof beatLength === 'number' && (Number.isFinite(beatLength) || Number.isNaN(beatLength)));
+  }
+  return false;
+}
+
+export function normalizeLiveTimingPoint<T extends { uninherited: boolean; beatLength: number }>(row: T): T {
+  return row.uninherited === false && (row.beatLength as unknown) === null ? { ...row, beatLength: NaN } : row;
+}
+
+export function normalizeLiveTimingPointsInPlace(rows: TimingPointRow[]): void {
+  for (let i = 0; i < rows.length; i++) rows[i] = normalizeLiveTimingPoint(rows[i]);
+}
+
 export function isValidSnapshotBeatmap(raw: unknown): raw is EditorBeatmapData {
   if (!isPlainRecord(raw)) return false;
   if (!isPlainRecord(raw.metadata) || !isPlainRecord(raw.difficulty) || !isPlainRecord(raw.editor)) return false;
@@ -611,7 +844,8 @@ export function isValidSnapshotBeatmap(raw: unknown): raw is EditorBeatmapData {
   }
   if (!Array.isArray(raw.timingPoints) || raw.timingPoints.length > LIVE_MAX_TIMING_POINTS) return false;
   for (const tp of raw.timingPoints) {
-    if (!isPlainRecord(tp) || typeof tp.time !== 'number' || !Number.isFinite(tp.time) || typeof tp.beatLength !== 'number' || !Number.isFinite(tp.beatLength)) {
+    if (!isPlainRecord(tp) || typeof tp.time !== 'number' || !Number.isFinite(tp.time) ||
+        typeof tp.uninherited !== 'boolean' || !isValidLiveTimingBeatLength(tp.beatLength, tp.uninherited)) {
       return false;
     }
   }
@@ -634,7 +868,7 @@ export function isValidLiveColours(v: unknown): boolean {
 }
 export function isValidLiveHitObject(raw: unknown): boolean {
   if (!isPlainRecord(raw)) return false;
-  if (typeof raw.id !== 'string' || raw.id.length === 0 || raw.id.length > 128) return false;
+  if (!validId(raw.id) || (raw.sortOrder !== undefined && !Number.isSafeInteger(raw.sortOrder))) return false;
   if (raw.kind !== 'circle' && raw.kind !== 'slider' && raw.kind !== 'spinner') return false;
   if (typeof raw.time !== 'number' || !Number.isFinite(raw.time)) return false;
   if (!isBoundedLiveCoord(raw.x) || !isBoundedLiveCoord(raw.y)) return false;
@@ -682,11 +916,96 @@ export function isValidLiveHitObject(raw: unknown): boolean {
   return true;
 }
 
-export function isValidLiveTimingPoint(raw: unknown): boolean {
-  if (!isPlainRecord(raw)) return false;
-  if (typeof raw.time !== 'number' || !Number.isFinite(raw.time)) return false;
-  if (typeof raw.beatLength !== 'number' || !Number.isFinite(raw.beatLength)) return false;
-  return true;
+function only(value: Record<string, unknown>, fields: readonly string[]) {
+  return Object.keys(value).every(key => fields.includes(key));
+}
+
+function validId(id: unknown): id is string {
+  return typeof id === 'string' && !!id.trim() && id.length <= 128 && !hasControlChars(id);
+}
+
+export function isValidLiveTimingPoint(raw: unknown): raw is TimingPointRow {
+  return isPlainRecord(raw) && validId(raw.id) && Number.isFinite(raw.time)
+    && typeof raw.uninherited === 'boolean' && isValidLiveTimingBeatLength(raw.beatLength, raw.uninherited)
+    && ['meter', 'volume', 'sampleIndex', 'effects'].every(k => Number.isInteger(raw[k]))
+    && isBank(raw.sampleSet)
+    && (raw.raw === undefined || (typeof raw.raw === 'string' && !/[\r\n\0]/.test(raw.raw)))
+    && only(raw, ['id','time','beatLength','meter','volume','sampleIndex','effects','uninherited','sampleSet','raw']);
+}
+
+function validTimingPatch(p: unknown): boolean {
+  if (!isPlainRecord(p) || !only(p, ['add','remove','update'])) return false;
+  const ids = new Set<string>();
+  const fresh = (id: unknown) => validId(id) && !ids.has(id) && !!ids.add(id);
+  const validSlot = (slot: unknown) => slot === undefined ||
+    (typeof slot === 'number' && Number.isInteger(slot) && slot >= 0 && slot < LIVE_MAX_TIMING_POINTS);
+  return (p.add === undefined || (Array.isArray(p.add) && p.add.every(item => {
+    if (!isPlainRecord(item)) return false;
+    const { slot, ...row } = item;
+    return validSlot(slot) && isValidLiveTimingPoint(row) && fresh(row.id);
+  })))
+    && (p.update === undefined || (Array.isArray(p.update) && p.update.every(u => isPlainRecord(u)
+      && only(u, ['id','after','slot']) && fresh(u.id) && validSlot(u.slot) && isValidLiveTimingPoint(u.after) && u.after.id === u.id)))
+    && (p.remove === undefined || (Array.isArray(p.remove) && p.remove.every(fresh)))
+    && ids.size > 0 && ids.size <= LIVE_MAX_TIMING_POINTS;
+}
+
+const strictFlags = (v: unknown) => isPlainRecord(v) && only(v, ['whistle','finish','clap'])
+  && typeof v.clap === 'boolean' && typeof v.finish === 'boolean' && typeof v.whistle === 'boolean';
+const bankKeys = ['normalSet','additionSet','normalSetInherit','additionSetInherit'];
+const strictBanks = (v: unknown) => isPlainRecord(v) && isBank(v.normalSet) && isBank(v.additionSet)
+  && ['normalSetInherit','additionSetInherit'].every(k => v[k] === undefined || typeof v[k] === 'boolean');
+const strictPair = (v: unknown) => isPlainRecord(v) && only(v, bankKeys) && strictBanks(v);
+const validPoint = (v: unknown) => isPlainRecord(v) && only(v, ['x','y','type']) && isBoundedLiveCoord(v.x)
+  && isBoundedLiveCoord(v.y) && (v.type === undefined || ['L','B','P','C'].includes(v.type as string));
+
+function validObjectPatch(p: unknown): boolean {
+  if (!isPlainRecord(p) || !validId(p.id)) return false;
+  if (p.replace !== undefined) {
+    const obj = p.replace;
+    return only(p, ['id','replace']) && isPlainRecord(obj) && obj.id === p.id && isValidLiveHitObject(obj)
+      && strictFlags(obj.hitSound) && isPlainRecord(obj.hitSample) && strictBanks(obj.hitSample)
+      && Number.isFinite(obj.hitSample.customIndex) && Number.isFinite(obj.hitSample.volume)
+      && (obj.raw === undefined || (isPlainRecord(obj.raw) && only(obj.raw, ['hitSample','edgeSounds','edgeSets'])
+        && Object.values(obj.raw).every(v => typeof v === 'string' && !hasControlChars(v))))
+      && typeof obj.newCombo === 'boolean'
+      && typeof obj.comboOffset === 'number' && Number.isInteger(obj.comboOffset) && obj.comboOffset >= 0 && obj.comboOffset <= 7
+      && (obj.kind !== 'slider' || (Array.isArray(obj.curvePoints) && obj.curvePoints.every(validPoint) && Array.isArray(obj.edgeSounds)
+        && Array.isArray(obj.edgeSets) && obj.edgeSets.length === Number(obj.spanCount) + 1
+        && obj.edgeSounds.length === obj.edgeSets.length && obj.edgeSets.every(strictPair) && obj.edgeSounds.every(strictFlags)));
+  }
+  const count = typeof p.spanCount === 'number' ? p.spanCount + 1 : undefined;
+  const nodes = (v: unknown, check: (v: unknown) => boolean) => Array.isArray(v) && v.length >= 2
+    && v.length <= 4097 && (count === undefined || v.length === count) && v.every(check);
+  const edits = (v: unknown, field: string, check: (v: unknown) => boolean) => {
+    const seen = new Set<number>();
+    return Array.isArray(v) && v.length > 0 && v.length <= 4097 && v.every(e =>
+      isPlainRecord(e) && only(e, ['index',field]) && typeof e.index === 'number' && Number.isInteger(e.index)
+      && e.index >= 0 && e.index < (count ?? 4097) && !seen.has(e.index) && !!seen.add(e.index) && check(e[field]));
+  };
+  return Object.keys(p).length > 1 && Object.entries(p).every(([key,v]) => {
+    switch (key) {
+      case 'id': return true;
+      case 'x': case 'y': return isBoundedLiveCoord(v);
+      case 'time': case 'endTime': return Number.isFinite(v);
+      case 'sortOrder': return Number.isSafeInteger(v);
+      case 'comboOffset': return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 7;
+      case 'newCombo': return typeof v === 'boolean';
+      case 'hitSound': return strictFlags(v);
+      case 'hitSample': return isPlainRecord(v) && strictBanks(v) && Number.isFinite(v.customIndex) && Number.isFinite(v.volume)
+        && only(v, [...bankKeys,'customIndex','volume','sampleRef','rawFilename'])
+        && isValidLiveHitObject({ id: p.id, kind: 'circle', time: 0, x: 0, y: 0, hitSample: v });
+      case 'raw': return v === null || (typeof v === 'string' && !!decodeRaw(v));
+      case 'pixelLength': return v === null || (typeof v === 'number' && v >= 0 && v <= 10_000_000);
+      case 'curvePoints': return Array.isArray(v) && v.length >= 2 && v.length <= 512 && v.every(validPoint);
+      case 'spanCount': return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 4096;
+      case 'edgeSounds': return p.edgeSoundPatches === undefined && nodes(v, strictFlags);
+      case 'edgeSets': return p.edgeSetPatches === undefined && nodes(v, strictPair);
+      case 'edgeSoundPatches': return edits(v, 'flags', strictFlags);
+      case 'edgeSetPatches': return edits(v, 'sets', strictPair);
+      default: return false;
+    }
+  });
 }
 
 /** 校验房间入站原子操作结构，拒绝畸形、原型键或超大载荷。 */
@@ -695,23 +1014,25 @@ export function isValidLiveOp(op: unknown, depth = 0): op is LiveAtomicOp {
   const o = op;
   switch (o.kind) {
     case 'add-objects':
-    case 'update-objects':
-      return Array.isArray(o.objects) && o.objects.length <= 2000 && o.objects.every(isValidLiveHitObject);
+      return only(o, ['kind','objects']) && Array.isArray(o.objects) && o.objects.length <= 2000 && o.objects.every(isValidLiveHitObject);
     case 'remove-objects':
-      return Array.isArray(o.ids) && o.ids.length <= 2000 && o.ids.every((id) => typeof id === 'string' && id.length <= 128);
-    case 'replace-timing-points':
-      return Array.isArray(o.timingPoints) && o.timingPoints.length <= LIVE_MAX_TIMING_POINTS && o.timingPoints.every(isValidLiveTimingPoint);
-    case 'set-bookmarks':
-      return Array.isArray(o.bookmarks) && o.bookmarks.length <= 4000;
+      return only(o, ['kind','ids']) && Array.isArray(o.ids) && o.ids.length <= 2000 && o.ids.every(validId);
+    case 'patch-objects':
+      return only(o, ['kind','patches']) && Array.isArray(o.patches) && o.patches.length > 0 && o.patches.length <= 2000
+        && o.patches.every(validObjectPatch) && new Set(o.patches.map(p => p.id)).size === o.patches.length;
+    case 'patch-timing-points': return only(o, ['kind','patch']) && validTimingPatch(o.patch);
+    case 'patch-bookmarks': {
+      const values = new Set<number>();
+      return only(o, ['kind','add','remove']) && [o.add, o.remove].every(list => list === undefined ||
+        (Array.isArray(list) && list.every(ms => Number.isInteger(ms) && ms >= -2147483648 && ms <= 2147483647
+          && !values.has(ms) && !!values.add(ms)))) && values.size > 0 && values.size <= 4000;
+    }
     case 'set-sample-file':
-      return (
-        typeof o.key === 'string' &&
-        o.key.length > 0 &&
-        o.key.length <= 200 &&
-        isSafeLiveRecordKey(o.key) &&
+      return only(o, ['kind','key','source','unmounted','asset']) &&
+        isSafeControlFreeString(o.key, 200) && typeof o.key === 'string' && isSafeLiveRecordKey(o.key) &&
+        (o.unmounted === undefined || (typeof o.unmounted === 'boolean' && (!o.unmounted || o.source === null))) &&
         (o.source === null || isValidLiveSampleSource(o.source)) &&
-        (o.asset === undefined || isValidLiveAssetRefInput(o.asset))
-      );
+        (o.asset === undefined || isValidLiveAssetRefInput(o.asset));
     case 'set-general': {
       const g = o.general; if (!isPlainRecord(g)) return false;
       return typeof g.audioFilename === 'string' && g.audioFilename.length <= 260 && !hasControlChars(g.audioFilename) && isBank(g.sampleSet) && ['audioLeadIn','previewTime','sampleVolume','stackLeniency'].every(k => typeof g[k] === 'number' && Number.isFinite(g[k])) && ['sampleSetNone','letterboxInBreaks','widescreenStoryboard','epilepsyWarning','samplesMatchPlaybackRate'].every(k => g[k] === undefined || typeof g[k] === 'boolean') && (g.countdown === undefined || (typeof g.countdown === 'number' && Number.isFinite(g.countdown))) && Object.keys(g).every(k => ['audioFilename','sampleSet','audioLeadIn','previewTime','sampleVolume','stackLeniency','sampleSetNone','countdown','letterboxInBreaks','widescreenStoryboard','epilepsyWarning','samplesMatchPlaybackRate'].includes(k));
@@ -722,7 +1043,7 @@ export function isValidLiveOp(op: unknown, depth = 0): op is LiveAtomicOp {
     case 'set-metadata':
       return isPlainRecord(o[o.kind === 'set-difficulty' ? 'difficulty' : 'metadata']);
     case 'batch':
-      return Array.isArray(o.ops) && o.ops.length <= 64 && o.ops.every((child) => isValidLiveOp(child, depth + 1));
+      return only(o, ['kind','ops']) && Array.isArray(o.ops) && o.ops.length <= 64 && o.ops.every((child) => isValidLiveOp(child, depth + 1));
     default:
       return false;
   }

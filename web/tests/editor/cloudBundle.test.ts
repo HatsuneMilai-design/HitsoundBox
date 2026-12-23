@@ -26,7 +26,8 @@ function fakeServer() {
       return s;
     },
     async getSaveMeta() { return null; },
-    async deleteSave() {},
+    async deleteSave() { return { deletedLastVersion: true }; },
+    async deleteFile() { return { deletedCount: 0 }; },
     async missingBlobs(shas) {
       return shas.filter((s) => !blobs.has(s));
     },
@@ -123,10 +124,11 @@ describe('buildCloudBundle', () => {
   });
 
   it('云清单不携带本地文件夹，历史清单中的目录也不会附加到恢复工程', async () => {
-    const privateFields = {localFolderPath: 'C:/private/song', localSourceFolder: 'source', localFolderName:'local'};
-    const project = {...record(), ...privateFields};
+    const privateFields = { localFolderPath: 'C:/private/song', localSourceFolder: 'source', localFolderName: 'local', sourceGeneration: 5 };
+    const project = { ...record(), ...privateFields, isLiveCopy: true };
     const {assets} = await seeded(project), srv = fakeServer();
     const bundle = await buildCloudBundle(project, assets);
+    expect(bundle.manifest.project).toHaveProperty('isLiveCopy', true);
     for (const key of Object.keys(privateFields)) expect(bundle.manifest.project).not.toHaveProperty(key);
     const {save} = await uploadCloudBundle(srv.api, bundle, {fileKey:project.id, name:project.name});
     const legacy = new Blob([JSON.stringify({...bundle.manifest, project:{...bundle.manifest.project, ...privateFields}})]);
@@ -135,6 +137,11 @@ describe('buildCloudBundle', () => {
     srv.saves[0].manifest = digest;
     srv.saves[0].blobs = [...bundle.blobs.keys()].map(s => s === bundle.manifestSha ? digest : s);
     const restored = await downloadCloudSave(srv.api, save.id);
+    expect(restored.record).toHaveProperty('isLiveCopy', true);
+    const backend = createMemoryBackend();
+    await writeRestoredFile(new EditorProjectStore(backend), new ProjectAssetStore(backend), restored, null, { forceCopy: true });
+    expect(restored.record.id).not.toBe(project.id);
+    expect(restored.record).toHaveProperty('isLiveCopy', true);
     for (const key of Object.keys(privateFields)) expect(restored.record).not.toHaveProperty(key);
   });
 
@@ -253,6 +260,7 @@ describe('云端 MIDI', () => {
     clearMidiMemoryStore();
     await saveCustomMidiSample({ ...sample, bytes: Uint8Array.of(77) });
     const file = await downloadCloudSave(srv.api, save.id);
+    await store.markCloudSynced('p_abc', record().updatedAt);
     await writeRestoredFile(store, assets, file);
     expect(await loadMidiTrack('p_abc:d1')).toEqual(note);
     const restored = await loadMidiTrack('p_abc:d2');
@@ -289,6 +297,25 @@ describe('云端 MIDI', () => {
     await expect(downloadCloudSave(srv.api, save.id)).rejects.toThrow('音色清单');
   });
 
+  it('publishes MIDI only under the copy ID after a concurrent edit aborts the original transaction', async () => {
+    const { store, assets } = await seeded();
+    await store.markCloudSynced('p_abc', record().updatedAt);
+    const srv = fakeServer();
+    await saveMidiTrack('p_abc:d1', note);
+    const { save } = await uploadCloudBundle(srv.api, await buildCloudBundle(record(), assets), meta);
+    clearMidiMemoryStore();
+    const file = await downloadCloudSave(srv.api, save.id);
+    const replace = store.replaceWithAssets.bind(store);
+    vi.spyOn(store, 'replaceWithAssets').mockImplementationOnce(async (...args) => {
+      await store.save({ ...record(101), unsavedChanges: true });
+      return replace(...args);
+    });
+    await writeRestoredFile(store, assets, file);
+    expect(file.record.id).not.toBe('p_abc');
+    expect(await loadMidiTrack('p_abc:d1')).toBeNull();
+    expect(await loadMidiTrack(file.record.id + ':d1')).toEqual(note);
+  });
+
   it('主工程落盘失败时回滚新音轨和音色', async () => {
     const { store, assets } = await seeded();
     const srv = fakeServer();
@@ -305,6 +332,67 @@ describe('云端 MIDI', () => {
 });
 
 describe('uploadCloudBundle', () => {
+  describe('上传冲突', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    async function setup() {
+      const project = { ...record(), audioRef: null, embeddedSamples: [], difficultySet: null };
+      const bundle = await buildCloudBundle(project, new ProjectAssetStore(createMemoryBackend()));
+      const { api } = fakeServer();
+      const putBlob = vi.spyOn(api, 'putBlob').mockResolvedValue(undefined);
+      const createSave = vi.spyOn(api, 'createSave');
+      const progress = vi.fn();
+      vi.useFakeTimers({ now: 0 });
+      const upload = () => uploadCloudBundle(api, bundle, { fileKey: project.id, name: project.name }, progress);
+      return { putBlob, createSave, progress, upload };
+    }
+
+    it('文件和版本各遇到一次 409 时独立重试，文件成功后才累计一次进度', async () => {
+      const { putBlob, createSave, progress, upload } = await setup();
+      putBlob.mockRejectedValueOnce({ status: 409 });
+      createSave.mockRejectedValueOnce({ status: 409 });
+      const pending = upload().catch(error => error);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(progress.mock.calls).toEqual([[0, 1]]);
+      expect(createSave).not.toHaveBeenCalled();
+      await vi.runAllTimersAsync();
+      expect(await pending).toMatchObject({ unchanged: false });
+      expect(putBlob).toHaveBeenCalledTimes(2);
+      expect(putBlob.mock.calls[1]).toEqual(putBlob.mock.calls[0]);
+      expect(createSave).toHaveBeenCalledTimes(2);
+      expect(createSave.mock.calls[1]).toEqual(createSave.mock.calls[0]);
+      expect(progress.mock.calls).toEqual([[0, 1], [1, 1]]);
+    });
+
+    describe.each(['putBlob', 'createSave'] as const)('%s', method => {
+      it.each([400, 401, 403, 413, 500, 'network'])('遇到 %s 立即抛出原错误', async status => {
+        const test = await setup();
+        const error = status === 'network' ? new TypeError('offline') : { status };
+        test[method].mockRejectedValue(error);
+        const pending = test.upload().catch(err => err);
+        await vi.runAllTimersAsync();
+        expect(await pending).toBe(error);
+        expect(test[method]).toHaveBeenCalledTimes(1);
+        expect(Date.now()).toBe(0);
+      });
+
+      it('持续 409 时按 250、600、1200 ms 退避，三次重试后失败', async () => {
+        const test = await setup();
+        const error = { status: 409 };
+        const request = test[method].mockRejectedValue(error);
+        const pending = test.upload().catch(err => err);
+        for (const [i, delay] of [250, 600, 1200].entries()) {
+          await vi.advanceTimersByTimeAsync(delay - 1);
+          expect(request).toHaveBeenCalledTimes(i + 1);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(request).toHaveBeenCalledTimes(i + 2);
+        }
+        expect(await pending).toBe(error);
+        expect(test.progress.mock.calls).toEqual(method === 'putBlob' ? [[0, 1]] : [[0, 1], [1, 1]]);
+      });
+    });
+  });
+
   it('限制在途上传总量，同时允许小文件并发', async () => {
     const { assets } = await seeded();
     const srv = fakeServer();
@@ -369,6 +457,7 @@ describe('downloadCloudSave + writeRestoredFile', () => {
   it('写回前清掉同 id 的旧资产（换版本时不残留上一版多出来的内嵌音效）', async () => {
     const { store, assets } = await seeded();
     const srv = fakeServer();
+    await store.markCloudSynced('p_abc', record().updatedAt);
     const r = { ...record(), embeddedSamples: ['soft-hitclap2.wav'] };
     const { save } = await uploadCloudBundle(srv.api, await buildCloudBundle(r, assets), { fileKey: 'p_abc', name: 'n' });
     await writeRestoredFile(store, assets, await downloadCloudSave(srv.api, save.id));

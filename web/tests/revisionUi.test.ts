@@ -89,7 +89,8 @@ describe('候审版本界面保持旧版公开，并绑定审核对象', () => {
   });
 
   it('管理员看到待审与当前版本的区别，批准带上被查看的 UUID', async () => {
-    h.state = [[{ ...lib, pending_revision_id: 'uuid-new', pending_version: '2.0', created_at: '2026-10-01 12:00:00', submitted_at: '2026-10-10 12:00:00' }], null, '', false, null];
+    const libraries = [{ ...lib, pending_revision_id: 'uuid-new', pending_version: '2.0', created_at: '2026-10-01 12:00:00', submitted_at: '2026-10-10 12:00:00' }];
+    h.state = [null, '', false, null, { query: h.queue }, { libraries }, false, ''];
     h.index = 0;
     const root = AdminReview();
     expect(text(root)).toContain('待审 v2.0 · 当前公开 v1.0');

@@ -6,7 +6,7 @@ import { ensureEditorSchema } from './editorSaves';
 export const EDITOR_RESERVATION_TTL_MS = 60 * 60 * 1000;
 export const EDITOR_ORPHAN_TTL_MS = 24 * 60 * 60 * 1000;
 const LOCK_MS = 2 * 60 * 1000;
-const LOCK_BACKOFF_MS = [15, 25, 40, 60, 80, 100, 130] as const;
+const LOCK_BACKOFF_MS = [25, 50, 80, 120, 180, 250, 350, 500, 650] as const;
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 export const EDITOR_RESERVATION_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS editor_blob_reservations (
@@ -65,7 +65,10 @@ export async function withEditorAccountLock<T>(env:Env,userId:number,run:(checkL
       ON CONFLICT(user_id) DO UPDATE SET token=excluded.token,lease_until=excluded.lease_until
       WHERE editor_account_locks.lease_until<=? RETURNING user_id`).bind(userId,token,now+LOCK_MS,now).first();
     if(row){claimed=true;break;}
-    if(attempt<LOCK_BACKOFF_MS.length)await new Promise(resolve=>setTimeout(resolve,LOCK_BACKOFF_MS[attempt]));
+    if(attempt<LOCK_BACKOFF_MS.length){
+      const delay=LOCK_BACKOFF_MS[attempt]+Math.floor(Math.random()*20);
+      await new Promise(resolve=>setTimeout(resolve,delay));
+    }
   }
   if(!claimed)throw fail(409,'云端文件正在更新，请稍后重试');
   const checkLease=async()=>{
@@ -127,26 +130,31 @@ export async function putReservedEditorBlob(env:Env,s:EditorBlobReservation,byte
     await assertReservation(env,s);
     await env.SOUNDS.put(s.objectKey,bytes,{httpMetadata:{contentType:'application/octet-stream'}});
     await assertReservation(env,s);
-    await withEditorAccountLock(env,s.userId,async(checkLease,accountToken)=>{
-      await assertReservation(env,s);
-      await checkLease();
-      await env.DB.batch([
+    await withEditorAccountLock(env,s.userId,async(_,accountToken)=>{
+      // 两次写入用同一时刻校验预留和租约，在同一事务内确认对象归属。
+      const now=Date.now();
+      const results=await env.DB.batch<{object_key:string}>([
         env.DB.prepare(`INSERT OR IGNORE INTO editor_blobs(user_id,sha256,size,created_at)
           SELECT user_id,sha256,size,created_at FROM editor_blob_reservations r WHERE user_id=? AND sha256=? AND token=? AND state='writing' AND expires_at>?
           AND NOT EXISTS(SELECT 1 FROM editor_blob_deletions d WHERE d.user_id=r.user_id AND d.sha256=r.sha256)
           AND EXISTS(SELECT 1 FROM editor_account_locks WHERE user_id=? AND token=? AND lease_until>?)`)
-          .bind(s.userId,s.sha,s.token,Date.now(),s.userId,accountToken,Date.now()),
+          .bind(s.userId,s.sha,s.token,now,s.userId,accountToken,now),
         env.DB.prepare(`INSERT OR IGNORE INTO editor_blob_objects(user_id,sha256,object_key)
           SELECT user_id,sha256,object_key FROM editor_blob_reservations r WHERE user_id=? AND sha256=? AND token=? AND state='writing' AND expires_at>?
           AND EXISTS(SELECT 1 FROM editor_blobs b WHERE b.user_id=r.user_id AND b.sha256=r.sha256)
           AND NOT EXISTS(SELECT 1 FROM editor_blob_deletions d WHERE d.user_id=r.user_id AND d.sha256=r.sha256)
           AND EXISTS(SELECT 1 FROM editor_account_locks WHERE user_id=? AND token=? AND lease_until>?)`)
-          .bind(s.userId,s.sha,s.token,Date.now(),s.userId,accountToken,Date.now()),
+          .bind(s.userId,s.sha,s.token,now,s.userId,accountToken,now),
         env.DB.prepare(`DELETE FROM editor_blob_reservations WHERE user_id=? AND sha256=? AND token=?
-          AND EXISTS(SELECT 1 FROM editor_blob_objects WHERE user_id=? AND sha256=? AND object_key=?)`)
+          AND EXISTS(SELECT 1 FROM editor_blob_objects WHERE user_id=? AND sha256=? AND object_key=?)
+          RETURNING object_key`)
           .bind(s.userId,s.sha,s.token,s.userId,s.sha,s.objectKey),
+        env.DB.prepare('SELECT object_key FROM editor_blob_objects WHERE user_id=? AND sha256=?')
+          .bind(s.userId,s.sha),
       ]);
-      if((await editorBlobObjectKey(env.DB,s.userId,s.sha))!==s.objectKey)throw fail(409,'上传任务已被清理，请重新上传');
+      // 部分 SQLite 适配器省略批内 SELECT 结果。仅缺少结果集时使用已校验归属的预留回执，空行仍判冲突。
+      const keys=results[3].results??results[2].results;
+      if(keys?.[0]?.object_key!==s.objectKey)throw fail(409,'上传任务已被清理，请重新上传');
     });
   }catch(err){await discardOwnObject(env,s);throw err;}
 }

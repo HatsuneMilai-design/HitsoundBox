@@ -159,9 +159,9 @@ export function EditorMenuBar(props: EditorMenuBarProps) {
                 data-wheel-scroll
               >
                 {props.renderHeader?.(m.id)}
-                {m.items.map((item) => (
+                {m.items.map((item, index) => (
                   <Fragment key={item.id}>
-                    {item.separatorBefore && <div className="mx-2 my-1 h-px bg-[#28243c]" />}
+                    {item.separatorBefore && index > 0 && <div className="mx-2 my-1 h-px bg-[#28243c]" />}
                     {item.dynamic ? (
                       props.renderDynamic(item.id, close)
                     ) : (

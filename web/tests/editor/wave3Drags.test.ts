@@ -38,7 +38,7 @@ function setup(slider = false) {
   clock.seek(500);
   const remote = (which: 'target' | 'other' | 'remove') => {
     if (which === 'remove') applyRemoteOpToBeatmap(beatmap, { kind: 'remove-objects', ids: [target.id] });
-    else applyRemoteOpToBeatmap(beatmap, { kind: 'update-objects', objects: [{ ...(which === 'target' ? target : other), x: 333 }] });
+    else applyRemoteOpToBeatmap(beatmap, { kind: 'patch-objects', patches: [{ id: (which === 'target' ? target : other).id, x: 333 }] });
   };
   const pointer = (canvas: HTMLCanvasElement, type: string, x: number, y: number) =>
     canvas.dispatchEvent(new win.PointerEvent('pointer' + type, { clientX: x, clientY: y, pointerId: 1, button: 0, buttons: type === 'up' ? 0 : 1 }));
@@ -138,7 +138,7 @@ it.each([false, true])('rebinds only unchanged green handles after Live timing r
   pointer(canvas, 'move', 375, 15);
   expect(view['drag']?.mode).toBe('green-timing');
   const rows = beatmap.controlPoints.rows.map(row => row === green && !changed ? row : { ...row, volume: 50 });
-  applyRemoteOpToBeatmap(beatmap, { kind: 'replace-timing-points', timingPoints: rows });
+  applyRemoteOpToBeatmap(beatmap, { kind: 'patch-timing-points', patch: { update: rows.map(after => ({ id: after.id!, after })) } });
   pointer(canvas, 'up', 375, 15);
   expect(commit).toHaveBeenCalledTimes(changed ? 0 : 1);
   if (!changed) expect(commit.mock.calls[0][0][0].before).toBe(beatmap.controlPoints.rows[1]);

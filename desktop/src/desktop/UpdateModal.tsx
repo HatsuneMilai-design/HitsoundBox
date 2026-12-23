@@ -12,8 +12,10 @@ import {
 } from './updater';
 import './UpdateModal.css';
 
+export type InstallFlushMode = 'auto' | 'save' | 'discard';
+
 interface UpdateModalProps {
-  onFlushBeforeInstall: (saveEditor: boolean) => Promise<boolean>;
+  onFlushBeforeInstall: (mode: InstallFlushMode) => Promise<boolean>;
 }
 
 function formatPubDate(raw: string | null): string | null {
@@ -49,7 +51,7 @@ export function UpdateModal({ onFlushBeforeInstall }: UpdateModalProps) {
   const skipAvailableVersion = useUpdaterStore((s) => s.skipAvailableVersion);
 
   const [dirtyPromptOpen, setDirtyPromptOpen] = useState(false);
-  const [flushAction, setFlushAction] = useState<'save' | 'discard' | 'auto' | null>(null);
+  const [flushAction, setFlushAction] = useState<InstallFlushMode | null>(null);
   const flushing = flushAction !== null;
 
   useEffect(() => {
@@ -90,26 +92,23 @@ export function UpdateModal({ onFlushBeforeInstall }: UpdateModalProps) {
     setModalOpen(false);
   };
 
-  const startInstallFlow = async (saveChoice?: boolean) => {
+  const startInstallFlow = async (mode: InstallFlushMode = 'auto') => {
     await downloadAndInstallUpdate(async () => {
-      if (saveChoice !== undefined) {
-        setFlushAction(saveChoice ? 'save' : 'discard');
-        try {
-          return await onFlushBeforeInstall(saveChoice);
-        } finally {
-          setFlushAction(null);
-          setDirtyPromptOpen(false);
-        }
-      }
-      if (useDesktopStore.getState().editorDirty) {
+      if (mode === 'auto' && useDesktopStore.getState().editorDirty) {
         setDirtyPromptOpen(true);
         return false;
       }
-      setFlushAction('auto');
+      setFlushAction(mode);
       try {
-        return await onFlushBeforeInstall(false);
+        const proceed = await onFlushBeforeInstall(mode);
+        if (mode === 'auto' && useDesktopStore.getState().editorDirty) {
+          setDirtyPromptOpen(true);
+          return false;
+        }
+        return proceed;
       } finally {
         setFlushAction(null);
+        if (mode !== 'auto') setDirtyPromptOpen(false);
       }
     });
   };
@@ -253,7 +252,7 @@ export function UpdateModal({ onFlushBeforeInstall }: UpdateModalProps) {
                   type="button"
                   className="hsb-update-btn is-danger"
                   disabled={flushing}
-                  onClick={() => void startInstallFlow(false)}
+                  onClick={() => void startInstallFlow('discard')}
                 >
                   {flushAction === 'discard' ? '准备中…' : '不保存直接更新'}
                 </button>
@@ -261,7 +260,7 @@ export function UpdateModal({ onFlushBeforeInstall }: UpdateModalProps) {
                   type="button"
                   className="hsb-update-btn is-primary"
                   disabled={flushing}
-                  onClick={() => void startInstallFlow(true)}
+                  onClick={() => void startInstallFlow('save')}
                 >
                   {flushAction === 'save' ? '保存中…' : '保存并安装更新'}
                 </button>

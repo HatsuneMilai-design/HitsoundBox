@@ -1,7 +1,7 @@
 import { DEFAULT_BEAT_LENGTH, DEFAULT_METER } from '../beatmap/controlPoints';
 import type { EditorBeatmap } from '../beatmap/editorBeatmap';
 import type { HitObject } from '../beatmap/types';
-import type { EditorCommand } from '../history/commands';
+import { canApplyObjectTime, objectTimeKeys, outcome, type EditorCommand } from '../history/commands';
 import { snapTimeToGridLine, type GridRedLine } from './grid';
 
 export interface ObjectTimeChange {
@@ -29,22 +29,35 @@ export function previewObjectTimes(originals: readonly HitObject[], delta: numbe
 export class MoveObjectTimesCommand implements EditorCommand {
   readonly changesGeometry = true;
   readonly label = '拖动物件时间';
-  private before: readonly ObjectTimeChange[] | null;
-  private readonly after: readonly ObjectTimeChange[];
-  private order: readonly string[];
+  private edits: { from: ObjectTimeChange; to: ObjectTimeChange }[] = [];
 
   constructor(beatmap: EditorBeatmap, after: readonly ObjectTimeChange[]) {
-    this.after = after.map(item => ({ ...item }));
-    this.before = after.every(({ id }) => beatmap.getObject(id)) ? after.map(({ id }) => {
-      const object = beatmap.getObject(id)!;
-      return object.kind === 'spinner' ? { id, time: object.time, endTime: object.endTime } : { id, time: object.time };
-    }) : null;
-    this.order = beatmap.objects.map(object => object.id);
+    for (const { id, time, endTime } of after) {
+      const obj = beatmap.getObject(id);
+      if (!obj) continue;
+      const from: ObjectTimeChange = { id, time: obj.time };
+      const to: ObjectTimeChange = { id, time };
+      if (obj.kind === 'spinner') {
+        from.endTime = obj.endTime;
+        to.endTime = endTime ?? obj.endTime;
+      }
+      if (from.time !== to.time || from.endTime !== to.endTime) this.edits.push({ from, to });
+    }
   }
-
-  do(beatmap: EditorBeatmap): void {
-    if (!this.before) { this.before = this.after.flatMap(({ id }) => { const o = beatmap.getObject(id); return !o ? [] : [o.kind === 'spinner' ? { id, time: o.time, endTime: o.endTime } : { id, time: o.time }]; }); this.order = beatmap.objects.map(o => o.id); }
-    beatmap.setObjectTimes(this.after, this.order);
+  retainUnconflicted(conflicts: (key: string) => boolean) {
+    this.edits = this.edits.filter(({ from }) => !objectTimeKeys(from.id, from).some(conflicts));
+    return !!this.edits.length;
   }
-  undo(beatmap: EditorBeatmap): void { beatmap.setObjectTimes(this.before ?? [], this.order); }
+  get conflictKeys() { return this.edits.flatMap(({ from }) => objectTimeKeys(from.id, from)); }
+  do(bm: EditorBeatmap) { return this.apply(bm, false); }
+  undo(bm: EditorBeatmap) { return this.apply(bm, true); }
+  private apply(bm: EditorBeatmap, reverse: boolean) {
+    const count = this.edits.length;
+    this.edits = this.edits.filter(({ from, to }) => {
+      const obj = bm.getObject(from.id);
+      return obj && canApplyObjectTime(obj, reverse ? to : from, reverse ? from : to);
+    });
+    if (this.edits.length) bm.setObjectTimes(this.edits.map(edit => reverse ? edit.from : edit.to));
+    return outcome(!!this.edits.length, count - this.edits.length);
+  }
 }

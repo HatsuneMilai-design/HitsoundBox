@@ -548,12 +548,26 @@ async fn download_one_item(
                 status.as_u16()
             ));
         }
-        if !status.is_success() {
+        if status != reqwest::StatusCode::OK {
             last_err = format!("HTTP {}", status.as_u16());
             if status.as_u16() == 429 || status.is_server_error() {
                 continue;
             }
             return Err(last_err);
+        }
+        let multipart_range = resp
+            .headers()
+            .get_all(reqwest::header::CONTENT_TYPE)
+            .iter()
+            .any(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.split(';').next())
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("multipart/byteranges"))
+            });
+        if multipart_range || resp.headers().contains_key(reqwest::header::CONTENT_RANGE) {
+            return Err("音效下载不接受分段响应".into());
         }
 
         if let Some(len) = resp.content_length() {
@@ -594,6 +608,9 @@ async fn download_one_item(
                     Ok(None) => break,
                     Err(e) => return Err(format!("读取下载响应失败：{e}")),
                 }
+            }
+            if bytes_len == 0 || (item.size > 0 && bytes_len != item.size) {
+                return Err("音效下载内容为空或与清单大小不符，请刷新后重试".into());
             }
             if let (Some(expected), Some(hash)) = (digest, hasher) {
                 if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected) {
@@ -663,6 +680,12 @@ async fn download_one_item(
     })
 }
 
+fn fold_collision_key(value: &str) -> String {
+    crate::beatmap_index::casefold::normalize_nfc(value)
+        .to_uppercase()
+        .to_lowercase()
+}
+
 pub(crate) async fn download_user_sounds<F>(
     client: ProxyAwareClientPool,
     server_port: u16,
@@ -678,6 +701,15 @@ where
     F: FnMut(UserSoundDownloadProgressEvent),
 {
     let safe_user = sanitize_path_segment(username, "user");
+    let mut destinations = HashSet::with_capacity(items.len());
+    for item in &items {
+        // Invalid paths still go through per-item reporting and cannot reach the commit.
+        if let Ok(path) = sanitize_relative_path_under_user(&safe_user, &item.relative_path) {
+            if !destinations.insert(fold_collision_key(&path)) {
+                return Err(format!("音效下载目标路径冲突：{path}"));
+            }
+        }
+    }
     if is_reparse_point(hitsound_root) {
         return Err("Hitsound 目录为符号链接，已拒绝写入".to_string());
     }
@@ -909,6 +941,140 @@ mod tests {
         assert!(validate_and_resolve_dest(&root, "C:evil.wav").is_err());
         assert!(validate_and_resolve_dest(&root, "/abs.wav").is_err());
         assert!(validate_and_resolve_dest(&root, "").is_err());
+    }
+
+    #[tokio::test]
+    async fn batch4_invalid_full_responses_preserve_destination_and_remove_tmp() {
+        for (status, body, size, header) in [
+            (206, "data", 4, None),
+            (204, "", 0, None),
+            (200, "data", 0, Some(("content-range", "bytes 0-3/8"))),
+            (
+                200,
+                "part",
+                0,
+                Some(("content-type", "Multipart/ByteRanges; boundary=a")),
+            ),
+            (200, "", 0, None),
+            (200, "short", 6, None),
+            (200, "long", 3, None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dest = tmp.path().join("a.wav");
+            fs::write(&dest, b"old").unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let app = Router::new().route(
+                "/community/1/a.wav",
+                get(move || async move {
+                    let mut response = axum::http::Response::builder().status(status);
+                    if let Some((name, value)) = header {
+                        response = response.header(name, value);
+                    }
+                    response.body(axum::body::Body::from(body)).unwrap()
+                }),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let item = UserSoundDownloadItem {
+                url: "/community/1/a.wav".into(),
+                relative_path: "a.wav".into(),
+                size,
+                sha256: None,
+                visibility: None,
+                owner_id: None,
+            };
+            let result = download_one_item(
+                &UserSoundDownloadManager::new().client(),
+                port,
+                &test_session("test-token"),
+                tmp.path(),
+                &item,
+                &CancellationToken::new(),
+            )
+            .await;
+            server.abort();
+            assert!(result.is_err(), "accepted {status} {body:?} size={size}");
+            assert_eq!(fs::read(dest).unwrap(), b"old");
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn collision_keys_match_archive_planning() {
+        assert_eq!(
+            fold_collision_key("kit/ß.wav"),
+            fold_collision_key("kit/ss.wav")
+        );
+        assert_eq!(
+            fold_collision_key("kit/Café.wav"),
+            fold_collision_key("kit/Cafe\u{301}.wav")
+        );
+    }
+
+    #[tokio::test]
+    async fn unicode_collisions_are_rejected_before_download_but_suffixes_are_safe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = Router::new().route("/community/1/a.wav", get(|| async { "audio" }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let batch = |paths: [&str; 2]| {
+            let items = paths.map(|path| UserSoundDownloadItem {
+                url: "/community/1/a.wav".into(),
+                relative_path: path.into(),
+                size: 5,
+                sha256: None,
+                visibility: None,
+                owner_id: None,
+            });
+            download_user_sounds(
+                UserSoundDownloadManager::new().client(),
+                port,
+                test_session("test-token"),
+                tmp.path(),
+                "user",
+                "unicode".into(),
+                items.into(),
+                Arc::new(CancellationToken::new()),
+                |_| {},
+            )
+        };
+        for paths in [
+            ["kit/ß.wav", "kit/ss.wav"],
+            ["kit/Café.wav", "kit/Cafe\u{301}.wav"],
+        ] {
+            assert!(matches!(batch(paths).await, Err(e) if e.contains("冲突")));
+            assert!(!tmp.path().join("user").exists());
+        }
+        let result = batch(["kit/ß.wav", "kit/ss (2).wav"]).await.unwrap();
+        assert_eq!(result.downloaded, 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn batch4_rejects_collisions_before_any_worker_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let items = ["Pack?/CON .wav", "pack_/_con .WAV"].map(|relative| UserSoundDownloadItem {
+            url: "/community/1/a.wav".into(),
+            relative_path: relative.into(),
+            size: 0,
+            sha256: None,
+            visibility: None,
+            owner_id: None,
+        });
+        let result = download_user_sounds(
+            UserSoundDownloadManager::new().client(),
+            0,
+            test_session("test-token"),
+            tmp.path(),
+            "user",
+            "batch".into(),
+            items.into(),
+            Arc::new(CancellationToken::new()),
+            |_| panic!("worker ran"),
+        )
+        .await;
+        assert!(matches!(result, Err(e) if e.contains("冲突")));
     }
 
     #[tokio::test]

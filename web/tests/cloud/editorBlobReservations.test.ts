@@ -7,9 +7,51 @@ import { reserveEditorBlob, putReservedEditorBlob, reservedEditorBytes, cleanupE
 const fixtures: ReturnType<typeof quotaFixture>[] = [];
 const fixture = () => { const f = quotaFixture(); fixtures.push(f); return f; };
 const a = 'a'.repeat(64); const b = 'b'.repeat(64);
-afterEach(() => { vi.restoreAllMocks(); fixtures.splice(0).forEach(f=>f.sqlite.close()); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); fixtures.splice(0).forEach(f=>f.sqlite.close()); });
 
 describe('编辑器内容寻址上传原子预算', () => {
+  it('同账号四路并发上传在 D1 有延迟时都能提交，且每个文件在同一批次确认对象键', async () => {
+    const f = fixture();
+    const reservations = await Promise.all(['a', 'b', 'c', 'd'].map(async digit => {
+      const reservation = await reserveEditorBlob(f.env, 1, digit.repeat(64), 2, 8);
+      if ('existed' in reservation) throw new Error('unexpected existing');
+      return reservation;
+    }));
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const batch = f.db.batch;
+    const commits = vi.spyOn(f.db, 'batch').mockImplementation(async statements => {
+      // 最后一个上传至少等待前三个批次，超过旧锁的 450 ms 预算。
+      await new Promise(resolve => setTimeout(resolve, 160));
+      return batch(statements);
+    });
+    const pending = Promise.allSettled(reservations.map(s => putReservedEditorBlob(f.env, s, new Uint8Array(2))));
+    await vi.runAllTimersAsync();
+    expect((await pending).filter(r => r.status === 'rejected')).toEqual([]);
+    expect(commits.mock.calls.map(([statements]) => statements.length)).toEqual([4, 4, 4, 4]);
+    for (const s of reservations) expect(await editorBlobObjectKey(f.env.DB, 1, s.sha)).toBe(s.objectKey);
+    expect(f.bucket.delete).not.toHaveBeenCalled();
+    expect(await reservedEditorBytes(f.env, 1)).toBe(0);
+    expect(f.sqlite.prepare('SELECT bytes FROM editor_usage WHERE user_id=1').get()).toEqual({ bytes: 8 });
+    expect(f.sqlite.prepare('SELECT * FROM editor_account_locks').all()).toEqual([]);
+  });
+
+  it('等待账号锁时过期的 writer 不能提交，也不能占用正式配额', async () => {
+    const f = fixture();
+    vi.useFakeTimers();
+    const s = await reserveEditorBlob(f.env, 1, a, 2, 8);
+    if ('existed' in s) throw new Error('unexpected existing');
+    f.sqlite.prepare('UPDATE editor_blob_reservations SET expires_at=?').run(Date.now() + 10);
+    f.sqlite.prepare('INSERT INTO editor_account_locks VALUES(1,?,?)').run('busy', Date.now() + 10);
+    const pending = putReservedEditorBlob(f.env, s, new Uint8Array(2)).catch(err => err);
+    await vi.runAllTimersAsync();
+    expect(await pending).toMatchObject({ status: 409, message: '上传任务已被清理，请重新上传' });
+    expect(f.sqlite.prepare('SELECT * FROM editor_blobs').all()).toEqual([]);
+    expect(f.sqlite.prepare('SELECT * FROM editor_blob_objects').all()).toEqual([]);
+    expect(f.objects.size).toBe(0);
+    expect(await reservedEditorBytes(f.env, 1)).toBe(0);
+  });
+
   it('定时分页回收不再登录的账号，只释放过期未引用对象和对应配额',async()=>{
     const f=fixture();await ensureEditorReservations(f.env);
     const now=Date.now(), old=now-EDITOR_ORPHAN_TTL_MS-1;

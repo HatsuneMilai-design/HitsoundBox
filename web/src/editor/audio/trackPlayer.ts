@@ -16,6 +16,7 @@ import { audioDebug } from './debugAudio';
 import { getMasterBus } from './outputBus';
 import { TimeStretcher, type StretchFactory, type TimeStretchState } from './timeStretch';
 import { decodeAudioDataWithFallback } from '../../lib/audio/wavFallback';
+import { normalizeMp3GaplessStart, parseMp3GaplessInfo } from './mp3GaplessTrim';
 
 /** AudioBuffer 的最小面（测试用假实现注入）。 */
 export interface AudioBufferLike {
@@ -211,11 +212,12 @@ export class TrackPlayer {
   /** 仅准备解码结果；异步完成前后都不替换当前音轨、播放状态或时钟。 */
   async prepareAudio(data: ArrayBuffer): Promise<AudioBufferLike> {
     const ctx = this.ensureContext();
-    const [buffer] = await Promise.all([
+    const mp3Info = parseMp3GaplessInfo(data);
+    const [rawBuffer] = await Promise.all([
       decodeAudioDataWithFallback(ctx, data, { allowSilentEmpty: false }),
       getMasterBus(ctx).ready,
     ]);
-    return buffer;
+    return normalizeMp3GaplessStart(ctx, mp3Info, rawBuffer);
   }
 
   /**
@@ -230,14 +232,17 @@ export class TrackPlayer {
     this.buffer = null;
     this.setState('loading');
     const ctx = this.ensureContext();
+    const mp3Info = parseMp3GaplessInfo(data);
 
     let buffer: AudioBufferLike;
     try {
-      // slice(0) 复制防 detach；音频原样解码，零修改。
-      [buffer] = await Promise.all([
+      // slice(0) 复制防 detach；仅对非 Chromium MP3 解码起点偏差做自动对齐。
+      const [rawBuffer] = await Promise.all([
         decodeAudioDataWithFallback(ctx, data, { allowSilentEmpty: false }),
         getMasterBus(ctx).ready,
       ]);
+      if (token !== this.loadToken) return;
+      buffer = await normalizeMp3GaplessStart(ctx, mp3Info, rawBuffer);
     } catch (err) {
       if (token === this.loadToken) this.setState('error');
       throw err;

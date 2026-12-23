@@ -13,17 +13,34 @@ const current = { ...status, pendingBundleVersion: null, pendingNotes: null };
 const ready: api.FrontendOtaCheckResult = { status: 'readyToApply', bundleVersion: 'a', notes: 'notes',
   pubDate: null, requiredShellVersion: null, otaStatus: status };
 beforeEach(() => {
+  vi.stubEnv('DEV', false);
   vi.spyOn(api, 'isTauriRuntime').mockReturnValue(true);
   vi.stubGlobal('window', { location: { reload: vi.fn() } });
   useDesktopStore.setState({ editorDirty: true });
   useUpdaterStore.getState().reset();
   useFrontendOtaStore.setState({ ...useFrontendOtaStore.getInitialState(), otaStatus: status });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+it.each([
+  [true, 'http://tauri.localhost'],
+  [false, 'http://127.0.0.1:1420'],
+  [false, 'http://localhost:1420'],
+] as const)('blocks dev confirmation and promotion (DEV=%s, origin=%s)', async (dev, origin) => {
+  vi.stubEnv('DEV', dev);
+  vi.stubGlobal('window', { location: { origin, reload: vi.fn() } });
+  const confirm = vi.spyOn(api, 'confirmFrontendBootOk').mockResolvedValue(status);
+  const apply = vi.spyOn(api, 'applyPendingFrontendOta').mockResolvedValue(appliedStatus);
+  await confirmFrontendBootOnMount();
+  await applyFrontendOtaAndReload(() => true);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(apply).not.toHaveBeenCalled();
+});
 
 it('publishes the confirmed boot status', async () => {
-  vi.spyOn(api, 'confirmFrontendBootOk').mockResolvedValue(status);
+  const confirm = vi.spyOn(api, 'confirmFrontendBootOk').mockResolvedValue(status);
   await confirmFrontendBootOnMount();
+  expect(confirm).toHaveBeenCalledOnce();
   expect(useFrontendOtaStore.getState().otaStatus).toEqual(status);
 });
 

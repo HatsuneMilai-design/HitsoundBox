@@ -1,7 +1,7 @@
 import type { EditorBeatmap } from '../beatmap/editorBeatmap';
 import { effectiveTimingVolume } from '../beatmap/controlPoints';
 import type { TimingPointRow } from '../beatmap/types';
-import { AddTimingPointCommand, UpdateTimingPointCommand, type EditorCommand } from '../history/commands';
+import { outcome, AddTimingPointCommand, UpdateTimingPointCommand, type EditorCommand } from '../history/commands';
 import type { VolumeLaneObject } from '../layout/TimelineVolumeLane';
 import { beatLengthFromSv } from '../timing/timingPanelModel';
 import { CONTROL_POINT_LENIENCY } from './eventTable';
@@ -53,24 +53,27 @@ export function objectVolumeCommands(beatmap: EditorBeatmap, targets: readonly V
     let previousVolume: number | null = null;
     cmds.push({
       label: '修改 HitSample',
+      conflictKeys: [`object:${objectId}:hitSample`],
       do(bm) {
         clearedOnLastDo = false;
         const first = !hasExecuted;
         hasExecuted = true;
-        if (bm.controlPoints.samplePointAt(queryTime, bm.data.general).volume !== volumePct) return;
+        if (bm.controlPoints.samplePointAt(queryTime, bm.data.general).volume !== volumePct) return outcome(false, 1);
         const cur = bm.getObject(objectId);
-        if (!cur || cur.hitSample.volume <= 0) return;
+        if (!cur || cur.hitSample.volume <= 0) return outcome(false, 1);
         if (first) previousVolume = cur.hitSample.volume;
-        else if (previousVolume === null || cur.hitSample.volume !== previousVolume) return;
+        else if (previousVolume === null || cur.hitSample.volume !== previousVolume) return outcome(false, 1);
         bm.setHitSample(objectId, { ...structuredClone(cur.hitSample), volume: 0 });
         clearedOnLastDo = true;
+        return outcome(true);
       },
       undo(bm) {
-        if (!clearedOnLastDo || previousVolume === null) return;
+        if (!clearedOnLastDo || previousVolume === null) return outcome(false, 1);
         clearedOnLastDo = false;
         const cur = bm.getObject(objectId);
-        if (!cur || cur.hitSample.volume !== 0) return;
+        if (!cur || cur.hitSample.volume !== 0) return outcome(false, 1);
         bm.setHitSample(objectId, { ...structuredClone(cur.hitSample), volume: previousVolume });
+        return outcome(true);
       },
     });
   }

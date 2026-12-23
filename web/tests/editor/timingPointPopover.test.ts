@@ -140,9 +140,19 @@ describe('TimingPointPopover', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it('标记（2026-10-09）：勾选框反映状态，勾 / 取消 → onMark(true / false)；起点 / 终点角色写在旁边', () => {
+  it('红线浮窗即使收到标记状态也不显示标记栏或勾选框', () => {
+    const redEl = TimingPointPopover(props({
+      row: { ...green, uninherited: true, beatLength: 400 }, svText: '',
+      mark: { checked: true, role: 'start', count: 1 },
+    }));
+    expect(byId(redEl, 'tp-mark-row')).toBeUndefined();
+    expect(byId(redEl, 'tp-mark')).toBeUndefined();
+  });
+
+  it('绿线标记：勾选框反映状态，勾 / 取消 → onMark(true / false)；起点 / 终点角色写在旁边', () => {
     const onMark = vi.fn();
     const el = TimingPointPopover(props({ onMark }));
+    expect(byId(el, 'tp-mark-row')).toBeDefined();
     expect(p(byId(el, 'tp-mark')).checked).toBe(false);
     p(byId(el, 'tp-mark')).onChange({ target: { checked: true } });
     expect(onMark).toHaveBeenCalledWith(true);

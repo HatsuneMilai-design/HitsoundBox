@@ -13,7 +13,7 @@ import {
   buildToggleInheritedRow, clampBpm, clampMeter, clampSv, clampTimingSampleIndex,
   clampTimingVolume, computeTimingBatchSummary, reconcileTimingSelection,
   buildRedLineSyncPlan, countRedLineLinkedContent, isTimeInRedLineScope, mapTimeByRedLineChange,
-  resolveTimingSelectionClick, selectAllVisibleTimings, svFromBeatLength,
+  resolveTimingRowKeys, resolveTimingSelectionClick, selectAllVisibleTimings, svFromBeatLength,
 } from '@/editor/timing/timingPanelModel';
 
 function point(time: number, red: boolean, fields: Partial<TimingPointRow> = {}): TimingPointRow {
@@ -34,7 +34,7 @@ describe('timing list', () => {
 
   it.each([-100, -10.5, 0, 20, 49, 50, 100])('matches both ControlPoints winners at %s ms', time => {
     const cp = new ControlPoints([...rows]);
-    const items = buildTimingListItems(rows, 'all', time);
+    const items = buildTimingListItems(cp.rows, 'all', time);
     expect(items.map(item => item.row)).toEqual(cp.rows);
     const active = items.filter(item => item.isActiveRed);
     expect(active).toHaveLength(1);
@@ -73,6 +73,19 @@ describe('timing list', () => {
 });
 
 describe('timing selection', () => {
+  it.each([true, false])('resolves selected row keys after a real relocation (red=%s)', red => {
+    const model = new EditorBeatmap(createEmptyBeatmapData());
+    const history = new EditorHistory(model);
+    history.execute(new AddTimingPointCommand(point(red ? 200 : 100, red, { id: 'a' })));
+    history.execute(new AddTimingPointCommand(point(200, false, { id: 'b' })));
+    const before = model.getTimingPointById('a')!;
+    history.execute(new UpdateTimingPointCommand(before, { ...before, time: 200, uninherited: false, beatLength: -100 }));
+    const items = buildTimingListItems(model.controlPoints.rows, 'all');
+    expect(resolveTimingRowKeys(items, new Set(['a']), 'a')).toEqual({
+      selected: new Set(['g:200#2']), anchorId: 'g:200#2',
+    });
+  });
+
   const ids = ['a', 'b', 'c', 'd'];
   const current = new Set(['a', 'd']);
   function click(anchor: string | null, id: string, ctrl = false, shift = false) {
@@ -290,6 +303,37 @@ describe('red line synchronization', () => {
   const green = point(103, false);
   const slider = { id: 's', kind: 'slider' as const, time: 103 };
 
+  it.each([49, 50, 200, 201])('rejects a red moved onto or past a neighbor at %i', time => {
+    const rows = [point(0, true), point(200, true), red, point(50, true), point(300, true)];
+    expect(buildRedLineSyncPlan(rows, [], red, { ...red, time }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+  });
+
+  it('rejects ambiguous same-time reds even for BPM-only sync', () => {
+    expect(buildRedLineSyncPlan([red, point(100, true)], [], red, { ...red, beatLength: 400 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+  });
+
+  it('counts each crossing once including rounded times and spinner ends', () => {
+    const rows = [red, point(150, false), point(200, true)];
+    const objects = [
+      { ...slider, time: 150 },
+      { id: 'tail', kind: 'spinner' as const, time: 120, endTime: 150 },
+      { id: 'both', kind: 'spinner' as const, time: 160, endTime: 170 },
+      { ...slider, id: 'outside', time: 200 },
+    ];
+    expect(buildRedLineSyncPlan(rows, objects, red, { ...red, beatLength: 996 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 4 });
+  });
+
+  it('checks the lower bound for content before the first red, allowing equality', () => {
+    const rows = [red, point(99, false), point(100, false)];
+    expect(buildRedLineSyncPlan(rows, [{ ...slider, time: 99 }], red, { ...red, time: 120 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 2 });
+    expect(buildRedLineSyncPlan([red, green], [slider], red, { ...red, time: 120 }))
+      .toMatchObject({ hasBoundaryCrossing: false, crossedCount: 0 });
+  });
+
   it.each([
     [120, 500, 123], [100, 250, 102], [120, 250, 122],
   ])('maps coincident content with offset %i and beat length %i', (time, beatLength, expected) => {
@@ -331,7 +375,7 @@ describe('red line synchronization', () => {
 
   it('undoes and redoes the red, green and object edits as one transaction', () => {
     const data = createEmptyBeatmapData();
-    data.timingPoints = [red, green];
+    data.timingPoints = [{ ...red }, { ...green }];
     const base = { x: 0, y: 0, newCombo: false, comboOffset: 0,
       hitSound: { whistle: false, finish: false, clap: false },
       hitSample: { normalSet: 'normal', additionSet: 'normal', customIndex: 0, volume: 0 } } as const;
@@ -349,12 +393,12 @@ describe('red line synchronization', () => {
     });
     const before = snapshot();
     applyOpsAsTransaction(history, 'Sync red line', [
-      new UpdateTimingPointCommand(red, after),
+      new UpdateTimingPointCommand(model.controlPoints.rows[0], after),
       ...plan.greenUpdates.map(u => new UpdateTimingPointCommand(u.before, u.after)),
       new MoveObjectTimesCommand(model, plan.objectChanges),
     ]);
     const applied = snapshot();
-    expect(applied.rows).toEqual([after, buildTimingPointUpdate(green, { time: 202 })!.after]);
+    expect(applied.rows).toEqual([after, buildTimingPointUpdate(before.rows[1], { time: 202 })!.after]);
     expect(applied.times).toEqual([['c', 202], ['s', 205, 225]]);
     history.undo();
     expect(snapshot()).toEqual(before);

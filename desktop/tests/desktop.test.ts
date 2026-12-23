@@ -505,7 +505,9 @@ describe('desktop popup positioning and custom cursor capture regressions', () =
     expect(exitOverlaySrc).toContain("closingAction === 'discard' ? '退出中…' : '不保存退出'");
     expect(exitOverlaySrc).toContain("closingAction === 'save' ? '保存中…' : '保存并退出'");
 
-    expect(updateSrc).toContain("setFlushAction(saveChoice ? 'save' : 'discard')");
+    expect(updateSrc).toContain("startInstallFlow('discard')");
+    expect(updateSrc).toContain("startInstallFlow('save')");
+    expect(updateSrc).toContain('setFlushAction(mode)');
     expect(updateSrc).toContain("flushAction === 'discard' ? '准备中…' : '不保存直接更新'");
     expect(updateSrc).toContain("flushAction === 'save' ? '保存中…' : '保存并安装更新'");
 

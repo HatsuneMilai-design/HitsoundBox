@@ -198,6 +198,56 @@ describe('desktop updater', () => {
     expect(useUpdaterStore.getState().status).toBe('installing');
   });
 
+  it.each([false, true])('revokes installation when dismissed during download (reopened=%s)', async (reopen) => {
+    let finish!: () => void;
+    const download = vi.fn(async (notify: (ev: DownloadEvent) => void) => {
+      notify({ event: 'Started', data: { contentLength: 100 } });
+      notify({ event: 'Progress', data: { chunkLength: 40 } });
+      await new Promise<void>((resolve) => { finish = resolve; });
+      notify({ event: 'Finished' });
+    });
+    const install = vi.fn();
+    const relaunch = vi.fn();
+    const confirm = vi.fn(async () => true);
+    const check = vi.fn().mockResolvedValue({ version: '1.1.0', download, install });
+    setUpdaterDepsForTests({ isTauri: () => true, check, checkFrontendOta: async () => null, relaunch });
+    await checkForAppUpdate();
+    const first = downloadAndInstallUpdate(confirm);
+    useUpdaterStore.getState().setModalOpen(false);
+    expect(useUpdaterStore.getState()).toMatchObject({ status: 'downloading', downloadedBytes: 40 });
+    if (reopen) await checkForAppUpdate();
+    finish();
+    await first;
+    expect(confirm).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(relaunch).not.toHaveBeenCalled();
+    expect(useUpdaterStore.getState()).toMatchObject({
+      status: 'ready-to-install', modalOpen: reopen, downloadedBytes: 100, totalBytes: 100,
+    });
+    await checkForAppUpdate();
+    await downloadAndInstallUpdate(confirm);
+    expect(check).toHaveBeenCalledOnce();
+    expect(download).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(install).toHaveBeenCalledOnce();
+    expect(relaunch).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a late confirmation after the user closes the update dialog', async () => {
+    const install = vi.fn();
+    const relaunch = vi.fn();
+    const check = vi.fn().mockResolvedValue({ version: '1.1.0', download: vi.fn(), install });
+    setUpdaterDepsForTests({ isTauri: () => true, check, checkFrontendOta: async () => null, relaunch });
+    await checkForAppUpdate();
+    await downloadAndInstallUpdate(async () => {
+      useUpdaterStore.getState().setModalOpen(false);
+      return true;
+    });
+    expect(install).not.toHaveBeenCalled();
+    expect(relaunch).not.toHaveBeenCalled();
+    expect(useUpdaterStore.getState().status).toBe('ready-to-install');
+  });
+
   it('sanitizes admin-only release notes for non-admins and loads admin notes for admins', async () => {
     const fetchAdminMock = vi.fn().mockResolvedValue({
       version: '1.0.1',

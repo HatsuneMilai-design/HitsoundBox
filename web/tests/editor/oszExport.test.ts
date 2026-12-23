@@ -277,6 +277,17 @@ describe('buildOsz：谱面集其余难度一并导出（2026-10-08，lazer 导�
     const osuNames = Object.keys(unzipSync(zip)).filter((n) => n.endsWith('.osu')).sort();
     expect(osuNames).toEqual([HARD, 'Test Artist - Test Song (mapper) [Hard]-2.osu'].sort());
   });
+
+  it('忽略兄弟难度过期 sampleFiles 快照：当前已移除的槽位不会入包或报缺失', async () => {
+    const staleEasy = easyBeatmap('bg.jpg');
+    staleEasy.sampleFiles = { 'normal-hitclap': { kind: 'embedded', filename: 'normal-hitclap.wav' } };
+    const { bytes: zip, report } = await buildOsz(
+      baseInput({ otherDifficulties: [{ kind: 'beatmap', beatmap: staleEasy, sampleMap: {} }] }),
+    );
+    const entries = unzipSync(zip);
+    expect(entries['normal-hitclap.wav']).toBeUndefined();
+    expect(report.skipped.some((s) => s.name === 'normal-hitclap.wav')).toBe(false);
+  });
 });
 
 describe('oszExportFilename', () => {

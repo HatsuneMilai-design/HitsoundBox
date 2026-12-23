@@ -1,6 +1,9 @@
 // 协同直播观众端内存资产缓存：保留当前观看谱面的原始音频、背景与内嵌样本 Blob，
 // 供「导出 .osz」与「保存（本机/云端）」读取，避免观众导出/保存时因未入 IndexedDB 而缺失资源。
 
+import type { EditorBeatmapData } from '../beatmap/types';
+import { collectEmbeddedFilenames } from '../hitsound/compositeSamples';
+import type { LiveAssetManifest } from './protocol';
 import { samplePathKey } from '../import/fileNames';
 import type { ProjectAssetStore } from '../persistence/localStore';
 import { mimeTypeForMediaName } from './liveMirror';
@@ -38,11 +41,17 @@ function findSample(samples: ReadonlyMap<string, LiveViewerNamedBlob>, filename:
 export class LiveViewerAssetStore {
   private audio: LiveViewerNamedBlob | null = null;
   private background: LiveViewerNamedBlob | null = null;
+  // Keep verification tied to the exact bytes delivered, never infer it from the current name.
+  private readonly verified = new WeakMap<Blob | ArrayBuffer, string>();
+  private expected = new Map<string, string>();
+  private hostBackground?: string;
   // Undo can remove a file before its queued IndexedDB deletion has settled.
   private readonly removedEmbeddedSamples = new Set<string>();
   private readonly embeddedSamples = new Map<string, LiveViewerNamedBlob & { replacing?: boolean }>();
 
   clear(): void {
+    this.expected.clear();
+    this.hostBackground = undefined;
     this.audio = null;
     this.background = null;
     this.embeddedSamples.clear();
@@ -50,6 +59,7 @@ export class LiveViewerAssetStore {
   }
 
   resetForSnapshot(opts?: {
+    bindViewerAssets?: (store: LiveViewerAssetStore) => void;
     preserveAudio?: boolean;
     preserveBackground?: boolean;
     preserveEmbeddedSamples?: boolean;
@@ -60,31 +70,91 @@ export class LiveViewerAssetStore {
       this.embeddedSamples.clear();
       this.removedEmbeddedSamples.clear();
     }
+    opts?.bindViewerAssets?.(this);
   }
 
-  setAudio(filename: string, bytes: ArrayBuffer): void {
+  rememberVerified(bytes: Blob | ArrayBuffer, sha256: string): void {
+    this.verified.set(bytes, sha256);
+  }
+
+  private matches(blob: Blob | undefined | null, expected?: string): boolean {
+    return !!blob?.size && (!expected || this.verified.get(blob) === expected);
+  }
+
+  /** A single operation can replace a binding without a new snapshot or manifest frame. */
+  setExpectedSample(filename: string, sha256?: string): void {
+    const key = samplePathKey(filename);
+    const id = 'sample:' + key;
+    if (sha256) this.expected.set(id, sha256);
+    else this.expected.delete(id);
+    const entry = this.embeddedSamples.get(key);
+    if (entry && (!sha256 || !this.matches(entry.blob, sha256))) this.setEmbeddedSample(filename, null);
+  }
+
+  setManifest(manifest: LiveAssetManifest, hostBackground = this.hostBackground): void {
+    this.hostBackground = hostBackground;
+    const next = new Map<string, string>();
+    const audio = manifest.audio?.sha256 ?? manifest.mirrorHashes?.audio;
+    if (audio) next.set('audio', audio);
+    const bg = manifest.background?.filename ?? hostBackground ?? this.background?.filename;
+    const background = manifest.background?.sha256 ?? manifest.mirrorHashes?.background;
+    if (background) next.set('background:' + samplePathKey(bg ?? ''), background);
+    for (const ref of Object.values(manifest.backgroundFiles ?? {})) {
+      next.set('background:' + samplePathKey(ref.filename), ref.sha256);
+    }
+    for (const [key, sha] of Object.entries(manifest.mirrorHashes ?? {})) {
+      if (key.startsWith('sample:')) next.set('sample:' + samplePathKey(key.slice(7)), sha);
+    }
+    for (const ref of Object.values(manifest.embeddedSamples)) {
+      next.set('sample:' + samplePathKey(ref.filename), ref.sha256);
+    }
+    const stale = (key: string, blob: Blob) => {
+      const sha = next.get(key);
+      return sha ? !this.matches(blob, sha) : this.expected.has(key);
+    };
+    if (this.audio && stale('audio', this.audio.blob)) this.audio = null;
+    if (this.background && stale('background:' + samplePathKey(this.background.filename), this.background.blob)) {
+      this.background = null;
+    }
+    for (const [key, sample] of this.embeddedSamples) {
+      if (stale('sample:' + key, sample.blob)) this.setEmbeddedSample(key, null);
+    }
+    this.expected = next;
+  }
+
+  setAudio(filename: string, bytes: ArrayBuffer, sha256 = this.verified.get(bytes)): void {
+    const expected = this.expected.get('audio');
+    if (expected && sha256 !== expected) return;
     this.audio = {
       filename,
       blob: new Blob([bytes.slice()], { type: mimeTypeForMediaName(filename) }),
     };
+    if (sha256) this.rememberVerified(this.audio.blob, sha256);
   }
 
-  setBackground(filename: string | null | undefined, blob: Blob | null): void {
+  setBackground(filename: string | null | undefined, blob: Blob | null, sha256?: string): void {
     if (!blob) {
       this.background = null;
       return;
     }
     const cleanName = filename?.trim() || 'background.jpg';
+    const expected = this.expected.get('background:' + samplePathKey(cleanName));
+    if (expected && (sha256 ?? this.verified.get(blob)) !== expected) return;
+    if (sha256) this.rememberVerified(blob, sha256);
     this.background = { filename: cleanName, blob };
   }
 
-  setEmbeddedSample(filename: string, blob: Blob | null): void {
+  setEmbeddedSample(filename: string, blob: Blob | null, sha256?: string): void {
     const key = samplePathKey(filename);
     if (!blob) {
       this.embeddedSamples.delete(key);
       this.removedEmbeddedSamples.add(key);
       return;
     }
+    // Explicit remote deliveries must match. Optimistic local previews precede publish().
+    const expected = this.expected.get('sample:' + key);
+    if (sha256 && expected && sha256 !== expected) return;
+    if (sha256) this.rememberVerified(blob, sha256);
     this.removedEmbeddedSamples.delete(key);
     this.embeddedSamples.set(key, { filename, blob });
   }
@@ -118,6 +188,32 @@ export class LiveViewerAssetStore {
     } finally {
       if (pending) pending.replacing = false;
     }
+  }
+
+  getMissingAssets(manifest: LiveAssetManifest | null, beatmap: EditorBeatmapData): string[] {
+    if (manifest) this.setManifest(manifest, this.hostBackground ?? beatmap.events.background);
+    const missing: string[] = [];
+    const audio = manifest?.audio?.filename || beatmap.general.audioFilename;
+    if (audio && (!this.audio || samplePathKey(audio) !== samplePathKey(this.audio.filename) ||
+        !this.matches(this.audio.blob, this.expected.get('audio')))) {
+      missing.push('音频 ' + audio);
+    }
+    const bg = beatmap.events.background;
+    if (bg && (!this.background || samplePathKey(bg) !== samplePathKey(this.background.filename) ||
+        !this.matches(this.background.blob, this.expected.get('background:' + samplePathKey(bg))))) {
+      missing.push('背景 ' + bg);
+    }
+    const names = Object.values(beatmap.sampleFiles).flatMap(collectEmbeddedFilenames);
+    for (const obj of beatmap.hitObjects) {
+      if (obj.hitSample.rawFilename) names.push(obj.hitSample.rawFilename);
+    }
+    for (const id of this.expected.keys()) if (id.startsWith('sample:')) names.push(id.slice(7));
+    for (const name of new Set(names.map(samplePathKey))) {
+      const sha = this.expected.get('sample:' + name);
+      const blob = sha ? this.getExactEmbeddedSample(name) : this.getEmbeddedSample(name);
+      if (!this.matches(blob, sha)) missing.push('样本 ' + name);
+    }
+    return missing;
   }
 
   getAudio(): LiveViewerNamedBlob | null {

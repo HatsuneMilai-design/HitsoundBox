@@ -1,4 +1,5 @@
 import { collectEmbeddedFilenames } from './hitsound/compositeSamples';
+import { collectReferencedSampleIndices, reconcileUnlinkedEmbeddedSampleFiles } from './hitsound/sampleGroups';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 // 导入/导出 hook（2026-10-06 从 EditorView 拆出，纯搬运行为不变）：
 // .osu/.osz 导入（含多难度弹窗与回配确认）、.osu/.osz 导出、DEV fixture 导入、
@@ -78,7 +79,7 @@ export interface ImportExportDeps {
   setDifficultyDialog: (v: OszDifficultyDialog | null) => void;
   setImportReport: (v: OszImportReport | null) => void;
   setExportReport: (v: { filename: string; report: OszExportReport } | null) => void;
-  applyBeatmapData: (data: OsuParseResult['data'], formatVersion: number, opts?: { localFolderPath?: string | null; localSourceFolder?: string | null }) => void;
+  applyBeatmapData: (data: OsuParseResult['data'], formatVersion: number, opts?: { localFolderPath?: string | null; localSourceFolder?: string | null; sourceGeneration?: number }) => void;
   clearEmbeddedSamples: () => void;
   addEmbeddedSample: (filename: string, blob: Blob) => void;
   setBackgroundBlob: (blob: Blob | null) => void;
@@ -120,6 +121,7 @@ export interface OszImportOptions {
   localFolderPath?: string;
   /** 从外部本地目录打开时的源路径（用于保存到源路径）。 */
   localSourceFolder?: string;
+  sourceGeneration?: number;
 }
 
 export interface OszDifficultyDialog {
@@ -190,15 +192,16 @@ export function useImportExport(deps: ImportExportDeps) {
     };
   }, []);
 
-  // Only the project and edit state visible when the question opened are authorized.
+  // MIDI 改动不一定触发谱面事件，确认期间也要检查它的脏状态。
   const confirmReplacement = async (description: string, isCurrent: () => boolean) => {
     const project = projectIdRef.current;
+    const midiWasDirty = deps.isMidiDirty?.();
     let changed = false;
     const offModel = beatmap.subscribeChanges(() => { changed = true; });
     const offHistory = history.subscribe(() => { changed = true; });
     try {
       return await confirmDialog({ description, tone: 'danger' }) && !changed &&
-        projectIdRef.current === project && isCurrent();
+        projectIdRef.current === project && deps.isMidiDirty?.() === midiWasDirty && isCurrent();
     } finally {
       offModel();
       offHistory();
@@ -272,19 +275,12 @@ export function useImportExport(deps: ImportExportDeps) {
         await assetStore.deleteAllFor(pid).catch(() => {});
       };
       try {
-        await assetStore.saveAudio(pid, checkedAudio.filename, new Blob([audioBytes.slice()]));
-        if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
-        if (backgroundFilename && bgBlob) {
-          await assetStore.saveBackground(pid, backgroundFilename, bgBlob);
-          if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
-          await assetStore.saveBackgroundFile(pid, backgroundFilename, bgBlob);
-          if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
-          await assetStore.saveExtraFile(pid, backgroundFilename, bgBlob);
-          if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
-        }
-        await projectStore.saveSnapshot(record);
-        if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
-        await projectStore.save(record);
+        const background = backgroundFilename && bgBlob ? { filename: backgroundFilename, blob: bgBlob } : null;
+        await projectStore.replaceWithAssets(record, {
+          audio: { filename: checkedAudio.filename, blob: new Blob([audioBytes.slice()]) },
+          background, backgroundFiles: background ? [background] : [], extraFiles: background ? [background] : [],
+          embeddedSamples: [], difficulties: [],
+        });
         if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
         const scratchKey = midiTrackKey('scratch', 'main');
         if (scratchKey) {
@@ -346,11 +342,6 @@ export function useImportExport(deps: ImportExportDeps) {
     }
     if ((history.dirty || deps.isMidiDirty?.()) && !await confirmReplacement('当前有未保存的改动，导入将丢弃这些改动。继续导入？', () => alive.current && serial === importSerial.current)) return;
 
-    const scratchKey = midiTrackKey('scratch', 'main');
-    if (scratchKey) {
-      await deleteMidiTrack(scratchKey).catch(() => {});
-      if (!alive.current || serial !== importSerial.current) return;
-    }
     deps.onLocalProjectLoaded?.();
     deps.onMirrorOriginLoaded?.(null);
     applyBeatmapData(result.data, result.formatVersion);
@@ -375,7 +366,14 @@ export function useImportExport(deps: ImportExportDeps) {
     if (result.warnings.length > 0) {
       setWarningsDialog({ title: `导入警告（${result.warnings.length} 行未按常规解析，已原样保留）`, warnings: result.warnings });
     }
-    saveNowRef.current();
+    // Commit first. Clearing the previous scratch key must never be part of a cancellable preparation.
+    // replaceData keeps the outer data object but replaces its metadata.
+    const installedMetadata = beatmap.data.metadata;
+    const scratchKey = midiTrackKey('scratch', 'main');
+    if (scratchKey) await deleteMidiTrack(scratchKey).catch(() => {});
+    if (alive.current && serial === importSerial.current && beatmap.data.metadata === installedMetadata && projectIdRef.current === null) {
+      saveNowRef.current();
+    }
   };
 
   /** 导出 .osu：模型 → 文本 → 下载（文件名净化）。 */
@@ -411,6 +409,10 @@ export function useImportExport(deps: ImportExportDeps) {
       });
       if (!target) return;
       operation.check();
+      if (deps.isLiveViewerMap?.()) {
+        await deps.waitForLiveAssets?.();
+        operation.check();
+      }
       await deps.flushMidiTrack?.().catch(() => false);
       operation.check();
       const snapshot = structuredClone(beatmap.data);
@@ -470,15 +472,13 @@ export function useImportExport(deps: ImportExportDeps) {
       typeof context?.setId === 'number' && Number.isSafeInteger(context.setId) && context.setId > 0
         ? context.setId
         : null;
-    const localFolderPath = options?.localFolderPath;
-    const localSourceFolder = options?.localSourceFolder;
     const linkedDifficulty = context?.beatmapId ? openable.find((d) => d.beatmapId === context.beatmapId) : null;
-    if (linkedDifficulty) return runImportOsz(archive, linkedDifficulty.entryName, isCurrent, mirrorSetId, localFolderPath, localSourceFolder, signal);
+    if (linkedDifficulty) return runImportOsz(archive, linkedDifficulty.entryName, isCurrent, mirrorSetId, options, signal);
     const preferredName = options?.preferredDifficulty?.trim().toLowerCase();
     const preferredDifficulty = preferredName
       ? openable.find((d) => d.entryName.toLowerCase() === preferredName || d.entryName.split('/').pop()?.toLowerCase() === preferredName)
       : null;
-    if (preferredDifficulty) return runImportOsz(archive, preferredDifficulty.entryName, isCurrent, mirrorSetId, localFolderPath, localSourceFolder, signal);
+    if (preferredDifficulty) return runImportOsz(archive, preferredDifficulty.entryName, isCurrent, mirrorSetId, options, signal);
     // 只有一个能打开的难度（其余是其他模式）就直接打开，不弹选择框。
     if (openable.length > 1) {
       return new Promise((resolve) => {
@@ -499,11 +499,11 @@ export function useImportExport(deps: ImportExportDeps) {
           if (done || selected) return;
           selected = true;
           setDifficultyDialog(null);
-          void runImportOsz(archive, entry, () => !done && isCurrent(), mirrorSetId, localFolderPath, localSourceFolder, signal).then(finish);
+          void runImportOsz(archive, entry, () => !done && isCurrent(), mirrorSetId, options, signal).then(finish);
         } });
       });
     }
-    return runImportOsz(archive, openable[0].entryName, isCurrent, mirrorSetId, localFolderPath, localSourceFolder, signal);
+    return runImportOsz(archive, openable[0].entryName, isCurrent, mirrorSetId, options, signal);
   };
 
   /** 执行 .osz 导入：独立准备资产/解码，仍属于原文件时才提交本机记录并同步安装。 */
@@ -512,10 +512,10 @@ export function useImportExport(deps: ImportExportDeps) {
     difficultyEntry: string,
     ownsRequest: () => boolean = () => alive.current,
     mirrorSetId: number | null = null,
-    localFolderPath?: string,
-    localSourceFolder?: string,
+    options?: OszImportOptions,
     signal?: AbortSignal,
   ): Promise<BeatmapLinkImportResult> => {
+    const { localFolderPath, localSourceFolder, sourceGeneration } = options ?? {};
     if (!ownsRequest() || ((history.dirty || deps.isMidiDirty?.()) && !await confirmReplacement('当前有未保存的改动，导入将丢弃这些改动。继续导入？', ownsRequest))) return 'cancelled';
     const previousPid = projectIdRef.current;
     let changed = false;
@@ -563,24 +563,19 @@ export function useImportExport(deps: ImportExportDeps) {
       const removeStaged = async () => { await projectStore.delete(pid).catch(() => {}); await assetStore.deleteAllFor(pid).catch(() => {}); };
       let preparedAudio: AudioBufferLike | null = null;
       try {
-        const writes: Promise<void>[] = [];
-        if (result.audio) writes.push(assetStore.saveAudio(pid, result.audio.filename, new Blob([result.audio.bytes.slice()])));
-        if (result.background) writes.push(assetStore.saveBackground(pid, result.background.filename, new Blob([result.background.bytes.slice()])));
-        for (const f of result.embeddedSampleFiles) writes.push(assetStore.saveEmbeddedSample(pid, f.filename, new Blob([f.bytes.slice()])));
-        for (const f of result.extraFiles) writes.push(assetStore.saveExtraFile(pid, f.filename, new Blob([f.bytes.slice()])));
-        for (const f of result.siblings) writes.push(assetStore.saveDifficulty(pid, f.id, f.stored));
-        for (const f of result.extraBackgrounds) writes.push(assetStore.saveBackgroundFile(pid, f.filename, new Blob([f.bytes.slice()])));
-        // 等所有写入落定才清理失败的暂存，避免晚到写入留下孤儿资产。
-        const settled = await Promise.allSettled(writes);
-        const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-        if (failed) throw failed.reason;
-        if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
         if (result.audio) preparedAudio = await player.prepareAudio(u8ToArrayBuffer(result.audio.bytes));
-        if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
-        // 快照先准备，记录最后提交；每次异步后复核请求归属和开始导入后的编辑变更。
-        await projectStore.saveSnapshot(record);
-        if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
-        await projectStore.save(record);
+        if (!isCurrent()) return 'cancelled';
+        const toAsset = ({ filename, bytes }: { filename: string; bytes: Uint8Array }) =>
+          ({ filename, blob: new Blob([bytes.slice()]) });
+        // 工程、资产和放弃修改时使用的基线必须来自同一次导入。
+        await projectStore.replaceWithAssets(record, {
+          audio: result.audio ? toAsset(result.audio) : null,
+          background: result.background ? toAsset(result.background) : null,
+          backgroundFiles: result.extraBackgrounds.map(toAsset),
+          embeddedSamples: result.embeddedSampleFiles.map(toAsset),
+          extraFiles: result.extraFiles.map(toAsset),
+          difficulties: result.siblings.map(({ id, stored }) => ({ id, stored })),
+        });
         if (!isCurrent()) { await removeStaged(); return 'cancelled'; }
       } catch (error) {
         await removeStaged();
@@ -636,7 +631,7 @@ export function useImportExport(deps: ImportExportDeps) {
         localFolderPath || localSourceFolder
           ? {
               ...(localFolderPath ? { localFolderPath } : {}),
-              ...(localSourceFolder ? { localSourceFolder } : {}),
+              ...(localSourceFolder ? { localSourceFolder, sourceGeneration } : {}),
             }
           : undefined,
       );
@@ -722,6 +717,7 @@ export function useImportExport(deps: ImportExportDeps) {
       const midiTrack = deps.getMidiTrack?.() ?? null;
       const midiSampler = deps.getMidiSampler?.() ?? null;
       let midiFiles = new Map<string, Uint8Array>();
+      let midiExtraSampleFiles: OszExportInput['extraSampleFiles'];
       let midiSummary: string | null = null;
       const currentDiffId = set?.currentId ?? 'main';
       const storedSampleNames = pid && !deps.isLiveViewerMap?.()
@@ -768,6 +764,7 @@ export function useImportExport(deps: ImportExportDeps) {
           exportBeatmap = currentOut.beatmap;
         }
         midiFiles = baked.files;
+        midiExtraSampleFiles = baked.addedSampleFiles;
 
         const combined: MidiExportReport = {
           totalNotes: 0,
@@ -862,6 +859,7 @@ export function useImportExport(deps: ImportExportDeps) {
           otherDifficulties,
           extraBackgrounds,
           extraFiles,
+          extraSampleFiles: midiExtraSampleFiles,
           loadExtraFile: async (filename) => {
             operation.check();
             const blob = pid ? await assetStore.loadExtraFile(pid, filename).catch(() => null) : null;
@@ -1151,6 +1149,31 @@ export function useImportExport(deps: ImportExportDeps) {
       if (!owns()) return 'cancelled';
       for (const sample of bundle.customMidiSamples ?? []) releaseSamples.push(retainCustomSample(sample.id));
       const parsedProject = parseProjectFile(JSON.stringify(bundle.project));
+      if (
+        bundle.embeddedSamples.length > 0 &&
+        (!parsedProject.difficultySet || parsedProject.difficultySet.entries.length <= 1)
+      ) {
+        const reconciledFiles = Object.assign(
+          Object.create(null),
+          parsedProject.beatmap.sampleFiles,
+        ) as typeof parsedProject.beatmap.sampleFiles;
+        const excludeFilenames = parsedProject.beatmap.hitObjects
+          .map((o) => o.hitSample.rawFilename)
+          .filter((n): n is string => Boolean(n));
+        if (
+          reconcileUnlinkedEmbeddedSampleFiles(
+            reconciledFiles,
+            bundle.embeddedSamples.map((b) => b.filename),
+            {
+              excludeFilenames,
+              excludeSlotKeys: parsedProject.beatmap.unmountedSampleKeys,
+              excludeIndices: collectReferencedSampleIndices(parsedProject.beatmap),
+            },
+          )
+        ) {
+          parsedProject.beatmap = { ...parsedProject.beatmap, sampleFiles: reconciledFiles };
+        }
+      }
 
       if (bundle.audio) {
         await assertOszAudioWithinBudget(bundle.audio.bytes, player.audioContext?.sampleRate ?? 48000);

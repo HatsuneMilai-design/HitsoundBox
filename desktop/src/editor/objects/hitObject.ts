@@ -23,18 +23,20 @@ let nextObjectId = 1;
 /** 8 位十六进制会话前缀：与旧会话的 ho_N id 天然隔离（书签异步引用旧 id 时不会撞车）。 */
 function createSessionPrefix(): string {
   const bytes = new Uint8Array(4);
-  if (globalThis.crypto?.getRandomValues) {
-    globalThis.crypto.getRandomValues(bytes);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
   } else {
     for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
   }
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-const sessionIdPrefix = `ho_${createSessionPrefix()}`;
+// Worker 也会复用节点校验，加载模块时不能调用随机数 API。
+let sessionIdPrefix: string | undefined;
 
 /** 生成编辑器内部物件 id（会话内唯一即可，无需跨会话稳定）。 */
 export function createObjectId(): string {
+  sessionIdPrefix ??= `ho_${createSessionPrefix()}`;
   return `${sessionIdPrefix}_${nextObjectId++}`;
 }
 

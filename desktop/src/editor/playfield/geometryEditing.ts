@@ -1,17 +1,19 @@
 // Geometry is previewed outside the live beatmap and committed once on pointer-up.
 import type { EditorBeatmap } from '../beatmap/editorBeatmap';
-import type { HitObject, HitSoundFlags, PathPoint, SampleBankPair, Slider } from '../beatmap/types';
-import type { EditorCommand } from '../history/commands';
+import type { HitObject, PathPoint, Slider } from '../beatmap/types';
+import { canApplyObjectTime, getSlider, objectTimeKeys, outcome, sameValue, SliderSpanEdit, type EditorCommand, type SpanState } from '../history/commands';
 import { classifyNewSliderPath, decodeSliderAnchors, encodeSliderAnchors, sliderAnchorPointIndices, type SliderAnchor } from '../input/sliderConstruction';
 import { stackOffset } from '../core/stacking';
 import { sliderVelocityAt } from '../objects/hitObject';
 import { generateSliderEventsFor } from '../objects/sliderEvents';
 import { computeSliderPath, positionAt } from '../objects/sliderPath';
 import type { DerivedObject, EditorDerivedState } from './derivedState';
-import type { TransformEntry } from './selectionTransforms';
+import type { TransformEntry, TransformObjectState } from './selectionTransforms';
 
 export interface GeometryPreview {
   objects: readonly HitObject[];
+  /** Whole-map shifts preserve slider velocity because timing points move with the objects. */
+  timeShiftDelta?: number;
   added?: readonly HitObject[];
   removedIds?: readonly string[];
 }
@@ -39,12 +41,22 @@ export class SetSliderGeometryCommand implements EditorCommand {
     this.label = label;
   }
 
-  do(beatmap: EditorBeatmap): void {
-    beatmap.setSliderGeometry(this.id, this.after.curvePoints, this.after.pixelLength);
-  }
-
-  undo(beatmap: EditorBeatmap): void {
-    beatmap.setSliderGeometry(this.id, this.before.curvePoints, this.before.pixelLength);
+  get conflictKeys() { return [`object:${this.id}:sliderGeom`, `object:${this.id}:position`]; }
+  private path = true;
+  private length = true;
+  do(bm: EditorBeatmap) { return this.apply(bm, this.before, this.after); }
+  undo(bm: EditorBeatmap) { return this.apply(bm, this.after, this.before); }
+  private apply(bm: EditorBeatmap, from: SliderGeometry, to: SliderGeometry) {
+    const cur = getSlider(bm, this.id);
+    if (!cur) return outcome(false, 1);
+    let skipped = 0;
+    this.path &&= !sameValue(from.curvePoints, to.curvePoints);
+    this.length &&= from.pixelLength !== to.pixelLength;
+    if (this.path && !sameValue(cur.curvePoints, from.curvePoints)) { this.path = false; skipped++; }
+    if (this.length && cur.pixelLength !== from.pixelLength) { this.length = false; skipped++; }
+    if (!this.path && !this.length) return outcome(false, skipped);
+    bm.setSliderGeometry(this.id, this.path ? to.curvePoints : cur.curvePoints, this.length ? to.pixelLength : cur.pixelLength);
+    return outcome(true, skipped);
   }
 }
 
@@ -166,42 +178,22 @@ export function insertSliderAnchor(anchors: readonly SliderAnchor[], x: number, 
   return result;
 }
 
-export interface SliderSpanSnapshot {
-  spanCount: number;
-  pixelLength: number | null;
-  edgeSounds: HitSoundFlags[];
-  edgeSets: SampleBankPair[];
-}
+export type SliderSpanSnapshot = SpanState;
 
 export function snapshotSliderSpans(slider: Slider): SliderSpanSnapshot {
   return {
     spanCount: slider.spanCount,
     pixelLength: slider.pixelLength,
+    ...(slider.raw && { raw: { ...slider.raw } }),
     edgeSounds: slider.edgeSounds.map((flags) => ({ ...flags })),
     edgeSets: slider.edgeSets.map((sets) => ({ ...sets })),
   };
 }
 
 /** 拖尾一步恢复 spanCount/pixelLength 与完整节点音效表（setSliderSpanCount 补默认值会丢自定义节点音效）。 */
-export class SetSliderSpanStateCommand implements EditorCommand {
-  readonly changesGeometry = true;
-  readonly label = '拖动滑条尾';
-  private readonly id: string;
-  private readonly before: SliderSpanSnapshot;
-  private readonly after: SliderSpanSnapshot;
-
+export class SetSliderSpanStateCommand extends SliderSpanEdit {
   constructor(slider: Slider, after: SliderSpanSnapshot) {
-    this.id = slider.id;
-    this.before = snapshotSliderSpans(slider);
-    this.after = snapshotSliderSpans({ ...slider, ...after });
-  }
-
-  do(beatmap: EditorBeatmap): void {
-    beatmap.setSliderSpanState(this.id, this.after.spanCount, this.after.pixelLength, this.after.edgeSounds, this.after.edgeSets);
-  }
-
-  undo(beatmap: EditorBeatmap): void {
-    beatmap.setSliderSpanState(this.id, this.before.spanCount, this.before.pixelLength, this.before.edgeSounds, this.before.edgeSets);
+    super(slider.id, snapshotSliderSpans(slider), after);
   }
 }
 
@@ -233,6 +225,18 @@ export function applyGeometryPreview(
   const controlPoints = derived.beatmap.controlPoints;
 
   const toDerived = (object: HitObject, base?: DerivedObject): DerivedObject => {
+    if (preview.timeShiftDelta !== undefined && base) {
+      const delta = preview.timeShiftDelta;
+      return {
+        ...base,
+        object,
+        time: object.time,
+        endTime: base.endTime + delta,
+        events: base.events ? base.events.map(ev => ({
+          ...ev, time: ev.time + delta, spanStartTime: ev.spanStartTime + delta,
+        })) : null,
+      };
+    }
     if (object.kind !== 'slider') {
       return {
         object,
@@ -287,27 +291,57 @@ export function applyGeometryPreview(
 export class TransformObjectsCommand implements EditorCommand {
   readonly changesGeometry = true;
   readonly label: string;
-  private readonly entries: readonly TransformEntry[];
-  /** 首次 do 前的物件顺序：do/undo 都按它排序，undo 才能恢复同起始时间物件的原顺序。 */
-  private originalOrder: readonly string[] | null = null;
+  private edits: { entry: TransformEntry; field: keyof TransformObjectState; keys: string[] }[] = [];
 
   constructor(label: string, entries: readonly TransformEntry[]) {
     this.label = label;
-    this.entries = structuredClone(entries);
+    for (const entry of structuredClone(entries)) {
+      const { before, after, id } = entry;
+      if (before.time !== after.time || before.endTime !== after.endTime) {
+        this.edits.push({ entry, field: 'time', keys: objectTimeKeys(id, before) });
+      }
+      for (const field of ['newCombo', 'x', 'y', 'curvePoints', 'pixelLength'] as const) {
+        if (before.curvePoints && (field === 'x' || field === 'y')) continue;
+        if (sameValue(before[field], after[field])) continue;
+        const key = field === 'x' || field === 'y' ? 'position' : field === 'newCombo' ? 'newCombo' : 'sliderGeom';
+        this.edits.push({ entry, field, keys: ['object:' + id + ':' + key] });
+      }
+    }
   }
 
-  do(beatmap: EditorBeatmap): void {
-    if (this.originalOrder === null) this.originalOrder = beatmap.objects.map((object) => object.id);
-    beatmap.applyTransformStates(
-      this.entries.map(({ id, after }) => ({ id, state: after })),
-      this.originalOrder,
-    );
+  retainUnconflicted(conflicts: (key: string) => boolean) {
+    this.edits = this.edits.filter(({ keys }) => !keys.some(conflicts));
+    return !!this.edits.length;
   }
 
-  undo(beatmap: EditorBeatmap): void {
-    beatmap.applyTransformStates(
-      this.entries.map(({ id, before }) => ({ id, state: before })),
-      this.originalOrder ?? beatmap.objects.map((object) => object.id),
-    );
+  get conflictKeys() { return this.edits.flatMap(edit => edit.keys); }
+
+  do(bm: EditorBeatmap) { return this.apply(bm, false); }
+  undo(bm: EditorBeatmap) { return this.apply(bm, true); }
+  private apply(bm: EditorBeatmap, reverse: boolean) {
+    const count = this.edits.length;
+    const changes = new Map<string, TransformObjectState>();
+    this.edits = this.edits.filter(({ entry: { id, before, after }, field }) => {
+      const obj = bm.getObject(id);
+      if (!obj || !(field in obj)) return false;
+      const state: TransformObjectState = changes.get(id) ?? {
+        time: obj.time, x: obj.x, y: obj.y, newCombo: obj.newCombo,
+        ...(obj.kind === 'slider' && snapshotSliderGeometry(obj)),
+        ...(obj.kind === 'spinner' && { endTime: obj.endTime }),
+      };
+      const from = reverse ? after : before, to = reverse ? before : after;
+      if (field === 'time') {
+        if (!canApplyObjectTime(obj, from, to)) return false;
+        state.time = to.time;
+        if (obj.kind === 'spinner') state.endTime = to.endTime;
+      } else {
+        if (!sameValue(state[field], from[field])) return false;
+        Object.assign(state, { [field]: to[field] });
+      }
+      changes.set(id, state);
+      return true;
+    });
+    bm.applyTransformStates([...changes].map(([id, state]) => ({ id, state })));
+    return outcome(!!changes.size, count - this.edits.length);
   }
 }

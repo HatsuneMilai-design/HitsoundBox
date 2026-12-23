@@ -642,6 +642,27 @@ it('reserves sibling indices before baking every standard difficulty and preserv
   expect(sibling.hitObjects[0].hitSample.customIndex).toBe(0);
 });
 
+it('collects only newly added sibling slots in addedSampleFiles without pulling stale sibling snapshots or active additions', async () => {
+  const active = makeBeatmap();
+  active.hitObjects = [createCircle({ x: 0, y: 0, time: 1000 })];
+  const sibling = structuredClone(active);
+  sibling.timingPoints[0].sampleIndex = 1;
+  sibling.sampleFiles['normal-hitclap'] = { kind: 'default', bank: 'normal', name: 'hitclap' };
+  sibling.sampleFiles['soft-hitfinish9'] = { kind: 'default', bank: 'soft', name: 'hitfinish' };
+  const track = makeTrack({ notes: [at(1000)], muted: true });
+  await saveMidiTrack('set-added:hard', track);
+  const result = await bakeMultiDifficultyMidi({
+    projectId: 'set-added', currentId: 'easy', beatmap: active, track,
+    otherDifficulties: [{ id: 'hard', mode: 0, stored: { kind: 'beatmap', beatmap: sibling, formatVersion: 14, sampleMap: {} } }],
+    preload: async () => [], render: async () => fakePcm(), createLoadBase: () => async () => null,
+  });
+  expect(Object.keys(result.addedSampleFiles)).toEqual(['normal-hitnormal3']);
+  expect(result.addedSampleFiles['normal-hitnormal3']).toEqual({ kind: 'embedded', filename: 'normal-hitnormal3.wav' });
+  expect(result.addedSampleFiles['normal-hitclap3']).toBeUndefined();
+  expect(result.addedSampleFiles['soft-hitfinish9']).toBeUndefined();
+  expect(result.addedSampleFiles['normal-hitnormal2']).toBeUndefined();
+});
+
 it('separates chords compressed together from chords split over independent strips', async () => {
   const bm = makeBeatmap();
   bm.hitObjects = [1000, 2000, 3000].map(time => createCircle({ x: 0, y: 0, time }));

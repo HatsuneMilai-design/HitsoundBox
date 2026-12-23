@@ -1,3 +1,4 @@
+import { ensureTimingPointId } from '../beatmap/controlPoints';
 // Phase 8：.osu 无损解析器（EDITOR_MIGRATION_PLAN §H.1，契约方案）。
 // 语义逐条复刻：
 // - osu.Game/Beatmaps/Formats/LegacyDecoder.cs（逐行容错、Section 枚举、StripComments、
@@ -277,7 +278,9 @@ export function parseTimingPointLine(line: string, offset: number, defaults: Tim
 
   if (uninherited && Number.isNaN(beatLength)) throw new LineError('红线 beatLength 不能为 NaN');
 
-  return { time, beatLength, meter, sampleSet, sampleIndex, volume, uninherited, effects, raw: line };
+  const row = { time, beatLength, meter, sampleSet, sampleIndex, volume, uninherited, effects, raw: line };
+  ensureTimingPointId(row);
+  return row;
 }
 
 // ---------------------------------------------------------------------------

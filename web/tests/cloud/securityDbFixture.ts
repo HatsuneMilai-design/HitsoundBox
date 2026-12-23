@@ -17,6 +17,10 @@ export function securityDbFixture() {
         async all() { return { results: sqlite.prepare(sql).all(...args) }; },
         async run() {
           const stmt = sqlite.prepare(sql);
+          // A SELECT in a D1 batch returns its rows without changing the database.
+          if (/^\s*SELECT\b/i.test(sql)) {
+            return { success: true, results: stmt.all(...args), meta: { changes: 0, last_row_id: 0 } };
+          }
           if (stmt.columns().length && /\bRETURNING\b/i.test(sql)) {
             const results = stmt.all(...args);
             const info = sqlite.prepare('SELECT changes() AS changes,last_insert_rowid() AS last_row_id').get()!;

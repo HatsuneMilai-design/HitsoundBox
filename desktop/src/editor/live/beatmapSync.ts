@@ -2,9 +2,37 @@ import { collectEmbeddedFilenames, sameSampleSource } from '../hitsound/composit
 // EditorBeatmap 变更事件 ↔ 协同直播 LiveAtomicOp 双向转换。
 
 import type { EditorBeatmap, EditorBeatmapEvent } from '../beatmap/editorBeatmap';
-import type { BeatmapSampleSource } from '../beatmap/types';
+import { compareTimingPoints } from '../beatmap/controlPoints';
+import type { BeatmapSampleSource, HitObject } from '../beatmap/types';
 import { reserveObjectIds } from '../objects/hitObject';
-import type { LiveAssetRef, LiveAtomicOp } from './protocol';
+import { isValidLiveOp, normalizeLiveTimingPoint, patchedBookmarks, patchedHitObject, patchedTimingPoints, type LiveHitObjectPatch, type LiveAssetRef, type LiveAtomicOp } from './protocol';
+
+function diffObject(before: HitObject, obj: HitObject): LiveHitObjectPatch | null {
+  const patch: LiveHitObjectPatch = { id: obj.id };
+  if (obj.kind !== before.kind) return { id: obj.id, replace: structuredClone(obj) };
+  for (const key of ['time', 'x', 'y', 'comboOffset'] as const) {
+    if (obj[key] !== before[key]) patch[key] = obj[key];
+  }
+  if (obj.sortOrder !== undefined && (patch.time !== undefined || before.sortOrder !== obj.sortOrder)) patch.sortOrder = obj.sortOrder;
+  if (obj.newCombo !== before.newCombo) patch.newCombo = obj.newCombo;
+  const changed = (a: unknown, b: unknown) => a !== b && JSON.stringify(a) !== JSON.stringify(b);
+  if (changed(obj.hitSound, before.hitSound)) patch.hitSound = { ...obj.hitSound };
+  if (changed(obj.hitSample, before.hitSample)) patch.hitSample = structuredClone(obj.hitSample);
+  if (changed(obj.raw, before.raw)) patch.raw = obj.raw ? JSON.stringify(obj.raw) : null;
+  if (obj.kind === 'spinner' && before.kind === 'spinner' && obj.endTime !== before.endTime) patch.endTime = obj.endTime;
+  if (obj.kind === 'slider' && before.kind === 'slider') {
+    if (obj.spanCount !== before.spanCount) patch.spanCount = obj.spanCount;
+    if (obj.pixelLength !== before.pixelLength) patch.pixelLength = obj.pixelLength;
+    if (changed(obj.curvePoints, before.curvePoints)) patch.curvePoints = structuredClone(obj.curvePoints);
+    if (obj.edgeSounds !== before.edgeSounds) obj.edgeSounds.forEach((flags, index) => {
+      if (changed(flags, before.edgeSounds[index])) (patch.edgeSoundPatches ??= []).push({ index, flags: { ...flags } });
+    });
+    if (obj.edgeSets !== before.edgeSets) obj.edgeSets.forEach((sets, index) => {
+      if (changed(sets, before.edgeSets[index])) (patch.edgeSetPatches ??= []).push({ index, sets: { ...sets } });
+    });
+  }
+  return Object.keys(patch).length > 1 ? patch : null;
+}
 
 /**
  * 将本地 EditorBeatmap 的一次批处理变更转换为最小 LiveAtomicOp。
@@ -19,6 +47,9 @@ export function buildLiveOpFromEvents(
   const ops: LiveAtomicOp[] = [];
   let nextSampleFiles = prevSampleFiles;
 
+  if (events.some(e => e.type === 'objects-removed' && !e.objects.length)) {
+    return { op: null, nextSampleFiles: structuredClone(beatmap.data.sampleFiles) };
+  }
   for (const event of events) {
     switch (event.type) {
       case 'objects-added':
@@ -31,29 +62,58 @@ export function buildLiveOpFromEvents(
           ops.push({ kind: 'remove-objects', ids: event.objects.map((o) => o.id) });
         }
         break;
-      case 'objects-updated':
-        if (event.objects.length > 0) {
-          ops.push({ kind: 'update-objects', objects: structuredClone(event.objects) });
+      case 'objects-updated': {
+        const patches = event.before.flatMap(before => {
+          const obj = beatmap.getObject(before.id);
+          const patch = obj && diffObject(before, obj);
+          return patch ? [patch] : [];
+        });
+        if (patches.length) ops.push({ kind: 'patch-objects', patches });
+        break;
+      }
+      case 'control-points-changed': {
+        const { added, updated, removedIds, orderedIds } = event;
+        // Capture final slots once per batch, independent of command or event order.
+        const slots = new Map<string, number>();
+        if (added.length || orderedIds?.size) {
+          const rows = beatmap.controlPoints.rows;
+          for (let i = 0, start = 0; i < rows.length; i++) {
+            if (i && compareTimingPoints(rows[i - 1], rows[i]) !== 0) start = i;
+            if (i !== start || (i + 1 < rows.length && compareTimingPoints(rows[i], rows[i + 1]) === 0)) {
+              slots.set(rows[i].id!, i - start);
+            }
+          }
         }
+        const anchor = (id: string) => slots.has(id) ? { slot: slots.get(id) } : {};
+        if (added.length || updated.length || removedIds.length) ops.push({ kind: 'patch-timing-points', patch: {
+          ...(added.length && { add: added.map(row => ({ ...row, ...anchor(row.id!) })) }),
+          ...(updated.length && { update: updated.map(after => ({
+            id: after.id!, after: { ...after }, ...(orderedIds?.has(after.id!) ? anchor(after.id!) : {}),
+          })) }),
+          ...(removedIds.length && { remove: removedIds.slice() }),
+        } });
         break;
-      case 'control-points-changed':
-        ops.push({ kind: 'replace-timing-points', timingPoints: structuredClone(beatmap.controlPoints.rows) });
+      }
+      case 'bookmarks-changed': {
+        const prev = new Set(event.before), next = new Set(beatmap.data.editor.bookmarks);
+        const add = [...next].filter(ms => !prev.has(ms)), remove = [...prev].filter(ms => !next.has(ms));
+        if (add.length || remove.length) ops.push({ kind: 'patch-bookmarks', ...(add.length && { add }), ...(remove.length && { remove }) });
         break;
-      case 'bookmarks-changed':
-        ops.push({ kind: 'set-bookmarks', bookmarks: [...beatmap.data.editor.bookmarks] });
-        break;
+      }
       case 'sample-files-changed': {
         if (nextSampleFiles !== prevSampleFiles) break;
         const current = beatmap.data.sampleFiles;
-        const keys = new Set([...Object.keys(prevSampleFiles), ...Object.keys(current)]);
+        const touched = new Set(event.changedKeys);
+        const keys = new Set([...Object.keys(prevSampleFiles), ...Object.keys(current), ...touched]);
         for (const key of keys) {
-          if (sameSampleSource(prevSampleFiles[key], current[key])) continue;
+          if (sameSampleSource(prevSampleFiles[key], current[key]) && (current[key] || !touched.has(key))) continue;
           const src = current[key] ?? null;
           // 协议每条 op 仅有一个 asset，多个字节引用随同一个 batch 提交。
           const names = src ? new Set(collectEmbeddedFilenames(src)) : [];
           const assets = [...names].map(name => resolveEmbeddedAsset?.(name)).filter(asset => asset !== undefined);
           for (const asset of assets.length ? assets : [undefined]) {
-            ops.push({ kind: 'set-sample-file', key, source: structuredClone(src), ...(asset ? { asset: { ...asset } } : {}) });
+            ops.push({ kind: 'set-sample-file', key, source: structuredClone(src),
+              ...(src ? {} : { unmounted: !!beatmap.data.unmountedSampleKeys?.includes(key) }), ...(asset ? { asset: { ...asset } } : {}) });
           }
         }
         nextSampleFiles = structuredClone(current);
@@ -86,6 +146,7 @@ export function applyRemoteOpToBeatmap(
   op: LiveAtomicOp,
   onNewEmbeddedAsset?: (asset: LiveAssetRef) => void,
 ): void {
+  if (!isValidLiveOp(op)) return;
   beatmap.beginBatch();
   try {
     applyInner(beatmap, op, onNewEmbeddedAsset, 0);
@@ -115,63 +176,35 @@ function applyInner(
         if (beatmap.getObject(id)) beatmap.removeObject(id);
       }
       break;
-    case 'update-objects': {
-      const timeChanges: import('../timeline/objectTimeDrag').ObjectTimeChange[] = [];
-      for (const obj of op.objects) {
-        const existing = beatmap.getObject(obj.id);
-        if (!existing) continue;
-        // 统一替换物件全部可变字段，保持同一对象 id 以便选择/渲染与事件链路一致。
-        const cloned = structuredClone(obj);
-        if (existing.kind !== cloned.kind) {
-          beatmap.removeObject(existing.id);
-          beatmap.addObject(cloned);
-        } else {
-          const timeChanged = existing.time !== cloned.time;
-          const comboChanged = existing.newCombo !== cloned.newCombo || existing.comboOffset !== cloned.comboOffset;
-          existing.x = cloned.x;
-          existing.y = cloned.y;
-          if (timeChanged) timeChanges.push({ id: existing.id, time: cloned.time, ...(cloned.kind === 'spinner' ? { endTime: cloned.endTime } : {}) });
-          existing.newCombo = Boolean(cloned.newCombo);
-          existing.comboOffset = typeof cloned.comboOffset === 'number' && Number.isFinite(cloned.comboOffset) ? cloned.comboOffset : 0;
-          existing.hitSound = cloned.hitSound;
-          existing.hitSample = cloned.hitSample;
-          if (cloned.raw !== undefined) existing.raw = cloned.raw;
-          else delete existing.raw;
-          if (existing.kind === 'spinner' && cloned.kind === 'spinner') {
-            existing.endTime = cloned.endTime;
-          } else if (existing.kind === 'slider' && cloned.kind === 'slider') {
-            existing.pixelLength = cloned.pixelLength;
-            existing.curvePoints = cloned.curvePoints;
-            existing.edgeSounds = cloned.edgeSounds;
-            existing.edgeSets = cloned.edgeSets;
-            beatmap.setSliderGeometry(existing.id, cloned.curvePoints, cloned.pixelLength);
-            beatmap.setSliderSpanState(existing.id, cloned.spanCount, cloned.pixelLength, cloned.edgeSounds, cloned.edgeSets);
-          } else {
-            beatmap.setObjectPosition(existing.id, cloned.x, cloned.y);
-          }
-          beatmap.setHitSound(existing.id, cloned.hitSound);
-          beatmap.setHitSample(existing.id, cloned.hitSample);
-
-          if (comboChanged) {
-            beatmap.setNewCombo(existing.id, cloned.newCombo);
-          }
+    case 'patch-objects':
+      beatmap.applyPatchedObjects(op.patches.flatMap(patch => {
+        const cur = beatmap.getObject(patch.id);
+        return cur ? [patchedHitObject(cur, patch)] : [];
+      }));
+      break;
+    case 'patch-timing-points':
+      if (op.patch.add?.some(r => r.slot !== undefined) || op.patch.update?.some(r => r.slot !== undefined)) {
+        // Replacement accounts for rows still present in the model.
+        for (const id of op.patch.remove ?? []) {
+          if (!beatmap.getTimingPointById(id)) beatmap.recordRemoteTimingRemoval(id);
         }
+        beatmap.replaceTimingPoints(patchedTimingPoints(beatmap.data.timingPoints, op.patch));
+        break;
       }
-      if (timeChanges.length) beatmap.setObjectTimes(timeChanges, beatmap.objects.map(o => o.id));
+      for (const id of op.patch.remove ?? []) beatmap.recordRemoteTimingRemoval(id);
+      for (const { id, after } of op.patch.update ?? []) beatmap.updateTimingPointById(id, normalizeLiveTimingPoint({ ...after }));
+      for (const row of op.patch.add ?? []) {
+        if (!beatmap.getTimingPointById(row.id!)) beatmap.addTimingPoint(normalizeLiveTimingPoint({ ...row }));
+      }
       break;
-    }
-    case 'replace-timing-points': {
-      beatmap.replaceTimingPoints(op.timingPoints);
-      break;
-    }
-    case 'set-bookmarks':
-      beatmap.setBookmarks(op.bookmarks);
+    case 'patch-bookmarks':
+      beatmap.setBookmarks(patchedBookmarks(beatmap.data.editor.bookmarks, op));
       break;
     case 'set-sample-file':
-      beatmap.setSampleFile(op.key, op.source ? structuredClone(op.source) : null);
+      beatmap.setSampleFile(op.key.toLowerCase(), op.source, { recordUnmounted: op.unmounted });
       if (op.asset) onNewEmbeddedAsset?.(op.asset);
       break;
-    case 'set-general': beatmap.setGeneralSettings(structuredClone(op.general)); break;
+    case 'set-general': beatmap.replaceGeneralSettings(structuredClone(op.general)); break;
     case 'set-colours': beatmap.setColours(structuredClone(op.colours)); break;
     case 'set-background': beatmap.setBackgroundFilename(op.background ?? undefined); break;
     case 'set-difficulty':

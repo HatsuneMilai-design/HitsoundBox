@@ -6,7 +6,7 @@ import { confirmDialog } from '@/components/ui/confirm-dialog';
 // - cacheNow：自动缓存（600ms 防抖）只写本机记录，不清 dirty——「编辑过但没保存」以显式保存为准；
 // - snapshotNow：cacheNow + 写快照（导入 = 基线；替换地图时放弃旧修改可退回快照）；
 // - saveNow（Ctrl+S / 文件 → 保存到本地 / 离开弹窗）：snapshotNow + markSaved；桌面端同步写入本地 Songs 文件夹；不自动上传云端；
-// - saveCloudNow（文件 → 保存到云端 / 网页端状态按钮）：snapshotNow + markSaved + 显式上传云端，成功后标 cloudSyncedAt。
+// - saveCloudNow（文件 → 保存到云端 / 网页端状态按钮）：保存快照并上传，成功后标记已保存和 cloudSyncedAt。
 // 最近打开的一份保留，站内换页仅暂存，不改保存点；其它已同步旧缓存可清理。
 
 import { useEffect, useRef, type MutableRefObject } from 'react';
@@ -20,6 +20,7 @@ import {
   refreshCurrentEntry,
   type DifficultyEntry,
   type DifficultySet,
+  type StoredDifficulty,
 } from './beatmap/difficultySet';
 import {
   applySharedMetadataPatch,
@@ -35,25 +36,41 @@ import {
   type SongSetupErrorField,
 } from './beatmap/songSetup';
 import type { EditorBeatmap } from './beatmap/editorBeatmap';
-import type { CloudApi, CloudSaveList } from './cloud/cloudApi';
+import { CloudApiError, type CloudApi, type CloudSaveList } from './cloud/cloudApi';
 import { buildCloudBundle, downloadCloudSave, uploadCloudBundle, writeRestoredFile, type RestoredFile } from './cloud/cloudBundle';
 import { osuExportFilename } from './export/osuWriter';
+import { collectReferencedSampleIndices, reconcileUnlinkedEmbeddedSampleFiles } from './hitsound/sampleGroups';
 import type { EditorSelection } from './core/selection';
 import type { EditorHistory } from './history/history';
 import { collectReferencedEntryKeys } from './hitsound/libraryBinding';
 import { stopPreviewSlideLoop } from './hitsound/slideLoop';
-import { baseName } from './import/fileNames';
+import { baseName, samplePathKey } from './import/fileNames';
 import type { OsuParseResult } from './import/osuParser';
 import type { EditorDerivedState } from './playfield/derivedState';
 import { discardToSnapshot, isCloudSynced, writeLocalCache } from './persistence/localCache';
-import type { EditorProjectStore, ProjectAssetStore, StoredProject } from './persistence/localStore';
+import { parseLiveStoredDifficulty } from './live/liveDifficulty';
+import type { LiveHostRejoinContext } from './live/liveSession';
+import type { LiveMapSnapshot } from './live/protocol';
+import type { LiveViewerAssetsSnapshot } from './live/liveViewerAssets';
+import { createMemoryBackend, EditorProjectStore, ProjectAssetStore, type StoredProject, type StoredProjectAssets } from './persistence/localStore';
 import { switchDifficulty } from './persistence/difficultySwitch';
 import { resolveStoredBackground } from './persistence/beatmapFiles';
 import { PROJECT_FILE_VERSION, projectNameOf } from './persistence/projectFile';
 import { buildSampleMap } from './persistence/sampleMap';
 import { visibleMsToZoom, type TimelineViewport } from './timeline/viewport';
 import { EMPTY_SAVE_STATUS, type SaveStatus } from './persistence/saveStatus';
-import { copyMidiTrack, deleteMidiTrack, midiTrackKey, migrateMidiTrackKey } from './midi/midiStore';
+import { copyMidiTrack, deleteMidiTrack, loadMidiTrackForBackup, saveMidiTrack, midiTrackKey, migrateMidiTrackKey } from './midi/midiStore';
+
+const FILE_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+async function computeStableLiveProjectId(beatmap: EditorBeatmap, audioFilename: string) {
+  const { beatmapSetId, artist, title, creator } = beatmap.data.metadata;
+  const fields = [artist, title, creator, audioFilename].map(value => value.trim());
+  const seed = beatmapSetId > 0 ? 'set:' + beatmapSetId : fields.some(Boolean) ? 'meta:' + JSON.stringify(fields) : null;
+  if (!seed) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed));
+  return 'live_p_' + Array.from(new Uint8Array(digest, 0, 16), byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 type FallbackAssetSave = void | (() => void) | { commit?: () => void; revision?: number };
 
@@ -72,6 +89,11 @@ export interface ProjectOpsDeps {
   isImporting?: () => boolean;
   /** 当前展示的是否为直播观众远端谱面（不把远端多难度列表写入无本地资产的 IndexedDB 记录）。 */
   isLiveViewerMap?: () => boolean;
+  isLiveHost?: () => boolean;
+  getLiveMapId?: () => string | null;
+  waitForViewerAssets?: () => Promise<void>;
+  waitForHostAssets?: () => Promise<void>;
+  getLiveViewerAssets?: () => LiveViewerAssetsSnapshot;
   /** 显式保存时把内存兜底资产（如直播观众已同步的音频/背景/内嵌音效）写入 assetStore。 */
   persistFallbackAssets?: (projectId: string) => Promise<FallbackAssetSave>;
   /** 本地/云端/收件谱面装入后通知 EditorView 退出直播远端谱面标记。 */
@@ -116,9 +138,13 @@ export interface ProjectOpsDeps {
   /** 桌面客户端本地保存：将当前谱面完整文件写入客户端 Songs/<谱面文件夹>/。 */
   saveLocalFolder?: (opts: {
     record: StoredProject;
+    assets: ProjectAssetStore;
+    isCurrent: () => boolean;
     boundFolderPath: string | null;
     target: LocalSaveTarget;
     sourceFolderPath: string | null;
+    sourceGeneration?: number;
+    isLiveCopy?: boolean;
   }) => Promise<LocalFolderSave>;
 
   chooseLocalSaveTarget?: (ctx: {
@@ -131,7 +157,7 @@ export interface ProjectOpsDeps {
 }
 
 // An IndexedDB path alone cannot restore the native process's source-folder approval.
-const sessionApprovedSourceFolders = new Set<string>();
+const sessionSourceApprovals = new Map<string, { folder: string; generation: number }>();
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -144,6 +170,24 @@ interface LocalFolderSave {
 }
 
 export type LocalSaveTarget = 'client' | 'source';
+
+export async function loadLocalSiblings(assets: ProjectAssetStore, pid: string, set: DifficultySet) {
+  const siblings: { id: string; mode: number; filename: string; stored: StoredDifficulty }[] = [];
+  const missing: string[] = [];
+  for (const entry of set.entries) {
+    if (entry.id === set.currentId) continue;
+    const stored = await assets.loadDifficulty(pid, entry.id).catch(() => null);
+    if (!stored) missing.push(entry.version.trim() || entry.filename || entry.id);
+    else siblings.push({ id: entry.id, mode: entry.mode, filename: entry.filename, stored });
+  }
+  if (missing.length) throw new Error('无法读取以下难度，已取消保存：' + missing.join('、'));
+  return siblings;
+}
+
+export async function canKeepLocal(cache: Promise<unknown>, flush: Promise<boolean>, hasContent: boolean) {
+  const [record, midiFlushed] = await Promise.all([cache.catch(() => null), flush.catch(() => false)]);
+  return Boolean((record || !hasContent) && midiFlushed);
+}
 
 export function useProjectOps(deps: ProjectOpsDeps) {
   const {
@@ -190,13 +234,16 @@ export function useProjectOps(deps: ProjectOpsDeps) {
    */
   const lastRecordTime = useRef(0);
   const modelGeneration = useRef(0);
-  const pendingScratchIdRef = useRef<{ id: string; generation: number } | null>(null);
+  // 同一工程 ID 也能重开不同版本。切换同谱面集的难度时则继续共用正在读取的音轨。
+  const projectLoadSeq = useRef(0);
+  const pendingScratchIdRef = useRef<{ id: string; generation: number; flushedRevision: number } | null>(null);
   const aliveRef = useRef(true);
   const openingRef = useRef<AbortController | null>(null);
   const trackNameRef = useRef(trackName);
   const localFolderPathRef = useRef<string | null>(null);
   const legacyFolderNameRef = useRef<string | null>(null);
   const localSourceFolderRef = useRef<string | null>(null);
+  const sourceGenerationRef = useRef<number | undefined>(undefined);
   const audioReplacedRef = useRef(false);
   const rememberedSaveTargetRef = useRef<LocalSaveTarget | null>(null);
   const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -216,6 +263,102 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   };
   const statusCallback = useRef(deps.onSaveStatus);
   useEffect(() => { statusCallback.current = deps.onSaveStatus; }, [deps.onSaveStatus]);
+  const liveCloudCopyRef = useRef(false);
+  // 副本来源跨越离房、分配普通 p_ ID 和重启；与当前房主写权限分开保存。
+  const isLiveCopyRef = useRef(false);
+  // 删除最后一版后只记住原文件键，null 修订号不能作为已上传凭据。
+  const lastCloudSyncedRef = useRef<{ projectId: string; revision: number | null; userId: number } | null>(null);
+  const liveOwner = useRef<{ id: string; userId: number } | null>(null);
+  const viewerCopyId = useRef<string | null>(null);
+  const promoting = useRef(false);
+
+  const releaseLiveProject = () => {
+    modelGeneration.current++;
+    pendingScratchIdRef.current = null;
+    liveCloudCopyRef.current = false;
+    liveOwner.current = null;
+    viewerCopyId.current = null;
+  };
+
+  const resetForLiveProject = (opts?: { keepLiveCloudCopy?: boolean }) => {
+    isLiveCopyRef.current = true;
+    lastCloudSyncedRef.current = null;
+    if (!opts?.keepLiveCloudCopy) releaseLiveProject();
+    else {
+      modelGeneration.current++;
+      pendingScratchIdRef.current = null;
+      viewerCopyId.current = null;
+    }
+    projectIdRef.current = null;
+    createdAtRef.current = null;
+    localSourceFolderRef.current = null;
+    sourceGenerationRef.current = undefined;
+    localFolderPathRef.current = null;
+    legacyFolderNameRef.current = null;
+    rememberedSaveTargetRef.current = null;
+    audioReplacedRef.current = false;
+    setCurrentProjectId(null);
+    setLastSavedAt(0);
+    statusCallback.current?.(EMPTY_SAVE_STATUS);
+  };
+
+  const saveContext = () => {
+    const generation = modelGeneration.current, mapId = deps.getLiveMapId?.();
+    const difficultyId = difficultySetRef.current?.currentId;
+    const viewer = !!deps.isLiveViewerMap?.();
+    const context = {
+      generation, viewer, projectId: projectIdRef.current,
+      current: () => aliveRef.current && generation === modelGeneration.current &&
+        mapId === deps.getLiveMapId?.() && difficultyId === difficultySetRef.current?.currentId &&
+        viewer === !!deps.isLiveViewerMap?.() && context.projectId === projectIdRef.current,
+    };
+    return context;
+  };
+
+  const isLocalBound = () => !!(localSourceFolderRef.current || localFolderPathRef.current || legacyFolderNameRef.current);
+  const ownsCopy = () => liveCloudCopyRef.current && liveOwner.current?.id === projectIdRef.current &&
+    liveOwner.current?.userId === getUser()?.id && !isLocalBound();
+  const blocked = () => promoting.current || ((deps.isLiveHost?.() || liveCloudCopyRef.current) && !ownsCopy());
+
+  const prepareLiveCopy = async (viewer: boolean, id: string, valid: () => boolean, preservedCreatedAt?: number) => {
+    const source = projectIdRef.current;
+    const files: StoredProjectAssets = !viewer && source ? await assetStore.snapshotAllFor(source) : {
+      audio: null, background: null, backgroundFiles: [], embeddedSamples: [], difficulties: [], extraFiles: [],
+    };
+    if (!valid()) throw new Error('谱面已切换');
+    const memory = deps.getLiveViewerAssets?.();
+    if (memory) {
+      files.audio ??= memory.audio;
+      files.background ??= memory.background;
+      if (viewer && files.background) files.backgroundFiles.push(files.background);
+      const samples = new Map(files.embeddedSamples.map(f => [samplePathKey(f.filename), f]));
+      for (const [key, f] of samples) if (memory.isRemovedEmbeddedSample?.(f.filename)) samples.delete(key);
+      for (const f of memory.listEmbeddedSamples?.() ?? []) samples.set(samplePathKey(f.filename), f);
+      files.embeddedSamples = [...samples.values()];
+    }
+    const set = !viewer && difficultySetRef.current;
+    const now = Math.max(Date.now(), lastRecordTime.current + 1);
+    const audio = files.audio?.filename || beatmap.data.general.audioFilename || (!viewer && trackNameRef.current);
+    const record: StoredProject = {
+      id, version: PROJECT_FILE_VERSION, name: projectNameOf(beatmap.data.metadata),
+      ...(viewer || isLiveCopyRef.current || id.startsWith('live_p_') ? { isLiveCopy: true } : {}),
+      ...(viewer && viewerCopyId.current === id && localFolderPathRef.current
+        ? { localFolderPath: localFolderPathRef.current } : {}),
+      beatmap: structuredClone(beatmap.data), formatVersion: derived.formatVersion,
+      sampleMap: buildSampleMap(collectReferencedEntryKeys(beatmap.data), sampleMapRef.current),
+      audioRef: audio ? { filename: audio } : null,
+      embeddedSamples: files.embeddedSamples.map(f => f.filename),
+      extraFiles: viewer ? [] : [...extraFilesRef.current],
+      difficultySet: set ? structuredClone(refreshCurrentEntry(set, beatmap.data)) : null,
+      createdAt: preservedCreatedAt ?? (viewer && viewerCopyId.current === id ? createdAtRef.current : null) ?? now,
+      updatedAt: now, unsavedChanges: false,
+    };
+    const backend = createMemoryBackend();
+    await new EditorProjectStore(backend).replaceWithAssets(record, files);
+    const assets = new ProjectAssetStore(backend);
+    return { record, files, assets };
+  };
+
   const buildRecord = (now: number): StoredProject | null => {
     const hadProjectId = projectIdRef.current !== null;
     if (!projectIdRef.current && beatmap.objects.length === 0 && beatmap.data.timingPoints.length === 0) return null;
@@ -246,6 +389,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       createdAt: createdAtRef.current,
       updatedAt: lastRecordTime.current,
       unsavedChanges: history.dirty,
+      ...(isLiveCopyRef.current ? { isLiveCopy: true } : {}),
       ...(localFolderPathRef.current ? { localFolderPath: localFolderPathRef.current } :
         legacyFolderNameRef.current ? { localFolderName: legacyFolderNameRef.current } : {}),
       ...(localSourceFolderRef.current ? { localSourceFolder: localSourceFolderRef.current } : {}),
@@ -253,18 +397,28 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   };
 
   /** 自动缓存：只写本机记录（不清 dirty）。删到完全空白且从没保存过 → 本机这份整份删掉，下次有内容时另起一份。 */
-  const cacheWithRevision = async () => {
+  const cacheWithRevision = async (context = saveContext()) => {
+    if (blocked() || !context.current()) return null;
     const revision = history.revision, generation = modelGeneration.current;
     const hadProjectId = projectIdRef.current !== null;
+    // buildRecord 会分配工程 ID。必须先把仍绑定 scratch 的 MIDI 刷入原键。
+    if (!hadProjectId && deps.flushMidiTrack && pendingScratchIdRef.current?.flushedRevision !== revision) {
+      const flushed = await deps.flushMidiTrack().catch(() => false);
+      if (!context.current() || blocked() || revision !== history.revision) return null;
+      if (!flushed) {
+        toast.error('MIDI 轨道未能保存，请检查本机存储后重试');
+        return null;
+      }
+    }
     let scratchPending = !hadProjectId;
     const record = buildRecord(Date.now());
     if (!record) return null;
-    const current = () => aliveRef.current && projectIdRef.current === record.id && generation === modelGeneration.current && revision === history.revision;
+    context.projectId = record.id;
+    const valid = () => context.current() && !blocked();
+    const current = () => valid() && revision === history.revision;
     try {
       if (!hadProjectId) {
-        if (pendingScratchIdRef.current?.id !== record.id && await deps.flushMidiTrack?.() === false) {
-          throw new Error('MIDI 轨道未保存');
-        }
+        if (!valid()) return null;
         const diffId = difficultySetRef.current?.currentId ?? 'main';
         const fromKey = midiTrackKey('scratch', diffId);
         const toKey = midiTrackKey(record.id, diffId);
@@ -273,8 +427,9 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         }
         scratchPending = false;
       }
-      const writeResult = await enqueueLocalWrite(() => writeLocalCache(projectStore, assetStore, record));
-      if (!aliveRef.current) return null;
+      if (!valid()) return null;
+      const writeResult = await enqueueLocalWrite(async () => valid() ? writeLocalCache(projectStore, assetStore, record) : null);
+      if (!valid()) return null;
       if (writeResult === 'dropped') {
         if (projectIdRef.current === record.id) {
           pendingScratchIdRef.current = null;
@@ -298,17 +453,28 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     return { record, revision };
   };
 
-  const cacheNow = async () => (await cacheWithRevision())?.record ?? null;
+  // 上传完成前历史仍为 dirty。同一工程、同一修订的自动缓存复用上传前的本机写入，
+  // 保持 updatedAt 与待确认快照一致。新编辑仍立即排队落盘。
+  const pendingCloudCache = useRef<{ current: () => boolean; write: ReturnType<typeof cacheWithRevision> } | null>(null);
+  const cacheNow = async () => {
+    const pending = pendingCloudCache.current;
+    const saved = await (pending?.current() ? pending.write : cacheWithRevision());
+    return saved?.record ?? null;
+  };
 
   /** 保存点：缓存 + 快照（导入后的基线 / 显式保存）。 */
-  const snapshotWithRevision = async () => {
+  const snapshotWithRevision = async (context = saveContext()) => {
     const generation = modelGeneration.current;
-    const saved = await cacheWithRevision();
-    if (!saved) return null;
+    const saved = await cacheWithRevision(context);
+    if (!saved || !context.current()) return null;
     const { record, revision } = saved;
     try {
       const snapAssets = await assetStore.snapshotAllFor(record.id);
-      await enqueueLocalWrite(() => projectStore.saveSnapshotWithAssets(record, snapAssets));
+      if (!context.current()) return null;
+      await enqueueLocalWrite(async () => {
+        if (context.current() && !blocked()) await projectStore.saveSnapshotWithAssets(record, snapAssets);
+      });
+      if (!context.current() || blocked()) return null;
     } catch (err) {
       if (projectIdRef.current === record.id && generation === modelGeneration.current && revision === history.revision) {
         statusCallback.current?.({ local: { projectId: record.id, revision, at: record.updatedAt, error: `保存点写入失败：${errMsg(err)}` } });
@@ -321,7 +487,40 @@ export function useProjectOps(deps: ProjectOpsDeps) {
 
   const snapshotNow = async () => (await snapshotWithRevision())?.record ?? null;
 
-  const snapshotForSave = async (generation: number) => {
+  const snapshotForSave = async (
+    context: ReturnType<typeof saveContext>,
+    { deferSnapshot = false, folder = false }: { deferSnapshot?: boolean; folder?: boolean } = {},
+  ) => {
+    const { generation, viewer } = context;
+    const valid = () => context.current() && !isImporting?.() && !blocked();
+    if (!valid()) return null;
+    if (viewer) {
+      try {
+        await deps.waitForViewerAssets?.();
+        if (!valid()) return null;
+        if (deps.getLiveViewerAssets) {
+          const revision = history.revision;
+          const copy = await prepareLiveCopy(true, viewerCopyId.current ?? 'p_' + crypto.randomUUID(), valid);
+          if (!valid() || revision !== history.revision) return null;
+          const publish = async () => {
+            if (!valid() || revision !== history.revision) return false;
+            const { record, files } = copy;
+            await projectStore.replaceWithAssets(record, files);
+            if (!valid()) return false;
+            projectIdRef.current = context.projectId = viewerCopyId.current = record.id;
+            createdAtRef.current = record.createdAt;
+            lastRecordTime.current = record.updatedAt;
+            setCurrentProjectId(record.id);
+            statusCallback.current?.({ local: { projectId: record.id, revision, at: record.updatedAt } });
+            return true;
+          };
+          return { ...copy, revision, publish };
+        }
+      } catch (err) {
+        toast.error(errMsg(err));
+        return null;
+      }
+    }
     const beforeFlush = history.revision;
     if (await deps.flushMidiTrack?.().catch(() => false) === false) {
       toast.error('MIDI 轨道未能保存，请检查本机存储后重试');
@@ -335,14 +534,46 @@ export function useProjectOps(deps: ProjectOpsDeps) {
           return null;
         }
       }
-      return generation === modelGeneration.current ? snapshotWithRevision() : null;
+      if (deferSnapshot && (folder || !context.viewer)) {
+        if (!valid()) return null;
+        const revision = history.revision;
+        const write = cacheWithRevision(context);
+        if (!folder) pendingCloudCache.current = { current: () => valid() && history.revision === revision, write };
+        const saved = await write;
+        if (!saved || !valid()) return null;
+        const snapAssets = await assetStore.snapshotAllFor(saved.record.id);
+        if (!valid()) return null;
+        const publish = async () => {
+          if (!folder && !valid()) return false;
+          try {
+            return await enqueueLocalWrite(async () => {
+              const { record } = saved;
+              if (folder) {
+                // A receipt may arrive after opening another project. Bind only the
+                // original record, never resurrect a deletion or replace a newer baseline.
+                const latest = await projectStore.load(record.id);
+                if (!latest || latest.createdAt !== record.createdAt || latest.updatedAt < record.updatedAt ||
+                    (await projectStore.snapshotTime(record.id) ?? 0) > record.updatedAt) return false;
+              } else if (!valid()) return false;
+              await projectStore.saveSnapshotWithAssets(record, snapAssets);
+              return valid();
+            });
+          } catch (err) {
+            toast.error(`保存点写入失败：${errMsg(err)}`);
+            return false;
+          }
+        };
+        return { ...saved, assets: assetStore, publish };
+      }
+      const saved = valid() ? await snapshotWithRevision(context) : null;
+      return saved && valid() ? { ...saved, assets: assetStore, publish: async () => valid() } : null;
     };
-    if (generation !== modelGeneration.current) return null;
+    if (!valid()) return null;
     if (!deps.persistFallbackAssets) return snapshotAfterFlush();
 
     const targetId = projectIdRef.current ?? `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     // Whichever cacheNow builds the first record also owns scratch MIDI migration.
-    if (!projectIdRef.current) pendingScratchIdRef.current = { id: targetId, generation };
+    if (!projectIdRef.current) pendingScratchIdRef.current = { id: targetId, generation, flushedRevision: beforeFlush };
     try {
       let persisted: FallbackAssetSave;
       try {
@@ -351,16 +582,30 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         toast.error(`写入本机资源失败：${errMsg(err)}`);
         return null;
       }
-      if (generation !== modelGeneration.current ||
+      if (!context.projectId && projectIdRef.current === targetId && pendingScratchIdRef.current?.id === targetId) {
+        context.projectId = targetId;
+      }
+      if (!valid() ||
           (projectIdRef.current ?? pendingScratchIdRef.current?.id) !== targetId) return null;
       const saved = await snapshotAfterFlush();
-      if (saved?.record.id !== targetId || generation !== modelGeneration.current) return null;
+      if (saved?.record.id !== targetId || !valid()) return null;
       const { commit, revision } = typeof persisted === 'function' ? { commit: persisted } : persisted ?? {};
+      const next = revision !== undefined && saved.revision > revision ? { ...saved, revision } : saved;
+      if (deferSnapshot) {
+        return {
+          ...next,
+          publish: async () => {
+            if (!await next.publish()) return false;
+            commit?.();
+            return true;
+          },
+        };
+      }
       commit?.();
       // The snapshot may include edits newer than the last verified asset batch.
-      return revision !== undefined && saved.revision > revision ? { ...saved, revision } : saved;
+      return next;
     } finally {
-      pendingScratchIdRef.current = null;
+      if (pendingScratchIdRef.current?.generation === generation) pendingScratchIdRef.current = null;
     }
   };
 
@@ -411,9 +656,130 @@ export function useProjectOps(deps: ProjectOpsDeps) {
    * 本地保存（Ctrl+S / 文件 → 保存到本地 / 离开弹窗）：保存点 + markSaved；
    * 桌面客户端同步写入本地 Songs/<谱面文件夹>/，不自动上传云端。
    */
+  const guardedApi = (valid: () => boolean): CloudApi => {
+    const check = () => { if (!valid()) throw new Error('谱面或登录身份已变化，请重新保存'); };
+    return { ...cloudApi,
+      missingBlobs: (shas) => { check(); return cloudApi.missingBlobs(shas); },
+      putBlob: (sha, blob) => { check(); return cloudApi.putBlob(sha, blob); },
+      createSave: (body) => { check(); return cloudApi.createSave(body); },
+    };
+  };
+
+  const promoteLocalMapToLiveCloudCopy = async (): Promise<
+    { ok: true; projectId: string; fileKey: string } | { ok: false; reason: string }
+  > => {
+    const userId = getUser()?.id;
+    if (userId == null) return { ok: false, reason: '请先登录 osu! 账号后再开启直播（本地谱面需先上传云端副本）' };
+    const context = saveContext();
+    if (ownsCopy() && context.projectId) return { ok: true, projectId: context.projectId, fileKey: context.projectId };
+    if (promoting.current || uploadingRef.current || switchingRef.current || isImporting?.() || context.viewer) {
+      return { ok: false, reason: '当前谱面正在切换或保存，请稍后重试' };
+    }
+    const revision = history.revision;
+    const valid = () => context.current() && !isImporting?.() && history.revision === revision && getUser()?.id === userId;
+    const check = () => { if (!valid()) throw new Error('谱面或登录身份已变化，请重试'); };
+    promoting.current = true;
+    try {
+      const currentId = context.projectId;
+      const synced = lastCloudSyncedRef.current;
+      const candidate = !isLocalBound() && currentId && FILE_KEY_RE.test(currentId) ? currentId : null;
+      if (candidate && synced?.projectId === candidate && synced.revision === revision && synced.userId === userId && !history.dirty) {
+        isLiveCopyRef.current = true;
+        liveOwner.current = { id: candidate, userId };
+        liveCloudCopyRef.current = true;
+        return { ok: true, projectId: candidate, fileKey: candidate };
+      }
+      // 本机同步时间不含账号和修订号，跨会话仍要让服务端比对 manifest。
+      const storedCurrent = candidate ? await projectStore.load(candidate) : null;
+      check();
+      const alreadyCloudBacked = candidate && (candidate.startsWith('live_p_') ||
+        synced?.projectId === candidate || storedCurrent?.cloudSyncedAt !== undefined);
+      await deps.waitForHostAssets?.();
+      check();
+      const stableId = alreadyCloudBacked ? null : await computeStableLiveProjectId(
+        beatmap, beatmap.data.general.audioFilename || trackNameRef.current || '',
+      );
+      check();
+      let id = alreadyCloudBacked ? candidate : stableId ?? 'live_p_' + crypto.randomUUID();
+      let existingLive = alreadyCloudBacked ? null : await projectStore.load(id);
+      check();
+      const hasLocalChanges = (target: StoredProject) => target.unsavedChanges ||
+        target.cloudSyncedAt === undefined || target.updatedAt > target.cloudSyncedAt;
+      if (existingLive && hasLocalChanges(existingLive)) {
+        id = 'live_p_' + crypto.randomUUID();
+        existingLive = null;
+      }
+      // createdAt 参与清单哈希，确定性副本在缓存清理后也要沿用同一默认值。
+      const preservedCreatedAt = alreadyCloudBacked ? createdAtRef.current ?? storedCurrent?.createdAt
+        : id === stableId ? existingLive?.createdAt ?? 1 : undefined;
+      const { record, files, assets } = await prepareLiveCopy(false, id, valid, preservedCreatedAt);
+      check();
+      const bg = record.beatmap.events.background;
+      if (bg && !await resolveStoredBackground(assets, id, bg)) throw new Error('缺少工程背景：' + bg);
+      check();
+      for (const name of embeddedNamesRef.current) {
+        if (!record.embeddedSamples?.some(f => samplePathKey(f) === samplePathKey(name))) throw new Error('缺少内嵌音效：' + name);
+      }
+      if (await deps.flushMidiTrack?.() === false) throw new Error('MIDI 轨道未能保存');
+      check();
+      const bundle = await buildCloudBundle(record, assets, alreadyCloudBacked ? id : (currentId ?? 'scratch'));
+      check();
+      const uploaded = await uploadCloudBundle(guardedApi(valid), bundle, { fileKey: id, name: record.name });
+      check();
+      if (!alreadyCloudBacked) {
+        const latestTarget = await projectStore.load(id);
+        check();
+        if (latestTarget && (hasLocalChanges(latestTarget) || (existingLive && latestTarget.updatedAt !== existingLive.updatedAt))) {
+          throw new Error('直播副本正在被其他窗口修改，请重试');
+        }
+      }
+      // 新副本的 MIDI 独立存储，全部同步成功后再标记工程和快照。
+      await projectStore.replaceWithAssets(alreadyCloudBacked ? { ...record, cloudSyncedAt: record.updatedAt } : record, files);
+      check();
+      if (!alreadyCloudBacked) {
+        for (const diff of record.difficultySet?.entries.map(e => e.id) ?? ['main']) {
+          const from = midiTrackKey(currentId ?? 'scratch', diff), to = midiTrackKey(id, diff);
+          if (!from || !to || from === to) continue;
+          const track = await loadMidiTrackForBackup(from);
+          check();
+          if (track) {
+            if (!await copyMidiTrack(from, to)) throw new Error('MIDI 轨道同步失败');
+          } else await deleteMidiTrack(to);
+          check();
+        }
+        await projectStore.markCloudSynced(id, record.updatedAt);
+        check();
+        resetForLiveProject();
+        projectIdRef.current = id;
+        setCurrentProjectId(id);
+        history.clear();
+      }
+      createdAtRef.current = record.createdAt;
+      lastRecordTime.current = record.updatedAt;
+      isLiveCopyRef.current = true;
+      liveOwner.current = { id, userId };
+      liveCloudCopyRef.current = true;
+      history.markSaved();
+      lastCloudSyncedRef.current = { projectId: id, revision: history.revision, userId };
+      setDirty(history.dirty);
+      setLastSavedAt(record.updatedAt);
+      const stamp = { projectId: id, revision: history.revision, at: record.updatedAt };
+      statusCallback.current?.({ local: stamp, cloud: { ...stamp, userId } });
+      if (!uploaded.unchanged) void refreshCloudSaves();
+      return { ok: true, projectId: id, fileKey: id };
+    } catch (err) {
+      return { ok: false, reason: errMsg(err) };
+    } finally {
+      promoting.current = false;
+    }
+  };
+
   const saveNow = async (): Promise<boolean> => {
+    if (liveCloudCopyRef.current) return saveCloudNow();
     if (switchingRef.current) { toast.info('当前正在切换或新建难度，请稍等'); return false; }
     if (isImporting?.()) return false;
+    if (blocked()) { toast.error('尚未建立当前账号的直播云端副本'); return false; }
+    const context = saveContext();
     if (uploadingRef.current) { toast.info('上一次保存还未完成，请稍等'); return false; }
     if (beatmap.objects.length === 0 && beatmap.data.timingPoints.length === 0) {
       toast.warning('还没有谱面可保存（先导入 .osz / .osu）'); return false;
@@ -421,9 +787,10 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     uploadingRef.current = true; // Include the source target prompt, even when cancelled.
     try {
       let saveTarget: LocalSaveTarget = 'client';
-      const sourcePath = localSourceFolderRef.current;
+      const sourcePath = context.viewer || isLiveCopyRef.current ? null : localSourceFolderRef.current;
+      const sourceGeneration = sourceGenerationRef.current;
       let pendingRememberTarget: LocalSaveTarget | null = null;
-      if (!sourcePath || !sessionApprovedSourceFolders.has(sourcePath.trim().toLowerCase())) {
+      if (!sourcePath || sourceGeneration === undefined) {
         if (rememberedSaveTargetRef.current === 'source') rememberedSaveTargetRef.current = null;
       } else if (deps.saveLocalFolder) {
         if (rememberedSaveTargetRef.current) {
@@ -435,16 +802,15 @@ export function useProjectOps(deps: ProjectOpsDeps) {
             sourceFolderPath: sourcePath,
             mapName,
           });
-          if (!choice) return false;
+          if (!choice || !context.current()) return false;
           saveTarget = choice.target;
           pendingRememberTarget = choice.dontRemindThisMap ? choice.target : null;
         }
       }
-      const generation = modelGeneration.current;
-      const saved = await snapshotForSave(generation);
-      if (!saved) return false;
+      const saved = await snapshotForSave(context, { deferSnapshot: !!deps.saveLocalFolder, folder: !!deps.saveLocalFolder });
+      const sameModel = () => context.current() && !isImporting?.() && !blocked();
+      if (!saved || !sameModel()) return false;
       const { record, revision } = saved;
-      const sameModel = () => projectIdRef.current === record.id && generation === modelGeneration.current && !isImporting?.();
       const current = () => sameModel() && history.revision === revision;
 
       if (deps.saveLocalFolder) {
@@ -452,13 +818,21 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         try {
           savedFolder = await deps.saveLocalFolder({
             record,
-            boundFolderPath: localFolderPathRef.current ?? legacyFolderNameRef.current,
+            assets: saved.assets,
+            isCurrent: context.viewer ? current : sameModel,
+            boundFolderPath: context.viewer ? record.localFolderPath ?? null : localFolderPathRef.current ?? legacyFolderNameRef.current,
             target: saveTarget,
             sourceFolderPath: sourcePath,
+            ...(saveTarget === 'source' ? { sourceGeneration } : {}),
+            isLiveCopy: context.viewer || record.isLiveCopy || record.id.startsWith('live_p_'),
           });
         } catch (err) {
           if (saveTarget === 'source' && rememberedSaveTargetRef.current === 'source' && sameModel()) {
             rememberedSaveTargetRef.current = null;
+          }
+          if (sameModel()) {
+            if (!history.dirty) history.markUnsaved();
+            setDirty(true);
           }
           toast.error(`保存到本地文件夹失败：${errMsg(err)}`);
           return false;
@@ -468,7 +842,9 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         if (saveTarget === 'source' && receipt && record.difficultySet && record.localSourceFolder === sourcePath) {
           const bind = (set: DifficultySet) =>
             bindWrittenSourceNames(set, receipt.ids, receipt.osuNames, receipt.writtenOsuNames);
-          if (bind(record.difficultySet) !== record.difficultySet) {
+          const bound = bind(record.difficultySet);
+          if (bound !== record.difficultySet) {
+            record.difficultySet = bound;
             const active = difficultySetRef.current;
             if (active && sameModel() && localSourceFolderRef.current === sourcePath) setDifficultySet(bind(active));
             try {
@@ -479,32 +855,43 @@ export function useProjectOps(deps: ProjectOpsDeps) {
                     latest.createdAt === record.createdAt && latest.updatedAt >= record.updatedAt) {
                   await projectStore.save({ ...latest, difficultySet: bind(latest.difficultySet) }, { updateLastOpened: sameModel() });
                 }
-                const snap = await projectStore.loadSnapshot(record.id);
-                if (snap?.difficultySet && snap.updatedAt === record.updatedAt && snap.localSourceFolder === sourcePath) {
-                  await projectStore.saveSnapshot({ ...snap, difficultySet: bind(snap.difficultySet) });
-                }
               });
             } catch (err) {
+              if (sameModel()) {
+                if (!history.dirty) history.markUnsaved();
+                setDirty(true);
+              }
               toast.error('源路径已写入，但本机难度清单更新失败：' + errMsg(err));
               return false;
             }
           }
         }
-        if (saveTarget === 'client' && sameModel() && localFolderPathRef.current !== savedFolder.folderPath) {
+        if (context.viewer && saveTarget === 'client' && current()) {
+          // 观众的首次保存要等原生写入成功才发布整份副本。
+          record.localFolderPath = savedFolder.folderPath;
+          localFolderPathRef.current = savedFolder.folderPath;
+        } else if (!context.viewer && saveTarget === 'client' && sameModel() && localFolderPathRef.current !== savedFolder.folderPath) {
+          try {
+            await enqueueLocalWrite(async () => {
+              const latest = await projectStore.load(record.id);
+              if (latest && latest.createdAt === record.createdAt && latest.updatedAt >= record.updatedAt) {
+                await projectStore.save({ ...latest, localFolderPath: savedFolder.folderPath }, { updateLastOpened: sameModel() });
+              }
+            });
+          } catch (err) {
+            if (sameModel()) {
+              if (!history.dirty) history.markUnsaved();
+              setDirty(true);
+            }
+            toast.error('文件夹已写入，但工程目录绑定保存失败：' + errMsg(err));
+            return false;
+          }
+          if (!sameModel()) return false;
           localFolderPathRef.current = savedFolder.folderPath;
           legacyFolderNameRef.current = null;
-          const boundRecord: StoredProject = { ...record, localFolderPath: savedFolder.folderPath };
-          await enqueueLocalWrite(async () => {
-            const latest = await projectStore.load(record.id).catch(() => null);
-            if (latest && latest.updatedAt === record.updatedAt) {
-              await projectStore.save({ ...latest, localFolderPath: savedFolder.folderPath }, { updateLastOpened: sameModel() });
-            }
-            const snap = await projectStore.loadSnapshot(record.id).catch(() => null);
-            if (snap && snap.updatedAt === record.updatedAt) {
-              await projectStore.saveSnapshot(boundRecord);
-            }
-          }).catch(() => {});
+          record.localFolderPath = savedFolder.folderPath;
         }
+        if (!await saved.publish() || !sameModel()) return false;
         if (current()) {
           history.markSaved(revision);
           setDirty(history.dirty);
@@ -530,6 +917,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         return current();
       }
 
+      if (!await saved.publish() || !sameModel()) return false;
       if (current()) {
         history.markSaved(revision);
         setDirty(history.dirty);
@@ -538,17 +926,22 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       setNotice(`已保存到本地：${record.name}`);
       toast.success(current() ? '已保存到本地' : '已保存本地快照，仍有后续修改');
       return current();
+    } catch (err) {
+      toast.error('保存失败：' + errMsg(err));
+      return false;
     } finally {
       uploadingRef.current = false;
     }
   };
 
   /**
-   * 手动保存到云端（文件 → 保存到云端 / 网页端状态按钮）：保存点 + markSaved + 打包上传云端。
+   * 手动保存到云端（文件 → 保存到云端 / 网页端状态按钮）：保存点 + 打包上传云端，确认成功后 markSaved。
    */
   const saveCloudNow = async (): Promise<boolean> => {
     if (switchingRef.current) { toast.info('当前正在切换或新建难度，请稍等'); return false; }
     if (isImporting?.()) return false;
+    if (blocked()) { toast.error('尚未建立当前账号的直播云端副本'); return false; }
+    const context = saveContext();
     if (uploadingRef.current) { toast.info('上一次保存还未完成，请稍等'); return false; }
     if (beatmap.objects.length === 0 && beatmap.data.timingPoints.length === 0) {
       toast.warning('还没有谱面可保存（先导入 .osz / .osu）'); return false;
@@ -559,33 +952,21 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       return false;
     }
     uploadingRef.current = true;
-    const generation = modelGeneration.current;
     const toastId = 'hsb-cloud-save';
     try {
-      const saved = await snapshotForSave(generation);
-      if (!saved) return false;
+      const saved = await snapshotForSave(context, { deferSnapshot: true });
+      const sameModel = () => context.current() && !isImporting?.() && !blocked();
+      if (!saved || !sameModel()) return false;
       const { record, revision } = saved;
-      const sameModel = () => projectIdRef.current === record.id && generation === modelGeneration.current && !isImporting?.();
       const current = () => sameModel() && history.revision === revision;
-      if (current()) {
-        history.markSaved(revision);
-        setDirty(history.dirty);
-        setLastSavedAt(record.updatedAt);
-      }
       const sameUser = () => (getUser()?.id ?? null) === userId;
       if (!sameUser()) return false;
       if (sameModel()) statusCallback.current?.({ cloud: { projectId: record.id, revision, userId, at: Date.now(), pending: true } });
       setCloudBusy('正在存到云端…');
       toast.loading('正在保存到云端…', { id: toastId });
       try {
-        const bundle = await buildCloudBundle(record, assetStore);
-        // 请求逐次带当前 cookie；身份改变后不得继续提交旧账号的内容。
-        const checkUser = () => { if (!sameUser()) throw new Error('登录身份已变化，请重新保存'); };
-        const ownedApi: CloudApi = { ...cloudApi,
-          missingBlobs: (shas) => { checkUser(); return cloudApi.missingBlobs(shas); },
-          putBlob: (sha, blob) => { checkUser(); return cloudApi.putBlob(sha, blob); },
-          createSave: (body) => { checkUser(); return cloudApi.createSave(body); },
-        };
+        const bundle = await buildCloudBundle(record, saved.assets);
+        const ownedApi = guardedApi(() => sameUser() && sameModel() && (!context.viewer || current()));
         const r = await uploadCloudBundle(ownedApi, bundle, { fileKey: record.id, name: record.name }, (done, total) => {
           if (total > 0) {
             const label = `上传 ${done}/${total}`;
@@ -593,14 +974,29 @@ export function useProjectOps(deps: ProjectOpsDeps) {
             toast.loading(`正在保存到云端（${label}）…`, { id: toastId });
           }
         });
-        if (current() && sameUser()) await enqueueLocalWrite(() => projectStore.markCloudSynced(record.id, record.updatedAt)).catch(() => {});
-        if (!sameUser()) {
+        if (current() && sameUser()) {
+          if (!await saved.publish()) {
+            toast.dismiss(toastId);
+            return false;
+          }
+          await enqueueLocalWrite(async () => {
+            if (current() && sameUser()) await projectStore.markCloudSynced(record.id, record.updatedAt);
+          });
+          if (current() && sameUser()) {
+            lastCloudSyncedRef.current = { projectId: record.id, revision, userId };
+            history.markSaved(revision);
+            setDirty(history.dirty);
+            setLastSavedAt(record.updatedAt);
+          }
+        }
+        if (!sameUser() || !sameModel()) {
           toast.dismiss(toastId);
           return false;
         }
         if (sameModel()) statusCallback.current?.({ cloud: { projectId: record.id, revision, userId, at: Date.now() } });
         setNotice(`已保存到云端：${record.name}`);
-        toast.success(current() ? (r.unchanged ? '云端已是最新' : '已保存到云端') : '云端已保存快照，仍有后续修改', { id: toastId });
+        toast.success(current() ? (liveCloudCopyRef.current ? '已保存到云端协作副本，如需本地文件请导出'
+          : r.unchanged ? '云端已是最新' : '已保存到云端') : '云端已保存快照，仍有后续修改', { id: toastId });
         void refreshCloudSaves();
       } catch (err) {
         if (sameModel() && sameUser()) statusCallback.current?.({ cloud: { projectId: record.id, revision, userId, at: Date.now(), error: errMsg(err) } });
@@ -609,6 +1005,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       }
       return current() && sameUser();
     } finally {
+      pendingCloudCache.current = null;
       uploadingRef.current = false;
       setCloudBusy(null);
     }
@@ -620,12 +1017,14 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     await enqueueLocalWrite(() => discardToSnapshot(projectStore, assetStore, pid)).catch(() => {});
   };
 
+  const promoteLiveRef = useRef(promoteLocalMapToLiveCloudCopy);
   const saveNowRef = useRef(saveNow);
   const saveCloudNowRef = useRef(saveCloudNow);
   const cacheNowRef = useRef(cacheNow);
   const baselineRef = useRef(snapshotNow);
   const discardUnsavedRef = useRef<(pid?: string | null) => Promise<void>>(discardUnsaved);
   useEffect(() => {
+    promoteLiveRef.current = promoteLocalMapToLiveCloudCopy;
     saveNowRef.current = saveNow;
     saveCloudNowRef.current = saveCloudNow;
     cacheNowRef.current = cacheNow;
@@ -634,19 +1033,32 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   });
 
   /** 应用解析结果（导入 .osu / 恢复 / 切换难度共用的替换路径）；seekTo = 应用后的播放位置（缺省 0）。 */
-  const applyBeatmapData = (data: OsuParseResult['data'], formatVersion: number, opts: { seekTo?: number; preserveLocalFolder?: boolean; localFolderPath?: string | null; localSourceFolder?: string | null } = {}) => {
-    modelGeneration.current++;
-    pendingScratchIdRef.current = null;
+  const applyBeatmapData = (data: OsuParseResult['data'], formatVersion: number, opts: { seekTo?: number; preserveTimingHistory?: boolean; preserveLocalFolder?: boolean; localFolderPath?: string | null; localSourceFolder?: string | null; sourceGeneration?: number } = {}) => {
+    if (!opts.preserveLocalFolder) {
+      isLiveCopyRef.current = false;
+      lastCloudSyncedRef.current = null;
+      releaseLiveProject();
+    } else {
+      modelGeneration.current++;
+      pendingScratchIdRef.current = null;
+    }
     if (opts.localFolderPath !== undefined || !opts.preserveLocalFolder) legacyFolderNameRef.current = null;
     if (opts.localFolderPath !== undefined) localFolderPathRef.current = opts.localFolderPath;
     else if (!opts.preserveLocalFolder) localFolderPathRef.current = null;
     if (opts.localSourceFolder !== undefined) {
       localSourceFolderRef.current = opts.localSourceFolder;
-      const key = opts.localSourceFolder?.trim().toLowerCase();
-      if (key) sessionApprovedSourceFolders.add(key);
+      const generation = opts.sourceGeneration;
+      sourceGenerationRef.current = undefined;
+      if (opts.localSourceFolder && generation && Number.isSafeInteger(generation) && generation > 0) {
+        sourceGenerationRef.current = generation;
+        if (projectIdRef.current) {
+          sessionSourceApprovals.set(projectIdRef.current, { folder: opts.localSourceFolder, generation });
+        }
+      }
       rememberedSaveTargetRef.current = null;
     } else if (!opts.preserveLocalFolder) {
       localSourceFolderRef.current = null;
+      sourceGenerationRef.current = undefined;
       audioReplacedRef.current = false;
       rememberedSaveTargetRef.current = null;
     }
@@ -654,9 +1066,9 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     stopPreviewSlideLoop();
     player.clock.pause();
     deps.onResetPreview?.();
-    beatmap.replaceData(data);
+    beatmap.replaceData(data, { preserveTimingHistory: opts.preserveTimingHistory });
     derived.setFormatVersion(formatVersion);
-    history.clear();
+    history.clear({ skipPrune: opts.preserveTimingHistory });
     selection.clear();
     clearTimingMarks();
     setDirty(false);
@@ -673,30 +1085,29 @@ export function useProjectOps(deps: ProjectOpsDeps) {
    * 当前难度的背景（谱面集里各难度背景可以不同；按文件名取，取不到用主背景）。
    * 2026-10-09 从 restoreProjectAssets 拆出来先做：跳转加载动画要等背景图加载好（editorPageReady），不等音频解码。
    */
-  const restoreBackground = async (record: StoredProject) => {
+  const restoreBackground = async (record: StoredProject, current: () => boolean) => {
     const bg = await resolveStoredBackground(assetStore, record.id, record.beatmap.events.background);
-    if (!aliveRef.current || projectIdRef.current !== record.id || isImporting?.()) return;
+    if (!current()) return;
     if (bg) setBackgroundBlob(bg.blob);
   };
 
   /** Phase 9：资产恢复（音频 → 播放器；内嵌样本 → ObjectURL；背景见 restoreBackground）。 */
-  const restoreProjectAssets = async (record: StoredProject) => {
+  const restoreProjectAssets = async (record: StoredProject, current: () => boolean) => {
     const audio = await assetStore.loadAudio(record.id).catch(() => null);
-    if (!aliveRef.current || projectIdRef.current !== record.id || isImporting?.()) return;
+    if (!current()) return;
     if (audio) {
       try {
         const bytes = await audio.blob.arrayBuffer();
-        if (!aliveRef.current || projectIdRef.current !== record.id || isImporting?.()) return;
+        if (!current()) return;
         await player.load(bytes);
-        if (!aliveRef.current || projectIdRef.current !== record.id || isImporting?.()) return;
+        if (!current()) return;
         updateTrackName(audio.filename);
       } catch {
-        if (!aliveRef.current) return;
+        if (!current()) return;
         setNotice(`音频解码失败：${audio.filename}`);
         toast.error(`音频解码失败：${audio.filename}`);
       }
     } else {
-      player.unload();
       updateTrackName(null);
       if (record.beatmap.general.audioFilename) {
         setNotice(`已恢复：${record.name}（音频缺失：${record.beatmap.general.audioFilename}，请重新导入 .osz）`);
@@ -704,12 +1115,34 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     }
     for (const name of record.embeddedSamples ?? []) {
       const blob = await assetStore.loadEmbeddedSample(record.id, name).catch(() => null);
-      if (!aliveRef.current || projectIdRef.current !== record.id || isImporting?.()) return;
+      if (!current()) return;
       if (blob) addEmbeddedSample(name, blob);
     }
   };
 
-  const applyProjectModel = (record: StoredProject): void => {
+  const withReconciledEmbeddedSamples = (
+    data: OsuParseResult['data'],
+    embeddedNames: readonly string[],
+  ): OsuParseResult['data'] => {
+    if (!embeddedNames.length) return data;
+    const sampleFiles = Object.assign(Object.create(null), data.sampleFiles) as OsuParseResult['data']['sampleFiles'];
+    const excludeFilenames = data.hitObjects
+      .map((o) => o.hitSample.rawFilename)
+      .filter((n): n is string => Boolean(n));
+    if (
+      !reconcileUnlinkedEmbeddedSampleFiles(sampleFiles, embeddedNames, {
+        excludeFilenames,
+        excludeSlotKeys: data.unmountedSampleKeys,
+        excludeIndices: collectReferencedSampleIndices(data),
+      })
+    ) {
+      return data;
+    }
+    return { ...data, sampleFiles };
+  };
+
+  const applyProjectModel = (record: StoredProject, reconcileSamples = true): void => {
+    projectLoadSeq.current++;
     deps.onLocalProjectLoaded?.();
     projectIdRef.current = record.id;
     createdAtRef.current = record.createdAt;
@@ -720,10 +1153,17 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     clearEmbeddedSamples(record.embeddedSamples ?? []);
     setBackgroundBlob(null);
     extraFilesRef.current = [...(record.extraFiles ?? [])];
-    applyBeatmapData(record.beatmap, record.formatVersion);
+    const shouldReconcile = !record.difficultySet || record.difficultySet.entries.length <= 1;
+    applyBeatmapData(
+      reconcileSamples && shouldReconcile ? withReconciledEmbeddedSamples(record.beatmap, record.embeddedSamples ?? []) : record.beatmap,
+      record.formatVersion,
+    );
+    isLiveCopyRef.current = record.isLiveCopy === true || record.id.startsWith('live_p_');
     localFolderPathRef.current = record.localFolderPath ?? null;
     legacyFolderNameRef.current = record.localFolderPath ? null : record.localFolderName ?? null;
     localSourceFolderRef.current = record.localSourceFolder ?? null;
+    const approval = sessionSourceApprovals.get(record.id);
+    sourceGenerationRef.current = approval && approval.folder === record.localSourceFolder ? approval.generation : undefined;
     audioReplacedRef.current = false;
     rememberedSaveTargetRef.current = null;
     setCurrentProjectId(record.id);
@@ -736,12 +1176,12 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   };
 
   /** 收件先准备全部资产；返回的同步提交函数在最后一次取消检查后调用。 */
-  const prepareReceivedProject = async (file: RestoredFile): Promise<() => void> => {
+  const prepareReceivedProject = async (file: RestoredFile, reconcileSamples = true): Promise<() => void> => {
     const audio = file.audio ? await player.prepareAudio(await file.audio.blob.arrayBuffer()) : null;
     const backgroundName = file.record.beatmap.events.background?.toLowerCase();
     const background = file.backgroundFiles.find((f) => f.filename.toLowerCase() === backgroundName) ?? file.background;
     return () => {
-      applyProjectModel(file.record);
+      applyProjectModel(file.record, reconcileSamples);
       if (audio) player.loadBuffer(audio);
       else player.unload();
       setTrackName(file.audio?.filename ?? null);
@@ -752,10 +1192,83 @@ export function useProjectOps(deps: ProjectOpsDeps) {
 
   /** 恢复本机记录（启动恢复 / 读回云端版本）。返回值在背景图交给页面后完成（启动时等它再放开加载动画）。 */
   const applyProject = (record: StoredProject): Promise<void> => {
+    // 先清除旧 buffer 并使未完成的解码失效，避免新谱面加载资源时播放上一首。
+    player.unload();
     applyProjectModel(record);
     // 音频/背景/内嵌样本从 IndexedDB 恢复（异步，不阻塞谱面呈现；背景与音频并行）。
-    void restoreProjectAssets(record);
-    return restoreBackground(record);
+    const seq = projectLoadSeq.current;
+    const current = () => aliveRef.current && projectLoadSeq.current === seq &&
+      projectIdRef.current === record.id && !isImporting?.();
+    void restoreProjectAssets(record, current);
+    return restoreBackground(record, current);
+  };
+
+  /** 短码接管房主时先暂存并确认新副本，避免覆盖本机正在编辑的工程或复用原路径。 */
+  const restoreLiveHostCopy = async (
+    snapshot: LiveMapSnapshot, context: LiveHostRejoinContext,
+    commit: (install: () => void) => void = install => install(),
+  ): Promise<boolean> => {
+    const userId = getUser()?.id;
+    if (userId == null || promoting.current || uploadingRef.current || switchingRef.current || openingRef.current) return false;
+    const previous = saveContext(), revision = history.revision;
+    const active = () => aliveRef.current && !context.signal.aborted && context.isCurrent() && getUser()?.id === userId;
+    const valid = () => active() && previous.current() && history.revision === revision && !isImporting?.();
+    if (!valid()) return false;
+    promoting.current = true;
+    try {
+      const { audio, background, embeddedSamples, backgroundFiles, difficulties } = context.assets;
+      const files: StoredProjectAssets = {
+        audio, background, embeddedSamples: [...embeddedSamples], backgroundFiles: [...(backgroundFiles ?? [])],
+        difficulties: [], extraFiles: [],
+      };
+      for (const { id, blob } of difficulties ?? []) {
+        const text = await blob.text();
+        if (!valid()) return false;
+        files.difficulties.push({ id, stored: parseLiveStoredDifficulty(text) });
+      }
+      // 直播只传输标准模式的难度，不保留没有文件的其他模式入口。
+      const set = snapshot.difficultySet;
+      const id = 'live_p_' + crypto.randomUUID();
+      const now = Math.max(Date.now(), lastRecordTime.current + 1);
+      const record: StoredProject = {
+        id, version: PROJECT_FILE_VERSION, name: projectNameOf(snapshot.beatmap.metadata),
+        beatmap: structuredClone(snapshot.beatmap), formatVersion: snapshot.formatVersion,
+        sampleMap: { ...snapshot.sampleMap }, audioRef: audio ? { filename: audio.filename } : null,
+        embeddedSamples: embeddedSamples.map(f => f.filename), extraFiles: [],
+        difficultySet: set ? { ...set, entries: set.entries.filter(entry => entry.mode === 0) } : null,
+        createdAt: now, updatedAt: now, unsavedChanges: false, isLiveCopy: true,
+      };
+      const apply = await prepareReceivedProject({ record, ...files }, false);
+      if (!valid()) return false;
+      const backend = createMemoryBackend();
+      await new EditorProjectStore(backend).replaceWithAssets(record, files);
+      if (!valid()) return false;
+      const bundle = await buildCloudBundle(record, new ProjectAssetStore(backend));
+      if (!valid()) return false;
+      await uploadCloudBundle(guardedApi(valid), bundle, { fileKey: id, name: record.name });
+      if (!valid()) return false;
+      record.cloudSyncedAt = now;
+      return await enqueueLocalWrite(async () => {
+        if (!valid()) return false;
+        await projectStore.replaceWithAssets(record, files, valid);
+        if (!valid()) return false;
+        commit(apply);
+        if (!active() || projectIdRef.current !== id) return false;
+        liveOwner.current = { id, userId };
+        liveCloudCopyRef.current = true;
+        lastRecordTime.current = now;
+        const synced = { projectId: id, revision: history.revision, userId };
+        lastCloudSyncedRef.current = synced;
+        statusCallback.current?.({ cloud: { ...synced, at: now } });
+        void refreshCloudSaves();
+        return true;
+      });
+    } catch (err) {
+      if (active()) toast.error('房主副本恢复失败：' + errMsg(err));
+      return false;
+    } finally {
+      promoting.current = false;
+    }
   };
 
   /** 读回云端的一版：下载 → 写进本机缓存（标为已同步 + 保存点）→ 恢复。 */
@@ -784,13 +1297,20 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       if (!current() || isImporting?.()) return;
       committing = true;
       deps.setProjectBusy?.(true);
-      await writeRestoredFile(projectStore, assetStore, restored, previousPid);
+      await enqueueLocalWrite(async () => {
+        if (!current()) return;
+        await writeRestoredFile(projectStore, assetStore, restored, previousPid, { isCurrent: current });
+      });
       if (!current()) return;
       apply();
       if (restored.record.cloudSyncedAt === undefined) {
-        toast.success('已打开独立副本，原文件的本机 MIDI 已保留');
+        toast.success('已打开独立副本，原文件的本机修改和 MIDI 均已保留');
       } else {
-        if (userId !== null) statusCallback.current?.({ cloud: { projectId: restored.record.id, revision: history.revision, userId, at: Date.now() } });
+        if (userId !== null) {
+          const synced = { projectId: restored.record.id, revision: history.revision, userId };
+          lastCloudSyncedRef.current = synced;
+          statusCallback.current?.({ cloud: { ...synced, at: Date.now() } });
+        }
         toast.success(`已读取：${restored.record.name}`);
       }
     } catch (err) {
@@ -804,15 +1324,106 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     }
   };
 
-  const doDeleteCloudSave = async (id: string) => {
+  const prepareCloudDeletion = async (fileKey: string) => {
+    const receipt = lastCloudSyncedRef.current;
+    const markers = await projectStore.cloudSyncMarkers(fileKey);
+    return async () => {
+      if (receipt === lastCloudSyncedRef.current) {
+        if (receipt?.projectId === fileKey) lastCloudSyncedRef.current = { ...receipt, revision: null };
+        if (projectIdRef.current === fileKey) statusCallback.current?.({ cloud: null });
+      }
+      try {
+        await enqueueLocalWrite(() => projectStore.clearCloudSynced(fileKey, markers));
+      } catch (err) {
+        toast.error('云端已删除，本机同步状态更新失败：' + errMsg(err));
+      }
+    };
+  };
+
+  const doDeleteCloudSave = async (id: string, fileKey: string) => {
+    const userId = getUser()?.id;
     if (!await confirmDialog({ tone: 'danger', description: '删除这条云端记录？不可恢复。若这是该文件最后一个云端版本，对应书签、评论和访问链接也会失效。' })) return;
     try {
-      await cloudApi.deleteSave(id);
+      const invalidate = await prepareCloudDeletion(fileKey);
+      if (userId == null || getUser()?.id !== userId) return;
+      const result = await cloudApi.deleteSave(id);
+      // Older servers lack the receipt. Keep the local copy safe from startup cleanup in that case.
+      if (result.deletedLastVersion !== false) await invalidate();
       toast.success('已删除');
     } catch (err) {
       toast.error(`删除失败：${errMsg(err)}`);
     }
     void refreshCloudSaves();
+  };
+
+  const doDeleteCloudFile = async (
+    fileKey: string, title: string, versionCount?: number, expectedLatestId?: string,
+  ): Promise<boolean> => {
+    const userId = getUser()?.id;
+    const countText = versionCount && versionCount > 1 ? `全部 ${versionCount} 个云端版本` : '全部云端版本';
+    if (!await confirmDialog({
+      tone: 'danger',
+      title: '删除整张云端图谱',
+      description: `确定删除「${title}」的${countText}？此操作不可恢复，对应书签、评论和访问链接也会一并失效。`,
+      confirmLabel: '确认全部删除',
+    })) return false;
+    setCloudBusy('删除中…');
+    try {
+      const invalidate = await prepareCloudDeletion(fileKey);
+      if (userId == null || getUser()?.id !== userId) return false;
+      const res = await cloudApi.deleteFile(fileKey, { expectedLatestId, expectedVersionCount: versionCount });
+      await invalidate();
+      toast.success(res.deletedCount > 1 ? `已删除「${title}」全部 ${res.deletedCount} 个云端版本` : `已删除「${title}」`);
+      return true;
+    } catch (err) {
+      if (err instanceof CloudApiError && err.status === 409) {
+        toast.error('云端版本已变化，请在列表刷新后重新确认删除');
+      } else {
+        toast.error('删除失败：' + errMsg(err));
+      }
+      return false;
+    } finally {
+      setCloudBusy(null);
+      void refreshCloudSaves();
+    }
+  };
+
+  // Capture immediately before replacing the model. Neither difficulty path changes lastSavedAt.
+  const captureDifficultyRollback = (previous: EditorBeatmap['data']) => {
+    const prevHistory = history.captureSnapshot();
+    const prevFormatVersion = derived.formatVersion;
+    const prevSelection = [...selection.ids];
+    const prevDivisor = previous.editor.beatDivisor;
+    const prevVisibleMs = viewport.visibleDuration;
+    const prevZoom = visibleMsToZoom(prevVisibleMs);
+    const prevTime = player.clock.currentTime;
+    return () => {
+      const run = (fn: () => void) => {
+        try { fn(); } catch { /* Keep restoring independent state after a failure. */ }
+      };
+      // Beatmap listeners must see the restored history before they run.
+      beatmap.beginBatch();
+      try {
+        run(() => beatmap.replaceData(previous, { preserveTimingHistory: true }));
+        run(() => derived.setFormatVersion(prevFormatVersion));
+        run(() => history.restoreSnapshot(prevHistory, { silent: true }));
+      } finally {
+        try { beatmap.endBatch(); } catch { /* isolate listener failure during rollback */ }
+      }
+      run(() => selection.setRange(prevSelection));
+      run(() => setDirty(prevHistory.dirtyFlag));
+      run(() => setDivisor(prevDivisor));
+      run(() => setDistanceSpacing?.(previous.editor.distanceSpacing));
+      run(() => {
+        if (viewport.visibleDuration !== prevVisibleMs) viewport.setVisibleMs(prevVisibleMs);
+      });
+      run(() => setZoom(prevZoom));
+      run(() => {
+        if (player.clock.currentTime !== prevTime) player.clock.seek(prevTime);
+      });
+      run(() => setTime(prevTime));
+      run(() => history.notifyListeners());
+    };
   };
 
   /**
@@ -833,13 +1444,13 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       const wasDirty = history.dirty;
       const revision = history.revision;
       player.clock.pause();
-      sampleMapRef.current = buildSampleMap(collectReferencedEntryKeys(beatmap.data), sampleMapRef.current);
+      const samples = buildSampleMap(collectReferencedEntryKeys(beatmap.data), sampleMapRef.current);
       const r = await switchDifficulty({
         assetStore,
         projectId: pid,
         set,
         targetId,
-        current: { beatmap: beatmap.data, formatVersion: derived.formatVersion, sampleMap: sampleMapRef.current },
+        current: { beatmap: beatmap.data, formatVersion: derived.formatVersion, sampleMap: samples },
       });
       if (projectIdRef.current !== pid || isImporting?.()) return;
       if (history.revision !== revision) {
@@ -853,10 +1464,25 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       }
       const prevBackground = beatmap.data.events.background;
       const nextBackground = r.target.beatmap.events.background;
-      sampleMapRef.current = { ...r.target.sampleMap };
-      setDifficultySet(r.set);
-      applyBeatmapData(r.target.beatmap, r.target.formatVersion, { seekTo: time, preserveLocalFolder: true });
-      if (wasDirty) history.markUnsaved();
+      const prevSamples = sampleMapRef.current;
+      const restore = captureDifficultyRollback(structuredClone(beatmap.data));
+      try {
+        sampleMapRef.current = { ...r.target.sampleMap };
+        setDifficultySet(r.set);
+        applyBeatmapData(r.target.beatmap, r.target.formatVersion, {
+          seekTo: time, preserveLocalFolder: true, preserveTimingHistory: true,
+        });
+        if (wasDirty) {
+          history.markUnsaved();
+          setDirty(true);
+        }
+        history.pruneRemovedTiming();
+      } catch (error) {
+        sampleMapRef.current = prevSamples;
+        setDifficultySet(set);
+        restore();
+        throw error;
+      }
       void cacheNow();
       setNotice(`已切换难度：${difficultyDisplayName(r.target.beatmap.metadata.version)}`);
       if (nextBackground !== prevBackground) {
@@ -871,29 +1497,52 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     }
   };
 
-  const propagateSharedMetadata = async (
-    pid: string,
-    set: DifficultySet,
-    excludeId: string,
-    shared: ReturnType<typeof buildMetadataFromDraft>,
-  ) => {
-    const sharedPatch = {
-      title: shared.title,
-      titleUnicode: shared.titleUnicode,
-      artist: shared.artist,
-      artistUnicode: shared.artistUnicode,
-      source: shared.source,
-      tags: shared.tags,
+  // Stage all reads before writing. Each successful write adds its inverse in
+  // commit order so a late failure can restore even a previously absent entry.
+  const difficultyWrites = (pid: string, set: DifficultySet | null) => {
+    const context = saveContext();
+    const revision = history.revision;
+    const check = () => {
+      if (!context.current() || isImporting?.() || history.revision !== revision) throw new Error('工程已变化，请重试');
     };
-    for (const entry of set.entries) {
-      if (entry.id === excludeId || entry.mode !== 0) continue;
-      const stored = await assetStore.loadDifficulty(pid, entry.id).catch(() => null);
-      if (!stored || stored.kind !== 'beatmap') continue;
-      await assetStore.saveDifficulty(pid, entry.id, {
-        ...stored,
-        beatmap: applySharedMetadataPatch(stored.beatmap, sharedPatch),
-      });
-    }
+    const writes: { id: string; previous: StoredDifficulty | null; next: StoredDifficulty }[] = [];
+    const undo: (() => void | Promise<void>)[] = [];
+    const stage = async (id: string, next: StoredDifficulty) => {
+      writes.push({ id, previous: await assetStore.loadDifficulty(pid, id), next });
+    };
+    const siblings = async (patch: (data: EditorBeatmap['data']) => EditorBeatmap['data']) => {
+      if (!set) return;
+      for (const entry of set.entries) {
+        if (entry.id === set.currentId || entry.mode !== 0) continue;
+        const previous = await assetStore.loadDifficulty(pid, entry.id);
+        if (previous?.kind !== 'beatmap') throw new Error('无法读取难度：' + (entry.version || entry.filename));
+        writes.push({ id: entry.id, previous, next: { ...previous, beatmap: patch(previous.beatmap) } });
+      }
+    };
+    const commit = async () => {
+      check();
+      for (const { id, previous, next } of writes) {
+        await assetStore.saveDifficulty(pid, id, next);
+        undo.push(() => previous ? assetStore.saveDifficulty(pid, id, previous) : assetStore.deleteDifficulty(pid, id));
+        check();
+      }
+    };
+    const rollback = async (error: unknown) => {
+      // Applying a new difficulty advances modelGeneration before it can throw.
+      // Keep that generation for rollback, but leave a later import alone.
+      const generation = modelGeneration.current;
+      let partial = false;
+      for (const restore of undo.reverse()) {
+        try { await restore(); } catch { partial = true; }
+      }
+      if (partial && aliveRef.current && generation === modelGeneration.current &&
+          projectIdRef.current === context.projectId && difficultySetRef.current?.currentId === set?.currentId) {
+        try { history.markUnsaved(); } catch { /* isolate throwing history subscriber during genuine storage rollback failure */ }
+        setDirty(true);
+      }
+      return { ok: false as const, error: errMsg(error) + (partial ? '（部分修改未能回滚，请检查工程）' : '') };
+    };
+    return { stage, siblings, commit, check, undo, rollback, current: context.current };
   };
 
   const resolveAndApplyBackground = async (pid: string, nextBg: string | undefined) => {
@@ -940,6 +1589,45 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     }
   };
 
+  const replaceMainAudio = (
+    pid: string, filename: string, file: Blob, prepared: Parameters<TrackPlayer['loadBuffer']>[0],
+  ) => runDifficultyMutation<{ ok: true }>(async () => {
+    const batch = difficultyWrites(pid, difficultySetRef.current);
+    const previous = {
+      buffer: player.audioBuffer, time: player.clock.currentTime, track: trackNameRef.current,
+      filename: beatmap.data.general.audioFilename,
+    };
+    try {
+      const audio = await assetStore.loadAudio(pid);
+      await batch.siblings(data => ({ ...data, general: { ...data.general, audioFilename: filename } }));
+      await batch.commit();
+      player.clock.pause();
+      batch.undo.push(() => {
+        if (!batch.current()) return;
+        if (previous.buffer) player.loadBuffer(previous.buffer);
+        else player.unload();
+        player.clock.seek(previous.time);
+      });
+      player.loadBuffer(prepared);
+      await assetStore.saveAudio(pid, filename, file);
+      batch.undo.push(async () => {
+        if (!audio) throw new Error('无法恢复空音频');
+        await assetStore.saveAudio(pid, audio.filename, audio.blob);
+      });
+      batch.check();
+      batch.undo.push(() => updateTrackName(previous.track));
+      updateTrackName(filename);
+      batch.undo.push(() => beatmap.setGeneralSettings({ audioFilename: previous.filename }));
+      beatmap.setGeneralSettings({ audioFilename: filename });
+    } catch (error) {
+      return batch.rollback(error);
+    }
+    history.markUnsaved();
+    setDirty(true);
+    void cacheNow();
+    return { ok: true };
+  });
+
   /** 新建难度（空白 / 复制当前难度）：自动升级为多难度谱面集，同步共享元数据并切换到新建难度。 */
   const doCreateDifficulty = (
     draft: SongSetupDraft,
@@ -952,21 +1640,20 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     const check = validateSongSetupDraft(draft, existingVersions, 'create');
     if (!check.ok) return check;
 
+    const oldPid = projectIdRef.current;
+    const oldCreatedAt = createdAtRef.current;
+    const oldSamples = sampleMapRef.current;
+    const now = Date.now();
+    const pid = oldPid ?? `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const batch = difficultyWrites(pid, baseSet);
     try {
       if (await deps.flushMidiTrack?.() === false) throw new Error('MIDI 轨道未保存');
+      batch.check();
       const time = player.clock.currentTime;
       const prevBg = beatmap.data.events.background ?? '';
-      player.clock.pause();
-      const hadProjectId = projectIdRef.current !== null;
       const prevDiffId = baseSet?.currentId ?? 'main';
-      if (!projectIdRef.current) {
-        const now = Date.now();
-        projectIdRef.current = `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-        if (createdAtRef.current === null) createdAtRef.current = now;
-      }
-      const pid = projectIdRef.current;
-      sampleMapRef.current = buildSampleMap(collectReferencedEntryKeys(beatmap.data), sampleMapRef.current);
-
+      const samples = buildSampleMap(collectReferencedEntryKeys(beatmap.data), oldSamples);
+      const previous = structuredClone(beatmap.data);
       const ensuredSet: DifficultySet = baseSet
         ? refreshCurrentEntry(baseSet, beatmap.data)
         : {
@@ -982,15 +1669,6 @@ export function useProjectOps(deps: ProjectOpsDeps) {
             ],
           };
 
-      const oldMidiKey = midiTrackKey(hadProjectId ? pid : 'scratch', prevDiffId);
-      const ensuredMidiKey = midiTrackKey(pid, ensuredSet.currentId);
-      if (oldMidiKey && ensuredMidiKey && oldMidiKey !== ensuredMidiKey) {
-        await migrateMidiTrackKey(oldMidiKey, ensuredMidiKey);
-      }
-      if (!hadProjectId) {
-        setCurrentProjectId(pid);
-      }
-
       const nextMeta = buildMetadataFromDraft(beatmap.data.metadata, draft, 'create');
       const sharedMetaChanged =
         nextMeta.title !== beatmap.data.metadata.title ||
@@ -1003,15 +1681,15 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       const currentSavedData = sharedMetaChanged
         ? applySharedMetadataPatch(structuredClone(beatmap.data), nextMeta)
         : structuredClone(beatmap.data);
-      await assetStore.saveDifficulty(pid, ensuredSet.currentId, {
+      await batch.stage(ensuredSet.currentId, {
         kind: 'beatmap',
         beatmap: currentSavedData,
         formatVersion: derived.formatVersion,
-        sampleMap: { ...sampleMapRef.current },
+        sampleMap: { ...samples },
       });
 
       if (sharedMetaChanged) {
-        await propagateSharedMetadata(pid, ensuredSet, ensuredSet.currentId, nextMeta);
+        await batch.siblings(data => applySharedMetadataPatch(data, nextMeta));
       }
 
       const newId = nextDifficultyId(ensuredSet.entries);
@@ -1019,20 +1697,35 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         mode: 'create',
         createMode,
       });
-      const createdSampleMap = { ...sampleMapRef.current };
-      await assetStore.saveDifficulty(pid, newId, {
+      const createdSampleMap = { ...samples };
+      await batch.stage(newId, {
         kind: 'beatmap',
         beatmap: createdBeatmap,
         formatVersion: derived.formatVersion,
         sampleMap: createdSampleMap,
       });
 
-      if (createMode === 'copy') {
-        const srcMidiKey = midiTrackKey(pid, ensuredSet.currentId);
-        const dstMidiKey = midiTrackKey(pid, newId);
-        if (srcMidiKey && dstMidiKey) {
-          await copyMidiTrack(srcMidiKey, dstMidiKey);
-        }
+      const oldMidiKey = midiTrackKey(oldPid ?? 'scratch', prevDiffId);
+      const ensuredMidiKey = midiTrackKey(pid, ensuredSet.currentId);
+      const dstMidiKey = createMode === 'copy' ? midiTrackKey(pid, newId) : null;
+      const migrate = oldMidiKey && ensuredMidiKey && oldMidiKey !== ensuredMidiKey;
+      const backupMidi = async (key: string) => {
+        const track = await loadMidiTrackForBackup(key);
+        return () => track ? saveMidiTrack(key, track) : deleteMidiTrack(key);
+      };
+      const restoreSource = migrate ? await backupMidi(oldMidiKey) : null;
+      const restoreCurrent = migrate ? await backupMidi(ensuredMidiKey) : null;
+      const restoreCopy = dstMidiKey ? await backupMidi(dstMidiKey) : null;
+      await batch.commit();
+      if (migrate && restoreCurrent && restoreSource) {
+        batch.undo.push(restoreCurrent, restoreSource);
+        await migrateMidiTrackKey(oldMidiKey, ensuredMidiKey);
+        batch.check();
+      }
+      if (ensuredMidiKey && dstMidiKey && restoreCopy) {
+        batch.undo.push(restoreCopy);
+        await copyMidiTrack(ensuredMidiKey, dstMidiKey);
+        batch.check();
       }
 
       const updatedEntries: DifficultyEntry[] = [
@@ -1050,21 +1743,38 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         },
       ];
       const nextSet: DifficultySet = { currentId: newId, entries: updatedEntries };
+      const restore = captureDifficultyRollback(previous);
+      batch.undo.push(() => {
+        projectIdRef.current = oldPid;
+        createdAtRef.current = oldCreatedAt;
+        sampleMapRef.current = oldSamples;
+        if (!oldPid) setCurrentProjectId(null);
+        setDifficultySet(baseSet);
+        restore();
+      });
+      if (!oldPid) {
+        projectIdRef.current = pid;
+        createdAtRef.current ??= now;
+        setCurrentProjectId(pid);
+      }
+      sampleMapRef.current = samples;
       setDifficultySet(nextSet);
-      applyBeatmapData(createdBeatmap, derived.formatVersion, { seekTo: time, preserveLocalFolder: true });
+      applyBeatmapData(createdBeatmap, derived.formatVersion, {
+        seekTo: time, preserveLocalFolder: true, preserveTimingHistory: true,
+      });
       history.markUnsaved();
       setDirty(true);
+      history.pruneRemovedTiming();
       void cacheNow();
       setNotice(`已新建难度：${difficultyDisplayName(createdBeatmap.metadata.version)}`);
 
       const nextBg = createdBeatmap.events.background ?? '';
       if (nextBg !== prevBg) {
-        await resolveAndApplyBackground(pid, createdBeatmap.events.background);
+        await resolveAndApplyBackground(pid, createdBeatmap.events.background).catch(() => {});
       }
       return { ok: true, newId };
     } catch (error) {
-      const msg = error instanceof Error ? error.message : '新建难度失败';
-      return { ok: false, error: msg };
+      return batch.rollback(error);
     }
   });
 
@@ -1094,60 +1804,70 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     const nextBg = nextBgStr || undefined;
     const built = buildBeatmapFromSongSetup(beatmap.data, draft, { mode: 'edit' });
 
-    if (baseSet && sharedMetaChanged && projectIdRef.current) {
-      try {
-        await propagateSharedMetadata(projectIdRef.current, baseSet, baseSet.currentId, nextMeta);
-      } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : '同步共享元数据失败' };
-      }
-    }
-
-    beatmap.beginBatch();
+    const pid = projectIdRef.current;
+    const batch = difficultyWrites(pid ?? '', baseSet);
+    const { general, metadata, difficulty, colours, events, raw } = beatmap.data;
+    const previous = structuredClone({ general, metadata, difficulty, colours, events, raw });
     try {
-      beatmap.setGeneralSettings(nextGeneral);
-      beatmap.setMetadataField('title', nextMeta.title);
-      beatmap.setMetadataField('titleUnicode', nextMeta.titleUnicode);
-      beatmap.setMetadataField('artist', nextMeta.artist);
-      beatmap.setMetadataField('artistUnicode', nextMeta.artistUnicode);
-      beatmap.setMetadataField('creator', nextMeta.creator);
-      beatmap.setMetadataField('version', nextMeta.version);
-      beatmap.setMetadataField('source', nextMeta.source);
-      beatmap.setMetadataField('tags', nextMeta.tags);
-      beatmap.setDifficultyField('hp', built.difficulty.hp);
-      beatmap.setDifficultyField('cs', built.difficulty.cs);
-      beatmap.setDifficultyField('od', built.difficulty.od);
-      beatmap.setDifficultyField('ar', built.difficulty.ar);
-      beatmap.setDifficultyField('sliderMultiplier', built.difficulty.sliderMultiplier);
-      beatmap.setDifficultyField('sliderTickRate', built.difficulty.sliderTickRate);
-      beatmap.setColours(nextColours);
-      beatmap.setBackgroundFilename(nextBg);
-      if (beatmap.data.raw?.extraLines && built.raw?.extraLines) {
-        if (built.raw.extraLines['General']) {
-          beatmap.data.raw.extraLines['General'] = built.raw.extraLines['General'];
-        } else {
-          delete beatmap.data.raw.extraLines['General'];
-        }
+      if (pid && baseSet && sharedMetaChanged) {
+        await batch.siblings(data => applySharedMetadataPatch(data, nextMeta));
+        await batch.commit();
       }
-    } finally {
-      beatmap.endBatch();
-    }
-
-    if (baseSet) {
-      const updatedEntries = baseSet.entries.map((entry) => {
-        if (entry.id === baseSet.currentId) {
-          return {
-            ...entry,
-            version: nextMeta.version,
-            objectCount: beatmap.objects.length,
-            filename: osuExportFilename(nextMeta),
-          };
-        }
-        if (sharedMetaChanged && entry.mode === 0) {
-          return { ...entry, filename: osuExportFilename({ ...nextMeta, version: entry.version }) };
-        }
-        return entry;
+      batch.undo.push(() => {
+        Object.assign(beatmap.data, previous);
+        if (difficultySetRef.current !== baseSet) setDifficultySet(baseSet);
       });
-      setDifficultySet({ ...baseSet, entries: updatedEntries });
+      beatmap.beginBatch();
+      try {
+        beatmap.setGeneralSettings(nextGeneral);
+        beatmap.setMetadataField('title', nextMeta.title);
+        beatmap.setMetadataField('titleUnicode', nextMeta.titleUnicode);
+        beatmap.setMetadataField('artist', nextMeta.artist);
+        beatmap.setMetadataField('artistUnicode', nextMeta.artistUnicode);
+        beatmap.setMetadataField('creator', nextMeta.creator);
+        beatmap.setMetadataField('version', nextMeta.version);
+        beatmap.setMetadataField('source', nextMeta.source);
+        beatmap.setMetadataField('tags', nextMeta.tags);
+        beatmap.setDifficultyField('hp', built.difficulty.hp);
+        beatmap.setDifficultyField('cs', built.difficulty.cs);
+        beatmap.setDifficultyField('od', built.difficulty.od);
+        beatmap.setDifficultyField('ar', built.difficulty.ar);
+        beatmap.setDifficultyField('sliderMultiplier', built.difficulty.sliderMultiplier);
+        beatmap.setDifficultyField('sliderTickRate', built.difficulty.sliderTickRate);
+        beatmap.setColours(nextColours);
+        beatmap.setBackgroundFilename(nextBg);
+        if (beatmap.data.raw?.extraLines && built.raw?.extraLines) {
+          if (built.raw.extraLines['General']) {
+            beatmap.data.raw.extraLines['General'] = built.raw.extraLines['General'];
+          } else {
+            delete beatmap.data.raw.extraLines['General'];
+          }
+        }
+      } catch (error) {
+        beatmap.endBatch(true);
+        throw error;
+      }
+      beatmap.endBatch();
+
+      if (baseSet) {
+        const updatedEntries = baseSet.entries.map((entry) => {
+          if (entry.id === baseSet.currentId) {
+            return {
+              ...entry,
+              version: nextMeta.version,
+              objectCount: beatmap.objects.length,
+              filename: osuExportFilename(nextMeta),
+            };
+          }
+          if (sharedMetaChanged && entry.mode === 0) {
+            return { ...entry, filename: osuExportFilename({ ...nextMeta, version: entry.version }) };
+          }
+          return entry;
+        });
+        setDifficultySet({ ...baseSet, entries: updatedEntries });
+      }
+    } catch (error) {
+      return batch.rollback(error);
     }
 
     history.markUnsaved();
@@ -1183,6 +1903,12 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   });
 
   return {
+    resetForLiveProject,
+    releaseLiveProject,
+    liveCloudCopyRef: liveCloudCopyRef as Readonly<typeof liveCloudCopyRef>,
+    promoteLocalMapToLiveCloudCopy,
+    restoreLiveHostCopy,
+    promoteLiveRef,
     saveNowRef,
     saveCloudNowRef,
     cacheNowRef,
@@ -1194,11 +1920,13 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     loadMoreCloudSaves: () => refreshCloudSaves(true),
     doOpenCloudSave,
     doDeleteCloudSave,
+    doDeleteCloudFile,
     discardUnsaved,
     discardUnsavedRef,
     doSwitchDifficulty,
     doCreateDifficulty,
     doApplySongSetup,
+    replaceMainAudio,
     doDeleteDifficulty,
     markAudioReplaced: () => {
       audioReplacedRef.current = true;

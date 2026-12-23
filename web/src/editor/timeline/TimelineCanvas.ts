@@ -48,7 +48,9 @@ import {
 } from './lanes';
 import { pickQuickTarget, QUICK_ADD_TOLERANCE_PX, quickMatchMs, type QuickAddHit } from './quickTiming';
 import { remapTimingMarks, timingMarkRuns, type TimingMarks } from './timingMarks';
-import { buildGreenLineMoves, collectDraggableGreenLines, resolveGreenLineDragDelta, type GreenLineMove } from './greenLineDrag';
+import {
+  buildGreenLineMoves, collectDraggableTimingLines, collectRedLineSegmentScope, resolveTimingLineDragDelta, type GreenLineMove,
+} from './greenLineDrag';
 import { drawTimelineObjectRow } from './objectRowRender';
 import { drawSliderPlacementPreview, sliderPlacementPreview, type SliderPlacementPreview } from './placementPreview';
 import {
@@ -131,7 +133,7 @@ export interface TimelineCanvasOptions {
    */
   onTimingClick?: (hit: { row: TimingPointRow; anchor: TimingAnchor } | null) => void;
   canDragGreenTiming?: () => boolean;
-  onGreenTimingMove?: (moves: readonly GreenLineMove[]) => void;
+  onGreenTimingMove?: (moves: readonly GreenLineMove[], opts?: { shiftObjectsDelta?: number; shiftObjectIds?: readonly string[] }) => void;
   /** 当前打开浮窗的那条线（高亮 + 锚点上报；null = 没有）。 */
   getActiveTiming?: () => TimingPointRow | null;
   /** 打开中的线每帧上报锚点（浮窗跟着线走；调用方去重）。 */
@@ -160,7 +162,7 @@ export interface TimelineCanvasOptions {
    * 指在标签引线上 → null。与中央播放头重叠时照常显示，按下仍优先拖动播放头。每帧按指针位置重算，变了才报。
    */
   onQuickAddHover?: (hit: QuickAddHit | null) => void;
-  /** 红 / 绿线区域标记（2026-10-09，每帧查询）：物件行下沿画粉色线。 */
+  /** 绿线区域标记（每帧查询）：物件行下沿画粉色线。 */
   getTimingMarks?: () => TimingMarks;
   /** 协同直播画布覆盖层数据源（成员时间标线、选区环、时间轴光标）。 */
   getLiveOverlay?: () => LiveCanvasOverlaySource | null;
@@ -198,16 +200,21 @@ function timingMarksSignature(marks: TimingMarks | undefined): string {
 
 interface GreenTimingPreview {
   rows: readonly TimingPointRow[];
+  hasRed: boolean;
   moving: ReadonlySet<TimingPointRow>;
   keyMap: ReadonlyMap<string, string>;
   time: number;
+  delta: number;
+  fineStep: boolean;
   blocked: boolean;
 }
 
 type DragState =
   | { mode: 'green-timing'; startX: number; startY: number; moved: boolean; curX: number; pointerId: number;
       startTime: number; anchorRow: TimingPointRow; movingRows: readonly TimingPointRow[];
-      modelRevision: number; lastDelta: number; blocked: boolean }
+      modelRevision: number; lastDelta: number; blocked: boolean; shiftWholeMap?: boolean; fineStep?: boolean;
+      movingObjectIds?: readonly string[] | null; movingObjectIdSet?: ReadonlySet<string>;
+      prevRedTime?: number; nextRedTime?: number; initialRowCount?: number }
   | { mode: 'scrub'; startX: number; startY: number; moved: boolean; grabbedTime: number; wasPlaying: boolean }
   /** startTime 固定为按下时的时间（ppy TimelineDragBox），startX/Y 只用于区分点击与拖动；
    *  beforeIds = Ctrl/Cmd 起拖前的选择集，逐帧实时并入，否则实时替换。 */
@@ -325,6 +332,7 @@ export class TimelineCanvas {
     this.hostWindow = this.hostDocument?.defaultView ?? null;
     this.hostWindow?.addEventListener('blur', this.onWindowBlur);
     this.hostWindow?.addEventListener('keydown', this.onWindowKeyDown);
+    this.hostWindow?.addEventListener('keyup', this.onWindowKeyUp);
     this.hostDocument?.addEventListener('visibilitychange', this.onVisibilityChange);
     // 同 ppy CentreMarker：标记属于固定视口，不参与内容坐标映射或逐帧重画。
     const centreMarker = document.createElement('div');
@@ -347,7 +355,11 @@ export class TimelineCanvas {
       if (!drag || !('pointerId' in drag)) return;
       if (event.type === 'objects-removed' && !event.objects.length) return this.cancelInputDrag();
       if (drag.mode === 'green-timing') {
-        if (event.type === 'control-points-changed' && !this.rebindGreenDrag(drag)) return this.cancelInputDrag();
+        const segmentObjectsChanged = drag.movingObjectIds != null &&
+          (event.type === 'objects-added' || event.type === 'objects-removed' || event.type === 'objects-updated');
+        if ((event.type === 'control-points-changed' || segmentObjectsChanged) && !this.rebindGreenDrag(drag)) {
+          return this.cancelInputDrag();
+        }
       } else if (event.type === 'objects-updated' || event.type === 'objects-removed') {
         const changed = new Set(event.objects.map(object => object.id));
         if (drag.mode === 'tail' ? changed.has(drag.objectId) : drag.originals.some(object => changed.has(object.id))) {
@@ -428,6 +440,7 @@ export class TimelineCanvas {
     this.options.onQuickAddHover?.(null);
     this.hostWindow?.removeEventListener('blur', this.onWindowBlur);
     this.hostWindow?.removeEventListener('keydown', this.onWindowKeyDown);
+    this.hostWindow?.removeEventListener('keyup', this.onWindowKeyUp);
     this.hostDocument?.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.disposed = true;
     if (this.rafId !== null) {
@@ -567,16 +580,24 @@ export class TimelineCanvas {
     // 0. 红 / 绿线标签 / 短引线 → 点击弹浮窗（优先于播放头：标签只在控制条与时间轴上部）。
     const marker = this.pickMarker(x, y);
     if (marker) {
-      if (marker.kind === 'green' && this.options.canDragGreenTiming?.() && this.options.onGreenTimingMove) {
+      if ((marker.kind === 'green' || marker.kind === 'red') &&
+          this.options.canDragGreenTiming?.() && this.options.onGreenTimingMove) {
         const rows = this.beatmap.controlPoints.rows;
         // 输入框失焦可能已提交修改，不能对上一帧的过期行启动事务。
         if (!rows.includes(marker.row)) return;
         try { this.canvas.setPointerCapture(e.pointerId); } catch { /* 合成事件可能不支持 capture */ }
+        const segment = marker.kind === 'red' && e.shiftKey
+          ? collectRedLineSegmentScope(marker.row, rows, this.beatmap.data.hitObjects)
+          : null;
         this.drag = {
           mode: 'green-timing', startX: x, startY: e.clientY, moved: false, curX: x, pointerId: e.pointerId,
           startTime: this.viewport.xToTime(x), anchorRow: marker.row,
-          movingRows: collectDraggableGreenLines(marker.row, rows, this.options.getTimingMarks?.()),
           modelRevision: this.derived.revision, lastDelta: 0, blocked: false,
+          ...(segment ? {
+            movingRows: segment.movingRows, movingObjectIds: segment.movingObjectIds,
+            prevRedTime: segment.prevRedTime, nextRedTime: segment.nextRedTime,
+            initialRowCount: rows.length, shiftWholeMap: true, fineStep: e.ctrlKey || e.metaKey,
+          } : { movingRows: collectDraggableTimingLines(marker.row, rows, this.options.getTimingMarks?.()) }),
         };
         return;
       }
@@ -700,17 +721,17 @@ export class TimelineCanvas {
     const active = this.options.getActiveTiming?.() ?? null;
     return pickTimingMarker(this.markers, { x, y }, {
       stemBottom: this.stemIdleBottom(),
-      expandedKey: this.hoverMarkerKey ?? (active ? timingMarkerKey(active) : null),
+      expandedKey: this.hoverMarkerKey ?? (active ? active.id ?? timingMarkerKey(active) : null),
     });
   }
 
   /** 悬停标签变化（动画在 render 里推进）；原生 title 兜底提示「可点击」。 */
   private setHoverMarker(m: TimingMarker | null): void {
-    const key = m?.key ?? null;
-    if (key === this.hoverMarkerKey && m?.kind !== 'green') return;
+    const key = m?.id ?? null;
+    if (!m && key === this.hoverMarkerKey) return;
     this.hoverMarkerKey = key;
-    if (m?.kind === 'green' && this.options.canDragGreenTiming?.() && this.options.onGreenTimingMove) {
-      this.canvas.title = '点击编辑绿线音效 · 左右拖动调整位置（吸附细分线）';
+    if (m && this.options.canDragGreenTiming?.() && this.options.onGreenTimingMove) {
+      this.canvas.title = `点击编辑${m.kind === 'red' ? '红' : '绿'}线音效 · 左右拖动调整位置（吸附细分线）`;
       return;
     }
     this.canvas.title = m ? `点击编辑这条${m.kind === 'red' ? '红' : '绿'}线的音效（音效组 / 序号 / 音量）` : '';
@@ -774,6 +795,7 @@ export class TimelineCanvas {
     switch (drag.mode) {
       case 'green-timing':
         drag.curX = x;
+        drag.fineStep = !!(drag.shiftWholeMap && (e.ctrlKey || e.metaKey));
         this.updateGreenTimingDrag(drag);
         break;
       case 'scrub': {
@@ -840,6 +862,7 @@ export class TimelineCanvas {
       if (!this.greenDragValid(drag)) { this.cancelInputDrag(e); return; }
       if (drag.moved && e) {
         drag.curX = this.localX(e);
+        drag.fineStep = !!(drag.shiftWholeMap && (e.ctrlKey || e.metaKey));
         this.updateGreenTimingDrag(drag);
       }
     }
@@ -879,7 +902,9 @@ export class TimelineCanvas {
     this.setHoverMarker(null);
     this.setCanvasCursor('default');
     if (drag?.mode === 'scrub' && drag.wasPlaying) this.clock.play();
-    if (drag?.mode === 'tail' || drag?.mode === 'time') this.options.onGeometryPreview?.(null);
+    if (drag?.mode === 'tail' || drag?.mode === 'time' || (drag?.mode === 'green-timing' && drag.shiftWholeMap)) {
+      this.options.onGeometryPreview?.(null);
+    }
     const pointerId = drag && 'pointerId' in drag ? drag.pointerId : e?.pointerId;
     if (drag && pointerId !== undefined) {
       try { this.canvas.releasePointerCapture(pointerId); } catch { /* capture may already be released */ }
@@ -890,50 +915,100 @@ export class TimelineCanvas {
   private onWindowBlur = (): void => { if (this.drag) this.cancelInputDrag(); };
   private onWindowKeyDown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape' && this.drag) this.cancelInputDrag();
+    else this.updateTimingDragModifier(event);
+  };
+  private onWindowKeyUp = (event: KeyboardEvent): void => {
+    this.updateTimingDragModifier(event);
   };
 
-  // Live replaces the timing array even when only one unrelated line changed.
-  // Rebind unchanged rows, but do not guess between indistinguishable duplicates.
+  private updateTimingDragModifier(event: KeyboardEvent): void {
+    if (event.key !== 'Control' && event.key !== 'Meta') return;
+    const drag = this.drag;
+    if (drag?.mode !== 'green-timing' || !drag.shiftWholeMap) return;
+    if (!this.greenDragValid(drag)) { this.cancelInputDrag(); return; }
+    const nextFine = !!(event.ctrlKey || event.metaKey);
+    if (Boolean(drag.fineStep) === nextFine) return;
+    drag.fineStep = nextFine;
+    if (drag.moved) {
+      this.updateGreenTimingDrag(drag);
+      this.gate.invalidate();
+    }
+  }
+
+  // Even identical lines at one timestamp have independent live identities.
   private rebindGreenDrag(drag: Extract<DragState, { mode: 'green-timing' }>): boolean {
     const rows = this.beatmap.controlPoints.rows;
-    const retained = new Set(rows);
-    const byTime = new Map<number, TimingPointRow[]>();
-    for (const row of rows) {
-      if (row.uninherited) continue;
-      const group = byTime.get(row.time);
-      if (group) group.push(row);
-      else byTime.set(row.time, [row]);
-    }
+    if (drag.initialRowCount !== undefined && rows.length !== drag.initialRowCount) return false;
     const moving: TimingPointRow[] = [];
     for (const before of drag.movingRows) {
-      if (retained.has(before)) { moving.push(before); continue; }
-      const matches = byTime.get(before.time)?.filter(row =>
-        Object.is(row.beatLength, before.beatLength) && row.meter === before.meter &&
-        row.sampleSet === before.sampleSet && row.sampleIndex === before.sampleIndex &&
-        row.volume === before.volume && row.effects === before.effects);
-      if (matches?.length !== 1) return false;
-      moving.push(matches[0]);
+      const row = before.id && this.beatmap.getTimingPointById(before.id);
+      if (!row || row.uninherited !== before.uninherited || row.time !== before.time ||
+          !Object.is(row.beatLength, before.beatLength) || row.meter !== before.meter ||
+          row.sampleSet !== before.sampleSet || row.sampleIndex !== before.sampleIndex ||
+          row.volume !== before.volume || row.effects !== before.effects) return false;
+      moving.push(row);
     }
-    if (new Set(moving).size !== moving.length) return false;
-    drag.anchorRow = moving[drag.movingRows.indexOf(drag.anchorRow)];
+    const anchor = moving.find(row => row.id === drag.anchorRow.id);
+    if (!anchor) return false;
+    if (drag.movingObjectIds != null) {
+      // 远端可能移动了相邻红线，或把一条绿线移入本段，行数仍然相同。
+      const scope = collectRedLineSegmentScope(anchor, rows, this.beatmap.data.hitObjects);
+      if (scope.prevRedTime !== drag.prevRedTime || scope.nextRedTime !== drag.nextRedTime ||
+          scope.movingRows.length !== moving.length) return false;
+      const ids = drag.movingObjectIdSet ??= new Set(drag.movingObjectIds);
+      if (scope.movingObjectIds?.length !== ids.size || scope.movingObjectIds.some(id => !ids.has(id))) return false;
+    }
+    if (drag.lastDelta !== 0 && moving.length < rows.length) {
+      // 把上次位移当作一个完整步长，原样复查落点，避免重新吸附或回退到已被占用的位置。
+      const { blocked, delta } = resolveTimingLineDragDelta({
+        anchorRow: anchor, movingRows: moving, allRows: rows,
+        pointerDeltaMs: drag.lastDelta, stepMs: Math.abs(drag.lastDelta), lastValidDelta: 0,
+        redLines: [], divisor: this.divisor, prevRedTime: drag.prevRedTime, nextRedTime: drag.nextRedTime,
+      });
+      if (blocked || delta !== drag.lastDelta) return false;
+    }
+    drag.anchorRow = anchor;
     drag.movingRows = moving;
     return true;
   }
 
   private greenDragValid(drag: Extract<DragState, { mode: 'green-timing' }>): boolean {
+    // 仅移动时间点的空区间仍可操作。包含物件时，预览与松手提交都遵循物件编辑权限。
+    const movesObjects = drag.shiftWholeMap && (drag.movingObjectIds?.length ?? this.beatmap.data.hitObjects.length) > 0;
     return !this.options.isInputBlocked?.() && !!this.options.canDragGreenTiming?.() &&
-      this.derived.revision === drag.modelRevision;
+      (!movesObjects || !!this.options.isObjectEditing?.()) && this.derived.revision === drag.modelRevision;
   }
 
   private updateGreenTimingDrag(drag: Extract<DragState, { mode: 'green-timing' }>): void {
     const allRows = this.beatmap.controlPoints.rows;
-    const { delta, blocked } = resolveGreenLineDragDelta({
-      anchorTime: drag.anchorRow.time, movingRows: drag.movingRows, allRows,
+    let objects = drag.shiftWholeMap ? this.beatmap.data.hitObjects : null;
+    if (objects && drag.movingObjectIds != null) {
+      const ids = drag.movingObjectIdSet ??= new Set(drag.movingObjectIds);
+      objects = objects.filter(object => ids.has(object.id));
+    }
+    let minObjectTime = Infinity, maxObjectTime = -Infinity;
+    if (objects) {
+      for (const object of objects) {
+        minObjectTime = Math.min(minObjectTime, object.time);
+        maxObjectTime = Math.max(maxObjectTime, object.time);
+      }
+    }
+    const prevDelta = drag.lastDelta;
+    const { delta, blocked } = resolveTimingLineDragDelta({
+      anchorRow: drag.anchorRow, movingRows: drag.movingRows, allRows,
       pointerDeltaMs: this.viewport.xToTime(drag.curX) - drag.startTime,
       redLines: allRows.filter(row => row.uninherited), divisor: this.divisor, lastValidDelta: drag.lastDelta,
+      ...(objects?.length ? { minObjectTime, maxObjectTime } : {}),
+      prevRedTime: drag.prevRedTime, nextRedTime: drag.nextRedTime,
+      ...(drag.fineStep ? { stepMs: 1 } : {}),
     });
     drag.lastDelta = delta;
     drag.blocked = blocked;
+    if (objects?.length && delta !== prevDelta) {
+      this.options.onGeometryPreview?.(delta === 0 && drag.movingObjectIds == null
+        ? null
+        : { objects: previewObjectTimes(objects, delta), timeShiftDelta: delta });
+    }
   }
 
   private timeDragValid(drag: Extract<DragState, { mode: 'time' }>): boolean {
@@ -952,11 +1027,19 @@ export class TimelineCanvas {
   /** 拖拽收尾：恢复播放／框选／部位聚焦／时间移动／拖尾折返。 */
   private finalizeDrag(drag: DragState): void {
     if (drag.mode === 'green-timing') {
+      if (drag.shiftWholeMap) this.options.onGeometryPreview?.(null);
       if (!this.greenDragValid(drag)) return;
       if (!drag.moved) {
         this.options.onTimingClick?.({ row: drag.anchorRow, anchor: this.timingAnchor(drag.anchorRow.time) });
       } else if (drag.lastDelta !== 0) {
-        this.options.onGreenTimingMove?.(buildGreenLineMoves(drag.movingRows, drag.lastDelta));
+        if (drag.shiftWholeMap) {
+          this.options.onGreenTimingMove?.(buildGreenLineMoves(drag.movingRows, drag.lastDelta), {
+            shiftObjectsDelta: drag.lastDelta,
+            ...(drag.movingObjectIds != null ? { shiftObjectIds: drag.movingObjectIds } : {}),
+          });
+        } else {
+          this.options.onGreenTimingMove?.(buildGreenLineMoves(drag.movingRows, drag.lastDelta));
+        }
       }
       return;
     }
@@ -1155,7 +1238,7 @@ export class TimelineCanvas {
       }
     } finally {
       const activeTiming = this.options.getActiveTiming?.() ?? null;
-      const activeKey = activeTiming ? timingMarkerKey(activeTiming) : null;
+      const activeKey = activeTiming ? activeTiming.id ?? timingMarkerKey(activeTiming) : null;
       const liveOverlay = this.options.getLiveOverlay?.() ?? null;
       const busy =
         didDraw ||
@@ -1195,7 +1278,7 @@ export class TimelineCanvas {
     const o = this.options;
     this.refreshGeometryPreview();
     const active = o.getActiveTiming?.() ?? null;
-    const activeKey = active ? timingMarkerKey(active) : null;
+    const activeKey = active ? active.id ?? timingMarkerKey(active) : null;
     const marks = o.getTimingMarks?.();
     const drag = this.drag;
     const liveOverlay = o.getLiveOverlay?.() ?? null;
@@ -1222,7 +1305,7 @@ export class TimelineCanvas {
       activeKey,
       this.markerAnimSettled(activeKey) ? 'settled' : performance.now(),
       drag ? `${drag.mode},${drag.moved},${drag.mode === 'scrub' ? '' : drag.curX},${'startTime' in drag ? drag.startTime : ''},${drag.mode === 'time' ? drag.lastDelta : ''}` : '',
-      drag?.mode === 'green-timing' ? `${drag.lastDelta},${drag.blocked}` : '',
+      drag?.mode === 'green-timing' ? `${drag.lastDelta},${drag.blocked},${!!drag.fineStep}` : '',
       timingMarksSignature(marks),
       this.placementPreview ? `${this.placementPreview.startTime},${this.placementPreview.endTime},${this.placementPreview.valid}` : '',
       liveActive ? (liveAnimating ? `live:${performance.now()}` : `live:${liveOverlay!.version}`) : '',
@@ -1252,8 +1335,8 @@ export class TimelineCanvas {
     if (this.options.getWaveformVisible?.() !== false) this.drawWaveform(ctx, t0, t1, w, h);
     this.drawBands(ctx, t0, t1, h, toX);
     drawRangeHighlights(ctx, this.options.getRangeHighlights?.() ?? [], toX, w, h, controlH);
-    this.drawGrid(ctx, t0, t1, w, h, controlH, toX);
     const preview = this.greenTimingPreview();
+    this.drawGrid(ctx, t0, t1, w, h, controlH, toX, preview);
     this.drawTimingMarkers(ctx, w, h, controlH, objectRowTop, toX, preview);
     this.drawObjects(ctx, t0, t1, objectRowTop, toX, h);
     this.drawTimingMarkBar(ctx, t0, t1, h, toX, preview);
@@ -1313,13 +1396,18 @@ export class TimelineCanvas {
     h: number,
     controlH: number,
     toX: (t: number) => number,
+    preview: GreenTimingPreview | null,
   ): void {
     // osu! stable 风格底部对齐阶梯（grid.tickStyle：大白线全高，小白线/红蓝线从底边向上逐级缩短）。
     if (this.redLinesRevision !== this.derived.revision) {
       this.redLinesRevision = this.derived.revision;
       this.cachedRedLines = this.beatmap.controlPoints.rows.filter((r) => r.uninherited);
     }
-    const ticks = generateGridTicks(t0, t1, this.cachedRedLines, this.divisor);
+    // 预览红线可能跨过其他红线。吸附仍以原网格为准，临时排序不写回缓存。
+    const previewReds = preview?.hasRed
+      ? preview.rows.filter(row => row.uninherited).sort((a, b) => a.time - b.time)
+      : this.cachedRedLines;
+    const ticks = generateGridTicks(t0, t1, previewReds, this.divisor);
     const gridH = Math.max(0, h - controlH);
     const y1 = h;
     const haloByWidth = new Map<number, number[]>();
@@ -1402,9 +1490,12 @@ export class TimelineCanvas {
     const rows = this.beatmap.controlPoints.rows;
     return {
       rows: moves.length ? rows.map(row => replacements.get(row) ?? row) : rows,
+      hasRed: drag.movingRows.some(row => row.uninherited),
       moving: new Set(moves.length ? replacements.values() : drag.movingRows),
       keyMap: new Map(moves.map(({ before, after }) => [timingMarkerKey(before), timingMarkerKey(after)])),
       time: drag.anchorRow.time + drag.lastDelta,
+      delta: drag.lastDelta,
+      fineStep: !!drag.fineStep,
       blocked: drag.blocked,
     };
   }
@@ -1448,19 +1539,22 @@ export class TimelineCanvas {
     const dt = this.lastRenderAt ? Math.min(100, now - this.lastRenderAt) : 0;
     this.lastRenderAt = now;
     const active = this.options.getActiveTiming?.() ?? null;
-    this.stepMarkerAnim(dt, active ? timingMarkerKey(active) : null);
+    this.stepMarkerAnim(dt, active ? active.id ?? timingMarkerKey(active) : null);
     if (active) this.options.onActiveTimingAnchor?.(this.timingAnchor(active.time));
 
     // 引线先画（标签压在引线上）；展开中的标签最后画（压住同道邻居）。
     const idleEnd = controlH + (objectRowTop - controlH) * MARKER.stemIdleFrac;
-    const emphasis = (m: TimingMarker) => preview?.moving.has(m.row) ? 1 : this.markerEmphasis(m.key);
+    const emphasis = (m: TimingMarker) => preview?.moving.has(m.row) ? 1 : this.markerEmphasis(m.id);
     for (const m of markers) this.drawMarkerStem(ctx, m, emphasis(m), idleEnd, h);
     const order = markers.slice().sort((a, b) => emphasis(a) - emphasis(b));
     for (const m of order) this.drawMarkerPill(ctx, m, preview?.moving.has(m.row));
     ctx.globalAlpha = 1;
     if (preview) {
       const extra = preview.moving.size - 1;
-      const label = formatTime(preview.time) + (extra ? ` (+${extra})` : '') + (preview.blocked ? ' · 已有绿线' : '');
+      const time = preview.time < 0 ? '-' + formatTime(-preview.time) : formatTime(preview.time);
+      const collision = preview.hasRed ? '已有同类时间点' : '已有绿线';
+      const fineSuffix = preview.fineStep ? ` (${preview.delta >= 0 ? '+' : ''}${preview.delta}ms)` : '';
+      const label = time + fineSuffix + (extra ? ` (+${extra})` : '') + (preview.blocked ? ' · ' + collision : '');
       ctx.save();
       ctx.font = '600 11px "Segoe UI", sans-serif';
       const width = Math.min(w - 4, Math.ceil(ctx.measureText(label).width) + 14);
@@ -1507,7 +1601,7 @@ export class TimelineCanvas {
   }
 
   private drawMarkerPill(ctx: CanvasRenderingContext2D, m: TimingMarker, moving = false): void {
-    const a = this.markerAnim.get(m.key);
+    const a = this.markerAnim.get(m.id);
     const hov = a?.hover ?? 0;
     const act = moving ? 1 : a?.active ?? 0;
     const e = Math.max(hov, act);
@@ -1633,8 +1727,8 @@ export class TimelineCanvas {
   }
 
   /**
-   * 红 / 绿线区域标记（2026-10-09 用户要求「物件下方一条粉色线」）：物件行下沿（圆圈之下的空隙）画粉色条，
-   * 连续已标记的线连成一段（中途取消的线处断开）；每条已标记的线一根小柱，待定起点的柱子更粗更高。
+   * 物件行下沿的粉色条连接连续标记的绿线，跨过红线，在未标记的绿线处断开。
+   * 每条已标记的绿线画一根小柱，待定起点的柱子更粗更高。
    */
   private drawTimingMarkBar(
     ctx: CanvasRenderingContext2D, t0: number, t1: number, h: number, toX: (t: number) => number,
@@ -1658,7 +1752,7 @@ export class TimelineCanvas {
       ctx.fillRect(Math.round(toX(t)) - pegW / 2, h - pegH, pegW, pegH);
     }
     const pendingKey = marks.pending !== null && marks.marked.has(marks.pending) ? marks.pending : null;
-    const pending = pendingKey ? rows.find((r) => timingMarkerKey(r) === pendingKey) : undefined;
+    const pending = pendingKey ? rows.find((r) => !r.uninherited && timingMarkerKey(r) === pendingKey) : undefined;
     if (pending && pending.time >= t0 && pending.time <= t1) {
       ctx.fillRect(Math.round(toX(pending.time)) - pendingW / 2, h - pendingH, pendingW, pendingH);
     }

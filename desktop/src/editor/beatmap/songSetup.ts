@@ -357,6 +357,7 @@ export function buildBeatmapFromSongSetup(
     sampleFiles: safeSampleFiles,
     ...(source.sampleGroupNames ? { sampleGroupNames: { ...source.sampleGroupNames } } : {}),
     ...(source.pinnedSampleIndices ? { pinnedSampleIndices: [...source.pinnedSampleIndices] } : {}),
+    ...(source.unmountedSampleKeys?.length ? { unmountedSampleKeys: [...source.unmountedSampleKeys] } : {}),
     ...(raw ? { raw } : {}),
   };
 }

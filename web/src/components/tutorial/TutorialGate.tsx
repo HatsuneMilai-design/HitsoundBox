@@ -39,7 +39,7 @@ const mounts = {
  * 首页／社区／个人主页沿用登录账号标记，编辑器允许 guest 并按身份隔离。
  * activeView 使用 App 实际显示页，切页或换号同步卸载；未完成不写标记。
  */
-export default function TutorialGate({ activeView }: { activeView?: string } = {}) {
+export default function TutorialGate({ activeView, blocked = false }: { activeView?: string; blocked?: boolean } = {}) {
   const view = useStore((s) => s.view);
   const osuId = useStore((s) => s.user?.osu_id ?? null);
   const shownView = activeView ?? view;
@@ -64,7 +64,7 @@ export default function TutorialGate({ activeView }: { activeView?: string } = {
   }, []);
 
   const instanceKey = `${sessionKey}:${nonce}`;
-  if (page === null || isTutorialDone(identity, page) || dismissedKey === instanceKey
+  if (blocked || page === null || isTutorialDone(identity, page) || dismissedKey === instanceKey
     || !lazyReady) return null;
 
   return (

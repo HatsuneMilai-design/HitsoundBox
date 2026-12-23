@@ -388,6 +388,41 @@ impl FrontendOtaManager {
         api_origin: &str,
         updater_pubkey: &str,
     ) -> Result<Self, String> {
+        // Opening a production slot already promotes pending bundles and counts boot attempts.
+        if cfg!(debug_assertions) && std::env::var("HSB_ENABLE_DEV_OTA").as_deref() != Ok("1") {
+            // Preserve startup diagnostics for a blocked store without creating or replacing files.
+            let root = data_root.join("web-bundles");
+            if root.try_exists().map_err(message)? && !real_dir(&root) {
+                return Err("前端包目录无效".into());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    DELETE, FILE_FLAG_OPEN_REPARSE_POINT,
+                };
+                // Probe the sharing right needed by atomic replacement. No delete-on-close.
+                if let Err(e) = fs::OpenOptions::new()
+                    .access_mode(DELETE)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(root.join("state.json"))
+                {
+                    if e.kind() != io::ErrorKind::NotFound {
+                        return Err(message(e));
+                    }
+                }
+            }
+            return Ok(Self::embedded_fallback(data_root, shell_version));
+        }
+        Self::open_enabled(data_root, shell_version, api_origin, updater_pubkey)
+    }
+
+    fn open_enabled(
+        data_root: &Path,
+        shell_version: &str,
+        api_origin: &str,
+        updater_pubkey: &str,
+    ) -> Result<Self, String> {
         let shell = Version::parse(shell_version).map_err(message)?;
         let root = data_root.join("web-bundles");
         for dir in [&root, &root.join("slots"), &root.join("staging")] {
@@ -841,7 +876,7 @@ mod tests {
     const WRONG_SIG: &str = "untrusted comment: signature from tauri secret key\nRUTh2/3Qf+tIkGhzvv6D8iW+J8tlDrvlcBJPQgmCqbga01vsNLFOvzMu+2zkojdf8RN/TuVDi6yFj7TWvmi25TzYSRWEg4OqEQU=\ntrusted comment: timestamp:1797271522\tfile:frontend.zip\tversion:b1\nYG5/KXw+8etLA278OKqfTC3y2y/hdoK9K52dkpC9OQkSPTX1XmVMjCIQ5VLAElxte9nBIbXfrePdlEQMrpDhAQ==";
 
     fn open(root: &Path, shell: &str) -> FrontendOtaManager {
-        FrontendOtaManager::new(root, shell, "http://127.0.0.1", KEY).unwrap()
+        FrontendOtaManager::open_enabled(root, shell, "http://127.0.0.1", KEY).unwrap()
     }
 
     fn seed(root: &Path, active: Option<&str>, pending: Option<&str>, good: Option<&str>) {
@@ -896,6 +931,29 @@ mod tests {
         })));
         assert_eq!(ota.lookup_asset("index.html").unwrap().0, b"new");
         assert!(ON_VERIFY.take().is_none());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn batch4_debug_boot_leaves_shared_state_untouched_unless_enabled() {
+        let dir = tempdir().unwrap();
+        seed(dir.path(), Some("good"), Some("candidate"), Some("good"));
+        let path = dir.path().join("web-bundles/state.json");
+        let before = fs::read(&path).unwrap();
+        let ota = FrontendOtaManager::new(dir.path(), "1.1.0", "http://127.0.0.1", KEY).unwrap();
+        if std::env::var("HSB_ENABLE_DEV_OTA").as_deref() == Ok("1") {
+            assert_eq!(
+                ota.status().active_bundle_version.as_deref(),
+                Some("candidate")
+            );
+            assert!(!ota.status().boot_confirmed);
+            return;
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        ota.apply_pending().unwrap();
+        ota.confirm_boot_ok().unwrap();
+        assert!(!ota.has_active_bundle());
+        assert_eq!(fs::read(path).unwrap(), before);
     }
 
     #[test]
@@ -1151,7 +1209,7 @@ mod tests {
             )
             .route("/zip", get(move || async move { bytes }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let ota = FrontendOtaManager::new(dir.path(), "1.1.0", &origin, KEY).unwrap();
+        let ota = FrontendOtaManager::open_enabled(dir.path(), "1.1.0", &origin, KEY).unwrap();
         for code in [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND] {
             reply.write().unwrap().0 = code;
             assert_eq!(ota.check_and_stage().await.unwrap().status, "upToDate");
@@ -1245,7 +1303,7 @@ mod tests {
                 )
                 .route("/zip", get(move || async move { bytes }));
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let ota = FrontendOtaManager::new(dir.path(), "1.1.0", &origin, KEY).unwrap();
+            let ota = FrontendOtaManager::open_enabled(dir.path(), "1.1.0", &origin, KEY).unwrap();
             let error = ota.check_and_stage().await.err();
             if !error.as_ref().is_some_and(|e| e.contains(reason))
                 || ota.status().pending_bundle_version.is_some()
@@ -1285,7 +1343,7 @@ mod tests {
             )
             .route("/zip", get(move || async move { bytes }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let ota = FrontendOtaManager::new(dir.path(), "1.1.0", &origin, KEY).unwrap();
+        let ota = FrontendOtaManager::open_enabled(dir.path(), "1.1.0", &origin, KEY).unwrap();
         // Stage the signed candidate first. Startup would promote a pre-seeded pending slot.
         assert_eq!(ota.check_and_stage().await.unwrap().status, "readyToApply");
         let mut older = manifest.clone();
@@ -1402,7 +1460,7 @@ mod tests {
                 }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let ota = FrontendOtaManager::new(dir.path(), "1.1.0", &origin, KEY).unwrap();
+        let ota = FrontendOtaManager::open_enabled(dir.path(), "1.1.0", &origin, KEY).unwrap();
         let (a, b) = tokio::join!(ota.check_and_stage(), ota.check_and_stage());
         assert_eq!(a.unwrap().status, "readyToApply");
         assert_eq!(b.unwrap().status, "readyToApply");
@@ -1452,7 +1510,8 @@ mod tests {
         {
             let other = tempdir().unwrap();
             seed(other.path(), Some("B1"), None, Some("B1"));
-            let alias = FrontendOtaManager::new(other.path(), "1.1.0", &origin, KEY).unwrap();
+            let alias =
+                FrontendOtaManager::open_enabled(other.path(), "1.1.0", &origin, KEY).unwrap();
             assert!(
                 alias.check_and_stage().await.is_err(),
                 "a case alias must not replace the live slot"

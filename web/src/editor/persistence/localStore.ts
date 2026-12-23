@@ -22,6 +22,8 @@ export interface StoredProject extends EditorProjectFile {
   unsavedChanges?: boolean;
   /** 桌面客户端本地 Songs 目录下的绑定文件夹名；同一工程再次 Ctrl+S 原地覆写该目录。 */
   localFolderName?: string;
+  /** 观众副本可能持有普通 p_ ID，跨端恢复时仍需隔离本机写回。 */
+  isLiveCopy?: boolean;
 }
 
 export interface ProjectSummary {
@@ -32,7 +34,23 @@ export interface ProjectSummary {
 
 export type ProjectCacheSummary = ProjectSummary & Pick<StoredProject, 'cloudSyncedAt'>;
 
+interface CloudSyncMarkers {
+  record?: number;
+  snapshot?: number;
+}
+
+function withoutSyncMarker(record: StoredProject | undefined, expected?: number) {
+  if (!record || expected === undefined || record.cloudSyncedAt !== expected) return;
+  const copy = { ...record };
+  delete copy.cloudSyncedAt;
+  return copy;
+}
+
+// Runs synchronously before the first mutation, under the same write lock as the replacement.
+type CheckReplacement = (current: StoredProject | undefined, snapshot: StoredProject | undefined) => void;
+
 export interface ProjectStoreBackend {
+  clearCloudSynced(id: string, expected: CloudSyncMarkers): Promise<void>;
   getProjectSummaries(): Promise<ProjectCacheSummary[]>;
   getSnapshotTime(id: string): Promise<number | undefined>;
   markCloudSynced(id: string, updatedAt: number): Promise<void>;
@@ -51,7 +69,7 @@ export interface ProjectStoreBackend {
   /** 2026-10-05（工作项 B）：清空 projects/meta/audio/backgrounds/embeddedSamples 全表。 */
   clearAll(): Promise<void>;
   /** 记录、快照、全部资产和最近打开指针同一事务替换。失败保留整份原文件。 */
-  replaceProject(project: StoredProject, assets: StoredProjectAssets): Promise<void>;
+  replaceProject(project: StoredProject, assets: StoredProjectAssets, isCurrent?: () => boolean, check?: CheckReplacement): Promise<void>;
 }
 
 export interface StoredProjectAssets {
@@ -101,9 +119,15 @@ export function createMemoryBackend(): ProjectStoreBackend {
     extraFiles: new Map(),
   };
   return {
+    async clearCloudSynced(id, expected) {
+      const record = withoutSyncMarker(projects.get(id), expected.record);
+      const snapshot = withoutSyncMarker(assets.snapshots.get(id) as StoredProject | undefined, expected.snapshot);
+      if (record) projects.set(id, record);
+      if (snapshot) assets.snapshots.set(id, snapshot);
+    },
     async markCloudSynced(id, updatedAt) {
-      const p = projects.get(id); if (p?.updatedAt === updatedAt) projects.set(id, { ...p, cloudSyncedAt: updatedAt });
-      const snap = assets.snapshots.get(id) as StoredProject | undefined; if (snap?.updatedAt === updatedAt) assets.snapshots.set(id, { ...snap, cloudSyncedAt: updatedAt });
+      const p = projects.get(id); if (p?.updatedAt === updatedAt) projects.set(id, { ...p, cloudSyncedAt: updatedAt, unsavedChanges: false });
+      const snap = assets.snapshots.get(id) as StoredProject | undefined; if (snap?.updatedAt === updatedAt) assets.snapshots.set(id, { ...snap, cloudSyncedAt: updatedAt, unsavedChanges: false });
     },
     async saveSnapshotWithAssets(project, files) { const p = structuredClone(project); const a = structuredClone(files); assets.snapshots.set(p.id, p); assets.snapshots.set(fileKey(p.id, 'assets'), a); },
     async getProjectSummaries() {
@@ -111,13 +135,13 @@ export function createMemoryBackend(): ProjectStoreBackend {
     },
     async getSnapshotTime(id) { return (assets.snapshots.get(id) as StoredProject | undefined)?.updatedAt; },
     async getAllProjects() {
-      return [...projects.values()];
+      return structuredClone([...projects.values()]);
     },
     async getProject(id) {
-      return projects.get(id);
+      return structuredClone(projects.get(id));
     },
     async putProject(p) {
-      projects.set(p.id, p);
+      projects.set(p.id, structuredClone(p));
     },
     async deleteProject(id) {
       projects.delete(id);
@@ -140,10 +164,12 @@ export function createMemoryBackend(): ProjectStoreBackend {
     async getAssetKeys(store, projectId) {
       return [...assets[store].keys()].filter(key => key.startsWith(projectId + '|'));
     },
-    async replaceProject(project, files) {
+    async replaceProject(project, files, isCurrent, check) {
       // 先完成可能失败的克隆，再同步发布；内存后端与 IndexedDB 的原子语义一致。
+      if (isCurrent && !isCurrent()) throw new DOMException('工程已变化', 'AbortError');
       const record = structuredClone(project);
       const entries = structuredClone(projectAssetEntries(record, files));
+      check?.(structuredClone(projects.get(record.id)), structuredClone(assets.snapshots.get(record.id)) as StoredProject | undefined);
       for (const store of Object.values(assets)) {
         for (const key of store.keys()) if (key === record.id || key.startsWith(`${record.id}|`)) store.delete(key);
       }
@@ -239,11 +265,21 @@ function wrapQuotaError(error: unknown): never {
 
 function createIdbBackend(): ProjectStoreBackend {
   return {
+    async clearCloudSynced(id, expected) {
+      const db = await editorDb();
+      const tx = db.transaction([PROJECTS_STORE, SNAPSHOTS_STORE], 'readwrite');
+      const ps = tx.objectStore(PROJECTS_STORE), ss = tx.objectStore(SNAPSHOTS_STORE);
+      const record = withoutSyncMarker(await ps.get(id), expected.record);
+      const snapshot = withoutSyncMarker(await ss.get(id), expected.snapshot);
+      if (record) await ps.put(record);
+      if (snapshot) await ss.put(snapshot, id);
+      await tx.done;
+    },
     async markCloudSynced(id, updatedAt) {
       const db = await editorDb(); const tx = db.transaction([PROJECTS_STORE, SNAPSHOTS_STORE], 'readwrite');
       const ps = tx.objectStore(PROJECTS_STORE), ss = tx.objectStore(SNAPSHOTS_STORE);
-      const p = await ps.get(id) as StoredProject | undefined; if (p?.updatedAt === updatedAt) await ps.put({ ...p, cloudSyncedAt: updatedAt });
-      const snap = await ss.get(id) as StoredProject | undefined; if (snap?.updatedAt === updatedAt) await ss.put({ ...snap, cloudSyncedAt: updatedAt }, id);
+      const p = await ps.get(id) as StoredProject | undefined; if (p?.updatedAt === updatedAt) await ps.put({ ...p, cloudSyncedAt: updatedAt, unsavedChanges: false });
+      const snap = await ss.get(id) as StoredProject | undefined; if (snap?.updatedAt === updatedAt) await ss.put({ ...snap, cloudSyncedAt: updatedAt, unsavedChanges: false }, id);
       await tx.done;
     },
     async saveSnapshotWithAssets(project, files) {
@@ -336,12 +372,19 @@ function createIdbBackend(): ProjectStoreBackend {
       // '}' immediately follows the '|' separator in IndexedDB string ordering.
       return (await db.getAllKeys(store, IDBKeyRange.bound(projectId + '|', projectId + '}', false, true))) as string[];
     },
-    async replaceProject(project, files) {
+    async replaceProject(project, files, isCurrent, check) {
       const entries = projectAssetEntries(project, files);
       const db = await editorDb();
       const assetStores = [AUDIO_STORE, BACKGROUNDS_STORE, EMBEDDED_STORE, DIFFICULTIES_STORE, SNAPSHOTS_STORE, EXTRA_STORE];
       const tx = db.transaction([PROJECTS_STORE, META_STORE, ...assetStores], 'readwrite');
       try {
+        if (check) {
+          const [current, snapshot] = await Promise.all([
+            tx.objectStore(PROJECTS_STORE).get(project.id),
+            tx.objectStore(SNAPSHOTS_STORE).get(project.id),
+          ]);
+          check(current, snapshot);
+        }
         const prefix = `${project.id}|`;
         for (const name of assetStores) {
           const store = tx.objectStore(name);
@@ -355,6 +398,7 @@ function createIdbBackend(): ProjectStoreBackend {
         for (const [store, key, value] of entries) await tx.objectStore(store).put(value, key);
         await tx.objectStore(PROJECTS_STORE).put(project);
         await tx.objectStore(META_STORE).put(project.id, LAST_OPENED_KEY);
+        if (isCurrent && !isCurrent()) throw new DOMException('工程已变化', 'AbortError');
         await tx.done;
       } catch (error) {
         try { tx.abort(); } catch { /* 失败事务可能已自动中止 */ }
@@ -392,8 +436,8 @@ export class EditorProjectStore {
   }
 
   /** 云端恢复的原子提交；不先删除原资产，不发布半份文件。 */
-  async replaceWithAssets(project: StoredProject, assets: StoredProjectAssets): Promise<void> {
-    await this.backend.replaceProject(project, assets);
+  async replaceWithAssets(project: StoredProject, assets: StoredProjectAssets, isCurrent?: () => boolean, check?: CheckReplacement): Promise<void> {
+    await this.backend.replaceProject(project, assets, isCurrent, check);
   }
 
   /** 读取工程（深拷贝，改写返回值不影响库内记录）。不存在 → null。 */
@@ -447,6 +491,16 @@ export class EditorProjectStore {
    */
   async markCloudSynced(id: string, updatedAt: number): Promise<void> {
     await this.backend.markCloudSynced(id, updatedAt);
+  }
+
+  async cloudSyncMarkers(id: string): Promise<CloudSyncMarkers> {
+    const [record, snapshot] = await Promise.all([this.load(id), this.loadSnapshot(id)]);
+    return { record: record?.cloudSyncedAt, snapshot: snapshot?.cloudSyncedAt };
+  }
+
+  /** 只撤回删除请求发出前的同步标记，保留并发上传的新回执和所有本机资产。 */
+  async clearCloudSynced(id: string, expected: CloudSyncMarkers): Promise<void> {
+    await this.backend.clearCloudSynced(id, expected);
   }
 
   /** 恢复最近打开的工程（无 → null）。 */

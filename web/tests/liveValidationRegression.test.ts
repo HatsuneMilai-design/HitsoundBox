@@ -30,7 +30,7 @@ describe('live validation regressions', () => {
     const make = (id: string, time: number) => ({ id, kind: 'circle' as const, time, x: 0, y: 0, newCombo: false, comboOffset: 0, hitSound: { whistle: false, finish: false, clap: false }, hitSample: { normalSet: 'normal' as const, additionSet: 'normal' as const, customIndex: 0, volume: 0 } });
     data.hitObjects = [make('a', 10), make('b', 20)];
     const beatmap = new EditorBeatmap(data);
-    applyRemoteOpToBeatmap(beatmap, { kind: 'update-objects', objects: [make('a', 30)] });
+    applyRemoteOpToBeatmap(beatmap, { kind: 'patch-objects', patches: [{ id: 'a', time: 30 }] });
     expect(beatmap.objects.map(o => o.id)).toEqual(['b', 'a']);
   });
   it('accepts safe subdirectory embedded sample paths while rejecting traversal and reserved segments', () => {

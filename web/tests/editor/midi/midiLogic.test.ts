@@ -242,8 +242,8 @@ describe('pianoRollGeometry', () => {
   });
 
   it('finds nearest object snap time within pixel threshold and falls back to grid outside threshold', () => {
-    // start=0, end=2000, width=1000 => 0.5 px/ms (threshold 11px = 22ms)
-    expect(OBJECT_SNAP_THRESHOLD_PX).toBe(11);
+    // start=0, end=2000, width=1000 => 0.5 px/ms (threshold 20px = 40ms)
+    expect(OBJECT_SNAP_THRESHOLD_PX).toBe(20);
     const candidates = [500, 1000, 1012];
 
     // Cursor at 994ms => 6ms * 0.5 = 3px from 1000, 9px from 1012 => picks 1000
@@ -253,8 +253,9 @@ describe('pianoRollGeometry', () => {
     // Cursor at 700ms => 200ms * 0.5 = 100px away => null
     expect(findNearestObjectSnapTime(700, candidates, 0, 2000, 1000)).toBeNull();
 
-    // Exact 11px boundary with IEEE-754 rounding (55ms across 6000ms @ 1200px = 11.000000000000004px)
-    expect(findNearestObjectSnapTime(50, [105], 0, 6000, 1200)).toBe(105);
+    // Exact 20px boundary (100ms across 6000ms @ 1200px = 20px) and just outside (20.2px)
+    expect(findNearestObjectSnapTime(50, [150], 0, 6000, 1200)).toBe(150);
+    expect(findNearestObjectSnapTime(50, [151], 0, 6000, 1200)).toBeNull();
 
     const gridSnap = (t: number) => Math.round(t / 125) * 125;
     expect(resolveSnappedNoteTime(994, gridSnap, 1012)).toBe(1012);

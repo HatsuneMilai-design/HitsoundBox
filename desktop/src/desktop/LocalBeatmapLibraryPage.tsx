@@ -1148,7 +1148,7 @@ export function LocalBeatmapLibraryPage() {
             filename: payload.filename,
             ...(payload.preferredDifficulty ? { preferredDifficulty: payload.preferredDifficulty } : {}),
             ...(payload.localFolderPath ? { localFolderPath: payload.localFolderPath } : {}),
-            ...(payload.localSourceFolder ? { localSourceFolder: payload.localSourceFolder } : {}),
+            ...(payload.localSourceFolder ? { localSourceFolder: payload.localSourceFolder, sourceGeneration: payload.sourceGeneration } : {}),
           });
           toast.success(`正在打开「${displayTitle(diff)} [${diff.version}]」`);
         };

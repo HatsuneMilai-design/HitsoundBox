@@ -140,6 +140,7 @@ import {
   apiEditorBlobsCheck,
   apiEditorSaveCreate,
   apiEditorSaveDelete,
+  apiEditorFileDelete,
   apiEditorSaveGet,
   apiEditorSaveMeta,
   apiEditorSavesList,
@@ -1249,6 +1250,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return apiModQueueSubmissionDelete(request, env, m[1]);
     }
     if ((m = /^\/api\/libraries\/([^/]+)$/.exec(path))) return apiDeleteLibrary(request, env, m[1]);
+    if (path === '/api/editor/saves' || /^\/api\/editor\/files\/[^/]+$/.test(path)) return apiEditorFileDelete(request, env, ctx);
     if ((m = /^\/api\/editor\/saves\/([^/]+)$/.exec(path))) return apiEditorSaveDelete(request, env, m[1], ctx);
     if ((m = /^\/api\/workshop\/projects\/([^/]+)$/.exec(path))) return apiWorkshopProjectDelete(request, env, m[1]);
     if ((m = /^\/api\/editor\/skins\/([^/]+)$/.exec(path))) return apiEditorSkinDelete(request, env, m[1]);

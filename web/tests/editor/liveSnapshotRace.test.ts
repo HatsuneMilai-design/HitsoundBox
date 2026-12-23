@@ -40,6 +40,9 @@ function setup() {
     startHosting: vi.fn<LiveSession['startHosting']>().mockResolvedValue(null),
     isHost: false, stop: vi.fn(async () => { session.isHost = false; }) };
   const scope = {
+    stashedSamplesRef: { current: [] }, setStashedSamples: vi.fn(),
+    viewerFallbackRef: { current: false },
+    promoteLiveRef: { current: vi.fn(async () => ({ ok: true, reason: '' })) },
     liveSessionRef: { current: session }, liveViewerMapRef: { current: false },
     history: new EditorHistory(beatmap), setDirty: vi.fn(), projectStore: new EditorProjectStore(backend),
     collectEmbeddedFilenames, collectHostEmbeddedSamples: vi.fn(collectHostEmbeddedSamples), liveViewerAssets: new LiveViewerAssetStore(),
@@ -212,14 +215,14 @@ it('only publishes the latest collection and freezes its data before the first a
 function broadcastHarness() {
   const setupResult = setup();
   const { source, scope, collect } = setupResult;
-  const env = { ...scope, collectCurrentLiveSnapshotAndAssets: collect, cloudUserId: 'user',
+  const env = { ...scope, finalizeLiveExit: vi.fn(), collectCurrentLiveSnapshotAndAssets: collect, cloudUserId: 'user',
     syncLiveHostIfNeeded: vi.fn(), setLiveRoomCode: vi.fn(), setIsLiveViewerMap: vi.fn(),
     setLiveDiffLoadingId: vi.fn(), liveDiffSwitchSeqRef: { current: 0 },
     embeddedNamesRef: { current: [] as string[] }, samplePathKey,
     addEmbeddedSample: vi.fn(), applyRemoteOpToBeatmap, applyingRemoteLiveRef: {},
     prevSampleFilesRef: {}, syncChangedBackground: vi.fn() };
   const reset = source.slice(source.indexOf('\n', source.indexOf('const mirrorOriginRef = ')), source.indexOf('const liveReadOnlyMessage = '));
-  const callbackStart = source.indexOf('onRemoteOp: (op) =>');
+  const callbackStart = source.indexOf('onRemoteOp: (op', source.indexOf('onRoomClosed: finalizeLiveExit'));
   const callbacks = source.slice(callbackStart, source.indexOf('onFollowPlaybackSync:', callbackStart));
   const broadcast = source.slice(source.indexOf('const startLiveBroadcast = '), source.indexOf('const ensureProjectId = useCallback'));
   const { outputText } = ts.transpileModule(reset + broadcast + 'const remote = {' + callbacks + '};', {
@@ -453,7 +456,7 @@ it.each([true, false])('recollects edits during a host switch (remote=%s)', asyn
       beatmap: { ...beatmap, subscribeChanges: (fn: typeof notify) => { notify = fn; } },
     };
     const start = source.indexOf('  // 本地谱面变更 →');
-    const end = source.indexOf('  // 路由 /', start);
+    const end = source.indexOf('  const joiningRef =', start);
     const { outputText } = ts.transpileModule(source.slice(start, end), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     });
@@ -469,6 +472,7 @@ it.each([true, false])('recollects edits during a host switch (remote=%s)', asyn
     });
     await vi.advanceTimersByTimeAsync(250);
     expect(liveSession.sendLocalOp).not.toHaveBeenCalled();
+    expect(scope.promoteLiveRef.current).toHaveBeenCalledBefore(liveSession.syncHostMapSwitch);
     expect(liveSession.syncHostMapSwitch.mock.calls.map(([s]) => s.beatmap.metadata.title)).toEqual(['during switch']);
   } finally {
     vi.useRealTimers();
@@ -863,4 +867,62 @@ it('prefers the moved composite layer spelling over stale host bytes', async () 
   ] };
   const samples = (await collect())?.assets.embeddedSamples;
   expect(await samples?.[0].blob.text()).toBe('current');
+});
+
+it('does not open a room when creating its cloud copy fails', async () => {
+  const { scope, broadcast, startHosting } = broadcastHarness();
+  scope.promoteLiveRef.current.mockResolvedValueOnce({ ok: false, reason: 'quota' });
+  await broadcast();
+  expect(startHosting).not.toHaveBeenCalled();
+  expect(scope.toast.error).toHaveBeenCalledWith(expect.stringContaining('quota'));
+});
+
+it('invalidates a viewer save on a remote edit', () => {
+  const { scope, onRemoteOp } = broadcastHarness();
+  scope.liveViewerMapRef.current = true;
+  const revision = scope.history.revision;
+  onRemoteOp({ kind: 'set-sample-file', key: 'kick', source: { kind: 'embedded', filename: 'new.wav' } });
+  expect(scope.history.revision).toBeGreaterThan(revision);
+});
+
+it.each(['manual', 'closed'])('adopts viewer media and resumes auto-cache after %s exit', async mode => {
+  const { source, scope, assetStore } = setup();
+  scope.liveViewerMapRef.current = true;
+  scope.liveViewerAssets.setAudio('song.mp3', new ArrayBuffer(8));
+  scope.liveViewerAssets.setBackground('image.jpg', new Blob(['bg']));
+  scope.liveViewerAssets.setEmbeddedSample('kick.wav', new Blob(['sample']));
+  const trigger = vi.fn();
+  const env = { ...scope, setLiveRoomCode: vi.fn(), releaseLiveProject: vi.fn(),
+    ensureProjectId: () => 'one', setIsLiveViewerMap: vi.fn(), liveDiffSwitchSeqRef: { current: 0 },
+    setLiveDiffLoadingId: vi.fn(), setDifficultySet: vi.fn(), autosaveRef: { current: { trigger } } };
+  const start = source.indexOf('const finalizeLiveExit =');
+  const handler = source.slice(start, source.indexOf('const applyLiveDifficultyResult =', start));
+  const { outputText } = ts.transpileModule(handler, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  expect(source.includes(mode === 'closed' ? 'onRoomClosed: finalizeLiveExit' : 'onAfterStop={finalizeLiveExit}')).toBe(true);
+  await new Function(...Object.keys(env), outputText + 'return finalizeLiveExit();')(...Object.values(env));
+  expect(scope.liveViewerMapRef.current).toBe(false);
+  expect(trigger).toHaveBeenCalled();
+  expect(scope.history.dirty).toBe(true);
+  expect((await assetStore.loadAudio('one'))?.filename).toBe('song.mp3');
+  expect((await assetStore.loadBackground('one'))?.filename).toBe('image.jpg');
+  expect(await (await assetStore.loadEmbeddedSample('one', 'kick.wav'))?.text()).toBe('sample');
+});
+
+it.each(['direct', 'route'])('asks before replacing dirty local edits on %s join', async sourceKind => {
+  const { source, scope, beatmap } = setup();
+  beatmap.replaceData({ ...beatmap.data, timingPoints: [{} as never] });
+  scope.history.markUnsaved();
+  const setLeavePrompt = vi.fn(), joinRoom = vi.fn().mockResolvedValue(true);
+  const env = { ...scope, liveSession: { joinRoom }, setLeavePrompt, joiningRef: { current: null },
+    setLiveRoomCode: vi.fn(), useStore: { getState: () => ({ liveRoomCode: 'abc' }) } };
+  const start = source.indexOf('const requestLiveJoin =');
+  const { outputText } = ts.transpileModule(source.slice(start, source.indexOf('  useEffect(', start)), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  });
+  const request = new Function(...Object.keys(env), outputText + 'return requestLiveJoin;')(...Object.values(env));
+  request('abc', sourceKind === 'route');
+  expect(joinRoom).not.toHaveBeenCalled();
+  expect(setLeavePrompt.mock.calls[0][0].action).toBe('join-live');
+  setLeavePrompt.mock.calls[0][0].proceed();
+  expect(joinRoom).toHaveBeenCalledExactlyOnceWith('abc');
 });

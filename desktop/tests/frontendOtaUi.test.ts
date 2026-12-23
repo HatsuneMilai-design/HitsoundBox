@@ -32,6 +32,97 @@ function updateClick(node: ReactNode): (() => void) | undefined {
   }
 }
 
+function suspenseChildren(node: ReactNode): ReactNode[] {
+  return Children.toArray(node).flatMap(child => {
+    if (!isValidElement<{ children?: ReactNode }>(child)) return [];
+    if (child.type === React.Suspense) return Children.toArray(child.props.children);
+    return suspenseChildren(child.props.children);
+  });
+}
+
+it.each(['library', 'editor', 'workshop', 'beatmaps', 'settings', 'changelog', 'profile', 'modqueue', 'admin', 'user'])(
+  'waits for bootstrap and the committed %s view, cancelling on boundary unmount', shownView => {
+    vi.useFakeTimers();
+    vi.spyOn(native, 'isTauriRuntime').mockReturnValue(true);
+    const confirm = vi.spyOn(ota, 'confirmFrontendBootOnMount').mockResolvedValue();
+    const previous = useDesktopStore.getState().ready;
+    const render = (ready: boolean, committed: boolean) => {
+      useDesktopStore.setState({ ready });
+      let mounted = false;
+      const Probe = () => {
+        effects.length = 0;
+        const tree = DesktopShell({ shownView, shownUserId: 123 });
+        const children = suspenseChildren(tree);
+        if (committed && !mounted) {
+          const marker = children[1];
+          if (!isValidElement<{ onMounted: (value: boolean) => void }>(marker)) throw Error('missing Suspense boot marker');
+          // Simulate the primary tree committing. The fallback never runs this effect.
+          const start = effects.length;
+          const Marker = marker.type as React.FunctionComponent<typeof marker.props>;
+          Marker(marker.props);
+          mounted = true;
+          effects.slice(start).forEach(effect => effect());
+        }
+        return null;
+      };
+      renderToStaticMarkup(createElement(Probe));
+      return effects.find(effect => effect.toString().includes('confirmFrontendBootOnMount'))?.();
+    };
+    try {
+      render(true, false);
+      vi.runAllTimers();
+      expect(confirm).not.toHaveBeenCalled();
+      render(false, true);
+      vi.runAllTimers();
+      expect(confirm).not.toHaveBeenCalled();
+      const cleanup = render(true, true);
+      if (typeof cleanup === 'function') cleanup();
+      vi.runAllTimers();
+      expect(confirm).not.toHaveBeenCalled();
+      render(true, true);
+      vi.runAllTimers();
+      expect(confirm).toHaveBeenCalledOnce();
+    } finally { useDesktopStore.setState({ ready: previous }); }
+  },
+);
+
+it('confirms the editor when it commits before the startup library resolves', () => {
+  vi.useFakeTimers();
+  vi.spyOn(native, 'isTauriRuntime').mockReturnValue(true);
+  const confirm = vi.spyOn(ota, 'confirmFrontendBootOnMount').mockResolvedValue();
+  const previous = useDesktopStore.getState().ready;
+  let committed = false;
+  const Probe = () => {
+    // Keep the same shell hook state through the route change and the editor's first commit.
+    const [shownView, setShownView] = React.useState('library');
+    effects.length = 0;
+    const tree = DesktopShell({ shownView, shownUserId: null });
+    if (shownView === 'library') {
+      setShownView('editor');
+    } else if (!committed) {
+      const children = suspenseChildren(tree);
+      // The hidden library and active editor each contribute one lazy child.
+      if (children.length < 2) return null;
+      const marker = children[2];
+      if (!isValidElement<{ onMounted: (value: boolean) => void }>(marker)) throw Error('missing editor boot marker');
+      const start = effects.length;
+      const Marker = marker.type as React.FunctionComponent<typeof marker.props>;
+      Marker(marker.props);
+      committed = true;
+      effects.slice(start).forEach(effect => effect());
+    }
+    return null;
+  };
+  try {
+    useDesktopStore.setState({ ready: true });
+    renderToStaticMarkup(createElement(Probe));
+    expect(committed).toBe(true);
+    effects.find(effect => effect.toString().includes('confirmFrontendBootOnMount'))?.();
+    vi.runAllTimers();
+    expect(confirm).toHaveBeenCalledOnce();
+  } finally { useDesktopStore.setState({ ready: previous }); }
+});
+
 it('shows the OTA badge with reminders off, applies on click and gives native updates priority', () => {
   const apply = vi.spyOn(ota, 'applyFrontendOtaAndReload').mockResolvedValue(true);
   ota.useFrontendOtaStore.setState({ otaStatus: { shellVersion: '1.1.0', activeBundleVersion: null,

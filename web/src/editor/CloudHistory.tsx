@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronRight, Cloud, FolderOpen, Music2, RefreshCw, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Cloud, FolderOpen, Music2, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import type { CloudApi, CloudSaveList, CloudSaveMeta, CloudSaveSummary } from './cloud/cloudApi';
 import { CloudThumbnailCache } from './cloud/cloudThumbnail';
 import { useCloudVersions } from './useCloudVersions';
@@ -13,7 +13,8 @@ interface Props {
   error: string | null;
   busy: boolean;
   onOpen: (id: string) => void;
-  onDelete: (id: string) => void;
+  onDelete: (id: string, fileKey: string) => void;
+  onDeleteFile: (fileKey: string, title: string, versionCount?: number, expectedLatestId?: string) => Promise<boolean>;
   onRefresh: () => Promise<void>;
   onLoadMore: () => Promise<void>;
 }
@@ -51,7 +52,8 @@ interface CloudBeatmapCardProps {
   confirmDeleteId: string | null;
   onToggleExpand: (fileKey: string) => void;
   onOpen: (id: string) => void;
-  onRequestDelete: (id: string) => void;
+  onRequestDelete: (id: string, fileKey: string) => void;
+  onDeleteFile: (fileKey: string, title: string, versionCount?: number, expectedLatestId?: string) => Promise<boolean>;
 }
 
 function CloudBeatmapCard({
@@ -66,6 +68,7 @@ function CloudBeatmapCard({
   onToggleExpand,
   onOpen,
   onRequestDelete,
+  onDeleteFile,
 }: CloudBeatmapCardProps) {
   const versions = useCloudVersions(api, userId, expanded ? file.fileKey : null, `${file.id}:${file.versionCount ?? ''}`);
   const thumbSha = meta?.thumbSha ?? meta?.backgroundSha ?? null;
@@ -111,6 +114,7 @@ function CloudBeatmapCard({
           className={`hsb-cloud-set-card ${expanded ? 'is-expanded' : ''}`}
           onClick={() => onToggleExpand(file.fileKey)}
           onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
               onToggleExpand(file.fileKey);
@@ -124,20 +128,36 @@ function CloudBeatmapCard({
           <div className="hsb-cloud-set-info">
             <div className="hsb-cloud-set-top">
               <h4 className="hsb-cloud-set-title" title={title}>{title}</h4>
-              <button
-                type="button"
-                className="hsb-cloud-open-latest"
-                disabled={busy}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpen(file.id);
-                }}
-                title={`打开最新版本：${title}`}
-                data-testid="cloud-history-item"
-              >
-                <FolderOpen size={11} />
-                打开最新
-              </button>
+              <div className="hsb-cloud-set-actions">
+                <button
+                  type="button"
+                  className="hsb-cloud-open-latest"
+                  disabled={busy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpen(file.id);
+                  }}
+                  title={`打开最新版本：${title}`}
+                  data-testid="cloud-history-item"
+                >
+                  <FolderOpen size={11} />
+                  打开最新
+                </button>
+                <button
+                  type="button"
+                  className="hsb-cloud-delete-file-btn"
+                  disabled={busy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void onDeleteFile(file.fileKey, title, file.versionCount, file.id);
+                  }}
+                  title={`删除「${title}」全部云端版本`}
+                  aria-label={`删除 ${title} 全部云端版本`}
+                  data-testid="cloud-history-delete-file"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
             </div>
 
             {artist && (
@@ -177,7 +197,7 @@ function CloudBeatmapCard({
                   type="button"
                   className={`hsb-cloud-delete-btn ${confirming ? 'is-confirming' : ''}`}
                   disabled={busy}
-                  onClick={() => onRequestDelete(save.id)}
+                  onClick={() => onRequestDelete(save.id, file.fileKey)}
                   data-testid="cloud-history-delete"
                 >
                   {confirming ? '确认删除' : '删除'}
@@ -325,11 +345,11 @@ export function CloudHistory(props: Props) {
     setExpandedKey((prev) => (prev === fileKey ? null : fileKey));
   };
 
-  const handleRequestDelete = (saveId: string) => {
+  const handleRequestDelete = (saveId: string, fileKey: string) => {
     if (confirmDeleteId === saveId) {
       if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
       setConfirmDeleteId(null);
-      props.onDelete(saveId);
+      props.onDelete(saveId, fileKey);
       return;
     }
     setConfirmDeleteId(saveId);
@@ -337,6 +357,15 @@ export function CloudHistory(props: Props) {
     confirmTimerRef.current = window.setTimeout(() => {
       setConfirmDeleteId((cur) => (cur === saveId ? null : cur));
     }, 3000);
+  };
+
+  const handleDeleteFile = async (fileKey: string, title: string, versionCount?: number, expectedLatestId?: string): Promise<boolean> => {
+    const ok = await props.onDeleteFile(fileKey, title, versionCount, expectedLatestId);
+    if (ok) {
+      setConfirmDeleteId(null);
+      setExpandedKey((prev) => (prev === fileKey ? null : prev));
+    }
+    return ok;
   };
 
   const filteredSaves = useMemo(() => {
@@ -478,6 +507,7 @@ export function CloudHistory(props: Props) {
                     onToggleExpand={handleToggleExpand}
                     onOpen={props.onOpen}
                     onRequestDelete={handleRequestDelete}
+                    onDeleteFile={handleDeleteFile}
                   />
                 ))
               )}

@@ -126,7 +126,8 @@ describe('本机缓存与云端存档', () => {
       async getSave(id) {
         return saves.find((s) => s.id === id)!;
       },
-      async deleteSave() {},
+      async deleteSave() { return { deletedLastVersion: true }; },
+      async deleteFile() { return { deletedCount: 0 }; },
       async missingBlobs(shas) {
         return shas.filter((s) => !blobs.has(s));
       },

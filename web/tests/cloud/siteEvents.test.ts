@@ -141,6 +141,7 @@ describe('SiteEventsDO', () => {
       for (const [method, path, scope] of [
         ['POST', 'notifications/read', 'notifications'], ['PUT', 'notifications/preferences', 'notifications'],
         ['POST', 'boards', 'boards'], ['DELETE', 'boards/7', 'boards'],
+        ['DELETE', 'editor/files/p_7', 'workshop'],
         ...['workshop/projects', 'editor/saves', 'editor/skins'].flatMap(path => [
           ['POST', path, 'workshop'], ['DELETE', path + '/7', 'workshop'],
         ]),

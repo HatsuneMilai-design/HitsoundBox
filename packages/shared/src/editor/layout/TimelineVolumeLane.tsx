@@ -80,8 +80,9 @@ function syncCanvasSize(canvas: HTMLCanvasElement): { w: number; h: number; dpr:
 }
 
 export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => {
-  const { visible, compact, onClose, subscribeViewport, subscribeClock, subscribeData, viewRev } = props;
+  const { visible, compact, onClose, subscribeViewport, subscribeData, viewRev } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const markerRef = useRef<HTMLDivElement | null>(null);
   const controlsRef = useRef<HTMLDivElement | null>(null);
   const [stepPct, setStepPct] = useState(readVolumeStep);
   const stepPctRef = useRef(stepPct);
@@ -114,7 +115,31 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
     if (!size || !ctx) return;
 
     const { start, end } = getRange(canvas);
-    const nowTime = cur.getCurrentTime();
+    const marker = markerRef.current;
+    if (marker) {
+      const rect = canvas.getBoundingClientRect();
+      const tlRect = cur.getTimelineRect();
+      if (
+        tlRect &&
+        tlRect.width > 1 &&
+        Number.isFinite(tlRect.left) &&
+        rect.width > 1 &&
+        Number.isFinite(rect.left)
+      ) {
+        const tlCenterX = tlRect.left + tlRect.width / 2;
+        if (
+          tlCenterX >= rect.left &&
+          tlCenterX <= rect.left + rect.width &&
+          Math.abs(tlCenterX - (rect.left + rect.width / 2)) >= 0.01
+        ) {
+          marker.style.left = `${tlCenterX - rect.left}px`;
+        } else {
+          marker.style.left = '';
+        }
+      } else {
+        marker.style.left = '';
+      }
+    }
     const objects = cur.getObjects();
     const activeIds = activeTargetIdsRef.current;
 
@@ -171,16 +196,6 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
       ctx.fill();
     }
 
-    const playX = timeToX(nowTime, start, end, size.w);
-    if (playX >= 0 && playX <= size.w) {
-      ctx.strokeStyle = 'rgba(255, 102, 171, 0.7)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(playX + 0.5, 0);
-      ctx.lineTo(playX + 0.5, size.h);
-      ctx.stroke();
-    }
-
     ctx.restore();
   }, [getRange]);
 
@@ -201,14 +216,12 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
   useEffect(() => {
     if (!visible) return;
     const unsubViewport = subscribeViewport(scheduleDraw);
-    const unsubClock = subscribeClock(scheduleDraw);
     const unsubData = subscribeData?.(scheduleDraw);
     const canvas = canvasRef.current;
     const ro = canvas && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleDraw) : null;
     if (canvas && ro) ro.observe(canvas);
     return () => {
       unsubViewport();
-      unsubClock();
       unsubData?.();
       ro?.disconnect();
       if (drawRafRef.current) {
@@ -216,7 +229,7 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
         drawRafRef.current = 0;
       }
     };
-  }, [visible, subscribeViewport, subscribeClock, subscribeData, scheduleDraw]);
+  }, [visible, subscribeViewport, subscribeData, scheduleDraw]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -354,6 +367,12 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
           onPointerUp={finishDrag}
           onPointerCancel={cancelPointerDrag}
           onLostPointerCapture={cancelPointerDrag}
+        />
+        <div
+          ref={markerRef}
+          aria-hidden="true"
+          data-testid="timeline-volume-centre-marker"
+          className="pointer-events-none absolute inset-y-0 left-1/2 w-[1.5px] -translate-x-1/2 bg-[#ff66ab]/70"
         />
         {readout && (
           <div

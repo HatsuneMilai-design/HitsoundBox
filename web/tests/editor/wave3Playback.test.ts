@@ -170,7 +170,7 @@ it('keeps outer events and redo history when a nested batch rolls back in revers
     expect(changes).not.toHaveBeenCalled();
   } finally { beatmap.endBatch(); }
   expect(beatmap.data.metadata.title).toBe(title);
-  expect(changes.mock.calls).toEqual([[[{ type: 'bookmarks-changed' }]]]);
+  expect(changes.mock.calls).toEqual([[[{ type: 'bookmarks-changed', before: [] }]]]);
   expect(history.revision).toBe(revision);
   expect(history.dirty).toBe(false);
   expect(history.canUndo).toBe(false);

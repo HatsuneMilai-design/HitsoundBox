@@ -57,7 +57,7 @@ describe('audit fixes regressions', () => {
     const viewerData = createEmptyBeatmapData();
     viewerData.hitObjects = [make('a', 100), make('b', 200)];
     const viewer = new EditorBeatmap(viewerData);
-    applyRemoteOpToBeatmap(viewer, { kind: 'update-objects', objects: [make('a', 300), make('b', 300)] });
+    applyRemoteOpToBeatmap(viewer, { kind: 'patch-objects', patches: [{ id: 'a', time: 300 }, { id: 'b', time: 300 }] });
     expect(viewer.objects.map((o) => o.id)).toEqual(['a', 'b']);
   });
 

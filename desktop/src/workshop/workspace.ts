@@ -148,6 +148,17 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
   } catch { return state; }
   return state;
 }
+/** 切轨、试听音高和手势历史只随下一次内容编辑保存。 */
+export function hasWorkspaceDraftChanges(previous: WorkspaceState, current: WorkspaceState): boolean {
+  if (previous === current) return false;
+  return previous.name !== current.name || previous.tracks.length !== current.tracks.length ||
+    current.tracks.some((track, i) => {
+      const before = previous.tracks[i];
+      return track.id !== before.id || track.included !== before.included ||
+        track.sample !== before.sample || track.history.present !== before.history.present;
+    });
+}
+
 /** 不保存运行时历史、AudioBuffer 或函数；Blob 随同本机草稿原子写入。 */
 export function workspaceDraft(state: WorkspaceState): WorkspaceDraft {
   return { version: 2, name: state.name, activeId: state.activeId, tracks: state.tracks.map(track => ({ id: track.id, patch: track.history.present, sample: track.sample, note: track.note, included: track.included })) };

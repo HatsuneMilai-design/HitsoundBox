@@ -41,6 +41,29 @@ function roundAwayFromZero(v: number): number {
   return v < 0 ? -Math.round(-v) : Math.round(v);
 }
 
+export function ensureTimingPointId(row: TimingPointRow, used?: Pick<ReadonlySet<string>, 'has'>): string {
+  if (typeof row.id !== 'string' || !row.id.trim() || row.id.length > 128 ||
+      [...row.id].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) || used?.has(row.id)) {
+    do { row.id = crypto.randomUUID(); } while (used?.has(row.id));
+  }
+  return row.id;
+}
+
+export function assignTimingPointIds(rows: TimingPointRow[]): TimingPointRow[] {
+  const used = new Set<string>();
+  const seen = new Set<TimingPointRow>();
+  for (let i = 0; i < rows.length; i++) {
+    if (!Object.isExtensible(rows[i]) || seen.has(rows[i])) rows[i] = { ...rows[i] };
+    seen.add(rows[i]);
+    used.add(ensureTimingPointId(rows[i], used));
+  }
+  return rows;
+}
+
+export function timingSlotKey(row: TimingPointRow): string {
+  return 'timing-slot:' + (row.uninherited ? 'r:' : 'g:') + row.time;
+}
+
 export function compareTimingPoints(a: TimingPointRow, b: TimingPointRow): number {
   return a.time - b.time || Number(b.uninherited) - Number(a.uninherited);
 }
@@ -66,28 +89,34 @@ export class ControlPoints {
   /** 绿线视图。 */
   private greenRows: TimingPointRow[] = [];
 
+  private readonly byId = new Map<string, TimingPointRow>();
+
   constructor(rows: TimingPointRow[] = []) {
-    for (const r of [...rows].sort(compareTimingPoints)) this.add(r);
+    this.replaceAll(rows);
   }
 
-  add(row: TimingPointRow): void {
-    this.rows.splice(upperBound(this.rows, row.time, row), 0, row);
-    if (row.uninherited) this.redRows.splice(upperBound(this.redRows, row.time), 0, row);
-    else this.greenRows.splice(upperBound(this.greenRows, row.time), 0, row);
+  getTimingPointById(id: string) { return this.byId.get(id); }
+
+  add(row: TimingPointRow): TimingPointRow {
+    return this.addAtSlot(row, -1);
   }
 
   /** 返回同一时刻、同色组内的相对序号（未找到返回 -1）。 */
   slotIndexOf(row: TimingPointRow): number {
-    let count = 0;
-    for (const r of this.rows) {
-      if (r === row) return count;
-      if (r.time === row.time && r.uninherited === row.uninherited) count++;
-    }
+    const current = row.id && this.byId.get(row.id);
+    if (!current || compareTimingPoints(current, row) !== 0) return -1;
+    const view = row.uninherited ? this.redRows : this.greenRows;
+    const end = upperBound(view, row.time);
+    let start = end;
+    while (start && view[start - 1].time === row.time) start--;
+    for (let i = start; i < end; i++) if (view[i] === current) return i - start;
     return -1;
   }
 
   /** 按同一时刻、同色组内的相对序号插回，保持同刻多条线的先后顺序。 */
-  addAtSlot(row: TimingPointRow, slotIndex: number): void {
+  addAtSlot(row: TimingPointRow, slotIndex: number): TimingPointRow {
+    if (!Object.isExtensible(row) || (row.id && this.byId.get(row.id) === row)) row = { ...row };
+    this.byId.set(ensureTimingPointId(row, this.byId), row);
     const rowsHi = upperBound(this.rows, row.time, row);
     let rowsLo = rowsHi;
     while (rowsLo > 0 && compareTimingPoints(this.rows[rowsLo - 1], row) === 0) rowsLo--;
@@ -100,22 +129,88 @@ export class ControlPoints {
     while (viewLo > 0 && view[viewLo - 1].time === row.time) viewLo--;
     const viewPos = slotIndex < 0 ? viewHi : Math.min(viewHi, viewLo + slotIndex);
     view.splice(viewPos, 0, row);
+    return row;
   }
 
   /** 整体替换（导入用），保持 rows 数组引用不变（EditorBeatmap.data.timingPoints 共享身份）。 */
   replaceAll(rows: TimingPointRow[]): void {
+    const sorted = assignTimingPointIds([...rows]).sort(compareTimingPoints);
+    this.rebuild(sorted);
+  }
+
+  private rebuild(sorted: TimingPointRow[]): void {
     this.rows.length = 0;
+    this.byId.clear();
     this.redRows = [];
     this.greenRows = [];
-    for (const r of [...rows].sort(compareTimingPoints)) this.add(r);
+    for (const row of sorted) {
+      this.rows.push(row);
+      this.byId.set(row.id!, row);
+      (row.uninherited ? this.redRows : this.greenRows).push(row);
+    }
+  }
+
+  /** Capture original slots before moving any rows. Unmoved rows keep their relative order. */
+  updateTimingPoints(updates: ReadonlyMap<string, { after: TimingPointRow; slot?: number }>): Map<string, number> {
+    const slots = new Map<string, number>();
+    const stable: TimingPointRow[] = [];
+    const moved: TimingPointRow[] = [];
+    let start = 0;
+    for (const [i, row] of this.rows.entries()) {
+      if (compareTimingPoints(this.rows[start], row) !== 0) start = i;
+      const id = row.id!;
+      const update = updates.get(id);
+      if (!update) { stable.push(row); continue; }
+      slots.set(id, i - start);
+      if (compareTimingPoints(row, update.after) === 0) stable.push({ ...update.after, id });
+    }
+    for (const [id, { after }] of updates) {
+      const before = this.byId.get(id);
+      if (before && compareTimingPoints(before, after) !== 0) moved.push({ ...after, id });
+    }
+    // Merge sorted arrivals with the remaining rows. Undo inserts by original slot,
+    // clamping gaps when a concurrent edit has removed neighbours.
+    const slot = (row: TimingPointRow) => updates.get(row.id!)?.slot ?? Infinity;
+    moved.sort((a, b) => compareTimingPoints(a, b) || slot(a) - slot(b));
+    const sorted: TimingPointRow[] = [];
+    let i = 0, j = 0, groupStart = 0;
+    while (i < stable.length || j < moved.length) {
+      const order = i === stable.length ? 1 : j === moved.length ? -1 : compareTimingPoints(stable[i], moved[j]);
+      const first = order > 0 ? moved[j] : stable[i];
+      if (!sorted.length || compareTimingPoints(first, sorted[groupStart]) !== 0) groupStart = sorted.length;
+      const insert = order > 0 || (order === 0 && slot(moved[j]) <= sorted.length - groupStart);
+      sorted.push(insert ? moved[j++] : stable[i++]);
+    }
+    this.rebuild(sorted);
+    return slots;
   }
 
   remove(row: TimingPointRow): boolean {
-    const i = this.rows.indexOf(row);
-    if (i < 0) return false;
-    this.rows.splice(i, 1);
+    return !!row.id && this.removeTimingPointById(row.id);
+  }
+
+  removeTimingPointById(id: string): boolean {
+    const row = this.byId.get(id);
+    if (!row) return false;
+    this.byId.delete(id);
+    this.rows.splice(this.rows.findIndex(r => r.id === id), 1);
     const view = row.uninherited ? this.redRows : this.greenRows;
-    view.splice(view.indexOf(row), 1);
+    view.splice(view.findIndex(r => r.id === id), 1);
+    return true;
+  }
+
+  updateTimingPointById(id: string, after: TimingPointRow): boolean {
+    const current = this.byId.get(id);
+    if (!current) return false;
+    const slot = compareTimingPoints(current, after) === 0 ? this.slotIndexOf(current) : -1;
+    return this.restoreTimingPointAtSlotById(id, after, slot);
+  }
+
+  restoreTimingPointAtSlotById(id: string, after: TimingPointRow, slot: number): boolean {
+    if (!this.removeTimingPointById(id)) return false;
+    if (!Object.isExtensible(after) || (after.id && this.byId.has(after.id))) after = { ...after };
+    after.id = id;
+    this.addAtSlot(after, slot);
     return true;
   }
 

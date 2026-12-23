@@ -58,10 +58,11 @@ const jsonBlob = (value: unknown) => {
 function cloudProject(record: CloudManifest['project'], extraFiles = record.extraFiles): CloudManifest['project'] {
   const { id, version, name, beatmap, formatVersion, sampleMap, audioRef, embeddedSamples, difficultySet, createdAt } = record;
   return { id, version, name, beatmap, formatVersion, sampleMap, audioRef, embeddedSamples, difficultySet, createdAt,
+    ...(record.isLiveCopy === true ? { isLiveCopy: true } : {}),
     ...(extraFiles?.length ? { extraFiles } : {}) };
 }
 
-export async function buildCloudBundle(record: StoredProject, assets: ProjectAssetStore): Promise<CloudBundle> {
+export async function buildCloudBundle(record: StoredProject, assets: ProjectAssetStore, midiProjectId: string = record.id): Promise<CloudBundle> {
   record = structuredClone(record); // 必须在第一次资产读取前固定数据，避免等待期间混入新编辑。
   const blobs = new Map<string, Blob>();
   const jsonBudget = new CloudJsonBudget();
@@ -73,7 +74,7 @@ export async function buildCloudBundle(record: StoredProject, assets: ProjectAss
   const named = async (r: { filename: string; blob: Blob } | null): Promise<NamedRef | null> =>
     r ? { filename: r.filename, sha: await add(r.blob) } : null;
 
-  const midi = await packCloudMidi(record.id, record.difficultySet?.entries.map(e => e.id) ?? ['main'], add, track => {
+  const midi = await packCloudMidi(midiProjectId, record.difficultySet?.entries.map(e => e.id) ?? ['main'], add, track => {
     jsonBudget.consume(track);
     return jsonBlob(track);
   });
@@ -131,6 +132,21 @@ export async function buildCloudBundle(record: StoredProject, assets: ProjectAss
 }
 
 const CLOUD_TRANSFER_CONCURRENCY = 4;
+export const CLOUD_CONFLICT_BACKOFF_MS = [250, 600, 1200] as const;
+
+async function retryCloudConflict<T>(
+  fn: () => Promise<T>,
+  backoffMs: readonly number[] = CLOUD_CONFLICT_BACKOFF_MS,
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if ((err as { status?: number })?.status !== 409 || attempt >= backoffMs.length) throw err;
+      await new Promise(resolve => setTimeout(resolve, backoffMs[attempt]));
+    }
+  }
+}
 
 /** 每批最多 4 个文件，累计在途请求体不超过单个大文件的上限。 */
 export async function uploadCloudBundle(
@@ -158,13 +174,14 @@ export async function uploadCloudBundle(
       i++;
     }
     const results = await Promise.allSettled(batch.map(async ({ sha, blob }) => {
-      await api.putBlob(sha, blob);
+      await retryCloudConflict(() => api.putBlob(sha, blob));
       onProgress?.(++done, missing.length);
     }));
     const failed = results.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
   }
-  return api.createSave({ fileKey: meta.fileKey, name: meta.name, manifest: bundle.manifestSha, blobs: shas });
+  const body = { fileKey: meta.fileKey, name: meta.name, manifest: bundle.manifestSha, blobs: shas };
+  return retryCloudConflict(() => api.createSave(body));
 }
 
 export interface RestoredFile {
@@ -266,12 +283,51 @@ export async function downloadCloudSave(api: Pick<CloudApi, 'getSave' | 'getBlob
   };
 }
 
-/** MIDI 独立存储。已有本机轨道或当前正在编辑同名轨道时，保留本机文件，另开一份云端副本。 */
-export async function writeRestoredFile(store: EditorProjectStore, _assets: ProjectAssetStore, r: RestoredFile, activeId?: string | null): Promise<void> {
+/** Inspect the target ID, including a local save point that can outlive the draft. */
+export function hasLocalUnsynced(
+  local: Pick<StoredProject, 'updatedAt' | 'cloudSyncedAt' | 'unsavedChanges'> | null | undefined,
+  snapshotTime?: number | null,
+): boolean {
+  if (!local) return snapshotTime != null;
+  const synced = local.cloudSyncedAt;
+  return !!local.unsavedChanges || synced === undefined || !Number.isFinite(synced) ||
+    !(synced >= local.updatedAt && (snapshotTime == null || synced >= snapshotTime));
+}
+
+function sameLocalVersion(before: StoredProject | null, current: StoredProject | undefined): boolean {
+  if (!before || !current) return !before && !current;
+  return before.updatedAt === current.updatedAt && before.cloudSyncedAt === current.cloudSyncedAt &&
+    before.unsavedChanges === current.unsavedChanges && before.isLiveCopy === current.isLiveCopy;
+}
+
+/** A changed local version or existing MIDI requires a separate ID. */
+export async function writeRestoredFile(
+  store: EditorProjectStore, _assets: ProjectAssetStore, r: RestoredFile, activeId?: string | null,
+  opts?: { forceCopy?: boolean; isCurrent?: () => boolean },
+): Promise<void> {
   const { midi, record, ...assets } = r;
-  const conflict = (midi && activeId === record.id) || (await listMidiTrackKeys()).some(key => key.startsWith(record.id + ':'));
-  const target = conflict ? { ...record, id: 'p_' + crypto.randomUUID() } : record;
-  if (conflict) delete target.cloudSyncedAt;
-  await publishWithCloudMidi(target.id, midi, () => store.replaceWithAssets(target, assets));
-  r.record = target;
+  const { id } = record;
+  const [local, snapshot] = await Promise.all([store.load(id), store.loadSnapshot(id)]);
+  const live = record.isLiveCopy === true || id.startsWith('live_p_') || local?.isLiveCopy === true || snapshot?.isLiveCopy === true;
+  const target = live ? { ...record, isLiveCopy: true } : record;
+  const copy = opts?.forceCopy || hasLocalUnsynced(local, snapshot?.updatedAt) || (midi && activeId === id) ||
+    (await listMidiTrackKeys()).some(key => key.startsWith(id + ':'));
+  if (!copy) {
+    const changed = new Error('本机工程在读取期间已变化');
+    try {
+      await publishWithCloudMidi(id, midi, () => store.replaceWithAssets(target, assets, opts?.isCurrent, (current, saved) => {
+        if (!sameLocalVersion(local, current) || !sameLocalVersion(snapshot, saved) ||
+            hasLocalUnsynced(current, saved?.updatedAt)) throw changed;
+      }));
+      r.record = target;
+      return;
+    } catch (error) {
+      // publishWithCloudMidi rolls back staged tracks before we retry under a fresh ID.
+      if (error !== changed) throw error;
+    }
+  }
+  const independent = { ...target, id: 'p_' + crypto.randomUUID() };
+  delete independent.cloudSyncedAt;
+  await publishWithCloudMidi(independent.id, midi, () => store.replaceWithAssets(independent, assets, opts?.isCurrent));
+  r.record = independent;
 }

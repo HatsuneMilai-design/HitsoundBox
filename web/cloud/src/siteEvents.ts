@@ -308,7 +308,7 @@ export function classifyMutationEvents(method: string, path: string): SiteEventI
       ];
     }
     if (
-      /^\/api\/editor\/saves\/[^/]+$/.test(path) ||
+      /^\/api\/editor\/(?:saves|files)\/[^/]+$/.test(path) ||
       /^\/api\/workshop\/projects\/[^/]+$/.test(path) ||
       /^\/api\/editor\/skins\/[^/]+$/.test(path)
     ) {

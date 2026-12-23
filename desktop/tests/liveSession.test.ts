@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEmptyBeatmapData } from '@/editor/beatmap/types';
 import { LiveSession, type LiveSessionCallbacks } from '@/editor/live/liveSession';
+import * as liveApi from '@/editor/live/liveApi';
+import { sha256Blob } from '@/editor/live/liveApi';
+import * as liveMirror from '@/editor/live/liveMirror';
+import { LiveViewerAssetStore } from '@/editor/live/liveViewerAssets';
 import { DEFAULT_ICE_SERVERS, LiveRtcMesh } from '@/editor/live/rtcMesh';
 import { applyLiveOpToData, liveOpsConflict, type LiveAtomicOp, type LiveIceServer, type LiveParticipant, type LiveServerToClientMessage } from '@/editor/live/protocol';
 import { createCircle } from '@/editor/objects/hitObject';
@@ -196,18 +200,543 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
     return { self, snapshot, callbacks, session, ws, welcome, edit, getEditor: () => editor };
   }
 
+  async function joinOwnRoom(onHostRejoin?: LiveSessionCallbacks['onHostRejoin'], ticketHost = true) {
+    const self = makeParticipant({ clientId: 'owner', isGuest: false, osuId: 42, isHost: true, canEdit: true });
+    const callbacks = { ...makeCallbacks(), onHostRejoin };
+    const session = new LiveSession(callbacks);
+    const audio = new Blob(['song']);
+    const ref = { filename: 'song.mp3', sha256: await sha256Blob(audio), size: audio.size };
+    const beatmap = createEmptyBeatmapData();
+    beatmap.general.audioFilename = ref.filename;
+    const map = {
+      mapId: 'authoritative', setId: 'set1', rev: 3, beatmap, formatVersion: 14,
+      sampleMap: {}, assets: { audio: ref, background: null, embeddedSamples: {} },
+    };
+    const welcome = {
+      type: 'welcome' as const, code: 'abc123', self, participants: [self], map, editToken: 'host-token',
+      room: { hostClientId: self.clientId, hostUsername: self.username, hostConnected: true, hostGraceUntil: null,
+        allowAllEdit: false, allowViewerDraw: true },
+    };
+    globalThis.fetch = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({
+      code: welcome.code, wsUrl: 'wss://hitsoundbox.com/ws', shareUrl: 'https://hitsoundbox.com/l/abc123',
+      self: { ...self, isHost: ticketHost },
+    }) }).mockImplementation(async () => new Response(audio));
+    expect(await session.joinRoom(welcome.code)).toBe(true);
+    return { session, callbacks, ws: MockWebSocket.instances.at(-1)!, welcome };
+  }
+
+  it.each([true, false])('recovers an owner by code only after welcome and confirmed project ownership (ticketHost=%s)', async ticketHost => {
+    let finish!: (ok: boolean) => void;
+    const recover = vi.fn<NonNullable<LiveSessionCallbacks['onHostRejoin']>>(
+      () => new Promise<boolean>(resolve => { finish = resolve; }));
+    const { session, callbacks, ws, welcome } = await joinOwnRoom(recover, ticketHost);
+    expect(session.canEdit).toBe(false);
+    expect(callbacks.onReadOnlyChange).toHaveBeenLastCalledWith(true);
+    expect(recover).not.toHaveBeenCalled();
+    ws.receive(welcome);
+    expect(callbacks.onRemoteMapSnapshot).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
+    const [snapshot, context] = recover.mock.calls[0];
+    expect(snapshot).toMatchObject({ mapId: 'authoritative', rev: 3 });
+    expect(context.isCurrent()).toBe(true);
+    expect(await context.assets.audio?.blob.text()).toBe('song');
+    expect(session.canEdit).toBe(false);
+    expect(session.mapId).toBe(snapshot.mapId);
+    session.beginHostMapSwitch();
+    session.syncHostMapSwitch({ ...snapshot, mapId: 'wrong' }, context.assets);
+    session.sendLocalOp({ kind: 'patch-bookmarks', add: [99] });
+    const edit = { kind: 'patch-bookmarks' as const, add: [7] };
+    ws.receive({ type: 'op', actorId: 'peer', opId: 'other', rev: 4, mapId: snapshot.mapId, op: edit });
+    expect(callbacks.onRemoteOp).not.toHaveBeenCalled();
+    expect(ws.sent.some(s => ['op', 'map-snapshot'].includes(JSON.parse(s).type))).toBe(false);
+    finish(true);
+    await vi.waitFor(() => expect(session.canEdit).toBe(true));
+    expect(session.getSnapshot()).toMatchObject({ phase: 'connected', self: { isHost: true } });
+    expect(callbacks.onRemoteOp).toHaveBeenCalledExactlyOnceWith(edit, 'peer', 4);
+    expect(callbacks.onReadOnlyChange).toHaveBeenLastCalledWith(false);
+    expect(session['hostMapSnapshot']?.rev).toBe(4);
+    session.sendLocalOp({ kind: 'patch-bookmarks', add: [23] });
+    expect(JSON.parse(ws.sent.at(-1)!)).toMatchObject({ type: 'op', mapId: snapshot.mapId });
+    session.dispose();
+  });
+
+  it.each(['no-handler', 'no-map', 'rejected', 'bad-audio', 'lost-role'])('leaves a failed owner rejoin safely (%s)', async failure => {
+    const recover = vi.fn(async () => false);
+    const { session, callbacks, ws, welcome } = await joinOwnRoom(failure === 'no-handler' ? undefined : recover);
+    const onRoomClosed = vi.fn();
+    session.setCallbacks({ ...callbacks, onRoomClosed });
+    if (failure === 'bad-audio') globalThis.fetch = vi.fn(async () => new Response('bad'));
+    ws.receive({
+      ...welcome, map: failure === 'no-map' ? null : welcome.map,
+      self: { ...welcome.self, isHost: failure !== 'lost-role' },
+    });
+    expect(callbacks.onRemoteMapSnapshot).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(session.getSnapshot().phase).toBe('closed'));
+    expect(session.isHost).toBe(false);
+    expect(session.getSnapshot().error).toBeTruthy();
+    expect(recover).toHaveBeenCalledTimes(failure === 'rejected' ? 1 : 0);
+    expect(session.getSnapshot().code).toBeNull();
+    expect(onRoomClosed).toHaveBeenCalledExactlyOnceWith('disconnected');
+    session.disconnectHostPreservingLocal('duplicate shutdown');
+    expect(onRoomClosed).toHaveBeenCalledOnce();
+    expect(ws.sent.some(s => ['close-room', 'map-snapshot'].includes(JSON.parse(s).type))).toBe(false);
+    session.dispose();
+  });
+
+  it.each([false, true])('validates official mirror bytes before giving the owner a saveable copy (stale=%s)', async stale => {
+    const recover = vi.fn<NonNullable<LiveSessionCallbacks['onHostRejoin']>>(() => true);
+    const { session, ws, welcome } = await joinOwnRoom(recover);
+    const bytes = (s: string) => new TextEncoder().encode(s);
+    vi.spyOn(liveMirror, 'downloadAndUnpackMirrorBeatmap').mockResolvedValue({
+      entries: { 'song.mp3': bytes('song'), 'bg.jpg': bytes('bg'), 'Kick.wav': bytes(stale ? 'stale' : 'kick') },
+      difficulties: [], skippedEntries: [],
+    });
+    welcome.map.beatmap.events.background = 'bg.jpg';
+    welcome.map.beatmap.sampleFiles.kick = { kind: 'embedded', filename: 'kick.wav' };
+    const mirrorHashes = {
+      audio: welcome.map.assets.audio.sha256, background: await sha256Blob(new Blob(['bg'])),
+      'sample:kick.wav': await sha256Blob(new Blob(['kick'])),
+    };
+    ws.receive({ ...welcome, map: { ...welcome.map, assets: {
+      audio: null, background: null, embeddedSamples: {}, mirrorSetId: 999, mirrorHashes,
+    } } });
+    await vi.waitFor(() => expect(session.getSnapshot().phase).toBe(stale ? 'closed' : 'connected'));
+    if (stale) expect(recover).not.toHaveBeenCalled();
+    else {
+      const { assets } = recover.mock.calls[0][1];
+      expect(await assets.audio?.blob.text()).toBe('song');
+      expect(await assets.background?.blob.text()).toBe('bg');
+      expect(await assets.embeddedSamples[0].blob.text()).toBe('kick');
+    }
+    session.dispose();
+  });
+
+  it.each(['during', 'after', 'superseded'])('restores verified host fallback tasks for requests %s rejoin', async when => {
+    const { session, ws, welcome } = await joinOwnRoom(async () => true);
+    const check = vi.spyOn(liveApi, 'checkLiveBlobs').mockImplementation(async (_, hashes) => ({
+      existing: [], missing: [...hashes],
+    }));
+    const upload = vi.spyOn(liveApi, 'uploadLiveBlob').mockResolvedValue(undefined);
+    const bytes = (s: string) => new TextEncoder().encode(s);
+    vi.spyOn(liveMirror, 'downloadAndUnpackMirrorBeatmap').mockResolvedValue({
+      entries: { 'song.mp3': bytes('song'), 'Kick.wav': bytes('kick') }, difficulties: [], skippedEntries: [],
+    });
+    const mapId = welcome.map.mapId, sampleSha = await sha256Blob(new Blob(['kick']));
+    const mirrorHashes = { audio: welcome.map.assets.audio.sha256, 'sample:kick.wav': sampleSha };
+    welcome.map.beatmap.sampleFiles.kick = { kind: 'embedded', filename: 'kick.wav' };
+    const fallback = () => ws.receive({ type: 'rtc-signal', from: 'viewer',
+      signal: { kind: 'asset-fallback', mapId, missingHashes: [sampleSha] } });
+    ws.receive({ ...welcome, map: { ...welcome.map, assets: {
+      audio: null, background: null, embeddedSamples: {}, mirrorSetId: 999, mirrorHashes,
+    } } });
+    if (when !== 'after') fallback();
+    if (when === 'superseded') {
+      const replacement = { ...welcome.map.assets.audio, filename: 'kick.wav' };
+      ws.receive({ type: 'op', actorId: 'peer', opId: 'newer-sample', rev: 4, mapId,
+        op: { kind: 'set-sample-file', key: 'kick', source: welcome.map.beatmap.sampleFiles.kick, asset: replacement } });
+    }
+    await vi.waitFor(() => expect(session.getSnapshot().phase).toBe('connected'));
+    if (when === 'after') fallback();
+    await session['fallbackUpload'];
+    expect(session['hostLocalAssets']?.mapId).toBe(mapId);
+    if (when === 'superseded') {
+      expect(session['hostPublishedMirror']?.mirrorHashes).not.toHaveProperty('sample:kick.wav');
+      expect(check).not.toHaveBeenCalled();
+      expect(upload).not.toHaveBeenCalled();
+    } else {
+      expect(session['hostPublishedMirror']).toMatchObject({ mapId, mirrorSetId: 999, mirrorHashes });
+      expect(check).toHaveBeenCalledExactlyOnceWith('abc123', [sampleSha], 'host-token', expect.any(AbortSignal));
+      expect(upload).toHaveBeenCalledOnce();
+      expect(await upload.mock.calls[0][2].text()).toBe('kick');
+      expect(ws.sent.map(line => JSON.parse(line))).toContainEqual(expect.objectContaining({
+        type: 'assets-updated', mapId, fillMissingSamples: true, assets: expect.objectContaining({
+          embeddedSamples: { 'kick.wav': expect.objectContaining({ sha256: sampleSha }) },
+        }),
+      }));
+    }
+    ws.receive({ type: 'rtc-signal', from: 'viewer', signal: { kind: 'asset-fallback', mapId } });
+    await vi.waitFor(() => expect(session['currentAssets'].audio?.sha256).toBe(mirrorHashes.audio));
+    expect(upload).toHaveBeenCalledTimes(when === 'superseded' ? 1 : 2);
+    expect(await upload.mock.calls.at(-1)![2].text()).toBe('song');
+    session.dispose();
+  });
+
+  it('cancels an unconfirmed host rejoin when the server revokes the role', async () => {
+    const recover = vi.fn<NonNullable<LiveSessionCallbacks['onHostRejoin']>>(() => new Promise(() => {}));
+    const { session, ws, welcome } = await joinOwnRoom(recover);
+    ws.receive(welcome);
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
+    const context = recover.mock.calls[0][1];
+    ws.receive({ type: 'participant-updated', participant: { ...welcome.self, isHost: false } });
+    expect(context.signal.aborted).toBe(true);
+    expect(session.getSnapshot().phase).toBe('closed');
+    session.dispose();
+  });
+
+  it('does not leave a half-recovered host connected after a queued edit fails to apply', async () => {
+    let finish!: (ok: boolean) => void;
+    const recover = vi.fn<NonNullable<LiveSessionCallbacks['onHostRejoin']>>(
+      () => new Promise<boolean>(resolve => { finish = resolve; }));
+    const { session, ws, welcome, callbacks } = await joinOwnRoom(recover);
+    callbacks.onRemoteOp = () => { throw new Error('projection failed'); };
+    ws.receive(welcome);
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
+    ws.receive({ type: 'op', actorId: 'peer', opId: 'second', mapId: 'authoritative', rev: 4,
+      op: { kind: 'patch-bookmarks', add: [20] } });
+    finish(true);
+    await Promise.resolve();
+    expect(session.getSnapshot().phase).toBe('closed');
+    expect(session.isHost).toBe(false);
+    session.dispose();
+  });
+
+  it('invalidates a late owner handoff when replaced', async () => {
+    let finish!: (ok: boolean) => void;
+    const recover = vi.fn<NonNullable<LiveSessionCallbacks['onHostRejoin']>>(
+      () => new Promise<boolean>(resolve => { finish = resolve; }));
+    const { session, ws, welcome, callbacks } = await joinOwnRoom(recover);
+    ws.receive(welcome);
+    expect(callbacks.onRemoteMapSnapshot).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce());
+    const context = recover.mock.calls[0][1];
+    ws.receive({ type: 'room-closed', reason: 'replaced' });
+    expect(context.signal.aborted).toBe(true);
+    expect(context.isCurrent()).toBe(false);
+    finish(true);
+    await Promise.resolve();
+    expect(session.getSnapshot()).toMatchObject({ phase: 'closed', closedReason: 'replaced' });
+    expect(session['hostMapSnapshot']).toBeNull();
+    session.dispose();
+  });
+
   it.each([true, false])('replays outstanding edits in server order after concurrent writes (host=%s)', async isHost => {
     const { self, session, ws, edit, getEditor } = await editableRoom(isHost);
-    const first: LiveAtomicOp = { kind: 'set-bookmarks', bookmarks: [10] };
-    const last: LiveAtomicOp = { kind: 'set-bookmarks', bookmarks: [30] };
+    const first: LiveAtomicOp = { kind: 'patch-bookmarks', add: [10] };
+    const last: LiveAtomicOp = { kind: 'patch-bookmarks', add: [30] };
     const a = edit(first);
     const b = edit(last);
-    ws.receive({ type: 'op', actorId: 'other', mapId: 'current', rev: 2, opId: 'other', op: { kind: 'set-bookmarks', bookmarks: [20] } });
+    ws.receive({ type: 'op', actorId: 'other', mapId: 'current', rev: 2, opId: 'other', op: { kind: 'patch-bookmarks', add: [20] } });
     ws.receive({ type: 'op', actorId: self.clientId, mapId: 'current', rev: 3, opId: a, op: first });
-    expect(getEditor().editor.bookmarks).toEqual([30]);
+    expect(getEditor().editor.bookmarks).toEqual([10, 20, 30]);
     ws.receive({ type: 'op', actorId: self.clientId, mapId: 'current', rev: 4, opId: b, op: last });
-    expect(getEditor().editor.bookmarks).toEqual([30]);
+    expect(getEditor().editor.bookmarks).toEqual([10, 20, 30]);
     session.dispose();
+  });
+
+  it.each([true, false])('projects outstanding edits on return to host difficulty (ack while away=%s)', async ackAway => {
+    const { session, edit, ws, self } = await editableRoom(false);
+    const op: LiveAtomicOp = { kind: 'patch-bookmarks', add: [77] };
+    const opId = edit(op);
+    session['emitUi']({ hostDifficultyId: 'main', viewingDifficultyId: 'other' });
+    const ack = () => ws.receive({ type: 'op', actorId: self.clientId, mapId: 'current', rev: 2, opId, op });
+    if (ackAway) ack();
+    const result = session.returnToHostDifficultySync();
+    expect(result.ok && result.beatmap.editor.bookmarks).toEqual([77]);
+    expect(session['pendingLocalOps'].size).toBe(ackAway ? 0 : 1);
+    if (!ackAway) ack();
+    expect(session['hostMapSnapshot']?.beatmap.editor.bookmarks).toEqual([77]);
+    expect(session['pendingLocalOps'].size).toBe(0);
+    session.dispose();
+  });
+
+  it.each(['remove', 'move', 'volume'])('reports only the affected timing slots without pending edits (%s)', async kind => {
+    const { session, callbacks, ws } = await editableRoom(false);
+    const row = (id: string, time = 20) => ({ id, time, beatLength: -100, meter: 4, sampleIndex: 0,
+      sampleSet: 'normal' as const, volume: 50, uninherited: false, effects: 0 });
+    const receive = (rev: number, op: LiveAtomicOp) =>
+      ws.receive({ type: 'op', mapId: 'current', rev, op, actorId: 'other', opId: 'peer' + rev });
+    receive(2, { kind: 'patch-timing-points', patch: { add: [row('a'), row('b'), row('c')] } });
+    const onRemoteOp = vi.fn<LiveSessionCallbacks['onRemoteOp']>();
+    session.setCallbacks({ ...callbacks, onRemoteOp });
+    receive(3, { kind: 'batch', ops: [{ kind: 'patch-timing-points', patch: kind === 'remove'
+      ? { remove: ['a'] } : { update: [{ id: 'a', after: { ...row('a', kind === 'move' ? 30 : 20), volume: 65 } }] } }] });
+    expect(onRemoteOp).toHaveBeenCalledOnce();
+    expect(onRemoteOp.mock.calls[0][3] ?? new Set()).toEqual(new Set(
+      kind === 'move' ? ['timing-slot:g:20', 'timing-slot:g:30'] : kind === 'remove' ? ['timing-slot:g:20'] : []));
+    session.dispose();
+  });
+
+  it.each(['move', 'remove'])('replays a slot insertion when a peer changes the source group by %s', async change => {
+    const { self, session, ws, edit, getEditor, callbacks } = await editableRoom(false);
+    const row = (id: string, time = 20) => ({ id, time, beatLength: -100, meter: 4, sampleIndex: 0,
+      sampleSet: 'normal' as const, volume: 50, uninherited: false, effects: 0 });
+    const receive = (rev: number, op: LiveAtomicOp, actorId = 'other', opId = 'peer') =>
+      ws.receive({ type: 'op', mapId: 'current', rev, op, actorId, opId });
+    receive(2, { kind: 'patch-timing-points', patch: { add: [row('a'), row('b')] } });
+    const reconcile = vi.spyOn(callbacks, 'onReconciledBeatmap');
+    const add: LiveAtomicOp = { kind: 'patch-timing-points', patch: { add: [{ ...row('mine'), slot: 1 }] } };
+    const opId = edit(add);
+    receive(3, { kind: 'patch-timing-points', patch: change === 'remove'
+      ? { remove: ['a'] } : { update: [{ id: 'a', after: row('a', 30) }] } });
+    receive(4, add, self.clientId, opId);
+    const rows = getEditor().timingPoints;
+    expect(rows.filter(r => r.time === 20).map(r => r.id)).toEqual(['b', 'mine']);
+    expect(rows).toEqual(session['hostMapSnapshot']?.beatmap.timingPoints);
+    expect(reconcile.mock.calls[0][1]?.has('timing-slot:g:20')).toBe(true);
+    session.dispose();
+  });
+
+  it('reports only the rejected write set for targeted history invalidation', async () => {
+    const { session, edit, ws, snapshot, callbacks } = await editableRoom(false);
+    const reconcile = vi.spyOn(callbacks, 'onReconciledBeatmap');
+    const opId = edit({ kind: 'patch-bookmarks', add: [77] });
+    ws.receive({ type: 'error', opId, message: 'rejected', authoritativeMap: snapshot });
+    expect(reconcile).toHaveBeenCalledWith(expect.anything(), new Set(['bookmark:77']));
+    session.dispose();
+  });
+
+  it.each(['op', 'assets-updated'])('evicts same-name viewer bytes before a failed %s download and accepts a retry', async change => {
+    const { session, ws, callbacks, snapshot } = await editableRoom(false);
+    const media = new LiveViewerAssetStore();
+    const chart = snapshot.beatmap;
+    chart.general.audioFilename = 'song.mp3';
+    chart.events.background = 'bg.jpg';
+    chart.sampleFiles.kick = { kind: 'embedded', filename: 'Kick.WAV' };
+    const asset = async (filename: string, bytes: string) =>
+      ({ filename, sha256: await sha256Blob(new Blob([bytes])), size: bytes.length });
+    const previous = await asset('Kick.WAV', 'old');
+    const replacement = await asset('kick.wav', 'new');
+    const assets = {
+      audio: await asset('song.mp3', 'old'), background: await asset('bg.jpg', 'old'),
+      embeddedSamples: { 'kick.wav': previous },
+    };
+    session.setCallbacks({
+      ...callbacks,
+      onRemoteMapSnapshot: (_, opts) => media.resetForSnapshot(opts),
+      onRemoteEmbeddedSample: (name, blob, current) => { if (current?.()) media.setEmbeddedSample(name, blob); },
+      onRemoteAudio: (name, bytes) => media.setAudio(name, bytes),
+      onRemoteBackground: blob => media.setBackground(chart.events.background, blob),
+    });
+    globalThis.fetch = vi.fn(async () => new Response('old'));
+    ws.receive({ type: 'map-snapshot', snapshot: { ...snapshot, assets } });
+    await session.waitForPendingViewerAssets();
+    expect(media.getMissingAssets(session.viewerManifest, chart)).toEqual([]);
+    const frozen = media.snapshot();
+    expect(await frozen.getEmbeddedSample('kick.wav')?.text()).toBe('old');
+    globalThis.fetch = vi.fn(async () => new Response('bad', { status: 503 }));
+    const updated = {
+      audio: change === 'op' ? assets.audio : await asset('song.mp3', 'new'),
+      background: change === 'op' ? assets.background : await asset('bg.jpg', 'new'),
+      embeddedSamples: { 'kick.wav': replacement },
+    };
+    if (change === 'op') ws.receive({
+      type: 'op', actorId: 'peer', mapId: 'current', rev: 2, opId: 'replace',
+      op: { kind: 'set-sample-file', key: 'kick', source: chart.sampleFiles.kick, asset: replacement },
+    });
+    else ws.receive({ type: 'assets-updated', mapId: 'current', assets: updated });
+    expect(media.snapshot().getEmbeddedSample('kick.wav')).toBeNull();
+    if (change !== 'op') {
+      expect(media.getAudio()).toBeNull();
+      expect(media.getBackground()).toBeNull();
+    }
+    await session.waitForPendingViewerAssets();
+    expect(media.getMissingAssets(session.viewerManifest, chart)).toEqual(
+      change === 'op' ? ['样本 kick.wav'] : ['音频 song.mp3', '背景 bg.jpg', '样本 kick.wav']);
+    ws.receive({ type: 'assets-updated', mapId: 'current', assets });
+    await session.waitForPendingViewerAssets();
+    expect(media.getMissingAssets(session.viewerManifest, chart)).toEqual([]);
+    globalThis.fetch = vi.fn(async () => new Response('new'));
+    ws.receive({ type: 'assets-updated', mapId: 'current', assets: updated });
+    await session.waitForPendingViewerAssets();
+    expect(media.getMissingAssets(session.viewerManifest, chart)).toEqual([]);
+    expect(await media.getEmbeddedSample('kick.wav')?.text()).toBe('new');
+    expect(await frozen.getEmbeddedSample('kick.wav')?.text()).toBe('old');
+    session.dispose();
+  });
+
+  it('verifies mirror and secondary background hashes and refuses unstamped bytes at save', () => {
+    const store = new LiveViewerAssetStore();
+    const chart = createEmptyBeatmapData();
+    chart.general.audioFilename = 'song.mp3';
+    chart.events.background = 'other.jpg';
+    chart.sampleFiles.kick = { kind: 'composite', layers: [{ kind: 'embedded', filename: 'kit/KICK.wav' }] };
+    const oldSha = 'a'.repeat(64);
+    const sha256 = 'b'.repeat(64);
+    const manifest = {
+      audio: null, background: null, embeddedSamples: {},
+      mirrorHashes: { audio: sha256, background: oldSha, 'sample:kit/kick.wav': sha256 },
+      backgroundFiles: { 'other.jpg': { filename: 'other.jpg', size: 1, sha256 } },
+    };
+    const apply = (sha?: string) => {
+      store.setAudio('song.mp3', new ArrayBuffer(1), sha);
+      store.setBackground('other.jpg', new Blob(['x']), sha);
+      store.setEmbeddedSample('Kit\\kick.wav', new Blob(['x']), sha);
+    };
+    for (const hash of [undefined, oldSha]) {
+      apply(hash);
+      expect(store.getMissingAssets(manifest, chart)).toEqual(['音频 song.mp3', '背景 other.jpg', '样本 kit/kick.wav']);
+    }
+    apply(sha256);
+    expect(store.getMissingAssets(manifest, chart)).toEqual([]);
+    store.setManifest({ ...manifest, mirrorHashes: { ...manifest.mirrorHashes, 'sample:kit/kick.wav': oldSha } });
+    expect(store.getEmbeddedSample('kit/kick.wav')).toBeNull();
+    expect(store.snapshot().listEmbeddedSamples?.()).toEqual([]);
+  });
+
+  it('revalidates the cached mirror background when returning from a sibling difficulty', async () => {
+    const { session, snapshot } = await editableRoom(false);
+    const media = new LiveViewerAssetStore();
+    session['viewerAssets'] = media;
+    const expected = await sha256Blob(new Blob(['good']));
+    const manifest = { ...snapshot.assets, mirrorHashes: { background: expected } };
+    session['currentAssets'] = manifest;
+    session['hostMapSnapshot']!.beatmap.events.background = 'bg.jpg';
+    media.setManifest(manifest, 'bg.jpg');
+    const mirror = (s: string) => session['cacheMirrorBackgroundRef']('bg.jpg', new Blob([s]));
+    expect(await session.fetchRemoteBackgroundBlob(mirror('bad'))).toBeNull();
+    media.setBackground('bg.jpg', await session.fetchRemoteBackgroundBlob(mirror('good')));
+    expect(await media.getBackground()?.blob.text()).toBe('good');
+    session.dispose();
+  });
+
+  it('never lets a delayed background request reapply the previous same-name SHA', async () => {
+    const { session, ws, callbacks, snapshot } = await editableRoom(false);
+    const media = new LiveViewerAssetStore();
+    const chart = snapshot.beatmap;
+    chart.events.background = 'bg.jpg';
+    const ref = async (text: string) => ({ filename: 'bg.jpg', sha256: await sha256Blob(new Blob([text])), size: 3 });
+    const oldBg = await ref('old'), newBg = await ref('new');
+    let resolveOld!: (r: Response) => void;
+    const oldResponse = new Promise<Response>(resolve => { resolveOld = resolve; });
+    globalThis.fetch = vi.fn<typeof fetch>().mockReturnValueOnce(oldResponse).mockResolvedValueOnce(new Response('new'));
+    session.setCallbacks({
+      ...callbacks,
+      onRemoteMapSnapshot: (_, opts) => media.resetForSnapshot(opts),
+      onRemoteBackground: blob => media.setBackground('bg.jpg', blob),
+    });
+    ws.receive({ type: 'map-snapshot', snapshot: { ...snapshot, assets: { ...snapshot.assets, background: oldBg } } });
+    const delayed = session.fetchRemoteBackgroundBlob(oldBg);
+    ws.receive({ type: 'assets-updated', mapId: 'current', assets: { ...snapshot.assets, background: newBg } });
+    await vi.waitFor(async () => expect(await media.getBackground()?.blob.text()).toBe('new'));
+    resolveOld(new Response('old'));
+    media.setBackground('bg.jpg', await delayed);
+    expect(await media.getBackground()?.blob.text()).toBe('new');
+    expect(media.getMissingAssets(session.viewerManifest, chart)).toEqual([]);
+    session.dispose();
+  });
+
+  it('checks unmounted samples still published in the manifest and rejects delayed old deliveries', () => {
+    const media = new LiveViewerAssetStore();
+    const chart = createEmptyBeatmapData();
+    const old = 'a'.repeat(64), sha256 = 'b'.repeat(64);
+    const manifest = { audio: null, background: null,
+      embeddedSamples: { 'clip.wav': { filename: 'clip.wav', sha256, size: 3 } } };
+    media.setEmbeddedSample('clip.wav', new Blob(['old']), old);
+    expect(media.getMissingAssets(manifest, chart)).toEqual(['样本 clip.wav']);
+    const current = new Blob(['new']);
+    media.setEmbeddedSample('clip.wav', current, sha256);
+    media.setEmbeddedSample('CLIP.wav', new Blob(['old']), old);
+    expect(media.getEmbeddedSample('clip.wav')).toBe(current);
+    expect(media.getMissingAssets(manifest, chart)).toEqual([]);
+  });
+
+  it('waits for an in-flight viewer background before checking the save', async () => {
+    const { session } = await editableRoom(false);
+    let release!: (blob: Blob) => void;
+    const pending = new Promise<Blob>(resolve => { release = resolve; });
+    vi.spyOn(session as unknown as { fetchAssetBlobFromR2: () => Promise<Blob> }, 'fetchAssetBlobFromR2')
+      .mockReturnValue(pending);
+    const request = session.fetchRemoteBackgroundBlob({ filename: 'bg.jpg', sha256: 'a'.repeat(64), size: 2 });
+    const ready = vi.fn();
+    const waiting = session.waitForPendingViewerAssets().then(ready);
+    await Promise.resolve();
+    expect(ready).not.toHaveBeenCalled();
+    release(new Blob(['bg']));
+    await Promise.all([request, waiting]);
+    expect(ready).toHaveBeenCalledOnce();
+    session.dispose();
+  });
+
+  it('notifies the editor once when the host closes the room', async () => {
+    const { session, callbacks, ws } = await editableRoom(false);
+    const onRoomClosed = vi.fn();
+    session.setCallbacks({ ...callbacks, onRoomClosed });
+    ws.receive({ type: 'room-closed', reason: 'host-timeout' });
+    expect(onRoomClosed).toHaveBeenCalledExactlyOnceWith('host-timeout');
+    session.dispose();
+  });
+
+  it('does not commit a remote difficulty after the first viewer save assigned a project ID', async () => {
+    const { session, callbacks, snapshot, ws } = await editableRoom(false);
+    const blob = new Blob([JSON.stringify({ kind: 'beatmap', beatmap: snapshot.beatmap, formatVersion: 14, sampleMap: {} })]);
+    const sha256 = await sha256Blob(blob);
+    session['currentAssets'].difficulties = { d2: { filename: 'hard.osu', sha256, size: blob.size } };
+    session['emitUi']({ hostDifficultyId: 'd1', viewingDifficultyId: 'd1' });
+    let release!: (res: Response) => void;
+    globalThis.fetch = vi.fn<typeof fetch>().mockReturnValue(new Promise(resolve => { release = resolve; }));
+    let projectId: string | null = null;
+    const before = session.getSnapshot();
+    const pending = session.loadRemoteDifficulty('d2', () => projectId === null);
+    projectId = 'p_first_save';
+    const sent = ws.sent.length;
+    vi.mocked(callbacks.onReadOnlyChange).mockClear();
+    release(new Response(blob));
+    expect(await pending).toMatchObject({ ok: false, cancelled: true });
+    expect(session.getSnapshot()).toBe(before);
+    expect(callbacks.onReadOnlyChange).not.toHaveBeenCalled();
+    expect(ws.sent).toHaveLength(sent);
+    session.dispose();
+  });
+
+  it.each(['stop', 'room-closed', 'reconnect-failed'])('discards an in-flight difficulty even if fetch ignores abort on %s', async reason => {
+    const { session, ws, callbacks, snapshot } = await editableRoom(false);
+    const blob = new Blob([JSON.stringify({ kind: 'beatmap', beatmap: snapshot.beatmap, formatVersion: 14, sampleMap: {} })]);
+    const sha256 = await sha256Blob(blob);
+    session['currentAssets'].difficulties = { d2: { filename: 'hard.osu', sha256, size: blob.size } };
+    session['emitUi']({ hostDifficultyId: 'd1', viewingDifficultyId: 'd1' });
+    let release!: (res: Response) => void;
+    const fetchBlob = vi.fn<typeof fetch>().mockReturnValue(new Promise(resolve => { release = resolve; }));
+    globalThis.fetch = fetchBlob;
+    const pending = session.loadRemoteDifficulty('d2');
+    const seq = session['difficultyLoadSeq'];
+    expect(fetchBlob).toHaveBeenCalledOnce();
+    if (reason === 'stop') await session.stop();
+    else if (reason === 'room-closed') ws.receive({ type: 'room-closed', reason: 'host-timeout' });
+    else {
+      session['reconnectAttempts'] = 6;
+      session['scheduleReconnect'](false);
+    }
+    const afterClose = session.getSnapshot();
+    vi.mocked(callbacks.onReadOnlyChange).mockClear();
+    release(new Response(blob));
+    expect(await pending).toMatchObject({ ok: false, cancelled: true });
+    expect(fetchBlob.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(session['difficultyLoadSeq']).toBeGreaterThan(seq);
+    expect(session['downloadedBlobs'].has(sha256)).toBe(false);
+    expect(session['cachedDifficulties'].has(sha256)).toBe(false);
+    expect(session.getSnapshot()).toBe(afterClose);
+    expect(callbacks.onReadOnlyChange).not.toHaveBeenCalled();
+    session.dispose();
+  });
+
+  it('hands off once after six failed reconnects, even when sockets open before failing welcome', async () => {
+    const { session, callbacks, ws } = await editableRoom(false);
+    const handoff = vi.fn();
+    const readOnly = vi.fn();
+    session.setCallbacks({ ...callbacks, onRoomClosed: handoff, onReadOnlyChange: readOnly });
+    const fail = (socket: MockWebSocket) =>
+      (socket.onclose as unknown as (ev: CloseEvent) => void)({ code: 1006, reason: '' } as CloseEvent);
+    const retry = vi.spyOn(window, 'setTimeout');
+    fail(ws);
+    for (let i = 0; i < 6; i++) {
+      expect(session.getSnapshot().phase).toBe('reconnecting');
+      expect(handoff).not.toHaveBeenCalled();
+      const index = retry.mock.calls.length - 1;
+      window.clearTimeout(retry.mock.results[index].value);
+      (retry.mock.calls[index][0] as () => void)();
+      await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(i + 2));
+      const next = MockWebSocket.instances[i + 1];
+      next.onopen?.();
+      fail(next);
+    }
+    const end = session.getSnapshot();
+    session.dispose();
+    expect(end).toMatchObject({ phase: 'closed', closedReason: 'reconnect-failed' });
+    expect(handoff).toHaveBeenCalledExactlyOnceWith('reconnect-failed');
+    expect(readOnly).toHaveBeenLastCalledWith(false);
+    expect(handoff.mock.invocationCallOrder[0]).toBeLessThan(readOnly.mock.invocationCallOrder.at(-1)!);
+    session['handleRoomClosed']('host-timeout');
+    expect(handoff).toHaveBeenCalledOnce();
   });
 
   async function reconnect(ws: MockWebSocket, trigger?: () => void) {
@@ -237,7 +766,7 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
 
   it('isolates the new project from delayed rejections, remote ops and reconnect during collection', async () => {
     const { session, callbacks, ws, snapshot, welcome, edit } = await editableRoom(true);
-    const op = { kind: 'set-bookmarks' as const, bookmarks: [42] };
+    const op = { kind: 'patch-bookmarks' as const, add: [42] };
     const opId = edit(op);
     const reset = vi.spyOn(callbacks, 'onReconciledBeatmap');
     const remote = vi.spyOn(callbacks, 'onRemoteOp');
@@ -286,7 +815,7 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
   it.each([true, false])('applies unrelated remote edits without resetting undo (host=%s)', async isHost => {
     const { session, ws, edit, callbacks, getEditor, self } = await editableRoom(isHost);
     const reset = vi.spyOn(callbacks, 'onReconciledBeatmap');
-    const local = { kind: 'set-bookmarks' as const, bookmarks: [123] };
+    const local = { kind: 'patch-bookmarks' as const, add: [123] };
     const opId = edit(local);
     ws.receive({ type: 'op', actorId: 'peer', mapId: 'current', rev: 2, opId: 'peer',
       op: { kind: 'set-background', background: 'peer.jpg' } });
@@ -301,13 +830,13 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
     const sample = (key: string): LiveAtomicOp => ({ kind: 'set-sample-file', key, source: null });
     const remove = (id: string): LiveAtomicOp => ({ kind: 'remove-objects', ids: [id] });
     const batch: LiveAtomicOp = { kind: 'batch', ops: [sample('Kick'), { kind: 'batch', ops: [
-      { kind: 'update-objects', objects: [createCircle({ id: 'a', time: 1, x: 1, y: 1 })] },
-      { kind: 'replace-timing-points', timingPoints: [] },
+      { kind: 'patch-objects', patches: [{ id: 'a', time: 1 }] },
+      { kind: 'patch-timing-points', patch: { remove: ['timing'] } },
     ] }] };
     expect(liveOpsConflict(batch, { kind: 'batch', ops: [sample('else'), remove('b')] })).toBe(false);
     expect(liveOpsConflict(remove('a'), batch)).toBe(true);
     expect(liveOpsConflict(batch, sample('kick'))).toBe(true);
-    expect(liveOpsConflict(batch, { kind: 'replace-timing-points', timingPoints: [] })).toBe(true);
+    expect(liveOpsConflict(batch, { kind: 'patch-timing-points', patch: { remove: ['timing'] } })).toBe(true);
   });
 
   it('never resends an already sent host switch and reconciles newer server data in place', async () => {
@@ -338,7 +867,7 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
 
   it('adopts the confirmed host revision after disconnect, including uncertain echoes', async () => {
     const { session, callbacks, ws, welcome, snapshot, edit, getEditor } = await editableRoom(true);
-    edit({ kind: 'set-bookmarks', bookmarks: [99] });
+    edit({ kind: 'patch-bookmarks', add: [99] });
     const next = await reconnect(ws);
     snapshot.beatmap.editor.bookmarks = [42];
     next.receive({ ...welcome, map: { ...snapshot, rev: 3 } });
@@ -353,16 +882,16 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
       { kind: 'add-objects', objects: [createCircle({ id: 'refused', x: 1, y: 1, time: 1 })] },
       { kind: 'set-background', background: 'refused.jpg' },
     ] });
-    const accepted: LiveAtomicOp = { kind: 'set-bookmarks', bookmarks: [10] };
+    const accepted: LiveAtomicOp = { kind: 'patch-bookmarks', add: [10] };
     const next = edit(accepted);
     ws.receive({ type: 'error', message: 'limit', opId: rejected, authoritativeMap: snapshot });
     expect(getEditor().hitObjects).toHaveLength(0);
     expect(getEditor().events.background).toBeFalsy();
     expect(getEditor().editor.bookmarks).toEqual([10]);
-    ws.receive({ type: 'op', actorId: 'other', mapId: 'current', rev: 2, opId: 'other-edit', op: { kind: 'set-bookmarks', bookmarks: [20] } });
-    expect(getEditor().editor.bookmarks).toEqual([10]); // pending local change still overlays the confirmed edit
+    ws.receive({ type: 'op', actorId: 'other', mapId: 'current', rev: 2, opId: 'other-edit', op: { kind: 'patch-bookmarks', add: [20] } });
+    expect(getEditor().editor.bookmarks).toEqual([10, 20]); // pending local change still overlays the confirmed edit
     ws.receive({ type: 'op', actorId: self.clientId, mapId: 'current', rev: 3, opId: next, op: accepted });
-    expect(getEditor().editor.bookmarks).toEqual([10]);
+    expect(getEditor().editor.bookmarks).toEqual([10, 20]);
     expect(callbacks.onRemoteMapSnapshot).not.toHaveBeenCalled();
     expect(session.canEdit).toBe(true);
     session.dispose();
@@ -370,7 +899,7 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
 
   it.each([true, false])('restores confirmed state when a legacy worker rejects without a snapshot (host=%s)', async isHost => {
     const { session, ws, edit, getEditor, welcome, snapshot, callbacks } = await editableRoom(isHost);
-    const opId = edit({ kind: 'set-bookmarks', bookmarks: [99] });
+    const opId = edit({ kind: 'patch-bookmarks', add: [99] });
     const next = await reconnect(ws, () => {
       ws.receive({ type: 'error', opId, message: '单次操作体积过大' });
       expect(getEditor().editor.bookmarks).toEqual([]);
@@ -385,9 +914,22 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
     session.dispose();
   });
 
+  it.each([true, false])('negotiates patch support and resyncs on unknown operations (host=%s)', async host => {
+    const { session, ws } = await editableRoom(host);
+    const params = new URL(ws.url).searchParams;
+    expect.soft(params.get('proto')).toBe('2');
+    expect.soft(params.get('patchOps')).toBe('1');
+    const unknown = { type: 'op', actorId: 'other', mapId: 'current', rev: 2, opId: 'future',
+      op: { kind: 'future-op' } } as unknown as LiveServerToClientMessage;
+    ws.receive(unknown);
+    expect(session.getSnapshot().phase).toBe('reconnecting');
+    expect(session.canEdit).toBe(false);
+    session.dispose();
+  });
+
   it('requests a fresh welcome on a revision gap instead of applying an incomplete log', async () => {
     const { session, ws, getEditor } = await editableRoom(true);
-    ws.receive({ type: 'op', actorId: 'other', mapId: 'current', rev: 3, opId: 'gap', op: { kind: 'set-bookmarks', bookmarks: [30] } });
+    ws.receive({ type: 'op', actorId: 'other', mapId: 'current', rev: 3, opId: 'gap', op: { kind: 'patch-bookmarks', add: [30] } });
     expect(getEditor().editor.bookmarks).toEqual([]);
     expect(session.getSnapshot().phase).toBe('reconnecting');
     session.dispose();
@@ -395,7 +937,7 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
 
   it('resyncs an uncorrelated worker rejection but leaves pending edits alone on chat errors', async () => {
     const { session, ws, edit, getEditor } = await editableRoom(true);
-    edit({ kind: 'set-bookmarks', bookmarks: [99] });
+    edit({ kind: 'patch-bookmarks', add: [99] });
     ws.receive({ type: 'error', clientMsgId: 'chat', message: 'chat' });
     expect(getEditor().editor.bookmarks).toEqual([99]);
     ws.receive({ type: 'error', message: '消息体积超出限制' });
@@ -406,10 +948,10 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
   it('rolls back a locally oversized timing op without sending an unidentifiable frame', async () => {
     const { session, ws, getEditor } = await editableRoom(true);
     const before = ws.sent.length;
-    const timingPoints = [{ time: 0, beatLength: 500, meter: 4, sampleSet: 'normal' as const, sampleIndex: 0,
+    const timingPoints = [{ id: 't', time: 0, beatLength: 500, meter: 4, sampleSet: 'normal' as const, sampleIndex: 0,
       volume: 80, uninherited: true, effects: 0, raw: '谱'.repeat(600_000) }];
     getEditor().timingPoints = timingPoints;
-    session.sendLocalOp({ kind: 'replace-timing-points', timingPoints });
+    session.sendLocalOp({ kind: 'patch-timing-points', patch: { add: timingPoints } });
     expect(ws.sent.length).toBe(before);
     expect(getEditor().timingPoints).toHaveLength(0);
     session.dispose();
@@ -771,7 +1313,7 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
     session.dispose();
   });
 
-  it('ignores non-host P2P asset control frames, rejects invalid ops, and sanitizes P2P manifest/mime', async () => {
+  it('ignores non-host RTC signals, rejects invalid ops, and sanitizes snapshot assets', async () => {
     const callbacks = makeCallbacks();
     const host = makeParticipant({ clientId: 'host', isHost: true, canEdit: true, isGuest: false, osuId: 1 });
     const viewer = makeParticipant({ clientId: 'viewer-1', isHost: false, canEdit: false, isGuest: true });
@@ -816,17 +1358,6 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
       editToken: null,
     });
 
-    // Malformed op rejected on viewer side
-    ws.receive({
-      type: 'op',
-      rev: 2,
-      mapId: 'm-1',
-      actorId: 'host',
-      opId: 'bad-op',
-      op: { kind: 'set-sample-file', key: '__proto__', source: { kind: 'embedded', filename: 'x.wav' } } as unknown as never,
-    });
-    expect(callbacks.onRemoteOp).not.toHaveBeenCalled();
-
     // Non-host rtc-signal ignored on viewer side
     const handleSignalSpy = vi.spyOn(LiveRtcMesh.prototype, 'handleSignal');
     ws.receive({
@@ -836,32 +1367,35 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
     });
     expect(handleSignalSpy).not.toHaveBeenCalled();
 
-    // Non-host P2P asset control ignored
-    const priv = session as unknown as {
-      handleP2pAssetControl: (fromPeerId: string, payload: Record<string, unknown>) => void;
-      p2pAssets: unknown;
-    };
-    priv.handleP2pAssetControl('viewer-2', {
-      type: 'manifest',
-      mapId: 'm-1',
-      assets: { audio: { filename: 'rogue.mp3', sha256: 'a'.repeat(64), size: 100 }, embeddedSamples: {} },
-    });
-    expect(priv.p2pAssets).toBeNull();
-
-    // Host P2P manifest with invalid sha / __proto__ key is sanitized
     const protoPayload = JSON.parse(
-      '{"type":"manifest","mapId":"m-1","assets":{"audio":{"filename":"ok.mp3","sha256":"' +
+      '{"audio":{"filename":"ok.mp3","sha256":"' +
         'b'.repeat(64) +
         '","size":1024},"embeddedSamples":{"__proto__":{"filename":"bad.wav","sha256":"' +
         'c'.repeat(64) +
         '","size":100},"../evil.wav":{"filename":"../evil.wav","sha256":"' +
         'c'.repeat(64) +
-        '","size":100}}}}',
+        '","size":100}}}',
     );
-    priv.handleP2pAssetControl('host', protoPayload);
-    const sanitized = priv.p2pAssets as { audio?: { filename: string }; embeddedSamples: Record<string, unknown> };
+    ws.receive({
+      type: 'map-snapshot',
+      snapshot: { mapId: 'm-2', rev: 1, formatVersion: 14, beatmap: createEmptyBeatmapData(),
+        sampleMap: {}, assets: protoPayload },
+    });
+    const sanitized = session.viewerManifest;
     expect(sanitized.audio?.filename).toBe('ok.mp3');
     expect(Object.keys(sanitized.embeddedSamples)).toEqual([]);
+
+    // An invalid operation on the current map closes this socket and requests a fresh welcome.
+    ws.receive({
+      type: 'op',
+      rev: 2,
+      mapId: 'm-2',
+      actorId: 'host',
+      opId: 'bad-op',
+      op: { kind: 'set-sample-file', key: '__proto__', source: { kind: 'embedded', filename: 'x.wav' } } as unknown as never,
+    });
+    expect(callbacks.onRemoteOp).not.toHaveBeenCalled();
+    expect(session.getSnapshot().phase).toBe('reconnecting');
 
     session.dispose();
   });

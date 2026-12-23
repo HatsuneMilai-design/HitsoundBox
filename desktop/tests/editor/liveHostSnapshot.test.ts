@@ -9,11 +9,9 @@ import { applyRemoteOpToBeatmap, buildLiveOpFromEvents } from '@/editor/live/bea
 import { createCircle } from '@/editor/objects/hitObject';
 import * as liveApi from '@/editor/live/liveApi';
 import * as liveMirror from '@/editor/live/liveMirror';
-import { LiveRtcMesh } from '@/editor/live/rtcMesh';
-import { decodeP2pAssetChunk, P2P_ASSET_CHUNK_BYTES, P2P_MAX_CONCURRENT_STREAMS } from '@/editor/live/liveAssetTransfer';
 import { LiveSession } from '@/editor/live/liveSession';
 import { entryKey } from '@/lib/api';
-import { isValidLiveOp, liveOpsConflict, liveOpUsesPipeLibraryKey, LIVE_MAX_EMBEDDED_SAMPLE_KEYS, LIVE_MAX_SNAPSHOT_BYTES, type LiveMapSnapshot,
+import { isValidLiveOp, liveOpsConflict, liveOpUsesPipeLibraryKey, LIVE_MAX_BLOB_BYTES, LIVE_MAX_EMBEDDED_SAMPLE_KEYS, LIVE_MAX_SNAPSHOT_BYTES, type LiveMapSnapshot,
   type LiveServerToClientMessage } from '@/editor/live/protocol';
 
 beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('window', globalThis); });
@@ -108,14 +106,14 @@ it.each([true, false])('clears the pending confirmation timer on reconnect and A
   expect(vi.getTimerCount()).toBe(before);
 });
 
-const edit = { kind: 'set-bookmarks' as const, bookmarks: [12] };
+const edit = { kind: 'patch-bookmarks' as const, add: [12] };
 
 it('waits for the matching ack before committing, uploading and flushing in order', () => {
   const { session, publish, send, sync, ack } = host(true);
   publish();
   const op = structuredClone(edit);
   session.sendLocalOp(op);
-  op.bookmarks[0] = 20;
+  op.add[0] = 20;
   session.sendLocalOp(op);
   ack('old');
   vi.advanceTimersByTime(1000);
@@ -249,18 +247,18 @@ it('rechecks actual upload keys after hashing before publishing assets', async (
   expect(session.isActive).toBe(false);
 });
 
-it.each(['single', 'manifest', 'p2p'] as const)('discards stale %s downloads on replacement, deletion or session change', async path => {
+it.each(['single', 'manifest'] as const)('discards stale %s downloads on replacement, deletion or session change', async path => {
   for (const reason of ['replace', 'delete', 'epoch', 'local']) {
     const { session, publish, ack } = host(true);
     publish();
     ack();
     const asset = { filename: 'Kick.wav', sha256: 'a'.repeat(64), size: 1 };
     const manifest = { audio: null, background: null, embeddedSamples: { 'kick.wav': asset } };
-    Object.assign(session, path === 'p2p' ? { p2pAssets: manifest } : { currentAssets: manifest });
+    session['currentAssets'] = manifest;
     const receive = vi.fn();
     session['callbacks'].onRemoteEmbeddedSample = receive;
     const download = vi.fn(async () => new Blob(['old']));
-    Object.assign(session, { fetchAssetBlobPreferP2p: download });
+    Object.assign(session, { fetchAssetBlobFromR2: download });
     const pending = path === 'single' ? session['downloadSingleSample']('room', asset)
       : session['syncRemoteAssets']('room', 'new');
     expect(download).toHaveBeenCalledOnce();
@@ -310,7 +308,7 @@ it('rechecks the binding when a host persistence callback completes', async () =
   ack();
   const asset = { filename: 'kick.wav', sha256: 'a'.repeat(64), size: 1 };
   session['currentAssets'].embeddedSamples['kick.wav'] = asset;
-  Object.assign(session, { fetchAssetBlobPreferP2p: async () => new Blob(['a']) });
+  Object.assign(session, { fetchAssetBlobFromR2: async () => new Blob(['a']) });
   const applied = vi.fn();
   session['callbacks'].onRemoteEmbeddedSample = async (_, __, current) => {
     await Promise.resolve();
@@ -327,7 +325,7 @@ it('skips stale single and queued manifest downloads before fetching', async () 
   publish();
   ack();
   const fetch = vi.fn(async () => new Blob(['a']));
-  Object.assign(session, { fetchAssetBlobPreferP2p: fetch });
+  Object.assign(session, { fetchAssetBlobFromR2: fetch });
   const asset = { filename: 'lost.wav', sha256: 'a'.repeat(64), size: 1 };
   await session['downloadSingleSample']('room', asset);
   expect(fetch).not.toHaveBeenCalled();
@@ -437,7 +435,7 @@ it.each([100, 101])('replays concurrent additions in server order only for equal
 it('conflicts on rounded timestamps across updates and nested additions', () => {
   const a = createCircle({ id: 'A', time: 100, x: 10, y: 20 });
   const b = { ...a, id: 'B', time: 100.4 };
-  expect(liveOpsConflict({ kind: 'update-objects', objects: [a] },
+  expect(liveOpsConflict({ kind: 'patch-objects', patches: [{ id: a.id, time: a.time }] },
     { kind: 'batch', ops: [{ kind: 'add-objects', objects: [b] }] })).toBe(true);
 });
 
@@ -504,7 +502,7 @@ it('projects a pending viewer replacement over an older asset update through its
   await Promise.resolve();
   session['downloadedBlobs'].clear();
   const fetch = vi.fn(async () => new Blob(['old']));
-  Object.assign(session, { fetchAssetBlobPreferP2p: fetch });
+  Object.assign(session, { fetchAssetBlobFromR2: fetch });
   vi.spyOn(liveApi, 'checkLiveBlobs').mockImplementation(async (_, hashes) => ({ existing: [...hashes], missing: [] }));
   const staged = await session.prepareEmbeddedSample(kick, new Blob(['new']), () => true);
   if (!staged) throw new Error('expected editable viewer');
@@ -581,8 +579,8 @@ function pendingReplacement(setId: string | undefined) {
   let finish!: (blob: Blob) => void;
   let fail!: (error: Error) => void;
   const transfer = new Promise<Blob>((resolve, reject) => { finish = resolve; fail = reject; });
-  const fetch = vi.fn<LiveSession['fetchAssetBlobPreferP2p']>(() => transfer);
-  Object.assign(session, { fetchAssetBlobPreferP2p: fetch });
+  const fetch = vi.fn<LiveSession['fetchAssetBlobFromR2']>(() => transfer);
+  Object.assign(session, { fetchAssetBlobFromR2: fetch });
   const deliver = vi.fn();
   session['callbacks'].onRemoteEmbeddedSample = deliver;
   const asset = sampleRef('b');
@@ -590,7 +588,7 @@ function pendingReplacement(setId: string | undefined) {
   expect(fetch).toHaveBeenCalledOnce();
   const switchTo = (id: string) => session.syncHostMapSwitch({ ...snapshot, mapId: 'next', setId: id },
     { audio: null, background: null, embeddedSamples: [] });
-  return { session, asset, finish, fail, fetch, deliver, switchTo, signal: fetch.mock.calls[0][2].signal! };
+  return { session, asset, finish, fail, fetch, deliver, switchTo, signal: fetch.mock.calls[0][2]!.signal! };
 }
 
 it.each(['invalidate', 'clear', 'failed', 'same set', 'different set'])('keeps incomplete bindings through stop until resolved (%s)', async action => {
@@ -746,7 +744,7 @@ it('discards a superseded host download even after the map versions reset', asyn
 function uploadingHost() {
   const h = host(true);
   const sync = vi.fn(LiveSession.prototype['syncHostAssets'].bind(h.session));
-  Object.assign(h.session, { syncHostAssets: sync, fetchAssetBlobPreferP2p: async () => new Blob(['new']) });
+  Object.assign(h.session, { syncHostAssets: sync, fetchAssetBlobFromR2: async () => new Blob(['new']) });
   const check = vi.spyOn(liveApi, 'checkLiveBlobs').mockImplementation(async (_, hashes) => ({ existing: [...hashes], missing: [] }));
   const input = { audio: null, background: null, embeddedSamples: [{ filename: 'KICK.wav', blob: new Blob(['old']) }] };
   return { ...h, check, input, synced: () => sync.mock.results.at(-1)!.value };
@@ -832,7 +830,6 @@ it('accepts the server-preserved binding when the upload echo is the first evide
   receive({ type: 'assets-updated', mapId: 'new', assets });
   expect.soft(session['currentAssets'].embeddedSamples[kick]).toEqual(newer);
   expect.soft(session.resolveUploadedAsset(kick)).toEqual(newer);
-  expect.soft(session['localFullManifest']?.embeddedSamples[kick]).toEqual(newer);
   send.mockClear();
   welcome({ ...snapshot, assets });
   expect(send).not.toHaveBeenCalled();
@@ -906,14 +903,13 @@ it.each(['replace', 'delete', 'replace before echo'])('honors a collaborator sam
   session['scheduleReconnect'](true);
   send.mockClear();
   const download = vi.fn(async () => new Blob(['new']));
-  Object.assign(session, { fetchAssetBlobPreferP2p: download });
+  Object.assign(session, { fetchAssetBlobFromR2: download });
   const next = change === 'delete' ? undefined : sampleRef('b');
   const assets: LiveMapSnapshot['assets'] = { ...snapshot.assets, embeddedSamples: next ? { [kick]: next } : {} };
   welcome({ ...snapshot, rev: 2, assets });
   await Promise.resolve();
   expect.soft(session.resolveUploadedAsset(kick)).toEqual(next);
   expect.soft(session['currentAssets'].embeddedSamples).toEqual(assets.embeddedSamples);
-  expect.soft(session['localFullManifest']?.embeddedSamples).toEqual(assets.embeddedSamples);
   if (next) {
     expect.soft(download).toHaveBeenCalledWith('room', next.sha256, expect.any(Object));
     expect.soft(session['callbacks'].onRemoteEmbeddedSample).toHaveBeenCalledOnce();
@@ -1073,7 +1069,7 @@ it.each([false, true])('does not publish a snapshot sample invalidated before AC
   ack();
   await synced();
   expect(check).not.toHaveBeenCalled();
-  expect(session['localFullManifest']?.embeddedSamples).toEqual({});
+  expect(session['currentAssets'].embeddedSamples).toEqual({});
   expect(session.resolveUploadedAsset(kick)).toBeUndefined();
   for (const [frame] of send.mock.calls) {
     if (frame.type !== 'assets-updated') continue;
@@ -1094,7 +1090,6 @@ it('preserves remote edits during hashing and excludes them from mirror fallback
   expect(check).not.toHaveBeenCalled();
   expect(session['currentAssets'].mirrorHashes).toEqual({});
   expect(session['currentAssets'].embeddedSamples[kick]).toEqual(asset);
-  expect(session['localFullManifest']?.embeddedSamples[kick]).toEqual(asset);
 });
 
 it('rechecks versions after the existence check before uploading missing bytes', async () => {
@@ -1153,12 +1148,10 @@ it.each(['local', 'downloaded', 'uncached', 'added', 'pending'])('reconciles rej
   session['callbacks'].onRemoteEmbeddedSample = restore;
   const blob = new Blob(['restored']);
   const fetch = vi.fn(async () => blob);
-  const broadcast = vi.fn();
-  Object.assign(session, { fetchAssetBlobPreferP2p: fetch, broadcastP2pManifest: broadcast });
+  Object.assign(session, { fetchAssetBlobFromR2: fetch });
   if (source === 'local') session['localAssetBlobs'].set(previous.sha256, { blob, contentType: 'audio/wav' });
   if (source === 'downloaded') session['downloadedBlobs'].set(previous.sha256, blob);
   session['currentAssets'].embeddedSamples[kick] = rejected;
-  session['localFullManifest'] = structuredClone(session['currentAssets']);
   session['uploadedAssetRefs'].set(kick, rejected);
   session['appliedEmbeddedShas'].set(kick, rejected.sha256);
   session.sendLocalOp(sampleOp(rejected));
@@ -1171,8 +1164,6 @@ it.each(['local', 'downloaded', 'uncached', 'added', 'pending'])('reconciles rej
   expect(session['sampleVersions'].get(kick)).toBe(1);
   expect(session['currentAssets'].embeddedSamples[kick]).toEqual(expected);
   expect(session.resolveUploadedAsset(kick)).toEqual(expected);
-  expect(session['localFullManifest'].embeddedSamples[kick]).toEqual(expected);
-  expect(broadcast).toHaveBeenCalledOnce();
   await Promise.resolve();
   expect(session['appliedEmbeddedShas'].get(kick)).not.toBe(rejected.sha256);
   expect(fetch).toHaveBeenCalledTimes(source === 'uncached' || source === 'pending' ? 1 : 0);
@@ -1255,15 +1246,16 @@ it('advertises pipe library support alongside full timing on the socket', () => 
   });
   session['openWebSocket']('wss://example.test/ws?ticket=abc', true);
   expect(Object.fromEntries(new URL(session['ws']!.url).searchParams)).toEqual({
-    ticket: 'abc', fullTiming: '1', libraryPipe: '1',
+    ticket: 'abc', fullTiming: '1', libraryPipe: '1', proto: '2', patchOps: '1',
   });
 });
 
-it.each(['set-sample-file', 'add-objects', 'update-objects'] as const)('detects pipe keys in direct and nested %s ops', kind => {
+it.each(['set-sample-file', 'add-objects', 'patch-objects'] as const)('detects pipe keys in direct and nested %s ops', kind => {
   const source = { kind: 'library' as const, entryKey: '/sounds|kick.wav' };
   const circle = createCircle({ id: 'hit', x: 20, y: 20, time: 100 });
   circle.hitSample.sampleRef = source;
-  const op = kind === 'set-sample-file' ? { kind, key: 'kick', source } : { kind, objects: [circle] };
+  const op = kind === 'set-sample-file' ? { kind, key: 'kick', source }
+    : kind === 'patch-objects' ? { kind, patches: [{ id: circle.id, hitSample: circle.hitSample }] } : { kind, objects: [circle] };
   expect(isValidLiveOp(op)).toBe(true);
   expect(liveOpUsesPipeLibraryKey(op)).toBe(true);
   expect(liveOpUsesPipeLibraryKey({ kind: 'batch', ops: [edit, { kind: 'batch', ops: [op] }] })).toBe(true);
@@ -1407,100 +1399,39 @@ it.each([true, false])('reports a missing optimistic sample once on same-map rec
   expect(session['sampleVersions'].get(kick)).toBe(version + 1);
 });
 
-it('streams bounded slices after drain and preserves request framing', async () => {
-  const { session } = host();
-  const blob = new Blob([new Uint8Array(P2P_ASSET_CHUNK_BYTES * 2 + 7)]);
-  const full = vi.spyOn(blob, 'arrayBuffer');
-  const slice = vi.spyOn(blob, 'slice');
-  session['localAssetBlobs'].set('sha', { blob, contentType: 'audio/mpeg' });
-  const control = vi.fn(() => true);
-  const frames: Uint8Array<ArrayBuffer>[] = [];
-  const drain = vi.fn(async () => true);
-  Object.assign(session, { rtc: { isAssetPeerOpen: () => true, waitForAssetDrain: drain,
-    sendAssetControl: control, sendAssetBinary: (_: string, data: Uint8Array<ArrayBuffer>) => frames.push(data) } });
-  await session['streamBlobToPeer']('peer', 'sha');
-  expect(full).not.toHaveBeenCalled();
-  expect(slice).toHaveBeenCalledTimes(3);
-  expect(drain.mock.invocationCallOrder[0]).toBeLessThan(slice.mock.invocationCallOrder[0]);
-  const decoded = frames.map(frame => decodeP2pAssetChunk(frame.buffer)!);
-  expect(decoded.map(frame => frame.payload.length)).toEqual([P2P_ASSET_CHUNK_BYTES, P2P_ASSET_CHUNK_BYTES, 7]);
-  expect(new Set(decoded.map(frame => frame.reqId)).size).toBe(1);
-  expect(control).toHaveBeenLastCalledWith('peer', { type: 'end', reqId: decoded[0].reqId, sha256: 'sha' });
-});
-
-it('limits simultaneous P2P starts even for same-turn requests', async () => {
-  const { session } = host();
-  const blob = new Blob(['a']);
-  session['localAssetBlobs'].set('sha', { blob, contentType: 'audio/mpeg' });
-  Object.assign(session, { rtc: { isAssetPeerOpen: () => true, waitForAssetDrain: async () => true,
-    sendAssetControl: () => true, sendAssetBinary: () => true } });
-  for (let i = 0; i < 30; i++) session['enqueueP2pSend'](String(i), 'sha');
-  await Promise.resolve();
-  const concurrent = session['activeP2pUploads'];
-  await Promise.all(session['p2pSendChains'].values());
-  expect(concurrent).toBeGreaterThan(0);
-  expect(concurrent).toBeLessThanOrEqual(P2P_MAX_CONCURRENT_STREAMS * 2);
-});
-
-it('serializes Blob fallback before the end frame and ignores oversized blobs', async () => {
-  const order: string[] = [];
-  const mesh = new LiveRtcMesh({ isHost: false, selfClientId: 'v', sendSignal: vi.fn(),
-    onPeerStateChange: vi.fn(), onMessage: vi.fn(), onAssetBinary: () => order.push('chunk'),
-    onAssetControl: () => order.push('end') });
-  const slot = { peerId: 'h' } as Parameters<LiveRtcMesh['attachAssetChannel']>[0];
-  mesh['peers'].set('h', slot);
-  const dc = {} as RTCDataChannel;
-  mesh['attachAssetChannel'](slot, dc);
-  const send = (data: Blob | string) => dc.onmessage!.call(dc, { data } as MessageEvent);
-  const blob = new Blob(['frame']);
-  const read = vi.spyOn(blob, 'arrayBuffer');
-  send(blob); send(blob); send('{"type":"end"}');
-  await Promise.resolve();
-  expect(read.mock.calls.length).toBeLessThanOrEqual(1);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(order).toEqual(['chunk', 'chunk', 'end']);
-  const huge = new Blob([new Uint8Array(P2P_ASSET_CHUNK_BYTES * 4)]);
-  const unexpected = vi.spyOn(huge, 'arrayBuffer');
-  send(huge);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(unexpected).not.toHaveBeenCalled();
-});
-
-it('resets old transfer slots and queues on RTC reconnect', async () => {
-  const { session } = host();
-  Object.assign(session, { rtc: { dispose: vi.fn(), isAssetPeerOpen: () => true, sendAssetControl: () => true },
-    activeP2pUploads: 2 });
-  const pending = session['fetchBlobViaP2p']('old', 'sha').catch(() => null);
-  session['p2pQueuedShasByPeer'].set('old', new Set(['pending']));
-  LiveSession.prototype['initRtcMesh'].call(session, session.getSnapshot().self!, []);
-  expect(session['activeP2pUploads']).toBe(0);
-  expect(session['p2pQueuedShasByPeer'].size).toBe(0);
-  expect(session['p2pPendingBySha'].size).toBe(0);
-  await pending;
-  expect(session['activeP2pDownloads']).toBe(0);
-});
-
 it('shares one full audio read across overlapping viewer syncs', async () => {
   const { session, snapshot, welcome } = host();
   const audio = sampleRef('a', 'music.mp3');
   const blob = new Blob(['a']);
   const read = vi.spyOn(blob, 'arrayBuffer');
-  Object.assign(session, { fetchAssetBlobPreferP2p: async () => blob });
+  Object.assign(session, { fetchAssetBlobFromR2: async () => blob });
   welcome(snapshot, false);
-  session['p2pAssets'] = { ...snapshot.assets, audio };
+  session['currentAssets'].audio = audio;
   await Promise.all(Array.from({ length: 12 }, () => session['syncRemoteAssets']('room', snapshot.mapId)));
   expect(read).toHaveBeenCalledOnce();
   expect(session['callbacks'].onRemoteAudio).toHaveBeenCalledOnce();
 });
 
-it('bounds concurrent incoming P2P payloads across sync passes', async () => {
-  const { session } = host();
-  const control = vi.fn(() => true);
-  Object.assign(session, { rtc: { isAssetPeerOpen: () => true, sendAssetControl: control } });
-  const abort = new AbortController();
-  const reads = Array.from({ length: 24 }, (_, i) => session['fetchBlobViaP2p']('host', String(i), abort.signal));
-  abort.abort();
-  await Promise.allSettled(reads);
-  expect(control.mock.calls.length).toBeLessThanOrEqual(P2P_MAX_CONCURRENT_STREAMS);
-  expect(session['p2pPendingBySha'].size).toBe(0);
+it('rejects oversized or corrupt R2 backgrounds and caches only verified bytes', async () => {
+  const { session, snapshot, welcome } = host();
+  welcome(snapshot, false);
+  const blob = new Blob(['background']);
+  const sha256 = await liveApi.sha256Blob(blob);
+  const ref = { filename: 'bg.jpg', sha256, size: blob.size };
+  const oversized = new Response(blob, { headers: { 'Content-Length': String(LIVE_MAX_BLOB_BYTES + 1) } });
+  const read = vi.spyOn(oversized, 'blob');
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(oversized)
+    .mockResolvedValueOnce(new Response('wrong'))
+    .mockResolvedValueOnce(new Response(blob));
+  vi.stubGlobal('fetch', fetch);
+  expect(await session.fetchRemoteBackgroundBlob(ref)).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+  expect(await session.fetchRemoteBackgroundBlob(ref)).toBeNull();
+  const [first, second] = await Promise.all([session.fetchRemoteBackgroundBlob(ref), session.fetchRemoteBackgroundBlob(ref)]);
+  expect(await first?.text()).toBe('background');
+  expect(second).toBe(first);
+  expect(await session.fetchRemoteBackgroundBlob(ref)).toBe(first);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledWith('/api/live/rooms/room/blobs/' + sha256, expect.any(Object));
 });

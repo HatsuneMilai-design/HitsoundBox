@@ -238,6 +238,20 @@ export interface MenuState {
   cloudLoggedIn?: boolean;
 }
 
+export function isMenuItemVisible(id: MenuItemId, s?: Pick<MenuState, 'objectEditing'>): boolean {
+  return !(id === 'feature.quick-hitsound' && Boolean(s?.objectEditing));
+}
+
+export function visibleMenusForState(
+  menus: readonly EditorMenuDef[],
+  s?: Pick<MenuState, 'objectEditing'>,
+): EditorMenuDef[] {
+  return menus.map((menu) => ({
+    ...menu,
+    items: menu.items.filter((item) => isMenuItemVisible(item.id, s)),
+  }));
+}
+
 /**
  * 菜单项是否可点（2026-10-08 用户定：点了也没用的就灰掉）：null = 可点；字符串 = 灰掉的原因（悬停提示）。
  * 还没有谱面时保存 / 导出没有意义；内容没变时再「保存」由云端判定「已是最新」（不新增版本），不灰。
@@ -254,6 +268,9 @@ export function menuItemDisabledReason(id: MenuItemId, s: MenuState): string | n
     case 'edit.scale':
       if (s.objectEditing === false) return '请切换到物件编辑模式后再变换选区';
       if (!s.selectedCount) return '请先选中物件';
+      return null;
+    case 'feature.quick-hitsound':
+      if (s.objectEditing) return '仅音效专注模式可用';
       return null;
     case 'feature.live-broadcast':
       if (s.liveActive && !s.liveIsHost) return '正在观看他人直播，请先退出当前直播间';

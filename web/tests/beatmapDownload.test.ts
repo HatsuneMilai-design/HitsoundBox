@@ -19,6 +19,7 @@ import {
   registerNativeBeatmapSourcePrefController,
   sayobotDownloadUrl,
   subscribeNativeBeatmapSourcePref,
+  subscribeWebBeatmapSourcePref,
   writeNativeBeatmapSourcePref,
   writeWebBeatmapSourcePref,
 } from '@/lib/beatmapDownload';
@@ -29,6 +30,7 @@ const target = () => parseBeatmapDownloadLink('https://osu.ppy.sh/beatmapsets/39
 const osuDirectUrl = osuDirectDownloadUrl(39804);
 const osuDirectStorageUrl = 'https://storage.osu.direct/osudirect/osz/39804%20Artist%20-%20Title.osz?X-Amz-Signature=sig1';
 const osuDirectStorageUrl2 = 'https://storage.osu.direct/osudirect/osz/39804%20Artist%20-%20Title.osz?X-Amz-Signature=sig2';
+const osuDirectNoVideoUrl = 'https://storage.osu.direct/osudirect/oszn/39804%20Artist%20-%20Title%20%5Bno%20video%5D.osz?X-Amz-Signature=sig3';
 const osuDirectMetaUrl = 'https://osu.direct/api/v2/b/126645';
 const sayoUrl = sayobotDownloadUrl(39804);
 const sayoCdnUrl = 'https://cmcc.sayobot.cn:25225/beatmaps/3/9804/novideo';
@@ -125,6 +127,22 @@ describe('谱面下载链接', () => {
     expect(beatmapDownloadSourceLabel('osu_direct')).toBe('直连');
     expect(() => beatmapDownloadUrl(parseBeatmapDownloadLink('https://osu.ppy.sh/b/126645'))).toThrow('先解析');
     expect(() => beatmapDownloadUrl({ url: target().url, setId: -1, beatmapId: null })).toThrow();
+  });
+
+  it('浏览器拒绝访问 localStorage 属性时偏好读取回退，写入不抛错且仍通知订阅者', () => {
+    const denied = vi.fn(() => { throw new DOMException('blocked', 'SecurityError'); });
+    const listener = vi.fn();
+    const unsubscribe = subscribeWebBeatmapSourcePref(listener);
+    vi.stubGlobal('window', Object.defineProperty({}, 'localStorage', { get: denied }));
+    try {
+      expect(readWebBeatmapSourcePref()).toBe('auto');
+      expect(writeWebBeatmapSourcePref('osu_direct_first')).toBe('osu_direct_first');
+      expect(denied).toHaveBeenCalledTimes(2);
+      expect(listener).toHaveBeenCalledOnce();
+    } finally {
+      unsubscribe();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('读写网页端下载源偏好时归一化并迁移旧值到 auto', () => {
@@ -289,6 +307,15 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
     expect(fallbackOk.source).toBe('sayobot');
   });
 
+  it('osu.direct 接受 oszn 目录下带 [no video] 的谱面包', async () => {
+    const result = await downloadBeatmapArchive(target(), {
+      sourcePref: 'osu_direct_first',
+      fetcher: async () => responseAt(osuDirectNoVideoUrl),
+    });
+    expect(result.source).toBe('osu_direct');
+    expect(new Uint8Array(await result.blob.arrayBuffer())).toEqual(archive);
+  });
+
   it('osu.direct 支持 206 Range 时自动分段并发拉取并完整拼接为有效 .osz', async () => {
     const rangeCalls: Array<{ url: string; range: string | null }> = [];
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -402,16 +429,20 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('S3 预签名直链中途过期（403）时单飞续签并仅续传剩余分片', async () => {
+  it.each([
+    ['osz', osuDirectStorageUrl2],
+    ['oszn', osuDirectNoVideoUrl],
+  ])('S3 预签名直链中途过期（403）时单飞续签到 %s 并仅续传剩余分片', async (_, renewedUrl) => {
     let expiredOnce = false;
     let entryCount = 0;
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url === sayoUrl) return responseAt(sayoCdnUrl);
       const range = (init?.headers as Record<string, string> | undefined)?.Range ?? '';
       const m = /^bytes=(\d+)-(\d+)$/.exec(range);
       if (url === osuDirectUrl) {
         entryCount++;
-        const dest = entryCount === 1 ? osuDirectStorageUrl : osuDirectStorageUrl2;
+        const dest = entryCount === 1 ? osuDirectStorageUrl : renewedUrl;
         const start = m ? Number(m[1]) : 0;
         const end = m ? Math.min(largeArchive.byteLength - 1, Number(m[2])) : largeArchive.byteLength - 1;
         const slice = largeArchive.slice(start, end + 1);
@@ -442,7 +473,9 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
       sourcePref: 'osu_direct_first',
     });
 
+    expect(result.source).toBe('osu_direct');
     expect(entryCount).toBe(2);
+    expect(fetcher.mock.calls.some(([url]) => url === renewedUrl)).toBe(true);
     expect(new Uint8Array(await result.blob.arrayBuffer())).toEqual(largeArchive);
   });
 
@@ -517,13 +550,18 @@ describe('安全边界、预算与取消约束', () => {
     for (const badUrl of [
       'https://evil.test/a.osz',
       'https://storage.osu.direct/osudirect/osz/398041%20Other.osz',
+      'https://storage.osu.direct/osudirect/oszn/398041%20Other.osz',
+      'https://storage.osu.direct/osudirect/osz2/39804%20Artist.osz',
+      'https://storage.osu.direct/osudirect/osznn/39804%20Artist.osz',
       'https://storage.osu.direct/other/39804%20A.osz',
       'https://evil.osu.direct/osudirect/osz/39804%20A.osz',
     ]) {
       const { res, cancel, body } = streamResponse(badUrl, [archive]);
+      const fetcher = vi.fn(async () => res);
       await expect(
-        downloadBeatmapArchive(target(), { fetcher: async () => res, sourcePref: 'osu_direct_first' }),
+        downloadBeatmapArchive(target(), { fetcher, sourcePref: 'osu_direct_first' }),
       ).rejects.toThrow('下载来源异常');
+      expect(fetcher).toHaveBeenCalledTimes(1);
       expect(cancel).toHaveBeenCalled();
       expect(body.locked).toBe(false);
     }
@@ -534,9 +572,11 @@ describe('安全边界、预算与取消约束', () => {
       'https://tc1.sayobot.cn:25225/beatmaps/3/9804/full',
     ]) {
       const { res, cancel, body } = streamResponse(badSayo, [archive]);
+      const fetcher = vi.fn(async () => res);
       await expect(
-        downloadBeatmapArchive(target(), { fetcher: async () => res, sourcePref: 'auto' }),
+        downloadBeatmapArchive(target(), { fetcher, sourcePref: 'auto' }),
       ).rejects.toThrow('下载来源异常');
+      expect(fetcher).toHaveBeenCalledTimes(1);
       expect(cancel).toHaveBeenCalled();
       expect(body.locked).toBe(false);
     }

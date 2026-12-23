@@ -65,7 +65,16 @@ export function timingMarkerKey(row: Pick<TimingPointRow, 'time' | 'uninherited'
   return `${row.uninherited ? 'r' : 'g'}|${row.time}`;
 }
 
+export function resolveTimingPopover(
+  beatmap: import('../beatmap/editorBeatmap').EditorBeatmap,
+  target: { key: string; rowId?: string | null },
+): TimingPointRow | null {
+  if (target.rowId != null) return beatmap.getTimingPointById(target.rowId) ?? null;
+  return beatmap.controlPoints.rows.find(row => timingMarkerKey(row) === target.key) ?? null;
+}
+
 export interface TimingMarker {
+  id: string;
   row: TimingPointRow;
   key: string;
   kind: 'red' | 'green';
@@ -158,6 +167,7 @@ export function layoutTimingMarkers(rows: readonly TimingPointRow[], opts: Marke
     const flipped = x + w > opts.viewW;
     out.push({
       row,
+      id: row.id ?? timingMarkerKey(row),
       key: timingMarkerKey(row),
       kind,
       x,
@@ -194,7 +204,7 @@ export function pickTimingMarker(
   opts: MarkerPickOptions,
 ): TimingMarker | null {
   if (opts.expandedKey) {
-    const ex = markers.find((m) => m.key === opts.expandedKey);
+    const ex = markers.find(m => m.id === opts.expandedKey) ?? markers.find(m => m.key === opts.expandedKey);
     if (ex && pillHit(ex, p, Math.max(ex.pillW, ex.fullW) + MARKER.caretW)) return ex;
   }
   for (let i = markers.length - 1; i >= 0; i--) {
