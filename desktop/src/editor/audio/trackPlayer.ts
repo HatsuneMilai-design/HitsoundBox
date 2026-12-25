@@ -278,7 +278,7 @@ export class TrackPlayer {
 
   play(): void {
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') {
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
       const token = ++this.resumeToken;
       void ctx.resume().then(() => {
         if (token === this.resumeToken && this.context === ctx && this.clock.isPlaying && ctx.state === 'running') {

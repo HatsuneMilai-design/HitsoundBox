@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useDeviceAdaptation } from '@/lib/useDeviceAdaptation';
 import { useStore } from '@/store';
-import { LogIn, Settings, ShieldCheck, User as UserIcon, LogOut } from 'lucide-react';
+import { ExternalLink, History, LogIn, LogOut, Monitor, Settings, ShieldCheck, User as UserIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -26,7 +26,7 @@ export default function TopBar() {
   const user = useStore((s) => s.user);
   const logout = useStore((s) => s.logout);
   const view = useStore((s) => s.view);
-  const redesigned = view === 'library' || view === 'profile' || view === 'user' || view === 'changelog' || view === 'workshop' || view === 'modqueue' || view === 'download' || view === 'licenses';
+  const redesigned = view === 'library' || view === 'profile' || view === 'user' || view === 'changelog' || view === 'workshop' || view === 'modqueue' || view === 'download' || view === 'licenses' || view === 'admin';
 
   const navBtn = adaptDevice
     ? 'min-h-10 whitespace-nowrap px-2 py-1.5 text-xs font-medium rounded-md text-zinc-400 hover:text-white hover:bg-[#28243c] transition-colors sm:min-h-0 sm:px-3'
@@ -112,6 +112,20 @@ export default function TopBar() {
               <Settings className="h-3.5 w-3.5" />
               设置
             </DropdownMenuItem>
+            <DropdownMenuItem className="site-topbar-mobile-more-item cursor-pointer focus:bg-[#28243c]" onClick={() => setView('changelog')}>
+              <History className="h-3.5 w-3.5" />
+              更新日志
+            </DropdownMenuItem>
+            <DropdownMenuItem className="site-topbar-mobile-more-item cursor-pointer focus:bg-[#28243c]" onClick={() => setView('download')}>
+              <Monitor className="h-3.5 w-3.5" />
+              桌面客户端
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild className="site-topbar-mobile-more-item cursor-pointer focus:bg-[#28243c]">
+              <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer">
+                <ExternalLink className="h-3.5 w-3.5" />
+                GitHub 开源仓库
+              </a>
+            </DropdownMenuItem>
             {/* Phase I1: admin entry */}
             {(user.role === 'admin' || user.role === 'superadmin') && (
               <DropdownMenuItem className="cursor-pointer focus:bg-[#28243c]" onClick={() => setView('admin')}>
@@ -169,6 +183,20 @@ export default function TopBar() {
             >
               <Settings className="h-3.5 w-3.5" />
               设置
+            </DropdownMenuItem>
+            <DropdownMenuItem className="site-topbar-mobile-more-item cursor-pointer focus:bg-[#28243c]" onClick={() => setView('changelog')}>
+              <History className="h-3.5 w-3.5" />
+              更新日志
+            </DropdownMenuItem>
+            <DropdownMenuItem className="site-topbar-mobile-more-item cursor-pointer focus:bg-[#28243c]" onClick={() => setView('download')}>
+              <Monitor className="h-3.5 w-3.5" />
+              桌面客户端
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild className="site-topbar-mobile-more-item cursor-pointer focus:bg-[#28243c]">
+              <a href={GITHUB_REPO_URL} target="_blank" rel="noopener noreferrer">
+                <ExternalLink className="h-3.5 w-3.5" />
+                GitHub 开源仓库
+              </a>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

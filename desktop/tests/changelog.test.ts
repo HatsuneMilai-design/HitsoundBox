@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { CHANGELOG } from '@/data/changelog';
 import {
   filterChangelog,
@@ -20,10 +20,9 @@ describe('面向大众的完整更新记录', () => {
     expect(CHANGELOG.some(entry => entry.title.includes('更新日志'))).toBe(true);
   });
 
-  it('若存在覆盖率审计文件，344条原始记录全部有去向且时区换算一致', () => {
-    const auditPath = 'ui-audit/2026-10-15/changelog-release/history-coverage.json';
-    if (!existsSync(auditPath)) return;
-    const audit = JSON.parse(readFileSync(auditPath, 'utf8'));
+  it('344条原始记录全部有去向，每条公众记录有单独依据且时区换算一致', () => {
+    const auditFile = new URL('../../web/ui-audit/2026-10-15/changelog-release/history-coverage.json', import.meta.url);
+    const audit = JSON.parse(readFileSync(auditFile, 'utf8'));
     expect(audit.sourceRecords).toBe(344);
     expect(audit.records).toHaveLength(344);
     expect(audit.unreviewed).toEqual([]);
@@ -51,7 +50,7 @@ describe('面向大众的完整更新记录', () => {
       expect(entry.title.length).toBeGreaterThan(2);
       expect(entry.items.length).toBeGreaterThan(0);
       expect(['feature', 'improvement', 'fix']).toContain(entry.kind);
-      if (entry.date !== null) expect(entry.date).toMatch(/^2026-\d{2}-\d{2}$/);
+      if (entry.date !== null) expect(entry.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       if (entry.time !== null) expect(entry.time).toMatch(/^\d{2}:\d{2}:\d{2}$/);
       if (entry.timeSource === 'unknown') expect(entry.time).toBeNull();
       if (entry.date === null) expect(entry.timeSource).toBe('unknown');

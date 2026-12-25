@@ -11,6 +11,7 @@ import {
   resolveMascotFrame,
 } from '@/components/mascot/mascotLines';
 import {
+  clearEditorMascotGeometryPreview,
   publishEditorMascotState,
   readLiveEditorMascotState,
   registerEditorMascotControls,
@@ -36,9 +37,9 @@ import {
 import {
   appendTranscriptEntry,
   computeDragSwayDeg,
+  findDirectConfirmableProposalEntry,
   getMascotQuickChips,
   isDirectConfirmEditCommand,
-  isExplicitSoundSearchMessage,
   MAX_MASCOT_TRANSCRIPT_ITEMS,
   nextPokeReaction,
   pickDragDropLine,
@@ -52,20 +53,19 @@ import {
   saveMascotSettings,
   setMascotEnabled,
 } from '@/components/mascot/mascotSettings';
-import { expandDesktopSoundQueries, searchDesktopLocalSounds } from '@/components/mascot/mascotDesktopActions';
 
 describe('桌面客户端看板娘「十云」核心与专属本地能力', () => {
-  it('桌面端链接白名单放行 /beatmaps 与 /settings，拦截 /download 与危险协议，支持时间戳跳转解析', () => {
+  it('共享链接白名单放行 /beatmaps、/settings 与 /download，拦截危险协议，支持时间戳跳转解析', () => {
     expect(classifyMascotHref('/beatmaps')).toEqual({ href: '/beatmaps', external: false });
     expect(classifyMascotHref('/settings')).toEqual({ href: '/settings', external: false });
     expect(classifyMascotHref('/workshop')).toEqual({ href: '/workshop', external: false });
+    expect(classifyMascotHref('/download')).toEqual({ href: '/download', external: false });
     expect(classifyMascotHref('/user/7562902')).toEqual({ href: '/user/7562902', external: false });
     expect(classifyMascotHref('https://osu.ppy.sh/users/7562902')).toEqual({
       href: 'https://osu.ppy.sh/users/7562902',
       external: true,
     });
 
-    expect(classifyMascotHref('/download')).toBeNull();
     expect(classifyMascotHref('javascript:alert(1)')).toBeNull();
     expect(classifyMascotHref('https://evil.example/users/1')).toBeNull();
 
@@ -144,23 +144,42 @@ describe('桌面客户端看板娘「十云」核心与专属本地能力', () =
     for (const text of ['', '确认？', '确认一下长度', '不确认', '可以先预览吗', 'confirm when ready']) {
       expect(isDirectConfirmEditCommand(text)).toBe(false);
     }
+
+    const proposal = { id: 'p1', title: '修绿线', summary: ['a'], operations: [] };
+    const pendingEntry = {
+      id: 2,
+      role: 'assistant' as const,
+      text: '好了',
+      createdAt: 2,
+      editProposal: proposal,
+      editPreview: {
+        canApply: true,
+        requiresObjectEditing: false,
+        affectedDifficulties: [],
+        affectedObjectCount: 0,
+        warnings: [],
+        focusTimeMs: null,
+      },
+      editStatus: 'pending' as const,
+    };
+    expect(findDirectConfirmableProposalEntry([pendingEntry], 'editor')).toBe(pendingEntry);
+    expect(findDirectConfirmableProposalEntry([pendingEntry], 'library')).toBeNull();
+    expect(
+      findDirectConfirmableProposalEntry(
+        [pendingEntry, { id: 3, role: 'user', text: '聊点别的', createdAt: 3 }, { id: 4, role: 'assistant', text: '好呀', createdAt: 4 }],
+        'editor',
+      ),
+    ).toBeNull();
   });
 
-  it('只在显式找音效时允许前端补搜', () => {
-    for (const text of ['帮我找钢琴音效', '有没有太鼓？', '来点军鼓', '推荐一个打击音', '试听 hitsound']) {
-      expect(isExplicitSoundSearchMessage(text)).toBe(true);
-    }
-    for (const text of ['', '钢琴音效', '这首钢琴曲怎么排', '画一个滑条', '保存失败', '你来决定长度', '确认', '审图时怎么用军鼓音效']) {
-      expect(isExplicitSoundSearchMessage(text)).toBe(false);
-    }
-    expect(isExplicitSoundSearchMessage(`找音效${'鼓'.repeat(60)}`)).toBe(false);
+  it('beatmaps 视图快捷芯片返回确定性本地谱面库按钮，编辑器提供图集工具快捷入口', () => {
+    const bmChips = getMascotQuickChips('beatmaps', 'desktop');
+    expect(bmChips[0]).toMatchObject({ kind: 'desktop-action', desktopAction: 'open-beatmaps' });
+    const edChips = getMascotQuickChips('editor', 'desktop');
+    expect(edChips.some((c) => c.kind === 'open-mapset-tools')).toBe(true);
   });
 
-  it.each(['不要找军鼓音效', '请不要推荐军鼓音效', '给我讲讲什么是军鼓音效'])('否定或询问说明时不允许补搜：%s', (text) => {
-    expect(isExplicitSoundSearchMessage(text)).toBe(false);
-  });
-
-  it('八帧立绘每句话只切一次稳定表情，桌面离线搜音效支持中文关键词', () => {
+  it('九帧立绘每句话只切一次稳定表情', () => {
     expect(resolveMascotFrame({ speaking: false, mood: 'normal', blinking: false, loading: false, holdExpression: false })).toBe('closed');
     expect(resolveMascotFrame({ speaking: true, mood: 'normal', blinking: false, loading: false, holdExpression: true })).toBe('talk');
     expect(resolveMascotFrame({ speaking: true, mood: 'shy', blinking: false, loading: false, holdExpression: true })).toBe('side');
@@ -201,11 +220,6 @@ describe('桌面客户端看板娘「十云」核心与专属本地能力', () =
         dragging: true,
       }),
     ).toBe('lifted-blink');
-
-    expect(expandDesktopSoundQueries('太鼓')).toContain('taiko');
-    const localTaiko = searchDesktopLocalSounds('太鼓', null);
-    expect(localTaiko.length).toBeGreaterThanOrEqual(6);
-    expect(localTaiko[0].streamUrl).toContain('/samples/official/v2/');
 
     const now = Date.UTC(2026, 10, 29, 14, 0, 0);
     const thirtyFiveDaysAgo = new Date(now - 35 * 86_400_000).toISOString().slice(0, 19).replace('T', ' ');
@@ -432,5 +446,24 @@ describe('桌面客户端看板娘「十云」核心与专属本地能力', () =
     expect(drawer.top).toBeGreaterThanOrEqual(12);
     expect(drawer.left + drawer.width).toBeLessThanOrEqual(1280);
     expect(drawer.top + drawer.height).toBeLessThanOrEqual(800);
+  });
+
+  it('R-P2-2: mascotEditorBridge.clearEditorMascotGeometryPreview 透传可选 proposalId（仅清理对应持有者）', () => {
+    const received: Array<string | undefined> = [];
+    registerEditorMascotControls({
+      seekToTime: () => {},
+      openHelp: () => {},
+      openAddSample: () => {},
+      clearGeometryPreview: (proposalId?: string) => {
+        received.push(proposalId);
+      },
+    });
+    try {
+      clearEditorMascotGeometryPreview('prop-a');
+      clearEditorMascotGeometryPreview();
+      expect(received).toEqual(['prop-a', undefined]);
+    } finally {
+      registerEditorMascotControls(null);
+    }
   });
 });

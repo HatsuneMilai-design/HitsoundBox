@@ -790,7 +790,7 @@ export class MidiSampler {
 
       await getMasterBus(this.context).ready;
       if (this.disposed || startGen !== this.auditionGeneration || released) return;
-      if (this.context.state === 'suspended') {
+      if (this.context.state === 'suspended' || this.context.state === 'interrupted') {
         void this.context.resume().catch(() => {});
       }
 

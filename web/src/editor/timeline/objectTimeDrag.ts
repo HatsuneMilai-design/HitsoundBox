@@ -31,7 +31,7 @@ export class MoveObjectTimesCommand implements EditorCommand {
   readonly label = '拖动物件时间';
   private edits: { from: ObjectTimeChange; to: ObjectTimeChange }[] = [];
 
-  constructor(beatmap: EditorBeatmap, after: readonly ObjectTimeChange[]) {
+  constructor(beatmap: Pick<EditorBeatmap, 'getObject'>, after: readonly ObjectTimeChange[]) {
     for (const { id, time, endTime } of after) {
       const obj = beatmap.getObject(id);
       if (!obj) continue;

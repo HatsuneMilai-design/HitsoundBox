@@ -388,9 +388,12 @@ async function checkNativeUpdate(silent: boolean): Promise<Update | null> {
   }
 }
 
+let installInFlight: Promise<void> | null = null;
+
 export async function downloadAndInstallUpdate(
   confirmBeforeInstall: () => Promise<boolean>,
 ): Promise<void> {
+  if (installInFlight) return installInFlight;
   const update = pendingUpdate;
   if (!update) {
     await checkForAppUpdate({ silent: false });
@@ -401,48 +404,56 @@ export async function downloadAndInstallUpdate(
   if (!st.modalOpen || st.status === 'downloading' || st.status === 'installing') return;
   const intent = ++installIntent;
 
-  try {
-    if (!pendingUpdateDownloaded && st.status !== 'ready-to-install') {
-      useUpdaterStore.setState({
-        status: 'downloading',
-        downloadedBytes: 0,
-        totalBytes: null,
-        error: null,
-      });
+  const run = async (): Promise<void> => {
+    try {
+      if (!pendingUpdateDownloaded && st.status !== 'ready-to-install') {
+        useUpdaterStore.setState({
+          status: 'downloading',
+          downloadedBytes: 0,
+          totalBytes: null,
+          error: null,
+        });
 
-      await update.download((ev: DownloadEvent) => {
-        if (ev.event === 'Started') {
-          useUpdaterStore.setState({
-            totalBytes: ev.data.contentLength ?? null,
-            downloadedBytes: 0,
-          });
-        } else if (ev.event === 'Progress') {
-          useUpdaterStore.setState((cur) => ({
-            downloadedBytes: cur.downloadedBytes + ev.data.chunkLength,
-          }));
-        } else if (ev.event === 'Finished') {
-          useUpdaterStore.setState((cur) => ({
-            downloadedBytes: cur.totalBytes ?? cur.downloadedBytes,
-          }));
-        }
-      });
+        await update.download((ev: DownloadEvent) => {
+          if (ev.event === 'Started') {
+            useUpdaterStore.setState({
+              totalBytes: ev.data.contentLength ?? null,
+              downloadedBytes: 0,
+            });
+          } else if (ev.event === 'Progress') {
+            useUpdaterStore.setState((cur) => ({
+              downloadedBytes: cur.downloadedBytes + ev.data.chunkLength,
+            }));
+          } else if (ev.event === 'Finished') {
+            useUpdaterStore.setState((cur) => ({
+              downloadedBytes: cur.totalBytes ?? cur.downloadedBytes,
+            }));
+          }
+        });
 
-      pendingUpdateDownloaded = true;
-      useUpdaterStore.setState({ status: 'ready-to-install' });
+        pendingUpdateDownloaded = true;
+        useUpdaterStore.setState({ status: 'ready-to-install' });
+      }
+
+      if (intent !== installIntent) return;
+      const proceed = await confirmBeforeInstall();
+      if (!proceed || intent !== installIntent) {
+        return;
+      }
+
+      useUpdaterStore.setState({ status: 'installing', error: null });
+      await update.install();
+      await activeDeps.relaunch();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '更新安装失败');
+      useUpdaterStore.setState({ status: 'error', error: msg });
+      toast.error(`更新失败：${msg}`);
     }
+  };
 
-    if (intent !== installIntent) return;
-    const proceed = await confirmBeforeInstall();
-    if (!proceed || intent !== installIntent) {
-      return;
-    }
-
-    useUpdaterStore.setState({ status: 'installing', error: null });
-    await update.install();
-    await activeDeps.relaunch();
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err || '更新安装失败');
-    useUpdaterStore.setState({ status: 'error', error: msg });
-    toast.error(`更新失败：${msg}`);
-  }
+  const task = run().finally(() => {
+    installInFlight = null;
+  });
+  installInFlight = task;
+  return task;
 }

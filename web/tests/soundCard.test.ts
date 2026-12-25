@@ -117,11 +117,10 @@ describe('首页音效卡片显式试听', () => {
     expect(media).toBeUndefined();
   });
 
-  it('保留文件名、格式、时长、大小、标签、下载、收藏，A/B 对比按钮已删除', () => {
+  it('保留文件名、格式、大小、标签、下载、收藏，A/B 对比按钮已删除', () => {
     const nodes = flatten(card());
     const labels = nodes.flatMap((node) => typeof node.props.children === 'string' ? [node.props.children] : []);
     expect(labels).toContain('clap.wav'); expect(labels).toContain('清脆');
-    expect(labels.join(' ')).toContain('0:01.23');
     expect(nodes.find((node) => node.props.download === 'clap.wav')?.props.href).toBe('/api/libraries/5/file/download?path=fx%2Fclap.wav');
     expect(nodes.find((node) => node.props.targetType === 'file')?.props.targetId).toBe('5:fx/clap.wav');
     expect(nodes.some((node) => String(node.props['aria-label'] ?? '').includes('对比'))).toBe(false);
@@ -297,4 +296,25 @@ it('clears the playing marker when the active request is withdrawn', async () =>
   card(); await settle();
   expect(harness.audio.pause).toHaveBeenCalled();
   expect(card().props['data-playing']).toBeFalsy();
+});
+
+it('clamps audio element volume to [0, 1] and ignores stale onError when no active objectUrl', async () => {
+  harness.decodePeaks.mockResolvedValueOnce({ peaks: [[0.2]], duration: 1, normGain: 1.5, ts: 1 });
+  harness.store.volume = 1;
+  card(); clickPlay(); await settle();
+  expect(harness.audio.volume).toBe(1);
+
+  // Changing volume beyond 1 still clamps safely
+  harness.store.volume = 1.2;
+  card();
+  expect(harness.audio.volume).toBe(1);
+
+  // Unmount cleanup clears objectUrlRef; a subsequent stale onError must not set failed=true
+  harness.effects.forEach((effect) => effect.cleanup?.());
+  const media = flatten(card()).find((node) => node.type === 'audio');
+  if (media?.props.onError) {
+    (media.props.onError as () => void)();
+  }
+  const renderedAfter = flatten(card());
+  expect(renderedAfter.some((node) => node.props.children === '试听失败，可重试或下载')).toBe(false);
 });

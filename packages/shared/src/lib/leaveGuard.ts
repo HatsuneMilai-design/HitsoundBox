@@ -5,19 +5,42 @@
 
 export type LeaveGuard = (proceed: () => void) => boolean;
 
-let current: LeaveGuard | null = null;
+interface GuardEntry {
+  guard: LeaveGuard;
+}
 
-/** 注册守卫（同时只有一个）；返回解绑函数（只清掉自己）。 */
+const stack: GuardEntry[] = [];
+let bypassing = false;
+
+/** 注册守卫（栈式有序注册表，后注册优先；解绑只清掉自己，自动恢复前序守卫）。 */
 export function setLeaveGuard(guard: LeaveGuard): () => void {
-  current = guard;
+  const entry: GuardEntry = { guard };
+  stack.push(entry);
   return () => {
-    if (current === guard) current = null;
+    const idx = stack.lastIndexOf(entry);
+    if (idx >= 0) stack.splice(idx, 1);
   };
 }
 
-/** 请求离开：没有守卫或守卫放行 → 立即执行 proceed，返回 true；被拦下 → 返回 false。 */
+/** 请求离开：没有守卫或所有守卫放行 → 立即执行 proceed，返回 true；任一守卫拦下 → 返回 false。 */
 export function requestLeave(proceed: () => void): boolean {
-  if (current?.(proceed)) return false;
-  proceed();
+  if (bypassing) {
+    proceed();
+    return true;
+  }
+  const snapshot = [...stack];
+  const runProceed = () => {
+    const prev = bypassing;
+    bypassing = true;
+    try {
+      proceed();
+    } finally {
+      bypassing = prev;
+    }
+  };
+  for (let i = snapshot.length - 1; i >= 0; i--) {
+    if (snapshot[i].guard(runProceed)) return false;
+  }
+  runProceed();
   return true;
 }

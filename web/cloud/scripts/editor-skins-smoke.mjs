@@ -19,7 +19,8 @@ const { sharedBuildOpts, copyWasmTo } = await import(pathToFileURL(path.join(dep
 mkdirSync(out, { recursive: true });
 await esbuild.build({ ...sharedBuildOpts, nodePaths: [path.join(dependencyCloud, 'node_modules')], entryPoints: [path.join(cloud, 'src/worker.ts')], outfile: path.join(out, 'worker.mjs'), logLevel: 'silent' });
 copyWasmTo(out);
-const ownedState = process.env.OSL_SKIN_SMOKE_STATE ? null : mkdtempSync(path.join(out, 'state-'));
+const stateParent = process.platform === 'win32' && out.length > 90 && process.env.TEMP ? process.env.TEMP : out;
+const ownedState = process.env.OSL_SKIN_SMOKE_STATE ? null : mkdtempSync(path.join(stateParent, 'es-'));
 const runtimeState = ownedState ?? path.resolve(process.env.OSL_SKIN_SMOKE_STATE);
 mkdirSync(runtimeState, { recursive: true });
 let outbound = 0;

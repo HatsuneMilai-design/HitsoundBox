@@ -59,7 +59,7 @@ import { PROJECT_FILE_VERSION, projectNameOf } from './persistence/projectFile';
 import { buildSampleMap } from './persistence/sampleMap';
 import { visibleMsToZoom, type TimelineViewport } from './timeline/viewport';
 import { EMPTY_SAVE_STATUS, type SaveStatus } from './persistence/saveStatus';
-import { copyMidiTrack, deleteMidiTrack, loadMidiTrackForBackup, saveMidiTrack, midiTrackKey, migrateMidiTrackKey } from './midi/midiStore';
+import { copyMidiTrack, deleteMidiTrack, deleteMidiTracksByPrefix, loadMidiTrackForBackup, saveMidiTrack, midiTrackKey, migrateMidiTrackKey } from './midi/midiStore';
 
 const FILE_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -70,6 +70,13 @@ async function computeStableLiveProjectId(beatmap: EditorBeatmap, audioFilename:
   if (!seed) return null;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed));
   return 'live_p_' + Array.from(new Uint8Array(digest, 0, 16), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export interface LocalProjectSummary {
+  id: string;
+  name: string;
+  updatedAt: number;
+  status: 'cloud' | 'saved' | 'unsaved';
 }
 
 type FallbackAssetSave = void | (() => void) | { commit?: () => void; revision?: number };
@@ -135,6 +142,8 @@ export interface ProjectOpsDeps {
   clearTimingMarks: () => void;
   /** 将当前未落盘的 MIDI 轨改动立即刷盘。 */
   flushMidiTrack?: () => Promise<boolean>;
+  /** 当前 MIDI 轨是否有未落盘的修改。 */
+  isMidiDirty?: () => boolean;
   /** 桌面客户端本地保存：将当前谱面完整文件写入客户端 Songs/<谱面文件夹>/。 */
   saveLocalFolder?: (opts: {
     record: StoredProject;
@@ -239,6 +248,8 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   const pendingScratchIdRef = useRef<{ id: string; generation: number; flushedRevision: number } | null>(null);
   const aliveRef = useRef(true);
   const openingRef = useRef<AbortController | null>(null);
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const clearingOthersRef = useRef(false);
   const trackNameRef = useRef(trackName);
   const localFolderPathRef = useRef<string | null>(null);
   const legacyFolderNameRef = useRef<string | null>(null);
@@ -777,6 +788,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   const saveNow = async (): Promise<boolean> => {
     if (liveCloudCopyRef.current) return saveCloudNow();
     if (switchingRef.current) { toast.info('当前正在切换或新建难度，请稍等'); return false; }
+    if (clearingOthersRef.current) { toast.info('正在清理缓存图谱，请稍候'); return false; }
     if (isImporting?.()) return false;
     if (blocked()) { toast.error('尚未建立当前账号的直播云端副本'); return false; }
     const context = saveContext();
@@ -939,6 +951,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
    */
   const saveCloudNow = async (): Promise<boolean> => {
     if (switchingRef.current) { toast.info('当前正在切换或新建难度，请稍等'); return false; }
+    if (clearingOthersRef.current) { toast.info('正在清理缓存图谱，请稍候'); return false; }
     if (isImporting?.()) return false;
     if (blocked()) { toast.error('尚未建立当前账号的直播云端副本'); return false; }
     const context = saveContext();
@@ -1273,11 +1286,12 @@ export function useProjectOps(deps: ProjectOpsDeps) {
 
   /** 读回云端的一版：下载 → 写进本机缓存（标为已同步 + 保存点）→ 恢复。 */
   const doOpenCloudSave = async (id: string) => {
-    if (isImporting?.() || uploadingRef.current || openingRef.current) return;
+    if (isImporting?.() || uploadingRef.current || openingRef.current || clearingOthersRef.current) return;
     const previousPid = projectIdRef.current;
     const revision = history.revision;
     const userId = getUser()?.id ?? null;
     if (history.dirty && !await confirmDialog('当前有没保存的修改，读取历史记录会丢弃它们。继续？')) return;
+    if (isImporting?.() || uploadingRef.current || openingRef.current || clearingOthersRef.current) return;
     const controller = new AbortController();
     openingRef.current = controller;
     const current = () => !controller.signal.aborted && aliveRef.current && projectIdRef.current === previousPid &&
@@ -1385,6 +1399,295 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     } finally {
       setCloudBusy(null);
       void refreshCloudSaves();
+    }
+  };
+
+  /** 列出本机 IndexedDB 缓存的全部图谱（按更新时间倒序）。 */
+  const listLocalProjects = async (): Promise<LocalProjectSummary[]> => {
+    const all = await projectStore.cacheSummaries();
+    const summaries = await Promise.all(
+      all.map(async (item): Promise<LocalProjectSummary> => {
+        if (isCloudSynced(item)) {
+          return { id: item.id, name: item.name, updatedAt: item.updatedAt, status: 'cloud' };
+        }
+        const snapTime = await projectStore.snapshotTime(item.id).catch(() => undefined);
+        if (snapTime === item.updatedAt) {
+          return { id: item.id, name: item.name, updatedAt: item.updatedAt, status: 'saved' };
+        }
+        const record = await projectStore.load(item.id).catch(() => null);
+        const status: LocalProjectSummary['status'] = record?.unsavedChanges === false ? 'saved' : 'unsaved';
+        return { id: item.id, name: item.name, updatedAt: item.updatedAt, status };
+      }),
+    );
+    return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
+  };
+
+  /** 切换到指定本地缓存图谱（有未保存修改时先确认，并把当前进度与待落盘资源暂存到本机再切换）。 */
+  const doOpenLocalProject = async (id: string): Promise<boolean> => {
+    if (isImporting?.() || uploadingRef.current || openingRef.current || clearingOthersRef.current) return false;
+    if (id === projectIdRef.current) return false;
+    if (deletingIdsRef.current.has(id)) {
+      toast.info('该缓存图谱正在删除中，请稍候');
+      return false;
+    }
+    const previousPid = projectIdRef.current;
+    const initialGeneration = modelGeneration.current;
+    const initialRevision = history.revision;
+    const isDirtyNow = history.dirty || Boolean(deps.isMidiDirty?.());
+    if (isDirtyNow) {
+      const ok = await confirmDialog('当前有没保存的修改，切换缓存图谱会先将当前修改暂存到本机并切换，继续？');
+      if (
+        !ok ||
+        !aliveRef.current ||
+        projectIdRef.current !== previousPid ||
+        modelGeneration.current !== initialGeneration ||
+        history.revision !== initialRevision
+      ) {
+        return false;
+      }
+      if (deletingIdsRef.current.has(id)) {
+        toast.info('该缓存图谱正在删除中，请稍候');
+        return false;
+      }
+      if (isImporting?.() || uploadingRef.current || openingRef.current || clearingOthersRef.current) return false;
+      const flushed = await deps.flushMidiTrack?.().catch(() => false);
+      if (!aliveRef.current || projectIdRef.current !== previousPid || modelGeneration.current !== initialGeneration ||
+          history.revision !== initialRevision || isImporting?.() || uploadingRef.current || openingRef.current || clearingOthersRef.current) return false;
+      if (flushed === false) {
+        toast.error('MIDI 轨道未能保存，已取消切换');
+        return false;
+      }
+      const targetId = projectIdRef.current ?? `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const hadProjectId = projectIdRef.current !== null;
+      if (!hadProjectId) pendingScratchIdRef.current = { id: targetId, generation: initialGeneration, flushedRevision: initialRevision };
+      try {
+        let persisted: FallbackAssetSave = undefined;
+        if (deps.persistFallbackAssets) {
+          try {
+            persisted = await deps.persistFallbackAssets(targetId);
+          } catch (err) {
+            toast.error(`写入本机资源失败，已取消切换：${errMsg(err)}`);
+            return false;
+          }
+          if (
+            !aliveRef.current ||
+            modelGeneration.current !== initialGeneration || history.revision !== initialRevision ||
+            (projectIdRef.current ?? pendingScratchIdRef.current?.id) !== targetId
+          ) {
+            return false;
+          }
+        }
+        const saved = await cacheWithRevision();
+        const hasAnyContent =
+          beatmap.data.hitObjects.length > 0 ||
+          beatmap.data.timingPoints.length > 0 ||
+          Boolean(trackNameRef.current) ||
+          embeddedNamesRef.current.length > 0 ||
+          Object.keys(beatmap.data.sampleFiles ?? {}).length > 0;
+        if (!saved && hasAnyContent) {
+          toast.error('暂存当前图谱失败，已取消切换');
+          return false;
+        }
+        if (
+          !aliveRef.current ||
+          modelGeneration.current !== initialGeneration ||
+          (saved && projectIdRef.current !== saved.record.id)
+        ) {
+          return false;
+        }
+        if (saved && saved.revision !== history.revision) {
+          toast.info('暂存期间图谱有新修改，已取消切换，请重试');
+          return false;
+        }
+        const fallbackCommit = typeof persisted === 'function' ? persisted : persisted?.commit;
+        if (saved?.record.id === targetId && modelGeneration.current === initialGeneration) {
+          fallbackCommit?.();
+        }
+      } finally {
+        if (pendingScratchIdRef.current?.id === targetId && pendingScratchIdRef.current.generation === initialGeneration) {
+          pendingScratchIdRef.current = null;
+        }
+      }
+    }
+    if (isImporting?.() || uploadingRef.current || openingRef.current || clearingOthersRef.current) return false;
+    if (deletingIdsRef.current.has(id)) {
+      toast.info('该缓存图谱正在删除中，请稍候');
+      return false;
+    }
+    const expectedPid = projectIdRef.current;
+    const expectedRevision = history.revision;
+    const controller = new AbortController();
+    openingRef.current = controller;
+    const current = () =>
+      !controller.signal.aborted &&
+      aliveRef.current &&
+      projectIdRef.current === expectedPid &&
+      history.revision === expectedRevision &&
+      !deletingIdsRef.current.has(id);
+    const stopHistory = history.subscribe(() => {
+      if (history.revision !== expectedRevision) controller.abort();
+    });
+    const stopSession = useStore.subscribe((next, previous) => {
+      if (previous.view === 'editor' && next.view !== 'editor') controller.abort();
+    });
+    setCloudBusy('正在打开…');
+    try {
+      const record = await projectStore.load(id);
+      if (!current() || isImporting?.()) return false;
+      if (!record) {
+        toast.error('未找到该缓存图谱（可能已被清理）');
+        return false;
+      }
+      const snapTime = await projectStore.snapshotTime(record.id).catch(() => undefined);
+      if (!current() || isImporting?.()) return false;
+      const unsaved = !isCloudSynced(record) && record.unsavedChanges !== false && record.updatedAt !== snapTime;
+      const bgPromise = applyProject(record);
+      if (unsaved) {
+        history.markUnsaved();
+        setDirty(true);
+      }
+      const loadedSeq = projectLoadSeq.current;
+      await bgPromise;
+      const stillCurrent =
+        aliveRef.current &&
+        projectLoadSeq.current === loadedSeq &&
+        projectIdRef.current === record.id &&
+        !isImporting?.();
+      if (!stillCurrent) return false;
+      await projectStore.touch(record.id).catch(() => {});
+      if (!aliveRef.current || projectLoadSeq.current !== loadedSeq || projectIdRef.current !== record.id) {
+        return false;
+      }
+      toast.success(`已打开缓存图谱：${record.name}`);
+      return true;
+    } catch (err) {
+      if (!controller.signal.aborted) toast.error(`打开失败：${errMsg(err)}`);
+      return false;
+    } finally {
+      stopSession();
+      stopHistory();
+      openingRef.current = null;
+      setCloudBusy(null);
+    }
+  };
+
+  /** 删除非当前编辑中的本地缓存图谱及其资产与 MIDI 音轨。 */
+  const doDeleteLocalProject = async (id: string): Promise<boolean> => {
+    if (id === projectIdRef.current) {
+      toast.info('当前正在编辑此图谱，请先切换到其他图谱后再删除');
+      return false;
+    }
+    if (isImporting?.() || uploadingRef.current || openingRef.current || clearingOthersRef.current || deletingIdsRef.current.has(id)) return false;
+    deletingIdsRef.current.add(id);
+    try {
+      let skipped = false;
+      await enqueueLocalWrite(async () => {
+        if (id === projectIdRef.current || openingRef.current !== null || isImporting?.() || uploadingRef.current) {
+          skipped = true;
+          return;
+        }
+        await projectStore.delete(id);
+        await assetStore.deleteAllFor(id);
+        await deleteMidiTracksByPrefix(id).catch(() => {});
+      });
+      if (skipped) {
+        toast.info('当前正在打开或编辑此图谱，已取消删除');
+        return false;
+      }
+      toast.success('已删除缓存图谱');
+      return true;
+    } catch (err) {
+      toast.error(`删除失败：${errMsg(err)}`);
+      return false;
+    } finally {
+      deletingIdsRef.current.delete(id);
+    }
+  };
+
+  /** 批量清理除当前编辑中图谱外的全部本机缓存图谱（含资产与 MIDI 音轨）。 */
+  const doClearOtherLocalProjects = async (): Promise<number> => {
+    if (isImporting?.() || uploadingRef.current || openingRef.current || clearingOthersRef.current) return 0;
+    let targets: LocalProjectSummary[];
+    try {
+      targets = (await listLocalProjects()).filter(
+        (p) => p.id !== projectIdRef.current && !deletingIdsRef.current.has(p.id),
+      );
+    } catch (err) {
+      toast.error(`读取缓存图谱失败：${errMsg(err)}`);
+      return 0;
+    }
+    if (targets.length === 0) {
+      toast.info('没有可清理的其它缓存图谱');
+      return 0;
+    }
+    const unsavedCount = targets.filter((p) => p.status === 'unsaved').length;
+    const description =
+      unsavedCount > 0
+        ? `确定清空其余 ${targets.length} 个缓存图谱？（其中 ${unsavedCount} 个包含未保存的修改，清空后不可恢复，当前编辑中的图谱会保留）`
+        : `确定清空其余 ${targets.length} 个缓存图谱？（仅清理本机缓存，不影响已保存到云端或 Songs 目录的文件，当前编辑中的图谱会保留）`;
+    let ok = false;
+    try {
+      ok = await confirmDialog({
+        tone: 'danger',
+        title: '清空其它缓存图谱',
+        description,
+        confirmLabel: '确认清空',
+      });
+    } catch (err) {
+      toast.error(`清理失败：${errMsg(err)}`);
+      return 0;
+    }
+    if (!ok || !aliveRef.current || isImporting?.() || uploadingRef.current || openingRef.current || clearingOthersRef.current) {
+      return 0;
+    }
+    clearingOthersRef.current = true;
+    const targetSnapshots = targets
+      .filter((p) => p.id !== projectIdRef.current && !deletingIdsRef.current.has(p.id))
+      .map((p) => ({ id: p.id, updatedAt: p.updatedAt }));
+    for (const t of targetSnapshots) deletingIdsRef.current.add(t.id);
+    let deleted = 0;
+    let skipped = 0;
+    let midiFailed = 0;
+    try {
+      await enqueueLocalWrite(async () => {
+        for (const { id, updatedAt } of targetSnapshots) {
+          if (id === projectIdRef.current || openingRef.current !== null || isImporting?.() || uploadingRef.current) {
+            skipped += 1;
+            continue;
+          }
+          const latest = await projectStore.load(id);
+          if (!latest || latest.updatedAt !== updatedAt) {
+            skipped += 1;
+            continue;
+          }
+          await projectStore.delete(id);
+          await assetStore.deleteAllFor(id);
+          try {
+            await deleteMidiTracksByPrefix(id);
+          } catch {
+            midiFailed += 1;
+          }
+          deleted += 1;
+        }
+      });
+      if (midiFailed > 0) {
+        toast.warning(`已清理 ${deleted} 个缓存图谱，但有 ${midiFailed} 个关联 MIDI 音轨清理失败`);
+      } else if (skipped > 0) {
+        toast.info(
+          deleted > 0
+            ? `已清理 ${deleted} 个缓存图谱，跳过 ${skipped} 个正在使用或已更新的图谱`
+            : `已跳过 ${skipped} 个正在使用或已更新的图谱`,
+        );
+      } else if (deleted > 0) {
+        toast.success(`已清理 ${deleted} 个缓存图谱`);
+      }
+      return deleted;
+    } catch (err) {
+      toast.error(`清理失败：${errMsg(err)}`);
+      return deleted;
+    } finally {
+      for (const t of targetSnapshots) deletingIdsRef.current.delete(t.id);
+      clearingOthersRef.current = false;
     }
   };
 
@@ -1921,6 +2224,10 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     doOpenCloudSave,
     doDeleteCloudSave,
     doDeleteCloudFile,
+    listLocalProjects,
+    doOpenLocalProject,
+    doDeleteLocalProject,
+    doClearOtherLocalProjects,
     discardUnsaved,
     discardUnsavedRef,
     doSwitchDifficulty,

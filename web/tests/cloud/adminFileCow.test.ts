@@ -75,7 +75,16 @@ afterEach(() => { fixture.sqlite.close(); vi.restoreAllMocks(); });
 function deleteRequest() {
   return new Request('https://example.test/api/admin/files', { method: 'DELETE', headers: { Cookie: `osl_session=${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ libraryId: 1, path: 'a.wav' }) });
 }
-function replaceRequest(bytes = new Uint8Array([9, 9, 9, 9])) {
+function minimalWav(tag = 9) {
+  const bytes = new Uint8Array(48);
+  const view = new DataView(bytes.buffer);
+  bytes.set([0x52, 0x49, 0x46, 0x46], 0); view.setUint32(4, 40, true); bytes.set([0x57, 0x41, 0x56, 0x45], 8);
+  bytes.set([0x66, 0x6d, 0x74, 0x20], 12); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 44100, true); view.setUint32(28, 88200, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  bytes.set([0x64, 0x61, 0x74, 0x61], 36); view.setUint32(40, 4, true); bytes.fill(tag, 44);
+  return bytes;
+}
+function replaceRequest(bytes = minimalWav(9)) {
   const form = new FormData(); form.set('libraryId', '1'); form.set('path', 'a.wav'); form.set('file', new File([bytes], 'a.wav'));
   return new Request('https://example.test/api/admin/files/replace', { method: 'POST', headers: { Cookie: `osl_session=${token}` }, body: form });
 }
@@ -148,7 +157,7 @@ describe('后台文件维护保留批准版本的原始内容', () => {
     expect(response.status).toBe(200);
     const lib = await current();
     expect(lib.active_prefix).not.toBe(approvedPrefix);
-    expect(objects.get(libraryFileKey(lib, 'a.wav'))).toEqual(new Uint8Array([9, 9, 9, 9]));
+    expect(objects.get(libraryFileKey(lib, 'a.wav'))).toEqual(minimalWav(9));
     expect(objects.get(libraryFileKey(lib, 'b.wav'))).toEqual(new Uint8Array([2, 2]));
     const history = await historicalRevisionFiles(env, lib, '1.0');
     expect(objects.get(history.find(e => e.file.path === 'a.wav')!.key)).toEqual(new Uint8Array([1, 1, 1]));
@@ -243,12 +252,12 @@ describe('后台文件维护保留批准版本的原始内容', () => {
   it('连续维护将无批准历史引用的旧 managed 副本标记回收，cron 不删除批准历史或当前目录', async () => {
     expect((await apiAdminFileReplace(replaceRequest(), env)).status).toBe(200);
     const managed = (await current()).active_prefix;
-    expect((await apiAdminFileReplace(replaceRequest(new Uint8Array([8, 8])), env)).status).toBe(200);
+    expect((await apiAdminFileReplace(replaceRequest(minimalWav(8)), env)).status).toBe(200);
     const newest = (await current()).active_prefix;
     expect(fixture.sqlite.prepare('SELECT state FROM library_revisions WHERE prefix=?').get(managed)).toEqual({ state: 'failed' });
     await cleanupFailedLibraryWrites(env);
     expect([...objects.keys()].some(key => key.startsWith(managed))).toBe(false);
-    expect(objects.get(newest + 'a.wav')).toEqual(new Uint8Array([8, 8]));
+    expect(objects.get(newest + 'a.wav')).toEqual(minimalWav(8));
     expect(objects.get(approvedPrefix + 'a.wav')).toEqual(new Uint8Array([1, 1, 1]));
   });
 

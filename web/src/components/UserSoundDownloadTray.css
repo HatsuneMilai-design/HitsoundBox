@@ -187,3 +187,11 @@
     opacity: 0.6;
   }
 }
+
+@media (max-width: 599px) {
+  .hsb-usd-tray {
+    right: 12px;
+    bottom: calc(var(--hsb-mobile-nav-height, 0px) + 14px);
+    width: calc(100vw - 24px);
+  }
+}

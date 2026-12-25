@@ -54,3 +54,14 @@
   .editor-rate-group > button { flex: 1; min-width: 0; padding-inline: 4px; font-size: 10px; }
   .editor-view .editor-loop-button { gap: 4px; }
 }
+
+@media (max-width: 599px) {
+  .editor-view .editor-transport { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; min-height: 0; padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)); }
+  .editor-view .editor-transport-controls { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+  .editor-view .editor-transport-controls > button { min-height: 44px; padding-inline: 10px; font-size: 12px; }
+  .editor-view .editor-transport-controls > .editor-play-button { min-width: 72px; }
+  .editor-view .editor-stop-button > span { display: none; }
+  .editor-rate-group { margin: 0; padding: 2px; flex: 1; min-width: 120px; }
+  .editor-rate-group > button { flex: 1; height: 38px; min-width: 0; padding-inline: 4px; font-size: 11px; }
+  .editor-overview-slot { min-width: 0; }
+}

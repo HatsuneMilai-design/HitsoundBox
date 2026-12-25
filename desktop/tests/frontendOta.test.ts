@@ -185,3 +185,45 @@ it('keeps a newly staged status when an older boot confirmation arrives late', a
   await confirming;
   expect(useFrontendOtaStore.getState().otaStatus).toEqual(status);
 });
+
+it('binds loaded boot token and bundle version meta tags into confirmFrontendBootOk', async () => {
+  const metas: Record<string, string> = {
+    'meta[name="hsb-ota-boot"]': 'g2:web-20261225.1',
+    'meta[name="hsb-ota-bundle"]': 'web-20261225.1',
+  };
+  vi.stubGlobal('document', {
+    querySelector: (selector: string) =>
+      selector in metas ? { getAttribute: () => metas[selector] } : null,
+  });
+  const confirm = vi.spyOn(api, 'confirmFrontendBootOk').mockResolvedValue(status);
+  await confirmFrontendBootOnMount();
+  expect(confirm).toHaveBeenCalledWith({
+    bootToken: 'g2:web-20261225.1',
+    bundleVersion: 'web-20261225.1',
+  });
+});
+
+it.each(['available', 'downloading', 'ready-to-install', 'installing'] as const)(
+  'aborts applyFrontendOtaAndReload when native updater takes priority before or during flush (%s)',
+  async (nativeStatus) => {
+    const apply = vi.spyOn(api, 'applyPendingFrontendOta').mockResolvedValue(appliedStatus);
+    const flush = vi.fn().mockResolvedValue(true);
+
+    // 1. Native updater already has priority before flush starts
+    useUpdaterStore.setState({ status: nativeStatus });
+    expect(await applyFrontendOtaAndReload(flush)).toBe(false);
+    expect(flush).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+    expect(window.location.reload).not.toHaveBeenCalled();
+
+    // 2. Native updater enters priority state while flush is in progress
+    useUpdaterStore.getState().reset();
+    let finishFlush!: (ok: boolean) => void;
+    const pending = applyFrontendOtaAndReload(() => new Promise<boolean>((resolve) => { finishFlush = resolve; }));
+    useUpdaterStore.setState({ status: nativeStatus });
+    finishFlush(true);
+    expect(await pending).toBe(false);
+    expect(apply).not.toHaveBeenCalled();
+    expect(window.location.reload).not.toHaveBeenCalled();
+  },
+);

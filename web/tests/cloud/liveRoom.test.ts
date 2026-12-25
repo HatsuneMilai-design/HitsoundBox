@@ -2968,4 +2968,174 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     }
     expect(viewer.sent.filter((m) => m.type === 'rtc-signal')).toHaveLength(18);
   });
+
+  it('A09: 无编辑权限与受限只读成员的 op 拒绝只返回轻量错误帧（不含 authoritativeMap），且合法版本漂移仍保留 resync', async () => {
+    const f = await openRoom();
+    const host = await f.connect(f.hostUrl);
+    await f.message(host, f.snapshot('map-a09'));
+    const viewer = await f.connect(await f.issue(f.editorCookie));
+    viewer.sent.length = 0;
+
+    // 1) 无编辑权限的成员发 op：拒绝响应不能附带 authoritativeMap
+    await f.message(viewer, f.op('map-a09', 1));
+    const denied = viewer.sent.at(-1);
+    expect(denied).toMatchObject({ type: 'error', opId: 'mark', message: '当前没有编辑权限' });
+    expect(denied && 'authoritativeMap' in denied ? denied.authoritativeMap : undefined).toBeUndefined();
+
+    // 2) 被暂停（read-only）成员发 op：拒绝响应也不能附带 authoritativeMap
+    await setUserStatus(f.db, 2, 'suspended', 'test', 1);
+    viewer.sent.length = 0;
+    await f.message(viewer, f.op('map-a09', 2));
+    const readOnlyDenied = viewer.sent.at(-1);
+    expect(readOnlyDenied).toMatchObject({ type: 'error', opId: 'mark', message: '账号当前仅可观看' });
+    expect(readOnlyDenied && 'authoritativeMap' in readOnlyDenied ? readOnlyDenied.authoritativeMap : undefined).toBeUndefined();
+
+    // 3) 有编辑权限的成员发错 mapId（合法版本/谱面漂移）：仍返回 authoritativeMap 保持 resync 契约
+    await setUserStatus(f.db, 2, 'normal', '', 1);
+    await f.message(host, { type: 'set-permissions', allowAllEdit: true });
+    viewer.sent.length = 0;
+    await f.message(viewer, f.op('stale-map-id', 3));
+    expect(viewer.sent.at(-1)).toMatchObject({
+      type: 'error',
+      opId: 'mark',
+      authoritativeMap: { mapId: 'map-a09', rev: 1 },
+    });
+  });
+
+  it('A09: chat 与 rename 冷却及高频 op/map-snapshot 限流在入队 mutationTail 和 D1 查询之前拦截', async () => {
+    const f = await openRoom();
+    const host = await f.connect(f.hostUrl);
+    await f.message(host, f.snapshot('map-rate'));
+    const guestTicketRes = await apiLiveRoomTicket(
+      new Request(`https://example.test/api/live/rooms/${f.code}/ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestId: 'guest-rate-1' }),
+      }),
+      f.env,
+      f.code,
+    );
+    expect(guestTicketRes.status).toBe(200);
+    const guestUrl = ((await guestTicketRes.json()) as { wsUrl: string }).wsUrl;
+    const guest = await f.connect(guestUrl);
+    guest.sent.length = 0;
+    host.sent.length = 0;
+
+    const prepareSpy = vi.spyOn(f.db, 'prepare');
+
+    // 1) 第一次 chat 允许，紧随其后的连发在入队前按冷却拦截且不触达 D1
+    await f.message(guest, { type: 'chat', clientMsgId: 'c1', text: 'hello' });
+    const d1AfterFirstChat = prepareSpy.mock.calls.length;
+    await f.message(guest, { type: 'chat', clientMsgId: 'c2', text: 'spam-1' });
+    await f.message(guest, { type: 'chat', clientMsgId: 'c3', text: 'spam-2' });
+    expect(prepareSpy.mock.calls.length).toBe(d1AfterFirstChat);
+    expect(guest.sent.filter((m) => m.type === 'error' && m.clientMsgId?.startsWith('c'))).toHaveLength(2);
+
+    // 2) 第一次 rename 允许，紧随其后的 rename 在冷却期被入队前拦截且不广播/不查 D1
+    await f.message(guest, { type: 'rename', username: 'RenamedA' });
+    const d1AfterFirstRename = prepareSpy.mock.calls.length;
+    const hostBroadcastsBefore = host.sent.filter((m) => m.type === 'participant-updated').length;
+    await f.message(guest, { type: 'rename', username: 'RenamedB' });
+    await f.message(guest, { type: 'rename', username: 'RenamedC' });
+    expect(prepareSpy.mock.calls.length).toBe(d1AfterFirstRename);
+    expect(host.sent.filter((m) => m.type === 'participant-updated')).toHaveLength(hostBroadcastsBefore);
+
+    // 3) 高频 op 洪泛在超过连接级阈值后直接在入队前拒绝，不查 D1 且不回传 authoritativeMap
+    guest.sent.length = 0;
+    const d1BeforeOps = prepareSpy.mock.calls.length;
+    for (let i = 0; i < 60; i++) {
+      await f.message(guest, { ...f.op('map-rate', i), opId: `op-${i}` });
+    }
+    const d1UsedByOps = prepareSpy.mock.calls.length - d1BeforeOps;
+    expect(d1UsedByOps).toBeLessThan(60);
+    const rateLimitedOps = guest.sent.filter(
+      (m) => m.type === 'error' && m.message.includes('频繁'),
+    );
+    expect(rateLimitedOps.length).toBeGreaterThan(0);
+    for (const msg of rateLimitedOps) {
+      expect('authoritativeMap' in msg ? msg.authoritativeMap : undefined).toBeUndefined();
+      expect('rateLimited' in msg ? msg.rateLimited : undefined).toBe(true);
+    }
+
+    // 4) 高频 map-snapshot 也受入队前连接级限流约束
+    const d1BeforeSnaps = prepareSpy.mock.calls.length;
+    for (let i = 0; i < 12; i++) {
+      await f.message(guest, f.snapshot(`snap-${i}`));
+    }
+    expect(prepareSpy.mock.calls.length - d1BeforeSnaps).toBeLessThan(12);
+    prepareSpy.mockRestore();
+  });
+
+  it('A24: 顶号替换连接时同步清理所有按 clientId 索引的限流与冷却 Map', async () => {
+    const f = await openRoom();
+    await f.connect(f.hostUrl);
+    const issueGuest = async (guestId: string) => {
+      const res = await apiLiveRoomTicket(
+        new Request(`https://example.test/api/live/rooms/${f.code}/ticket`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ guestId }),
+        }),
+        f.env,
+        f.code,
+      );
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { wsUrl: string }).wsUrl;
+    };
+    const guestA = await f.connect(await issueGuest('guest-same-id'));
+    const oldClientId = (guestA.attachment as { clientId: string }).clientId;
+
+    // 触发所有 clientId 限流/冷却 Map 的写入
+    await f.message(guestA, { type: 'ephemeral', payload: { kind: 'presence', timeMs: 100, isPlaying: false, rate: 1, followClientId: null } });
+    await f.message(guestA, { type: 'ping', t: 1 });
+    await f.message(guestA, { type: 'rtc-signal', to: 'non-existent', signal: { kind: 'ice', candidate: { candidate: 'candidate:1 1 udp 1 192.0.2.1 5000 typ host' } } });
+    await f.message(guestA, { type: 'chat', clientMsgId: 'k1', text: 'hi' });
+    await f.message(guestA, { type: 'rename', username: 'NewGuestName' });
+    await f.message(guestA, f.op('m', 1));
+    await f.message(guestA, f.snapshot('m'));
+
+    // 同 guestId 重连顶号
+    await f.connect(await issueGuest('guest-same-id'));
+    expect(guestA.closed).toBe(true);
+    expect(guestA.closeCode).toBe(4001);
+    const roomInternal = f.room as unknown as Record<string, Map<string, unknown>>;
+    for (const mapName of [
+      'lastChatByClient',
+      'lastRenameByClient',
+      'ephemeralRateByClient',
+      'pingRateByClient',
+      'rtcSignalRateByClient',
+      'opRateByClient',
+      'controlRateByClient',
+    ]) {
+      expect(roomInternal[mapName], mapName).toBeInstanceOf(Map);
+      expect(roomInternal[mapName].has(oldClientId), `${mapName} should not retain replaced clientId`).toBe(false);
+      expect(
+        [...roomInternal[mapName].keys()].some((k) => k === oldClientId || k.startsWith(`${oldClientId}:`)),
+        `${mapName} should not retain prefixed replaced clientId`,
+      ).toBe(false);
+    }
+  });
+
+  it('R-P1-2: controlRateByClient 按消息类型分桶，连发 4 次 set-permissions 后切图 map-snapshot 仍成功且不踢出主播', async () => {
+    const f = await openRoom();
+    const host = await f.connect(f.hostUrl);
+    host.sent.length = 0;
+
+    for (let i = 0; i < 4; i++) {
+      await f.message(host, { type: 'set-permissions', allowViewerDraw: i % 2 === 0 });
+    }
+    expect(host.sent.filter((m) => m.type === 'error')).toHaveLength(0);
+
+    await f.message(host, f.snapshot('map-after-perms'));
+    expect(host.sent.some((m) => m.type === 'map-snapshot-ack' && m.mapId === 'map-after-perms')).toBe(true);
+    expect(host.sent.filter((m) => m.type === 'error')).toHaveLength(0);
+    expect(host.closed).toBe(false);
+
+    // 同一秒内继续连发 4 次 map-snapshot：第 2..4 次允许，第 5 次仍受 map-snapshot 独立桶上限 4 约束
+    for (let i = 2; i <= 5; i++) {
+      await f.message(host, f.snapshot(`map-burst-${i}`));
+    }
+    expect(host.sent.some((m) => m.type === 'error' && m.snapshotMapId === 'map-burst-5')).toBe(true);
+  });
 });

@@ -40,6 +40,7 @@ export const STATIC_CACHE_RULES: readonly { rule: string; cacheControl: string }
   { rule: '/assets/*', cacheControl: 'public, max-age=31536000, immutable' },
   { rule: '/fonts/*', cacheControl: 'public, max-age=86400' },
   { rule: '/samples/*', cacheControl: 'public, max-age=86400' },
+  { rule: '/sw.js', cacheControl: 'no-cache' },
 ];
 
 /** Workers 静态资源的 `_headers` 文件内容（规则行 + 两空格缩进的头）。 */

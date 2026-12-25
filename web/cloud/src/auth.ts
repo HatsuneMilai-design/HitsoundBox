@@ -25,7 +25,7 @@ import {
   USER_ROLES,
 } from './db';
 import { getOsuOAuthConfig, parseIdList, type Env } from './env';
-import { errorResponse, json, parseCookies, sessionSubjectForStatus, statusGuard, SESSION_COOKIE } from './guards';
+import { errorResponse, json, parseCookies, privateJson, sessionSubjectForStatus, statusGuard, SESSION_COOKIE } from './guards';
 import { readBoundedBody } from './bodyLimit';
 import { normalizeLibraryQuery } from '../../src/lib/libraryUrl';
 import { revokeSiteEventsForUser } from './siteEvents';
@@ -335,6 +335,11 @@ export async function apiAuthOsu(request: Request, env: Env): Promise<Response> 
     .join('');
   const headers = new Headers({ Location: buildAuthorizeUrl(config, state) });
   headers.append('Set-Cookie', `${STATE_COOKIE}=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secureSuffix(request)}`);
+  const sigSecret = config.clientSecret || config.relayKey;
+  if (sigSecret) {
+    const stateSig = await signOAuthState(sigSecret, state);
+    headers.append('Set-Cookie', `${STATE_SIG_COOKIE}=${stateSig}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secureSuffix(request)}`);
+  }
   headers.append(
     'Set-Cookie',
     next === '/' ? clearNextCookie(request) : `${NEXT_COOKIE}=${next.replace(/%/g, '%25')}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${secureSuffix(request)}`,
@@ -350,8 +355,52 @@ export async function apiAuthOsu(request: Request, env: Env): Promise<Response> 
  * 就会拿同一个 code 再换一次 token —— 必败且会触发 / 加重 osu! 的 429 限流。
  */
 /** 回调用过的 state cookie 立即作废（2026-10-08 安全自检 L3；原先留到 10 分钟过期）。 */
+const STATE_SIG_COOKIE = 'osu_oauth_state_sig';
+const STATE_TTL_MS = 10 * 60 * 1000;
+const STATE_CLOCK_SKEW_MS = 60 * 1000;
+const STATE_SIG_ENCODER = new TextEncoder();
+
+async function importOAuthStateKey(secret: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    'raw',
+    STATE_SIG_ENCODER.encode(`osl-oauth-state-key-v1:${secret}`),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify'],
+  );
+}
+
+async function signOAuthState(secret: string, state: string, issuedAt = Date.now()): Promise<string> {
+  const key = await importOAuthStateKey(secret);
+  const mac = await crypto.subtle.sign('HMAC', key, STATE_SIG_ENCODER.encode(`v1:${state}:${issuedAt}`));
+  const hex = Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${issuedAt}.${hex}`;
+}
+
+async function verifyOAuthStateSignature(
+  secret: string,
+  state: string,
+  cookieSig: string | undefined,
+  now = Date.now(),
+): Promise<boolean> {
+  if (!secret || !state || !cookieSig) return false;
+  const match = /^(\d{10,16})\.([0-9a-f]{64})$/i.exec(cookieSig);
+  if (!match) return false;
+  const issuedAt = Number(match[1]);
+  if (!Number.isSafeInteger(issuedAt)) return false;
+  if (now - issuedAt > STATE_TTL_MS || issuedAt - now > STATE_CLOCK_SKEW_MS) return false;
+  const sigHex = match[2];
+  const sigBytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) sigBytes[i] = parseInt(sigHex.slice(i * 2, i * 2 + 2), 16);
+  const key = await importOAuthStateKey(secret);
+  return crypto.subtle.verify('HMAC', key, sigBytes, STATE_SIG_ENCODER.encode(`v1:${state}:${issuedAt}`));
+}
+
 const clearStateCookie = (request: Request) =>
   `${STATE_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureSuffix(request)}`;
+
+const clearStateSigCookie = (request: Request) =>
+  `${STATE_SIG_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureSuffix(request)}`;
 
 const clearNextCookie = (request: Request) =>
   `${NEXT_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureSuffix(request)}`;
@@ -362,6 +411,7 @@ const nextOf = (request: Request) => safeNextPath(parseCookies(request.headers.g
 function loginFail(request: Request, code: string, retryAfterSeconds?: number | null): Response {
   const headers = new Headers({ Location: withLoginError(nextOf(request), code, retryAfterSeconds) });
   headers.append('Set-Cookie', clearStateCookie(request));
+  headers.append('Set-Cookie', clearStateSigCookie(request));
   headers.append('Set-Cookie', clearNextCookie(request));
   return new Response(null, { status: 302, headers });
 }
@@ -370,10 +420,16 @@ export async function apiAuthOsuCallback(request: Request, env: Env, url: URL): 
   const config = getOsuOAuthConfig(env);
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
-  const cookieState = parseCookies(request.headers.get('Cookie'))[STATE_COOKIE];
+  const cookies = parseCookies(request.headers.get('Cookie'));
+  const cookieState = cookies[STATE_COOKIE];
+  const cookieStateSig = cookies[STATE_SIG_COOKIE];
   if (!config.configured) return json({ error: 'oauth_not_configured' }, 503);
   if (typeof code !== 'string' || !code) return loginFail(request, 'missing_code');
-  if (!cookieState || cookieState !== state) {
+  if (!cookieState || !state || cookieState !== state) {
+    return loginFail(request, 'state_mismatch');
+  }
+  const sigSecret = config.clientSecret || config.relayKey;
+  if (sigSecret && !(await verifyOAuthStateSignature(sigSecret, state, cookieStateSig))) {
     return loginFail(request, 'state_mismatch');
   }
   try {
@@ -388,6 +444,7 @@ export async function apiAuthOsuCallback(request: Request, env: Env, url: URL): 
     if ('res' in done) {
       const deniedHeaders = new Headers(done.res.headers);
       deniedHeaders.append('Set-Cookie', clearStateCookie(request));
+      deniedHeaders.append('Set-Cookie', clearStateSigCookie(request));
       deniedHeaders.append('Set-Cookie', clearNextCookie(request));
       return new Response(done.res.body, { status: done.res.status, statusText: done.res.statusText, headers: deniedHeaders });
     } // banned → 403 page
@@ -395,6 +452,7 @@ export async function apiAuthOsuCallback(request: Request, env: Env, url: URL): 
     headers.append('Set-Cookie', sessionCookie(request, done.token));
     headers.append('Set-Cookie', signedInCookie(request));
     headers.append('Set-Cookie', clearStateCookie(request));
+    headers.append('Set-Cookie', clearStateSigCookie(request));
     headers.append('Set-Cookie', clearNextCookie(request));
     return new Response(null, { status: 302, headers });
   } catch (err) {
@@ -515,13 +573,13 @@ export async function touchUserLastSeen(
 
 export async function apiMe(request: Request, env: Env): Promise<Response> {
   const user: User | null = await sessionSubjectForStatus(request, env);
-  if (!user) return json({ user: null });
+  if (!user) return privateJson({ user: null });
   // Banned session (e.g. banned before session sweep) → explicit signal.
   if (user.status === 'banned') {
-    return json({ user: null, banned: true, reason: user.status_reason ?? '' });
+    return privateJson({ user: null, banned: true, reason: user.status_reason ?? '' });
   }
   const previousSeenAt = await touchUserLastSeen(env.DB, user.id).catch(() => null);
-  return json({ user: { ...publicUser(user), previous_seen_at: previousSeenAt } });
+  return privateJson({ user: { ...publicUser(user), previous_seen_at: previousSeenAt } });
 }
 
 export async function apiPatchMe(request: Request, env: Env): Promise<Response> {

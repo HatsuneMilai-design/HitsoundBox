@@ -19,12 +19,14 @@ import AppErrorBoundary from '@/components/AppErrorBoundary'
 import { WebCustomCursor } from '@/components/WebCustomCursor'
 import { FpsOverlay } from '@/components/FpsOverlay'
 import { NotificationPushBridge } from '@/components/social/NotificationPushBridge'
+import MobileBottomNav from '@/components/MobileBottomNav'
 import { useWebSettings } from './lib/webSettings'
 import { useDeviceAdaptation } from './lib/useDeviceAdaptation'
 import { installPointerFocusGuard } from './lib/pointerFocusGuard'
 import './App.css'
 import { createEditorTransferApi } from './editor/cloud/transferApi'
 import { clearTransferRequest, requestOpenTransfer } from './editor/cloud/transferInbox'
+import { requestLeave } from './lib/leaveGuard'
 import { clearWorkshopEdit } from './workshop/libraryRequest'
 import { resolveLoginErrorMessage } from './lib/loginError'
 
@@ -221,8 +223,12 @@ function MainApp() {
       {transferUserId !== null && (
         <Suspense fallback={null}>
           <EditorTransferGate key={transferUserId} userId={transferUserId} api={transferApi} onAccept={(transfer) => {
-            requestOpenTransfer(transfer.id, transferUserId)
-            useStore.getState().setView('editor')
+            const openTransfer = () => {
+              useStore.getState().setView('editor')
+              requestOpenTransfer(transfer.id, transferUserId)
+            }
+            if (useStore.getState().view === 'editor') openTransfer()
+            else requestLeave(openTransfer)
           }} />
         </Suspense>
       )}
@@ -231,6 +237,7 @@ function MainApp() {
       {webSettings.showFps && <FpsOverlay />}
       <GlobalVolumeHud isEditor={shownView === 'editor'} />
       <UserSoundDownloadTray />
+      {shownView !== 'editor' && <MobileBottomNav />}
     </>
   )
 }

@@ -257,6 +257,30 @@ export function timingAnalyzerCases(
     await expect(client.recompute(1, auto)).rejects.toThrow();
   });
 
+  it('yields in fallback mode when chunk work exceeds the slice budget and allows abort between slices', async () => {
+    const client = new Client();
+    const ac = new AbortController();
+    let now = 0;
+    let lastProgress = 0;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => (now += 20));
+    try {
+      const pending = client.analyze(buffer(12), 2, {
+        ...auto,
+        signal: ac.signal,
+        onProgress: (p) => {
+          lastProgress = p;
+          if (p > 0.2 && !ac.signal.aborted) setTimeout(() => ac.abort(), 0);
+        },
+      });
+      expect(ac.signal.aborted).toBe(false);
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(lastProgress).toBeLessThan(0.85);
+    } finally {
+      perfSpy.mockRestore();
+      client.dispose();
+    }
+  });
+
   it('transfers only two 4s copies, ignores foreign or duplicate ACKs, and reuses the worker', async () => {
     const w = new FakeWorker();
     const client = new Client({ workerFactory: () => w });

@@ -36,7 +36,7 @@ import { eventNotification } from '@/lib/eventNotification';
 import type { NotificationItem } from '@/types';
 import { useDesktopStore } from './desktopStore';
 import { attachSidebarDragListeners, createSidebarHoverGuard } from './sidebarHoverGuard';
-import { authLogout, authRefreshUser, openExternalUrl } from './tauriApi';
+import { authRefreshUser, openExternalUrl } from './tauriApi';
 import { checkForAppUpdate, useUpdaterStore } from './updater';
 import { applyFrontendOtaAndReload, useFrontendOtaStore } from './frontendOta';
 import { openLiveStatusModal } from '@/lib/liveStatusModal';
@@ -422,6 +422,9 @@ export function Sidebar({ defaultMenuOpen = false }: { defaultMenuOpen?: boolean
         prevUser.role !== snap.user.role ||
         prevUser.status !== snap.user.status;
       if (snap) {
+        if (snap.generation < useDesktopStore.getState().auth.generation) {
+          return;
+        }
         useDesktopStore.getState().setAuth(snap);
         setDesktopBridgeIdentity(snap.signedIn, snap.user);
         syncDesktopSignedInCookie(snap.signedIn);
@@ -440,12 +443,7 @@ export function Sidebar({ defaultMenuOpen = false }: { defaultMenuOpen?: boolean
     setMenuOpen(false);
     setNotifOpen(false);
     try {
-      const snap = await authLogout();
-      if (snap) useDesktopStore.getState().setAuth(snap);
-      setDesktopBridgeIdentity(false, null);
-      syncDesktopSignedInCookie(false);
-      resetApiSession();
-      useStore.setState({ user: null, myLibraries: [], meChecked: true });
+      await useStore.getState().logout();
       setUnreadCount(0);
       toast.success('已退出登录');
     } catch (err) {

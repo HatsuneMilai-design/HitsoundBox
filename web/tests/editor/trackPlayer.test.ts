@@ -465,4 +465,15 @@ describe('TrackPlayer 播放接线（假音频图断言）', () => {
     player.unload();
     expect(seen).toEqual(['loading', 'ready', 'empty']);
   });
+
+  it('play：iOS WebKit interrupted 状态同样触发 resume 并重新锚定 source', async () => {
+    const { ctx, player } = setup();
+    await player.load(new ArrayBuffer(8));
+    ctx.state = 'interrupted';
+    player.play();
+    expect(ctx.resumeCalls).toBe(1);
+    await Promise.resolve();
+    expect(ctx.state).toBe('running');
+    expect(player.clock.isPlaying).toBe(true);
+  });
 });

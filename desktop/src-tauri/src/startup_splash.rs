@@ -1207,7 +1207,7 @@ mod tests {
         assert_eq!(f.rect, target);
         let mut pixels = [1; 4 * 4 * 4];
         render_splash_frame(&mut pixels, 4, 4, &f, target.left - 1, target.top - 1);
-        for (idx, p) in pixels.chunks_exact(4).enumerate() {
+        for (idx, p) in pixels.as_chunks::<4>().0.iter().copied().enumerate() {
             if idx >= 4 && idx % 4 != 0 {
                 assert_eq!(p, [25, 14, 15, 255]);
             } else {
@@ -1283,9 +1283,22 @@ mod tests {
             }
         }
         assert!(pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
             .all(|p| p[..3].iter().all(|v| *v <= p[3])));
-        assert!(pixels.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
-        assert!(draw(680.).chunks_exact(4).all(|p| p == [25, 14, 15, 255]));
+        assert!(pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .any(|p| p[3] > 0 && p[3] < 255));
+        assert!(draw(680.)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .all(|p| p == [25, 14, 15, 255]));
     }
 }

@@ -56,3 +56,14 @@ it('rejects unsafe or ambiguous paths before saving or packing sample files', as
     'a/kick.wav': new Uint8Array([11]), 'a/./kick.wav': new Uint8Array([22]) }));
   await expect(importOsz(archive)).rejects.toThrow(/重复/);
 });
+
+it.each(['normal-hitnormal.mp3', 'NORMAL-hitnormal.MP3'])('rejects library slot collision with %s before fetching', async filename => {
+  const { data, audio } = await importOsz(unzipOsz(zipSync({
+    'map.osu': strToU8(mapText.replace('song.mp3', filename)),
+    [filename]: Uint8Array.of(1),
+  })));
+  data.sampleFiles['normal-hitnormal'] = { kind: 'library', entryKey: 'pack|dir/kick.MP3' };
+  const fetchSample = vi.fn(async () => Uint8Array.of(2));
+  await expect(buildOsz({ beatmap: data, sampleMap: {}, audio, fetchSample })).rejects.toThrow(/音频文件名与谱面音效同名/);
+  expect(fetchSample).not.toHaveBeenCalled();
+});

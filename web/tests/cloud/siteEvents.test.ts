@@ -364,4 +364,150 @@ describe('SiteEventsDO', () => {
       f.sqlite.close();
     }
   });
+
+  it('A23: 非公开库写事件向未授权/匿名连接过滤或剥离私有 libraryId，公开库仍正常广播', async () => {
+    const f = securityDbFixture();
+    try {
+      f.sqlite.exec(`
+        INSERT INTO users(id, osu_id, username, role) VALUES
+          (1, 101, 'Owner', 'user'),
+          (2, 102, 'OtherUser', 'user'),
+          (3, 103, 'AdminUser', 'admin');
+        INSERT INTO libraries(id, owner_id, library_name, visibility, verification_status, status, is_system) VALUES
+          (10, 1, 'PrivatePack', 'private', 'approved', 'visible', 0),
+          (11, 1, 'PendingPack', 'public', 'pending', 'visible', 0),
+          (12, 1, 'HiddenPack', 'public', 'approved', 'hidden', 0),
+          (13, 1, 'PublicPack', 'public', 'approved', 'visible', 0);
+      `);
+      const ownerToken = await createSession(f.db, 1);
+      const adminToken = await createSession(f.db, 3);
+      const { ctx, addMockSocket } = createMockState();
+      const events = new SiteEventsDO(ctx, f.env);
+      const env = {
+        ...f.env,
+        SITE_EVENTS: {
+          idFromName: () => 'global',
+          get: () => ({ fetch: (url: string, init: RequestInit) => events.fetch(new Request(url, init)) }),
+        } as unknown as DurableObjectNamespace,
+      };
+      const ownerSock = addMockSocket({ userId: 1, isAdmin: false });
+      const otherSock = addMockSocket({ userId: 2, isAdmin: false });
+      const adminSock = addMockSocket({ userId: 3, isAdmin: true });
+      const guestSock = addMockSocket({ userId: null, isAdmin: false });
+
+      const dispatch = async (method: string, path: string, token = ownerToken) => {
+        const work: Promise<unknown>[] = [];
+        const execution = { waitUntil: (promise: Promise<unknown>) => work.push(promise) } as unknown as ExecutionContext;
+        dispatchMutationSiteEvents(
+          execution,
+          env,
+          new Request('https://example.test' + path, {
+            method,
+            headers: { Cookie: `${SESSION_COOKIE}=${token}` },
+          }),
+          new Response('{}', { status: 200 }),
+        );
+        await Promise.all(work);
+      };
+      const take = (sock: typeof ownerSock) => sock.sent.splice(0).flatMap((raw) => JSON.parse(raw).events);
+
+      // 1) 私有库写入：仅库主收到 libraryId；匿名、其他用户、甚至其他管理员都收不到
+      await dispatch('POST', '/api/libraries/10/file/add', ownerToken);
+      expect(take(ownerSock)).toEqual([
+        { scope: 'libraries', libraryId: '10' },
+        { scope: 'library_files', libraryId: '10' },
+      ]);
+      expect(take(otherSock)).toEqual([]);
+      expect(take(adminSock)).toEqual([]);
+      expect(take(guestSock)).toEqual([]);
+
+      // 2) 待审库写入：库主与管理员收到 libraryId；匿名与其他用户收不到
+      await dispatch('POST', '/api/libraries/11/versions', ownerToken);
+      expect(take(ownerSock)).toEqual([
+        { scope: 'libraries', libraryId: '11' },
+        { scope: 'library_files', libraryId: '11' },
+      ]);
+      expect(take(adminSock)).toEqual([
+        { scope: 'libraries', libraryId: '11' },
+        { scope: 'library_files', libraryId: '11' },
+      ]);
+      expect(take(otherSock)).toEqual([]);
+      expect(take(guestSock)).toEqual([]);
+
+      // 3) 管理员下架库：库主与管理员保留 libraryId；匿名与其他用户仅收到剥离 libraryId 的 scope 刷新
+      await dispatch('POST', '/api/admin/libraries/12/status', adminToken);
+      expect(take(ownerSock)).toEqual([
+        { scope: 'libraries', libraryId: '12' },
+        { scope: 'library_files', libraryId: '12' },
+        { scope: 'recommendations' },
+      ]);
+      expect(take(adminSock)).toEqual([
+        { scope: 'admin' },
+        { scope: 'libraries', libraryId: '12' },
+        { scope: 'library_files', libraryId: '12' },
+        { scope: 'recommendations' },
+      ]);
+      expect(take(guestSock)).toEqual([
+        { scope: 'libraries' },
+        { scope: 'library_files' },
+        { scope: 'recommendations' },
+      ]);
+      expect(take(otherSock)).toEqual([
+        { scope: 'libraries' },
+        { scope: 'library_files' },
+        { scope: 'recommendations' },
+      ]);
+
+      // 4) 已删除库（行已不在 D1）：匿名与其他用户剥离 libraryId
+      await dispatch('DELETE', '/api/libraries/999', ownerToken);
+      expect(take(ownerSock)).toEqual([{ scope: 'libraries', libraryId: '999' }, { scope: 'recommendations' }]);
+      expect(take(adminSock)).toEqual([{ scope: 'libraries', libraryId: '999' }, { scope: 'recommendations' }, { scope: 'admin' }]);
+      expect(take(guestSock)).toEqual([{ scope: 'libraries' }, { scope: 'recommendations' }]);
+      expect(take(otherSock)).toEqual([{ scope: 'libraries' }, { scope: 'recommendations' }]);
+
+      // 5) 公开已过审库：全员照常广播 libraryId
+      await dispatch('POST', '/api/libraries/13/file/add', ownerToken);
+      for (const sock of [ownerSock, otherSock, adminSock, guestSock]) {
+        expect(take(sock)).toEqual([
+          { scope: 'libraries', libraryId: '13' },
+          { scope: 'library_files', libraryId: '13' },
+        ]);
+      }
+
+      // 6) R-P2-4: 公开库改为私密库（PATCH /api/libraries/:id 后 D1 为 private）
+      //    库主保留完整 libraryId；其他在线用户/游客收到剥离 libraryId 的 { scope: 'libraries' } 以便刷新列表且不泄露私有 ID；
+      //    非库主管理员同样不泄露私有 libraryId，但收到 { scope: 'libraries' } 与 { scope: 'admin' }。
+      await dispatch('PATCH', '/api/libraries/10', ownerToken);
+      expect(take(ownerSock)).toEqual([
+        { scope: 'libraries', libraryId: '10' },
+        { scope: 'library_files', libraryId: '10' },
+      ]);
+      expect(take(otherSock)).toEqual([{ scope: 'libraries' }]);
+      expect(take(guestSock)).toEqual([{ scope: 'libraries' }]);
+      expect(take(adminSock)).toEqual([{ scope: 'libraries' }, { scope: 'admin' }]);
+
+      // 7) PATCH /api/libraries/:id 使公开库回到待审状态：库主与管理员保留 libraryId，其他用户与游客收到剥离后的 { scope: 'libraries' }
+      await dispatch('PATCH', '/api/libraries/11', ownerToken);
+      expect(take(ownerSock)).toEqual([
+        { scope: 'libraries', libraryId: '11' },
+        { scope: 'library_files', libraryId: '11' },
+      ]);
+      expect(take(adminSock)).toEqual([
+        { scope: 'libraries', libraryId: '11' },
+        { scope: 'library_files', libraryId: '11' },
+        { scope: 'admin' },
+      ]);
+      expect(take(otherSock)).toEqual([{ scope: 'libraries' }]);
+      expect(take(guestSock)).toEqual([{ scope: 'libraries' }]);
+
+      // 8) 大库异步删除（HTTP 202，D1 行仍在 status='deleting' / 非公开）：其他在线用户与游客也必须收到剥离 libraryId 的 { scope: 'libraries' }
+      await dispatch('DELETE', '/api/libraries/10', ownerToken);
+      expect(take(ownerSock)).toEqual([{ scope: 'libraries', libraryId: '10' }, { scope: 'recommendations' }]);
+      expect(take(otherSock)).toEqual([{ scope: 'libraries' }, { scope: 'recommendations' }]);
+      expect(take(guestSock)).toEqual([{ scope: 'libraries' }, { scope: 'recommendations' }]);
+      expect(take(adminSock)).toEqual([{ scope: 'libraries' }, { scope: 'recommendations' }, { scope: 'admin' }]);
+    } finally {
+      f.sqlite.close();
+    }
+  });
 });

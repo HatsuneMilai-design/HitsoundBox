@@ -424,7 +424,7 @@ impl MidiTimbreManager {
         let mut sizes = HashMap::new();
 
         let total = files.len();
-        let mut iter = files.iter().cloned().collect::<Vec<_>>().into_iter();
+        let mut iter = files.iter().cloned();
         let mut join_set = JoinSet::new();
         let mut completed = 0usize;
         let mut first_error: Option<String> = None;

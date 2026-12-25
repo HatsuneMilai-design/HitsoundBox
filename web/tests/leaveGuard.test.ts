@@ -43,6 +43,44 @@ describe('requestLeave', () => {
     offA();
     expect(requestLeave(vi.fn())).toBe(false);
   });
+
+  it('A18: 栈式注册表在后注册守卫解绑后自动恢复前序守卫（桌面 Keep-Alive 切回编辑器）', () => {
+    const editorGuard = vi.fn(() => true);
+    const workshopGuard = vi.fn(() => false);
+    const offEditor = setLeaveGuard(editorGuard);
+    const offWorkshop = setLeaveGuard(workshopGuard);
+    try {
+      // 后注册的非拦截守卫放行时，仍会继续检查下层活跃守卫（双 Keep-Alive 共存场景）
+      expect(requestLeave(vi.fn())).toBe(false);
+      expect(workshopGuard).toHaveBeenCalledTimes(1);
+      expect(editorGuard).toHaveBeenCalledTimes(1);
+
+      // 工坊卸载解绑后，自动恢复编辑器守卫为栈顶
+      offWorkshop();
+      editorGuard.mockClear();
+      const go = vi.fn();
+      expect(requestLeave(go)).toBe(false);
+      expect(editorGuard).toHaveBeenCalledTimes(1);
+      expect(go).not.toHaveBeenCalled();
+    } finally {
+      offWorkshop();
+      offEditor();
+    }
+  });
+
+  it('A18: 已放行的 proceed 回调内再次调用 requestLeave 不会重复触发守卫', () => {
+    const guard = vi.fn((proceed: () => void) => {
+      proceed();
+      return true;
+    });
+    cleanup = setLeaveGuard(guard);
+    const inner = vi.fn();
+    requestLeave(() => {
+      requestLeave(inner);
+    });
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('store 换页面过守卫', () => {

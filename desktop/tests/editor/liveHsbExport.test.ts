@@ -4,7 +4,7 @@ import { collectReferencedEntryKeys } from '@/editor/hitsound/libraryBinding';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import * as midiExport from '@/editor/midi/midiExport';
-import { unzipSync } from 'fflate';
+import { strToU8, unzipSync, zipSync } from 'fflate';
 import { LiveViewerAssetStore } from '@/editor/live/liveViewerAssets';
 import { samplePathKey } from '@/editor/import/fileNames';
 import { LiveSession } from '@/editor/live/liveSession';
@@ -13,13 +13,13 @@ import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import { createEmptyBeatmapData } from '@/editor/beatmap/types';
-import { AutosaveScheduler, createMemoryBackend, ProjectAssetStore } from '@/editor/persistence/localStore';
-import { watchHistoryCache } from '@/editor/persistence/localCache';
+import { AutosaveScheduler, createMemoryBackend, EditorProjectStore, ProjectAssetStore } from '@/editor/persistence/localStore';
+import { startupLocalCache, watchHistoryCache } from '@/editor/persistence/localCache';
 import { AddTimingPointCommand, RemoveTimingPointCommand } from '@/editor/history/commands';
 import { EditorHistory } from '@/editor/history/history';
 import { applyRemoteOpToBeatmap } from '@/editor/live/beatmapSync';
-import { unpackHsbProject } from '@/editor/persistence/hsbProjectArchive';
-import type { EditorProjectFile } from '@/editor/persistence/projectFile';
+import { HSB_MAGIC, HSB_HEADER_BYTES, packHsbProject, unpackHsbProject } from '@/editor/persistence/hsbProjectArchive';
+import { createProjectFile, parseProjectFile, type EditorProjectFile } from '@/editor/persistence/projectFile';
 import { useImportExport, type ImportExportDeps } from '@/editor/useImportExport';
 import { loadLocalSiblings } from '@/editor/useProjectOps';
 
@@ -911,4 +911,76 @@ it('expires the acknowledged deletion undo when a remote deletion shifts its slo
   run({ kind: 'patch-timing-points', patch: { remove: ['a'] } }, 'other', 3, new Set(['timing-slot:g:20']));
   expect(history.undo().applied).toBe(false);
   expect(beatmap.data.timingPoints.map(r => r.volume)).toEqual([90]);
+});
+
+const entry = { id: 'd', filename: 'Hard.osu', version: 'Hard', mode: 0, objectCount: 0, isCurrent: true, background: 'bg.jpg' };
+const portable = {
+  ...createProjectFile({ beatmap: { ...createEmptyBeatmapData(),
+    raw: { bom: false, eol: '\n', preamble: [], rawSections: [], extraLines: {} } }, formatVersion: 14, sampleMap: {},
+    difficultySet: { currentId: 'd', entries: [entry] } }),
+  extraFiles: ['story.osb'],
+};
+const foreign = {
+  ...portable, id: 'foreign', localFolderPath: 'C:/Songs/X', localSourceFolder: 'src', localFolderName: 'X',
+  cloudSyncedAt: Number.MAX_SAFE_INTEGER, unsavedChanges: true, isLiveCopy: true, unknownKey: 'private',
+  ['__proto__']: { polluted: true }, constructor: 'foreign',
+  difficultySet: { currentId: 'd', entries: [{ ...entry, sourceOsuFilename: 'original.osu' }] },
+};
+
+// Independent, unmasked v1 archive so a clean exporter cannot hide an import regression.
+async function foreignArchive() {
+  const zip = zipSync({ 'manifest.json': strToU8(JSON.stringify({ formatVersion: 1, project: foreign })) });
+  const bytes = new Uint8Array(HSB_HEADER_BYTES + zip.length);
+  bytes.set(HSB_MAGIC);
+  new DataView(bytes.buffer).setUint32(8, 1, true);
+  bytes.set(new Uint8Array(await crypto.subtle.digest('SHA-256', zip.slice())), 24);
+  bytes.set(zip, HSB_HEADER_BYTES);
+  return bytes;
+}
+
+it('parses only project file keys, without changing the object prototype', () => {
+  const parsed = parseProjectFile(JSON.stringify(foreign));
+  expect(Object.keys(parsed).sort()).toEqual(Object.keys(portable).sort());
+  expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
+  expect(parsed.extraFiles).toEqual(portable.extraFiles);
+});
+
+it('writes a portable manifest before masking, leaving source bindings intact in memory', async () => {
+  const stringify = vi.spyOn(JSON, 'stringify');
+  try {
+    await packHsbProject({ project: foreign, midiTracks: {}, audio: null, background: null,
+      backgroundFiles: [], embeddedSamples: [], extraFiles: [], difficulties: [] });
+    const manifest = stringify.mock.calls.map(([value]) => value).find(value => value?.project);
+    expect(manifest.project).toEqual(portable);
+    expect(foreign.difficultySet.entries[0].sourceOsuFilename).toBe('original.osu');
+  } finally { stringify.mockRestore(); }
+});
+
+it('strips foreign fields from existing archives on unpack', async () => {
+  expect((await unpackHsbProject(await foreignArchive())).project).toEqual(portable);
+});
+
+it('keeps imported project and snapshot independent across startup cleanup', async () => {
+  const backend = createMemoryBackend();
+  const projectStore = new EditorProjectStore(backend);
+  const assetStore = new ProjectAssetStore(backend);
+  const beatmap = new EditorBeatmap(createEmptyBeatmapData());
+  const deps = {
+    projectStore, assetStore, beatmap, history: new EditorHistory(beatmap), player: { unload: vi.fn() },
+    projectIdRef: { current: null }, createdAtRef: { current: null }, sampleMapRef: { current: {} },
+    difficultySetRef: { current: null }, extraFilesRef: { current: [] }, setTrackName: vi.fn(),
+    setCurrentProjectId: vi.fn(), setNotice: vi.fn(), setDifficultySet: vi.fn(), setBackgroundBlob: vi.fn(),
+    clearEmbeddedSamples: vi.fn(), applyBeatmapData: vi.fn(),
+  } as unknown as ImportExportDeps;
+  const hook = renderExportHook(deps);
+  expect(await hook.doImportHsb(new File([await foreignArchive()], 'foreign.hsb'))).toBe('loaded');
+  const id = deps.projectIdRef.current!;
+  expect(id).not.toBe(foreign.id);
+  const reopened = new EditorProjectStore(backend);
+  await reopened.save({ ...portable, id: 'other' });
+  await startupLocalCache(reopened, assetStore);
+  for (const record of [await reopened.load(id), await reopened.loadSnapshot(id)]) {
+    expect(record).toEqual({ ...portable, id, updatedAt: expect.any(Number), unsavedChanges: false, extraFiles: [] });
+  }
+  expect(deps.setDifficultySet).toHaveBeenCalledWith(portable.difficultySet);
 });

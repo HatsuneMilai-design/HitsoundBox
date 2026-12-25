@@ -229,7 +229,7 @@ export function buildTimingPointUpdate<T extends TimingPointRowLike>(
   const changes: Partial<TimingPointRowLike> = {};
   if (finite(patch.time)) changes.time = patch.time;
   // Compare in editor units first: taking the reciprocal twice can lose a bit.
-  if (row.uninherited && finite(patch.bpm) && (!finite(row.beatLength) || row.beatLength <= 0 || clampBpm(patch.bpm) !== 60000 / row.beatLength)) {
+  if (row.uninherited && finite(patch.bpm) && (!finite(row.beatLength) || row.beatLength <= 0 || Math.abs(clampBpm(patch.bpm) - 60000 / row.beatLength) > 1e-6)) {
     changes.beatLength = beatLengthFromBpm(patch.bpm);
   }
   if (!row.uninherited && finite(patch.sv) && (!finite(row.beatLength) || row.beatLength >= 0 || clampSv(patch.sv) !== -100 / row.beatLength)) {
@@ -397,22 +397,57 @@ export function countRedLineLinkedContent(
   return { greenCount: greens.length, objectCount: objects.length, scope };
 }
 
+function redLineNeighbors(rows: readonly TimingPointRowLike[], targetRed: TimingPointRowLike) {
+  let prevRedTime = -Infinity;
+  let nextRedTime = Infinity;
+  let sameTimeRed = false;
+  for (const row of rows) {
+    if (row === targetRed || !row.uninherited || !finite(row.time)) continue;
+    if (row.time === targetRed.time) sameTimeRed = true;
+    else if (row.time < targetRed.time) prevRedTime = Math.max(prevRedTime, row.time);
+    else nextRedTime = Math.min(nextRedTime, row.time);
+  }
+  return { prevRedTime, nextRedTime, sameTimeRed };
+}
+
+export function hasRedLineBoundaryConflict(
+  rows: readonly TimingPointRowLike[], beforeRed: TimingPointRowLike, nextTime: number,
+): boolean {
+  const { prevRedTime, nextRedTime, sameTimeRed } = redLineNeighbors(rows, beforeRed);
+  return sameTimeRed || !finite(nextTime) || nextTime <= prevRedTime || nextTime >= nextRedTime;
+}
+
 export function buildRedLineSyncPlan<T extends TimingPointRowLike>(
   rows: readonly T[], hitObjects: readonly TimingLinkedObjectLike[], beforeRed: T, afterRed: T,
 ): RedLineSyncPlan<T> {
   const { scope, greens, objects } = linkedContent(rows, hitObjects, beforeRed);
-  const nextRedTime = scope.endTime;
-  let prevRedTime = -Infinity;
-  let sameTimeRed = false;
-  for (const row of rows) {
-    if (row === beforeRed || !row.uninherited || !finite(row.time)) continue;
-    if (row.time === beforeRed.time) sameTimeRed = true;
-    if (row.time < beforeRed.time) prevRedTime = Math.max(prevRedTime, row.time);
-  }
+  const { prevRedTime, nextRedTime, sameTimeRed } = redLineNeighbors(rows, beforeRed);
+  const isFirstRed = prevRedTime === -Infinity;
+  const prevIsFirstRed =
+    !isFirstRed && !rows.some((row) => row !== beforeRed && row.uninherited && finite(row.time) && row.time < prevRedTime);
   // Co-located reds do not uniquely own the original linked interval.
-  let crossedCount = sameTimeRed || afterRed.time <= prevRedTime || afterRed.time >= nextRedTime ? 1 : 0;
-  const outside = (time: number) => time < afterRed.time || time >= nextRedTime;
+  let crossedCount = !finite(afterRed.time) || sameTimeRed || afterRed.time <= prevRedTime || afterRed.time >= nextRedTime ? 1 : 0;
+  const outside = (time: number) => (!isFirstRed && time < afterRed.time) || time >= nextRedTime;
   const mappedTime = (time: number) => Math.round(mapTimeByRedLineChange(time, beforeRed, afterRed));
+  // Moving a non-first red earlier captures greens/objects that belonged to the previous red.
+  if (!isFirstRed && afterRed.time > prevRedTime && afterRed.time < beforeRed.time) {
+    for (const row of rows) {
+      if (!row.uninherited && finite(row.time) && row.time >= afterRed.time && row.time < beforeRed.time) {
+        crossedCount++;
+      }
+    }
+    for (const obj of hitObjects) {
+      if (!finite(obj.time)) continue;
+      const invadesStart = obj.time >= afterRed.time && obj.time < beforeRed.time;
+      const invadesTail =
+        (obj.kind === 'spinner' || obj.kind === 'slider') &&
+        (prevIsFirstRed || obj.time >= prevRedTime) &&
+        obj.time < afterRed.time &&
+        finite(obj.endTime) &&
+        obj.endTime >= afterRed.time;
+      if (invadesStart || invadesTail) crossedCount++;
+    }
+  }
   const greenUpdates = [];
   for (const row of greens) {
     const time = mappedTime(row.time);
@@ -422,17 +457,34 @@ export function buildRedLineSyncPlan<T extends TimingPointRowLike>(
   }
   const objectChanges: TimingObjectTimeChange[] = [];
   for (const obj of objects) {
-    const nextTime = Math.max(0, mappedTime(obj.time));
+    const rawNextTime = mappedTime(obj.time);
+    const nextTime = Math.max(0, rawNextTime);
     if (obj.kind === 'spinner') {
       const end = finite(obj.endTime) ? obj.endTime : obj.time;
+      const rawNextEnd = mappedTime(end);
       const minimumEnd = end > obj.time ? nextTime + 1 : nextTime;
-      const nextEnd = Math.max(minimumEnd, mappedTime(end));
-      if (outside(nextTime) || outside(nextEnd)) crossedCount++;
+      const nextEnd = Math.max(minimumEnd, rawNextEnd);
+      if (end >= nextRedTime || rawNextTime < 0 || rawNextEnd < 0 || outside(rawNextTime) || outside(nextEnd)) {
+        crossedCount++;
+      }
       if (nextTime !== obj.time || nextEnd !== end) {
         objectChanges.push({ id: obj.id, time: nextTime, endTime: nextEnd });
       }
+    } else if (obj.kind === 'slider') {
+      const hasEnd = finite(obj.endTime);
+      const rawNextEnd = hasEnd ? mappedTime(obj.endTime!) : rawNextTime;
+      if (
+        (hasEnd && obj.endTime! >= nextRedTime) ||
+        rawNextTime < 0 ||
+        (hasEnd && rawNextEnd < 0) ||
+        outside(rawNextTime) ||
+        (hasEnd && outside(rawNextEnd))
+      ) {
+        crossedCount++;
+      }
+      if (nextTime !== obj.time) objectChanges.push({ id: obj.id, time: nextTime });
     } else {
-      if (outside(nextTime)) crossedCount++;
+      if (rawNextTime < 0 || outside(rawNextTime)) crossedCount++;
       if (nextTime !== obj.time) objectChanges.push({ id: obj.id, time: nextTime });
     }
   }

@@ -428,4 +428,33 @@ describe('desktop updater', () => {
     });
     expect(isDesktopUpdateNotificationsEnabled()).toBe(false);
   });
+
+  it('coalesces concurrent downloadAndInstallUpdate invocations during confirm/install', async () => {
+    let finishConfirm!: (ok: boolean) => void;
+    const download = vi.fn().mockResolvedValue(undefined);
+    const install = vi.fn().mockResolvedValue(undefined);
+    const relaunch = vi.fn().mockResolvedValue(undefined);
+    const confirm = vi.fn(() => new Promise<boolean>((resolve) => { finishConfirm = resolve; }));
+
+    setUpdaterDepsForTests({
+      isTauri: () => true,
+      currentVersion: () => '1.0.0',
+      check: vi.fn().mockResolvedValue({ version: '1.5.0', download, install }),
+      checkFrontendOta: async () => null,
+      relaunch,
+    });
+
+    await checkForAppUpdate({ silent: false });
+    const first = downloadAndInstallUpdate(confirm);
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    // Re-entrant call while status is ready-to-install and awaiting confirmBeforeInstall
+    const second = downloadAndInstallUpdate(confirm);
+    finishConfirm(true);
+    await Promise.all([first, second]);
+
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(relaunch).toHaveBeenCalledTimes(1);
+  });
 });

@@ -403,12 +403,16 @@ export default function EventBeatmapReviewModule({
       vote: myNote?.vote ?? 'comment',
       reviewNote: myNote?.note ?? (user && sub.reviewer?.osuId === user.osu_id ? sub.reviewNote : ''),
     };
+    const isFinalizer = sub.canFinalize ?? canFinalizeAny;
     setReviewDrafts((prev) => ({ ...prev, [sub.id]: { ...(prev[sub.id] ?? draft), saving: true } }));
     try {
-      await reviewEventSubmissionApi(postId, sub.id, {
-        vote: draft.vote,
-        reviewNote: draft.reviewNote,
-      });
+      await reviewEventSubmissionApi(
+        postId,
+        sub.id,
+        isFinalizer
+          ? { reviewNote: draft.reviewNote }
+          : { vote: draft.vote, reviewNote: draft.reviewNote },
+      );
       toast.success('已保存我的审核意见');
       await onRefresh();
     } catch (e) {
@@ -872,26 +876,30 @@ export default function EventBeatmapReviewModule({
                     {sub.canReview && (
                       <div className="ne-review-panel">
                         <div className="ne-review-panel-head">
-                          <span className="ne-review-panel-title">我的审核</span>
-                          <div className="ne-review-seg" role="group" aria-label="个人表决">
-                            {(['comment', 'approve', 'reject'] as const).map((vt) => (
-                              <button
-                                key={vt}
-                                type="button"
-                                className={`ne-review-seg-btn is-vote-${vt} ${draft.vote === vt ? 'is-on' : ''}`}
-                                aria-pressed={draft.vote === vt}
-                                disabled={draft.saving}
-                                onClick={() =>
-                                  setReviewDrafts((prev) => ({
-                                    ...prev,
-                                    [sub.id]: { ...(prev[sub.id] ?? draft), vote: vt },
-                                  }))
-                                }
-                              >
-                                {VOTE_LABELS[vt]}
-                              </button>
-                            ))}
-                          </div>
+                          <span className="ne-review-panel-title">
+                            {canFinalize ? '审核评语' : '我的审核'}
+                          </span>
+                          {!canFinalize && (
+                            <div className="ne-review-seg" role="group" aria-label="个人表决">
+                              {(['comment', 'approve', 'reject'] as const).map((vt) => (
+                                <button
+                                  key={vt}
+                                  type="button"
+                                  className={`ne-review-seg-btn is-vote-${vt} ${draft.vote === vt ? 'is-on' : ''}`}
+                                  aria-pressed={draft.vote === vt}
+                                  disabled={draft.saving}
+                                  onClick={() =>
+                                    setReviewDrafts((prev) => ({
+                                      ...prev,
+                                      [sub.id]: { ...(prev[sub.id] ?? draft), vote: vt },
+                                    }))
+                                  }
+                                >
+                                  {VOTE_LABELS[vt]}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                           <button
                             type="button"
                             className="mq-btn mq-btn-primary ne-review-save"

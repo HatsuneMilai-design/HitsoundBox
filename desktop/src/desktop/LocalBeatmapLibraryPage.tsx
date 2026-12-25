@@ -1134,8 +1134,12 @@ export function LocalBeatmapLibraryPage() {
     [stopPreviewAudio],
   );
 
+  const openingInFlightRef = useRef(false);
+
   const handleOpenInEditor = useCallback(
     async (diff: LocalBeatmapDifficulty) => {
+      if (openingInFlightRef.current) return;
+      openingInFlightRef.current = true;
       stopPreviewAudio();
       setOpeningPath(diff.path);
       try {
@@ -1157,6 +1161,7 @@ export function LocalBeatmapLibraryPage() {
       } catch (err) {
         toast.error(err instanceof Error ? err.message : '打开本地谱面失败');
       } finally {
+        openingInFlightRef.current = false;
         setOpeningPath(null);
       }
     },

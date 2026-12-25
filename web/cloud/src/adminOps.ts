@@ -38,7 +38,7 @@ import {
   syncOfficialLibrary,
   ensureRecommendationComment,
 } from './db';
-import { json, requireAuth, requireRole, statusGuard, isSuperAdmin, canChangeLibraryStatus, errorResponse } from './guards';
+import { json, privateJson, requireAuth, requireRole, statusGuard, isSuperAdmin, canChangeLibraryStatus, errorResponse } from './guards';
 import { logAdminAction } from './libraries';
 import { pendingRevision, decideLibraryRevision } from './libraryRevisions';
 import { canSeeLibrary } from './guards';
@@ -148,7 +148,7 @@ async function probeR2Object(bucket: R2Bucket, key: string, format: string, size
 export async function apiAdminSettingsGet(request: Request, env: Env) {
   const a = await requireRole(request, env, 'admin');
   if ('res' in a) return a.res;
-  return json({ settings: await getAllSettings(env.DB) });
+  return privateJson({ settings: await getAllSettings(env.DB) });
 }
 
 /** 白名单校验的批量 upsert。Body: { key, value } 或 { settings: {k:v,…} }。 */
@@ -223,7 +223,7 @@ export async function apiAdminLibraries(request: Request, env: Env, url: URL) {
      LIMIT ${PAGE_CAP}`,
     args,
   );
-  return json({ libraries, total });
+  return privateJson({ libraries, total });
 }
 
 /** 隐藏/恢复。动官方库需要 superadmin。 */
@@ -280,7 +280,7 @@ export async function apiAdminFiles(request: Request, env: Env, url: URL) {
      ORDER BY f.id DESC LIMIT ${PAGE_CAP}`,
     args,
   );
-  return json({ files, total });
+  return privateJson({ files, total });
 }
 
 /** 删单个文件：普通库复制当前目录，官方 overlay 保留既有管理路径。 */
@@ -356,6 +356,8 @@ export async function apiAdminFileReplace(request: Request, env: Env) {
   const r = resolveFileKey(lib, filePath);
   if ('error' in r) return json({ error: r.error[1] }, r.error[0]);
   const buf = new Uint8Array(await file.arrayBuffer());
+  const problem = audioFileProblem(newExt, buf);
+  if (problem) return json({ error: problem }, 422);
   const duration = probeAudioDuration(newExt, buf, buf.byteLength);
   if (!lib.is_system) {
     try {
@@ -427,7 +429,7 @@ export async function apiAdminReviewList(request: Request, env: Env) {
      WHERE l.initializing=0 AND (l.verification_status = 'pending' OR r.id IS NOT NULL)
      ORDER BY submitted_at ASC, l.id ASC LIMIT ${PAGE_CAP}`,
   );
-  return json({ libraries });
+  return privateJson({ libraries });
 }
 
 export async function apiAdminReviewAction(request: Request, env: Env, seg: string) {
@@ -556,6 +558,22 @@ export async function apiReportCreate(request: Request, env: Env) {
   });
 }
 
+const D1_IN_CHUNK = 90;
+
+async function queryByIdChunks<T>(
+  db: Env['DB'],
+  ids: readonly number[],
+  buildSql: (placeholders: string) => string,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += D1_IN_CHUNK) {
+    const chunk = ids.slice(i, i + D1_IN_CHUNK);
+    const rows = await queryAll<T>(db, buildSql(chunk.map(() => '?').join(',')), chunk);
+    out.push(...rows);
+  }
+  return out;
+}
+
 export async function apiAdminReports(request: Request, env: Env, url: URL) {
   const a = await requireRole(request, env, 'admin');
   if ('res' in a) return a.res;
@@ -568,18 +586,40 @@ export async function apiAdminReports(request: Request, env: Env, url: URL) {
      ORDER BY r.id DESC LIMIT ${PAGE_CAP}`,
     hasFilter ? [status] : [],
   );
-  const reports = [];
+  const libIds = new Set<number>();
+  const commentIds = new Set<number>();
   for (const r of rows as any[]) {
+    const tid = Number(r.target_id);
+    if (!Number.isSafeInteger(tid) || tid <= 0) continue;
+    if (r.target_type === 'library') libIds.add(tid);
+    else if (r.target_type === 'comment') commentIds.add(tid);
+  }
+  const [libRows, commentRows] = await Promise.all([
+    queryByIdChunks<{ id: number; library_name: string }>(
+      env.DB,
+      [...libIds],
+      (placeholders) => `SELECT id, library_name FROM libraries WHERE id IN (${placeholders})`,
+    ),
+    queryByIdChunks<{ id: number; content: string }>(
+      env.DB,
+      [...commentIds],
+      (placeholders) => `SELECT id, content FROM comments WHERE id IN (${placeholders})`,
+    ),
+  ]);
+  const libNames = new Map<number, string>(libRows.map((l) => [Number(l.id), String(l.library_name ?? '')]));
+  const commentContents = new Map<number, string>(commentRows.map((c) => [Number(c.id), String(c.content ?? '')]));
+  const reports = (rows as any[]).map((r) => {
+    const tid = Number(r.target_id);
     let target_label: string | null = null;
     if (r.target_type === 'library') {
-      target_label = ((await getLibrary(env.DB, Number(r.target_id))) as any)?.library_name ?? '(已删除)';
+      target_label = libNames.get(tid) ?? '(已删除)';
     } else if (r.target_type === 'comment') {
-      const c = await getComment(env.DB, Number(r.target_id));
-      target_label = c ? (c as any).content.slice(0, 50) : '(已删除)';
+      const content = commentContents.get(tid);
+      target_label = content !== undefined ? content.slice(0, 50) : '(已删除)';
     }
-    reports.push({ ...r, target_label });
-  }
-  return json({ reports });
+    return { ...r, target_label };
+  });
+  return privateJson({ reports });
 }
 
 /** resolve | dismiss | hide（hide 同时下架目标）。 */
@@ -652,7 +692,7 @@ export async function apiAdminComments(request: Request, env: Env, url: URL) {
      ORDER BY c.id DESC LIMIT ${PAGE_CAP}`,
     args,
   );
-  return json({ comments });
+  return privateJson({ comments });
 }
 
 export async function apiAdminCommentStatus(request: Request, env: Env, seg: string) {
@@ -846,11 +886,11 @@ export async function apiAdminStorage(request: Request, env: Env) {
   let entry = cache.get(a.user.id);
   if (!entry) cache.set(a.user.id, entry = { expiresAt: 0 });
   const refresh = new URL(request.url).searchParams.get('refresh') === '1';
-  if (!refresh && entry.value && entry.expiresAt > Date.now()) return json(entry.value);
+  if (!refresh && entry.value && entry.expiresAt > Date.now()) return privateJson(entry.value);
   const value = await computeAdminStorage(env);
   entry.value = value;
   entry.expiresAt = Date.now() + ADMIN_STORAGE_TTL_MS;
-  return json(value);
+  return privateJson(value);
 }
 
 export async function apiAdminCleanTmp(request: Request, env: Env) {

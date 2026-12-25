@@ -217,7 +217,15 @@ export default function LibraryPage() {
             </header>
             <button className="home-directory-trigger" data-tour="home-directory-trigger" onClick={() => directoryDialog.current?.showModal()} aria-haspopup="dialog"><FolderOpen size={18} /><span>{selectedCategory?.split('/').at(-1) || '选择音效目录'}</span><ChevronDown size={17} /></button>
             <div className={`home-library-split${searchActive ? ' home-search-active' : ''}`} style={{ '--home-tree-width': `${sidebar.width}px` } as CSSProperties}>
-              <dialog ref={directoryDialog} className="home-directory-dialog" aria-label="声音目录">
+              <dialog
+                ref={directoryDialog}
+                className="home-directory-dialog"
+                aria-label="声音目录"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) directoryDialog.current?.close();
+                }}
+              >
+                <div className="home-directory-handle" aria-hidden="true" />
                 <button className="home-directory-close" onClick={() => directoryDialog.current?.close()} aria-label="关闭声音目录"><X size={20} /></button>
               <CategoryTree key={searchIdentity} embedded loadLibraries={false} searchTarget={searchTarget} resultsTarget={resultsTarget} initialQuery={globalQuery} onQueryChange={setGlobalQuery} initialFilters={searchFilters} onFiltersChange={setSearchFilters} onSearchActiveChange={active => setSearchState({ identity: searchIdentity, active })} />
               </dialog>

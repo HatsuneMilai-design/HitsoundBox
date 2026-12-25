@@ -18,11 +18,17 @@ import {
   USER_ROLES,
   USER_STATUSES,
 } from './db';
-import { json, requireRole, isSuperAdmin } from './guards';
+import { json, privateJson, requireRole, isSuperAdmin } from './guards';
 import { logAdminAction } from './libraries';
 import { readBoundedBody } from './bodyLimit';
 import { revokeSiteEventsForUser } from './siteEvents';
-import type { Env } from './env';
+import { parseIdList, type Env } from './env';
+
+function isProtectedSuperAdmin(env: Env, target: any): boolean {
+  if (isSuperAdmin(target)) return true;
+  const osuId = Number(target?.osu_id);
+  return Number.isSafeInteger(osuId) && osuId > 0 && parseIdList(env.OSU_SUPER_ADMINS).includes(osuId);
+}
 
 async function bodyJson(request: Request): Promise<any> {
   try {
@@ -39,7 +45,7 @@ export async function apiAdminLogs(request: Request, env: Env, url: URL) {
   if ('res' in a) return a.res;
   const raw = Number(url.searchParams.get('limit') ?? 200);
   const limit = Number.isFinite(raw) ? raw : 200;
-  return json({ logs: await listAdminActions(env.DB, limit) });
+  return privateJson({ logs: await listAdminActions(env.DB, limit) });
 }
 
 // ── I1-3: dashboard ──────────────────────────────────────────────────────────
@@ -86,7 +92,7 @@ export async function apiAdminDashboard(request: Request, env: Env) {
     comments: (await one('SELECT COUNT(*) AS c FROM comments')).c,
     reports: (await one(`SELECT COUNT(*) AS c FROM reports WHERE status = 'open'`)).c,
   };
-  return json({
+  return privateJson({
     totals,
     trends: {
       users: await trend14(env.DB, 'users'),
@@ -134,7 +140,7 @@ export async function apiAdminUsers(request: Request, env: Env, url: URL) {
      ORDER BY u.id ASC LIMIT ${PAGE_SIZE} OFFSET ${(page - 1) * PAGE_SIZE}`,
     args,
   );
-  return json({ users, total, page, pageSize: PAGE_SIZE });
+  return privateJson({ users, total, page, pageSize: PAGE_SIZE });
 }
 
 /** 改角色：仅 superadmin；不能改自己；不能动其他 superadmin。 */
@@ -147,7 +153,7 @@ export async function apiAdminUserRole(request: Request, env: Env, seg: string) 
   const role = String((await bodyJson(request))?.role ?? '');
   if (!USER_ROLES.includes(role)) return json({ error: '非法角色' }, 422);
   if ((target as any).id === a.user.id) return json({ error: '不能修改自己的角色' }, 403);
-  if ((target as any).role === 'superadmin') {
+  if (isProtectedSuperAdmin(env, target)) {
     return json({ error: '不能修改其他超级管理员' }, 403);
   }
   const before = (target as any).role ?? 'user';
@@ -177,7 +183,7 @@ export async function apiAdminUserStatus(request: Request, env: Env, seg: string
   if (!USER_STATUSES.includes(status)) return json({ error: '非法状态' }, 422);
   const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
   if ((target as any).id === a.user.id) return json({ error: '不能修改自己的状态' }, 403);
-  if ((target as any).role === 'superadmin' && !isSuperAdmin(a.user)) {
+  if (isProtectedSuperAdmin(env, target) && !isSuperAdmin(a.user)) {
     return json({ error: '只有超级管理员可以操作超级管理员' }, 403);
   }
   if ((status === 'banned' || status === 'suspended') && !reason) {

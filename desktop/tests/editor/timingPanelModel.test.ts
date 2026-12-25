@@ -12,7 +12,7 @@ import {
   buildNewTimingRow, buildTimeOffsetUpdate, buildTimingListItems, buildTimingPointUpdate,
   buildToggleInheritedRow, clampBpm, clampMeter, clampSv, clampTimingSampleIndex,
   clampTimingVolume, computeTimingBatchSummary, reconcileTimingSelection,
-  buildRedLineSyncPlan, countRedLineLinkedContent, isTimeInRedLineScope, mapTimeByRedLineChange,
+  buildRedLineSyncPlan, countRedLineLinkedContent, hasRedLineBoundaryConflict, isTimeInRedLineScope, mapTimeByRedLineChange,
   resolveTimingRowKeys, resolveTimingSelectionClick, selectAllVisibleTimings, svFromBeatLength,
 } from '@/editor/timing/timingPanelModel';
 
@@ -326,12 +326,81 @@ describe('red line synchronization', () => {
       .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 4 });
   });
 
-  it('checks the lower bound for content before the first red, allowing equality', () => {
+  it('allows content before the first red line when moved forward without crossing negative time or next red', () => {
     const rows = [red, point(99, false), point(100, false)];
     expect(buildRedLineSyncPlan(rows, [{ ...slider, time: 99 }], red, { ...red, time: 120 }))
-      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 2 });
+      .toMatchObject({
+        hasBoundaryCrossing: false,
+        crossedCount: 0,
+        objectChanges: [{ id: 's', time: 119 }],
+      });
     expect(buildRedLineSyncPlan([red, green], [slider], red, { ...red, time: 120 }))
       .toMatchObject({ hasBoundaryCrossing: false, crossedCount: 0 });
+  });
+
+  it('ignores floating-point BPM noise within 1e-6 so fractional green lines are not rounded', () => {
+    expect(buildTimingPointUpdate(point(100, true, { beatLength: 500 }), { bpm: 119.99999999999999 })).toBeNull();
+    expect(buildTimingPointUpdate(point(100, true, { beatLength: 500 }), { bpm: 120.001 })).not.toBeNull();
+  });
+
+  it('flags red line boundary conflict helper for overlap and neighbor crossing', () => {
+    const rows = [point(0, true), point(100, true), point(1000, true)];
+    expect(hasRedLineBoundaryConflict(rows, rows[1], 0)).toBe(true);
+    expect(hasRedLineBoundaryConflict(rows, rows[1], -10)).toBe(true);
+    expect(hasRedLineBoundaryConflict(rows, rows[1], 1000)).toBe(true);
+    expect(hasRedLineBoundaryConflict(rows, rows[1], 1200)).toBe(true);
+    expect(hasRedLineBoundaryConflict(rows, rows[1], 500)).toBe(false);
+  });
+
+  it('rejects moving a non-first red earlier when it invades greens or objects of the previous red', () => {
+    const prev = point(0, true);
+    const second = point(2000, true);
+    const rows = [prev, point(1600, false), second, point(2100, false)];
+    const objects = [
+      { id: 'c-prev', kind: 'circle' as const, time: 1800 },
+      { id: 's-tail', kind: 'slider' as const, time: 1200, endTime: 1650 },
+      { id: 'c-next', kind: 'circle' as const, time: 2300 },
+    ];
+    expect(buildRedLineSyncPlan(rows, objects, second, { ...second, time: 1500 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 3 });
+  });
+
+  it('rejects negative mapped object times instead of silently clamping to 0 ms', () => {
+    const r = point(100, true);
+    const objects = [
+      { id: 'c1', kind: 'circle' as const, time: 110 },
+      { id: 'c2', kind: 'circle' as const, time: 150 },
+      { id: 'sp', kind: 'spinner' as const, time: 170, endTime: 190 },
+    ];
+    expect(buildRedLineSyncPlan([r, point(110, false)], objects, r, { ...r, time: -100 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 3 });
+  });
+
+  it('rejects original cross-boundary spinner ends and slider ends crossing next red', () => {
+    const r0 = point(0, true);
+    const r2000 = point(2000, true);
+    const crossSpinner = { id: 'sp-cross', kind: 'spinner' as const, time: 1500, endTime: 2300 };
+    expect(buildRedLineSyncPlan([r0, r2000], [crossSpinner], r0, { ...r0, beatLength: 250 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    const sliderObj = { id: 'sl-cross', kind: 'slider' as const, time: 1500, endTime: 1900 };
+    expect(buildRedLineSyncPlan([r0, r2000], [sliderObj], r0, { ...r0, time: 200 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    const origSliderCross = { id: 'sl-orig', kind: 'slider' as const, time: 1500, endTime: 2100 };
+    expect(buildRedLineSyncPlan([r0, r2000], [origSliderCross], r0, { ...r0, beatLength: 250 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+  });
+
+  it('rejects spinner minimum-duration push across next red, pre-first-red tail invasion, and NaN red time', () => {
+    const start = point(0, true);
+    const next = point(1000, true);
+    expect(buildRedLineSyncPlan([start, next], [{ id: 'sp', kind: 'spinner', time: 0, endTime: 1 }], start, { ...start, time: 999, beatLength: 200 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    const prev = point(100, true);
+    const second = point(2000, true);
+    expect(buildRedLineSyncPlan([prev, second], [{ id: 'sl', kind: 'slider', time: 50, endTime: 1600 }], second, { ...second, time: 1500 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    expect(buildRedLineSyncPlan([start, next], [], start, { ...start, time: NaN }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
   });
 
   it.each([
@@ -342,12 +411,14 @@ describe('red line synchronization', () => {
     expect(plan.objectChanges).toEqual([{ id: 's', time: expected }]);
   });
 
-  it('includes content before the first red and preserves a compressed spinner duration', () => {
+  it('includes content before the first red and rejects negative mapped spinner times', () => {
     const spinner = { id: 'spin', kind: 'spinner' as const, time: 50, endTime: 51 };
     const plan = buildRedLineSyncPlan([point(-Infinity, true), { ...red }, red, point(50, false)],
       [spinner], red, { ...red, time: -10, beatLength: 1 });
     expect(plan.scope).toEqual({ startTime: -Infinity, endTime: Infinity });
     expect(plan.greenUpdates[0].after.time).toBe(-10);
+    expect(plan.hasBoundaryCrossing).toBe(true);
+    expect(plan.crossedCount).toBe(2); // 1 for co-located duplicate red + 1 for negative spinner
     expect(plan.objectChanges).toEqual([{ id: 'spin', time: 0, endTime: 1 }]);
   });
 

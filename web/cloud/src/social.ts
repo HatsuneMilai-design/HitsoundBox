@@ -36,6 +36,7 @@ import {
 import { commentsEnabled, ratingsEnabled } from './settings';
 import {
   json,
+  privateJson,
   requireAuth,
   requireWriter,
   statusGuard,
@@ -221,7 +222,7 @@ export async function apiFavoritesMine(request: Request, env: Env, url: URL) {
         SELECT target_type, target_id, instr(target_id, ':') AS sep
         FROM favorites WHERE user_id = ?
       )`, [...favoriteTargetArgs, a.user.id]);
-    return json({ keys: rows.map(r => r.key) });
+    return privateJson({ keys: rows.map(r => r.key) });
   }
   const typeQ = url.searchParams.get('type');
   const type = typeQ && FAVORITE_TYPES.has(typeQ) ? typeQ : null;
@@ -328,7 +329,7 @@ export async function apiFavoritesMine(request: Request, env: Env, url: URL) {
   const metadata=new Map(enriched.map(f=>[f.target_id,f]));
   grouped.file=grouped.file.map(f=>metadata.get(f.target_id) ?? f);
   const result = type ? { [type]: grouped[type] } : grouped;
-  if (!includeCounts) return json(result);
+  if (!includeCounts) return privateJson(result);
   const totals = await queryAll<{ target_type: 'library' | 'beatmap'; total: number }>(env.DB,
     "SELECT target_type, COUNT(*) AS total FROM favorites WHERE user_id = ? AND target_type IN ('library','beatmap') GROUP BY target_type", [a.user.id]);
   const counts = { library: 0, file: 0, beatmap: 0 };
@@ -340,7 +341,7 @@ export async function apiFavoritesMine(request: Request, env: Env, url: URL) {
       FROM favorites WHERE user_id = ? AND target_type = 'file'
     )`, [...favoriteTargetArgs, a.user.id]);
   counts.file = fileCount?.total ?? 0;
-  return json({ ...result, counts });
+  return privateJson({ ...result, counts });
 }
 
 // ── ratings ──────────────────────────────────────────────────────────────────
@@ -440,7 +441,7 @@ export async function apiFollowToggle(request: Request, env: Env) {
 export async function apiFollowsMine(request: Request, env: Env) {
   const a = await requireAuth(request, env);
   if ('res' in a) return a.res;
-  return json({ following: await listFollowees(env.DB, a.user.id) });
+  return privateJson({ following: await listFollowees(env.DB, a.user.id) });
 }
 
 // ── notifications ────────────────────────────────────────────────────────────
@@ -454,7 +455,7 @@ export async function apiNotifications(request: Request, env: Env) {
     console.error('[notifications] changelog sync failed', err);
   });
   const { items, unreadCount } = (await listNotifications(env.DB, a.user.id, 50))!;
-  return json({ notifications: items, unreadCount });
+  return privateJson({ notifications: items, unreadCount });
 }
 
 /** POST /api/notifications/read — { all: true } 或 { ids: [...] } */
@@ -585,7 +586,7 @@ async function boardBodyJson(request: Request): Promise<{ body: Record<string, u
 export async function apiBoardsMine(request: Request, env: Env) {
   const a = await requireAuth(request, env);
   if ('res' in a) return a.res;
-  return json({ boards: await listBoards(env.DB, a.user.id) });
+  return privateJson({ boards: await listBoards(env.DB, a.user.id) });
 }
 
 /** POST /api/boards */

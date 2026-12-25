@@ -42,7 +42,7 @@ describe('面向大众的完整更新记录', () => {
     for (const entry of CHANGELOG) {
       expect(entry.title.length).toBeGreaterThan(2); expect(entry.items.length).toBeGreaterThan(0);
       expect(['feature','improvement','fix']).toContain(entry.kind);
-      if (entry.date !== null) expect(entry.date).toMatch(/^2026-\d{2}-\d{2}$/);
+      if (entry.date !== null) expect(entry.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       if (entry.time !== null) expect(entry.time).toMatch(/^\d{2}:\d{2}:\d{2}$/);
       if (entry.timeSource === 'unknown') expect(entry.time).toBeNull();
       if (entry.date === null) expect(entry.timeSource).toBe('unknown');

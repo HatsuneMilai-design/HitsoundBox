@@ -23,8 +23,10 @@ async function parseResponse<T>(res: Response, fallbackMessage: string): Promise
 
 function isDesktopLoopbackProxy(): boolean {
   try {
-    const win = globalThis.window as { hitsoundboxDesktop?: { localServer?: boolean } } | undefined;
-    return Boolean(win?.hitsoundboxDesktop?.localServer);
+    const win = globalThis.window as {
+      hitsoundboxDesktop?: { shell?: { localServer?: boolean }; localServer?: boolean };
+    } | undefined;
+    return Boolean(win?.hitsoundboxDesktop?.shell?.localServer ?? win?.hitsoundboxDesktop?.localServer);
   } catch {
     return false;
   }

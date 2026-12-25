@@ -413,7 +413,12 @@ it('admits reviewers on a cold queue schema and reserves the last image slot ato
     return f.call('POST', '/media', who, form);
   };
   expect((await upload('other')).status).toBe(403);
+  const { ensureModQueueSchema } = await import('../../cloud/src/modQueues');
+  await ensureModQueueSchema(f.db);
   f.sqlite.exec("INSERT INTO mod_queues(user_id,created_at,updated_at) VALUES(4,1,1)");
+  // Empty self-created mod queue must not unlock 100 MiB event_media upload.
+  expect((await upload('other')).status).toBe(403);
+  f.sqlite.exec("INSERT INTO mod_queue_submissions(id,queue_user_id,submitter_id,source_type,created_at,updated_at) VALUES('sub-other',4,2,'link',1,1)");
   expect((await upload('other')).status).toBe(201);
   const insert = f.sqlite.prepare("INSERT INTO event_media VALUES(?,?,'image/png',1,3,0)");
   for (let i = 0; i < 49; i++) insert.run('id' + i, 'key' + i);

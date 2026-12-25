@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { Zip, ZipPassThrough } from 'fflate';
 import { toast } from 'sonner';
-import { entryUrl, fetchLibraryDetail } from '@/lib/api';
+import { apiSessionVersion, entryUrl, fetchLibraryDetail, fetchPublicUserApi } from '@/lib/api';
 import { OFFICIAL_STABLE_SOUNDS, STABLE_INDEX_PREFIX } from '@/lib/officialStable';
 import { DRUM_LIBRARY_ROOT, loadBuiltinDrumsLibrary } from '@/lib/builtinDrums';
 import { useStore } from '@/store';
@@ -10,7 +10,13 @@ import type { CommunityLibrary, SoundEntry } from '@/types';
 export type UserSoundDownloadTarget =
   | { kind: 'official'; username: string }
   | { kind: 'site'; username: string; categoryPrefix?: string }
-  | { kind: 'user'; username: string; libraries: readonly CommunityLibrary[] };
+  | {
+      kind: 'user';
+      username: string;
+      libraries: readonly CommunityLibrary[];
+      osuId?: number;
+      librariesTotal?: number;
+    };
 
 export interface UserSoundDownloadItem {
   url: string;
@@ -88,6 +94,8 @@ export interface NativeUserSoundDownloader {
 const DOWNLOAD_CONCURRENCY = 6;
 const METADATA_CONCURRENCY = 4;
 const MAX_RETRIES = 2;
+const PROFILE_LIBRARIES_PAGE_LIMIT = 200;
+const PROFILE_LIBRARIES_MAX_EXTRA_PAGES = 50;
 const RESERVED_WINDOWS_NAMES = new Set([
   'CON',
   'PRN',
@@ -397,9 +405,64 @@ async function fetchSoundBytesWithRetry(url: string, signal: AbortSignal): Promi
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? '下载失败'));
 }
 
+async function resolveAllUserTargetLibraries(
+  target: Extract<UserSoundDownloadTarget, { kind: 'user' }>,
+  signal: AbortSignal,
+  session = apiSessionVersion(),
+): Promise<readonly CommunityLibrary[]> {
+  const allLibraries: CommunityLibrary[] = [...target.libraries];
+  const seenIds = new Set(allLibraries.map((lib) => lib.id));
+  let expectedTotal = Math.max(allLibraries.length, target.librariesTotal ?? allLibraries.length);
+  if (target.osuId == null || expectedTotal <= allLibraries.length) {
+    return allLibraries;
+  }
+
+  let offset = allLibraries.length;
+  let reachedEnd = false;
+  for (let page = 0; page < PROFILE_LIBRARIES_MAX_EXTRA_PAGES && allLibraries.length < expectedTotal; page++) {
+    if (signal.aborted || apiSessionVersion() !== session) {
+      throw new DOMException('已取消下载', 'AbortError');
+    }
+    const profile = await fetchPublicUserApi(target.osuId, {
+      librariesOffset: offset,
+      librariesLimit: PROFILE_LIBRARIES_PAGE_LIMIT,
+      signal,
+    });
+    if (signal.aborted || apiSessionVersion() !== session) {
+      throw new DOMException('已取消下载', 'AbortError');
+    }
+    const batch = profile.libraries ?? [];
+    if (batch.length === 0) {
+      reachedEnd = true;
+      break;
+    }
+    let added = 0;
+    for (const lib of batch) {
+      if (seenIds.has(lib.id)) continue;
+      seenIds.add(lib.id);
+      allLibraries.push(lib);
+      added++;
+    }
+    offset += batch.length;
+    if (typeof profile.libraries_total === 'number' && Number.isFinite(profile.libraries_total)) {
+      expectedTotal = Math.max(allLibraries.length, profile.libraries_total);
+      emitState({ librariesTotal: expectedTotal });
+    }
+    if (added === 0 || batch.length < PROFILE_LIBRARIES_PAGE_LIMIT || offset >= expectedTotal) {
+      reachedEnd = true;
+      break;
+    }
+  }
+  if (!reachedEnd && allLibraries.length < expectedTotal) {
+    throw new Error('该用户的音效库数量过多，未能完整拉取全部音效库列表');
+  }
+  return allLibraries;
+}
+
 async function resolveLibraryFilesForTarget(
   target: UserSoundDownloadTarget,
   signal: AbortSignal,
+  session = apiSessionVersion(),
 ): Promise<Record<number, readonly SoundEntry[]>> {
   if (target.kind === 'official' || target.kind === 'site') return {};
   const cached = useStore.getState().communityFiles;
@@ -426,10 +489,14 @@ async function resolveLibraryFilesForTarget(
 
   const worker = async () => {
     while (cursor < missing.length) {
-      if (signal.aborted) throw new DOMException('已取消下载', 'AbortError');
+      if (signal.aborted || apiSessionVersion() !== session) {
+        throw new DOMException('已取消下载', 'AbortError');
+      }
       const lib = missing[cursor++];
       const detail = await fetchLibraryDetail(lib.id);
-      if (signal.aborted) throw new DOMException('已取消下载', 'AbortError');
+      if (signal.aborted || apiSessionVersion() !== session) {
+        throw new DOMException('已取消下载', 'AbortError');
+      }
       const entries: SoundEntry[] = (detail.files ?? []).map((f) => ({
         name: f.filename,
         path: f.path,
@@ -443,6 +510,9 @@ async function resolveLibraryFilesForTarget(
         baseUrl: `/community/${lib.id}`,
       }));
       result[lib.id] = entries;
+      if (apiSessionVersion() !== session) {
+        throw new DOMException('已取消下载', 'AbortError');
+      }
       useStore.setState((s) => ({
         communityFiles: { ...s.communityFiles, [lib.id]: entries },
       }));
@@ -454,6 +524,9 @@ async function resolveLibraryFilesForTarget(
   await Promise.all(
     Array.from({ length: Math.min(METADATA_CONCURRENCY, missing.length) }, () => worker()),
   );
+  if (signal.aborted || apiSessionVersion() !== session) {
+    throw new DOMException('已取消下载', 'AbortError');
+  }
   return result;
 }
 
@@ -694,6 +767,7 @@ export async function startUserSoundDownload(target: UserSoundDownloadTarget): P
   }
 
   const jobId = ++activeJobId;
+  const session = apiSessionVersion();
   const controller = new AbortController();
   activeController = controller;
   const activeKey = targetActiveKey(target);
@@ -705,7 +779,8 @@ export async function startUserSoundDownload(target: UserSoundDownloadTarget): P
     username: target.username,
     mode,
     phase: 'preparing',
-    librariesTotal: target.kind === 'user' ? target.libraries.length : 1,
+    librariesTotal:
+      target.kind === 'user' ? Math.max(target.libraries.length, target.librariesTotal ?? target.libraries.length) : 1,
     librariesLoaded: target.kind === 'user' ? 0 : 1,
   });
 
@@ -714,20 +789,32 @@ export async function startUserSoundDownload(target: UserSoundDownloadTarget): P
     let items: UserSoundDownloadItem[];
     if (target.kind === 'site') {
       const library = await loadBuiltinDrumsLibrary(controller.signal);
-      if (jobId !== activeJobId) return;
+      if (jobId !== activeJobId || apiSessionVersion() !== session) return;
       if (controller.signal.aborted) {
         emitState({ phase: 'cancelled' });
         return;
       }
       items = buildSiteSoundDownloadPlan(library.sounds, target.categoryPrefix);
     } else {
-      filesByLibrary = await resolveLibraryFilesForTarget(target, controller.signal);
-      if (jobId !== activeJobId) return;
+      const resolvedTarget: UserSoundDownloadTarget =
+        target.kind === 'user'
+          ? {
+              ...target,
+              libraries: await resolveAllUserTargetLibraries(target, controller.signal, session),
+            }
+          : target;
+      if (jobId !== activeJobId || apiSessionVersion() !== session) return;
       if (controller.signal.aborted) {
         emitState({ phase: 'cancelled' });
         return;
       }
-      items = buildUserSoundDownloadPlan(target, filesByLibrary);
+      filesByLibrary = await resolveLibraryFilesForTarget(resolvedTarget, controller.signal, session);
+      if (jobId !== activeJobId || apiSessionVersion() !== session) return;
+      if (controller.signal.aborted) {
+        emitState({ phase: 'cancelled' });
+        return;
+      }
+      items = buildUserSoundDownloadPlan(resolvedTarget, filesByLibrary);
     }
     if (items.length === 0) {
       emitState(INITIAL_STATE);
@@ -737,7 +824,7 @@ export async function startUserSoundDownload(target: UserSoundDownloadTarget): P
 
     await runItems(jobId, target.username, activeKey, items, controller);
   } catch (err) {
-    if (jobId !== activeJobId) return;
+    if (jobId !== activeJobId || apiSessionVersion() !== session) return;
     if (isAbortError(err) || controller.signal.aborted) {
       emitState({ phase: 'cancelled' });
       toast.info('已取消下载');
@@ -803,6 +890,28 @@ export function dismissUserSoundDownload(): void {
   for (const listener of listeners) {
     listener();
   }
+}
+
+function resetUserSoundDownloadOnIdentityChange(): void {
+  activeController?.abort();
+  activeController = null;
+  activeJobId++;
+  if (currentState !== INITIAL_STATE) {
+    currentState = INITIAL_STATE;
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+}
+
+if (typeof useStore.subscribe === 'function') {
+  useStore.subscribe((state, previous) => {
+    const identity = (u: { id: number; role?: string; status?: string } | null) =>
+      u ? `${u.id}:${u.role ?? ''}:${u.status ?? ''}` : '';
+    if (identity(state.user) !== identity(previous.user)) {
+      resetUserSoundDownloadOnIdentityChange();
+    }
+  });
 }
 
 export async function openDownloadedUserSoundFolder(): Promise<void> {

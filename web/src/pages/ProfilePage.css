@@ -445,3 +445,68 @@
 @media (prefers-reduced-transparency: reduce) {
   .profile-hero, .profile-panel, .profile-empty, .profile-owned-library, .profile-library-grid [data-testid='library-card'] { background: #1a172b; -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
+
+/* ── M3 Compact（<600px）：按视口宽度生效的个人页单列排版 ───────────────── */
+@media (max-width: 599px) {
+  .profile-container {
+    width: calc(100% - 32px);
+    margin: 16px auto calc(var(--hsb-mobile-nav-height, 64px) + 32px);
+  }
+
+  .profile-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    margin-top: 20px;
+  }
+
+  .profile-hero {
+    padding: 20px;
+  }
+
+  .profile-identity {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+
+  .profile-avatar {
+    width: 72px;
+    height: 72px;
+  }
+
+  .profile-name-block,
+  .profile-identity-actions {
+    width: 100%;
+  }
+
+  .profile-identity-actions {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .profile-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .profile-panel {
+    padding: 16px;
+  }
+
+  .profile-favorite-groups,
+  .profile-library-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .profile-bio-input,
+  .profile-recommendation-form :is(input, textarea, select) {
+    font-size: 16px;
+  }
+
+  .profile-primary-action,
+  .profile-follow-action,
+  .profile-library-actions button {
+    min-height: 44px;
+  }
+}

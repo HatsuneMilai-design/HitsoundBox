@@ -122,3 +122,13 @@
 
 .editor-anchored-menu { position: fixed; left: -9999px; z-index: 80; min-width: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .editor-anchored-menu[data-side="above"] { transform-origin: bottom left; }
+
+@media (max-width: 599px) {
+  .editor-view .editor-main-header { flex-wrap: wrap; padding: 6px 8px; gap: 6px; }
+  .editor-view .editor-main-header .editor-nav-button,
+  .editor-view .editor-menu-trigger,
+  .editor-view .editor-mode-tabs > button { min-height: 40px; }
+  .editor-view .editor-timeline-row,
+  .editor-view .editor-timeline-volume-row,
+  .editor-view [data-testid='dock-workspace'] { margin-inline: 6px; }
+}

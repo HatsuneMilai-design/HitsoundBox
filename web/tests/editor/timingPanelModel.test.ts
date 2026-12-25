@@ -16,7 +16,7 @@ import {
   buildNewTimingRow, buildTimeOffsetUpdate, buildTimingListItems, buildTimingPointUpdate,
   buildToggleInheritedRow, clampBpm, clampMeter, clampSv, clampTimingSampleIndex,
   clampTimingVolume, computeTimingBatchSummary, reconcileTimingSelection,
-  buildRedLineSyncPlan, countRedLineLinkedContent, isTimeInRedLineScope, mapTimeByRedLineChange,
+  buildRedLineSyncPlan, countRedLineLinkedContent, hasRedLineBoundaryConflict, isTimeInRedLineScope, mapTimeByRedLineChange,
   resolveTimingRowKeys, resolveTimingSelectionClick, selectAllVisibleTimings, svFromBeatLength,
 } from '@/editor/timing/timingPanelModel';
 
@@ -265,7 +265,12 @@ describe('timing panel regressions', () => {
       act(() => { input.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
       expect(update).not.toHaveBeenCalled();
       act(() => byId('tp-tab-analyzer')!.click());
-      await act(async () => byId('ta-run-btn')!.click());
+      await act(async () => {
+        byId('ta-run-btn')!.click();
+        for (let i = 0; i < 20 && !byId('ta-result-bpm'); i++) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      });
       const bpmEl = byId<HTMLInputElement>('ta-result-bpm');
       const offsetEl = byId<HTMLInputElement>('ta-result-offset');
       expect(bpmEl?.tagName).toBe('INPUT');
@@ -378,7 +383,12 @@ describe('timing panel regressions', () => {
         getAudioBuffer: () => ({ sampleRate: 48000, duration: 6, numberOfChannels: 1, getChannelData: () => pcm }),
       })));
       act(() => byId('tp-tab-analyzer')!.click());
-      await act(async () => byId('ta-run-btn')!.click());
+      await act(async () => {
+        byId('ta-run-btn')!.click();
+        for (let i = 0; i < 20 && !byId('ta-result-bpm'); i++) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      });
       expect(byId('ta-apply-create')).toBeTruthy();
       expect(byId('ta-apply-update')).toBeNull();
       expect(byId('ta-apply-update-sync')).toBeNull();
@@ -428,12 +438,81 @@ describe('red line synchronization', () => {
       .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 4 });
   });
 
-  it('checks the lower bound for content before the first red, allowing equality', () => {
+  it('allows content before the first red line when moved forward without crossing negative time or next red', () => {
     const rows = [red, point(99, false), point(100, false)];
     expect(buildRedLineSyncPlan(rows, [{ ...slider, time: 99 }], red, { ...red, time: 120 }))
-      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 2 });
+      .toMatchObject({
+        hasBoundaryCrossing: false,
+        crossedCount: 0,
+        objectChanges: [{ id: 's', time: 119 }],
+      });
     expect(buildRedLineSyncPlan([red, green], [slider], red, { ...red, time: 120 }))
       .toMatchObject({ hasBoundaryCrossing: false, crossedCount: 0 });
+  });
+
+  it('ignores floating-point BPM noise within 1e-6 so fractional green lines are not rounded', () => {
+    expect(buildTimingPointUpdate(point(100, true, { beatLength: 500 }), { bpm: 119.99999999999999 })).toBeNull();
+    expect(buildTimingPointUpdate(point(100, true, { beatLength: 500 }), { bpm: 120.001 })).not.toBeNull();
+  });
+
+  it('flags red line boundary conflict helper for overlap and neighbor crossing', () => {
+    const rows = [point(0, true), point(100, true), point(1000, true)];
+    expect(hasRedLineBoundaryConflict(rows, rows[1], 0)).toBe(true);
+    expect(hasRedLineBoundaryConflict(rows, rows[1], -10)).toBe(true);
+    expect(hasRedLineBoundaryConflict(rows, rows[1], 1000)).toBe(true);
+    expect(hasRedLineBoundaryConflict(rows, rows[1], 1200)).toBe(true);
+    expect(hasRedLineBoundaryConflict(rows, rows[1], 500)).toBe(false);
+  });
+
+  it('rejects moving a non-first red earlier when it invades greens or objects of the previous red', () => {
+    const prev = point(0, true);
+    const second = point(2000, true);
+    const rows = [prev, point(1600, false), second, point(2100, false)];
+    const objects = [
+      { id: 'c-prev', kind: 'circle' as const, time: 1800 },
+      { id: 's-tail', kind: 'slider' as const, time: 1200, endTime: 1650 },
+      { id: 'c-next', kind: 'circle' as const, time: 2300 },
+    ];
+    expect(buildRedLineSyncPlan(rows, objects, second, { ...second, time: 1500 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 3 });
+  });
+
+  it('rejects negative mapped object times instead of silently clamping to 0 ms', () => {
+    const r = point(100, true);
+    const objects = [
+      { id: 'c1', kind: 'circle' as const, time: 110 },
+      { id: 'c2', kind: 'circle' as const, time: 150 },
+      { id: 'sp', kind: 'spinner' as const, time: 170, endTime: 190 },
+    ];
+    expect(buildRedLineSyncPlan([r, point(110, false)], objects, r, { ...r, time: -100 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 3 });
+  });
+
+  it('rejects original cross-boundary spinner ends and slider ends crossing next red', () => {
+    const r0 = point(0, true);
+    const r2000 = point(2000, true);
+    const crossSpinner = { id: 'sp-cross', kind: 'spinner' as const, time: 1500, endTime: 2300 };
+    expect(buildRedLineSyncPlan([r0, r2000], [crossSpinner], r0, { ...r0, beatLength: 250 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    const sliderObj = { id: 'sl-cross', kind: 'slider' as const, time: 1500, endTime: 1900 };
+    expect(buildRedLineSyncPlan([r0, r2000], [sliderObj], r0, { ...r0, time: 200 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    const origSliderCross = { id: 'sl-orig', kind: 'slider' as const, time: 1500, endTime: 2100 };
+    expect(buildRedLineSyncPlan([r0, r2000], [origSliderCross], r0, { ...r0, beatLength: 250 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+  });
+
+  it('rejects spinner minimum-duration push across next red, pre-first-red tail invasion, and NaN red time', () => {
+    const start = point(0, true);
+    const next = point(1000, true);
+    expect(buildRedLineSyncPlan([start, next], [{ id: 'sp', kind: 'spinner', time: 0, endTime: 1 }], start, { ...start, time: 999, beatLength: 200 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    const prev = point(100, true);
+    const second = point(2000, true);
+    expect(buildRedLineSyncPlan([prev, second], [{ id: 'sl', kind: 'slider', time: 50, endTime: 1600 }], second, { ...second, time: 1500 }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    expect(buildRedLineSyncPlan([start, next], [], start, { ...start, time: NaN }))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
   });
 
   it.each([
@@ -444,12 +523,14 @@ describe('red line synchronization', () => {
     expect(plan.objectChanges).toEqual([{ id: 's', time: expected }]);
   });
 
-  it('includes content before the first red and preserves a compressed spinner duration', () => {
+  it('includes content before the first red and rejects negative mapped spinner times', () => {
     const spinner = { id: 'spin', kind: 'spinner' as const, time: 50, endTime: 51 };
     const plan = buildRedLineSyncPlan([point(-Infinity, true), { ...red }, red, point(50, false)],
       [spinner], red, { ...red, time: -10, beatLength: 1 });
     expect(plan.scope).toEqual({ startTime: -Infinity, endTime: Infinity });
     expect(plan.greenUpdates[0].after.time).toBe(-10);
+    expect(plan.hasBoundaryCrossing).toBe(true);
+    expect(plan.crossedCount).toBe(2); // 1 for co-located duplicate red + 1 for negative spinner
     expect(plan.objectChanges).toEqual([{ id: 'spin', time: 0, endTime: 1 }]);
   });
 
@@ -551,7 +632,12 @@ describe('red line synchronization', () => {
       })));
 
       act(() => byId('tp-tab-analyzer').click());
-      await act(async () => byId('ta-run-btn').click());
+      await act(async () => {
+        byId('ta-run-btn').click();
+        for (let i = 0; i < 20 && !byId('ta-result-bpm'); i++) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      });
 
       act(() => {
         setInputValue(byId<HTMLInputElement>('ta-result-bpm'), '240');
@@ -652,6 +738,223 @@ describe('red line synchronization', () => {
         svInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
       });
       expect(onRemoveTimings).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('guards analyzer against non-first red, blocks overlapping plain apply, preserves tab state, reacts to audioOffsetMs, shows warnings, and allows follow-up sync', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const div = document.createElement('div');
+    const root = createRoot(div);
+    // Only 5 beats -> approximate status with warning.
+    const pcm = new Float32Array(48000 * 3);
+    for (let i = 0; i < 5; i++) pcm[i * 24000 + 4800] = 1;
+    const red1 = point(100, true, { id: 'r1', beatLength: 500 });
+    const green1 = point(300, false, { id: 'g1', beatLength: -50 });
+    const red2 = point(1000, true, { id: 'r2', beatLength: 400 });
+    const objects = [{ id: 'c1', kind: 'circle' as const, time: 300 }];
+    let currentRows: TimingPointRow[] = [red1, green1, red2];
+    const onUpdateTimings = vi.fn<
+      (
+        updates: readonly { before: TimingPointRow; after: TimingPointRow }[],
+        label: string,
+        objectChanges?: readonly { id: string; time: number; endTime?: number }[],
+      ) => void
+    >((updates) => {
+      currentRows = currentRows.map((row) => updates.find((u) => u.before === row)?.after ?? row);
+    });
+    const byId = <T extends HTMLElement = HTMLButtonElement>(id: string) =>
+      div.querySelector<T>(`[data-testid="${id}"]`);
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const render = (audioOffsetMs: number) =>
+      root.render(createElement(TimingPointsPanel, {
+        visible: true,
+        rows: currentRows,
+        hitObjects: objects,
+        usedIndices: [],
+        previewTime: -1,
+        getCurrentTimeMs: () => 0,
+        onSeekToTime: vi.fn(),
+        onAddTiming: vi.fn(),
+        onRemoveTimings: vi.fn(),
+        onUpdateTimings,
+        onDragBegin: vi.fn(),
+        onDragEnd: vi.fn(),
+        onSetPreviewTime: vi.fn(),
+        audioOffsetMs,
+        getAudioBuffer: () => ({ sampleRate: 48000, duration: 3, numberOfChannels: 1, getChannelData: () => pcm }),
+      }));
+
+    try {
+      act(() => render(21));
+      act(() => byId('tp-tab-analyzer')!.click());
+      await act(async () => byId('ta-run-btn')!.click());
+
+      // #9 approximate warning is shown.
+      expect(byId('ta-warning')).toBeTruthy();
+
+      // #8 audioOffsetMs change shifts unedited offsetInput.
+      const beforeOffset = Number(byId<HTMLInputElement>('ta-result-offset')!.value);
+      act(() => render(0));
+      const afterOffset = Number(byId<HTMLInputElement>('ta-result-offset')!.value);
+      expect(afterOffset - beforeOffset).toBe(21);
+
+      // #7 switching to points tab and back preserves analyzer result.
+      act(() => byId('tp-tab-points')!.click());
+      expect(byId('timing-analyzer-panel')).toBeNull();
+      act(() => byId('tp-tab-analyzer')!.click());
+      expect(byId('ta-result-card')).toBeTruthy();
+      expect(Number(byId<HTMLInputElement>('ta-result-offset')!.value)).toBe(afterOffset);
+
+      // #1 selecting non-first red line blocks applying whole-song Offset.
+      act(() => byId('tp-tab-points')!.click());
+      act(() => byId('tp-panel-row-r:1000#1')!.click());
+      act(() => byId('tp-tab-analyzer')!.click());
+      expect(byId('ta-non-first-red-notice')).toBeTruthy();
+      expect(byId<HTMLButtonElement>('ta-apply-update')!.disabled).toBe(true);
+      expect(byId<HTMLButtonElement>('ta-apply-update-sync')!.disabled).toBe(true);
+
+      // Switch back to first red line.
+      act(() => byId('tp-tab-points')!.click());
+      act(() => byId('tp-panel-row-r:100#1')!.click());
+      act(() => byId('tp-tab-analyzer')!.click());
+      expect(byId('ta-non-first-red-notice')).toBeNull();
+
+      // #2 plain apply crossing/overlapping next red line is blocked.
+      act(() => {
+        setInputValue(byId<HTMLInputElement>('ta-result-bpm')!, '240');
+        setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '1000');
+      });
+      act(() => byId('ta-apply-update')!.click());
+      expect(onUpdateTimings).not.toHaveBeenCalled();
+      expect(byId('ta-action-hint')!.textContent).toMatch(/跨越或重叠相邻红线/);
+
+      // #10 plain apply followed by sync still aligns green & object.
+      act(() => setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '150'));
+      act(() => byId('ta-apply-update')!.click());
+      expect(onUpdateTimings).toHaveBeenCalledTimes(1);
+      act(() => render(0));
+      act(() => byId('ta-apply-update-sync')!.click());
+      expect(onUpdateTimings).toHaveBeenCalledTimes(2);
+      const [followUpdates, , followObjects] = onUpdateTimings.mock.calls[1];
+      expect(followUpdates).toHaveLength(1);
+      expect(followUpdates[0].after.time).toBe(250);
+      expect(followObjects).toEqual([{ id: 'c1', time: 250 }]);
+
+      // P2-3 multi-selecting multiple non-first red lines also blocks applying whole-song Offset.
+      const red3 = point(2000, true, { id: 'r3', beatLength: 400 });
+      currentRows = [currentRows[0], currentRows[1], red2, red3];
+      act(() => render(0));
+      act(() => byId('tp-tab-points')!.click());
+      act(() => byId('tp-panel-row-r:1000#1')!.click());
+      act(() => {
+        byId('tp-panel-row-r:2000#1')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+      });
+      act(() => byId('tp-tab-analyzer')!.click());
+      expect(byId('ta-non-first-red-notice')).toBeTruthy();
+      expect(byId<HTMLButtonElement>('ta-apply-update')!.disabled).toBe(true);
+      expect(byId<HTMLButtonElement>('ta-apply-update-sync')!.disabled).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps original baseline when editing after plain apply and rejects mismatched row ID', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const div = document.createElement('div');
+    const root = createRoot(div);
+    const pcm = new Float32Array(48000 * 3);
+    for (let i = 0; i < 5; i++) pcm[i * 24000 + 4800] = 1;
+    const red1 = point(100, true, { id: 'r1', beatLength: 500 });
+    const nextRed = point(1000, true, { id: 'r2', beatLength: 500 });
+    let objects: { id: string; kind: 'circle' | 'slider'; time: number; endTime?: number }[] = [
+      { id: 'c1', kind: 'circle', time: 300 },
+      { id: 'sl1', kind: 'slider', time: 400, endTime: 700 },
+    ];
+    let currentRows: TimingPointRow[] = [red1, nextRed];
+    const onUpdateTimings = vi.fn<
+      (
+        updates: readonly { before: TimingPointRow; after: TimingPointRow }[],
+        label: string,
+        objectChanges?: readonly { id: string; time: number; endTime?: number }[],
+      ) => void
+    >((updates) => {
+      currentRows = currentRows.map((row) => updates.find((u) => u.before === row)?.after ?? row);
+    });
+    const byId = <T extends HTMLElement = HTMLButtonElement>(id: string) =>
+      div.querySelector<T>(`[data-testid="${id}"]`);
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const render = () =>
+      root.render(createElement(TimingPointsPanel, {
+        visible: true,
+        rows: currentRows,
+        hitObjects: objects,
+        usedIndices: [],
+        previewTime: -1,
+        getCurrentTimeMs: () => 0,
+        onSeekToTime: vi.fn(),
+        onAddTiming: vi.fn(),
+        onRemoveTimings: vi.fn(),
+        onUpdateTimings,
+        onDragBegin: vi.fn(),
+        onDragEnd: vi.fn(),
+        onSetPreviewTime: vi.fn(),
+        audioOffsetMs: 0,
+        getAudioBuffer: () => ({ sampleRate: 48000, duration: 3, numberOfChannels: 1, getChannelData: () => pcm }),
+      }));
+
+    try {
+      act(() => render());
+      act(() => byId('tp-tab-analyzer')!.click());
+      await act(async () => {
+        byId('ta-run-btn')!.click();
+        for (let i = 0; i < 20 && !byId('ta-result-bpm'); i++) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      });
+
+      // Plain apply 100/120 -> 150/240, then simulate re-derived slider endTime (700 -> 550).
+      act(() => {
+        setInputValue(byId<HTMLInputElement>('ta-result-bpm')!, '240');
+        setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '150');
+      });
+      act(() => byId('ta-apply-update')!.click());
+      objects = [
+        { id: 'c1', kind: 'circle', time: 300 },
+        { id: 'sl1', kind: 'slider', time: 400, endTime: 550 },
+      ];
+      act(() => render());
+
+      // P1-1: edit offset to 160 after plain apply, then sync -> must map from original 100/120 (300 -> 260, not 310).
+      act(() => setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '160'));
+      act(() => byId('ta-apply-update-sync')!.click());
+      expect(onUpdateTimings).toHaveBeenCalledTimes(2);
+      const [updates, , objChanges] = onUpdateTimings.mock.calls[1];
+      expect(updates[0].after.time).toBe(160);
+      expect(objChanges).toEqual([
+        { id: 'c1', time: 260 },
+        { id: 'sl1', time: 310 },
+      ]);
+
+      // P1-2: plain apply on r1, then swap row to r-other with identical time/beatLength -> sync must not reuse r1 baseline.
+      act(() => setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '170'));
+      act(() => byId('ta-apply-update')!.click());
+      expect(onUpdateTimings).toHaveBeenCalledTimes(3);
+      const rOther = point(170, true, { id: 'r-other', beatLength: updates[0].after.beatLength });
+      currentRows = [rOther, nextRed];
+      act(() => render());
+      act(() => byId('ta-apply-update-sync')!.click());
+      expect(onUpdateTimings).toHaveBeenCalledTimes(3);
+      expect(byId('ta-action-hint')!.textContent).toMatch(/一致/);
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();

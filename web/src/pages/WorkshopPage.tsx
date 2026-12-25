@@ -76,6 +76,7 @@ export default function WorkshopPage() {
   const [ready, setReady] = useState(false);
   const asset = currentTrack.sample, sample = currentTrack.buffer, selected = currentTrack.note;
   const [base, setBase] = useState(60);
+  const [mobileTab, setMobileTab] = useState<'workspace' | 'inspector' | 'keyboard'>('workspace');
   const [held, setHeld] = useState<number[]>([]);
   const [waveState, setWave] = useState<TrackWaveformState | null>(null);
   const wave = waveState?.key === trackWaveformKey(collectTrack(currentTrack)) ? waveState : null;
@@ -470,7 +471,7 @@ export default function WorkshopPage() {
             </> : <div className="workshop-sample">
               {asset && <div className="workshop-sample-info"><strong title={asset.name}>{asset.name}</strong><span>{sample ? `${sample.duration.toFixed(3)} 秒 · ${sample.numberOfChannels} 声道` : '请重新导入素材'}</span></div>}
               <button className="workshop-import" disabled={!!busy} title="WAV / OGG / MP3，最多 20 MiB、15 秒；更换当前音效素材" onClick={() => chooseFiles('replace')}><FolderOpen size={16} />{asset ? '更换音频文件' : '导入音频文件'}</button>
-              <button className="workshop-library-pick" disabled={!available} onClick={() => { setLibraryOpen(true); setLibraryFocus({ query: '', ts: Date.now(), focus: true }); libraryRef.current?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }}>从音效库选音</button>
+              <button className="workshop-library-pick" disabled={!available} onClick={() => { setMobileTab('workspace'); setLibraryOpen(true); setLibraryFocus({ query: '', ts: Date.now(), focus: true }); requestAnimationFrame(() => libraryRef.current?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })); }}>从音效库选音</button>
               {selectedSound && <><button className="workshop-library-pick" disabled={!!busy} onClick={() => void importAudio()}>使用首页选中音效</button><p>{selectedSound.name}</p></>}
               {busy === '正在导入音效…' && <button className="workshop-library-pick" onClick={cancelImport}>取消读取</button>}
               {sample && <div className="workshop-trim"><label>裁剪起点（秒）<input type="number" aria-label="裁剪起点（秒）" min={0} max={Number(sample.duration.toFixed(3))} step={.001} value={Number(p.start.toFixed(3))} onChange={event => { const start = Number(event.target.value); if (Number.isFinite(start) && start >= 0 && start <= p.end - .005) set({ start }); }} /></label><label>裁剪终点（秒）<input type="number" aria-label="裁剪终点（秒）" min={.005} max={Number(sample.duration.toFixed(3))} step={.001} value={Number(p.end.toFixed(3))} onChange={event => { const end = Math.min(sample.duration, Number(event.target.value)); if (Number.isFinite(end) && end >= p.start + .005) set({ end }); }} /></label></div>}
@@ -488,7 +489,7 @@ export default function WorkshopPage() {
         </details>
   </>;
 
-  return <div className="workshop-page" data-testid="workshop-page">
+  return <div className="workshop-page" data-testid="workshop-page" data-mobile-tab={mobileTab}>
     <TopBar />
     <main ref={scrollRef} className="workshop-scroll" onPointerDownCapture={event => beginRange(event.target)} onPointerUpCapture={() => dispatch({ type: 'end' })} onPointerCancelCapture={() => dispatch({ type: 'cancel' })}
       onKeyDownCapture={event => { if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) beginRange(event.target); }}
@@ -498,6 +499,11 @@ export default function WorkshopPage() {
           <div className="workshop-heading-actions" data-tour="workshop-export"><WorkshopCloudSave disabled={!available || !!busy || !!exportBusy || projectBusy || !!renderError} createSnapshot={createSnapshot} onBusyChange={setCloudBusy} currentTrack />
             <WorkshopExportButton mode={exportMode} label={exportUi.label} ariaLabel={exportUi.ariaLabel} disabled={exportUi.disabled} menuDisabled={exportUi.menuDisabled} status={exportUi.status} busy={exportUi.busy} onCancel={exportBusy ? cancelExport : undefined} onExport={() => void exportWav()} onModeChange={setExportMode} /></div>
         </header>
+        <div className="workshop-mobile-tabs" role="tablist" aria-label="音效工坊分区" data-testid="workshop-mobile-tabs">
+          <button type="button" role="tab" aria-selected={mobileTab === 'workspace'} onClick={() => setMobileTab('workspace')}>工作台</button>
+          <button type="button" role="tab" aria-selected={mobileTab === 'inspector'} onClick={() => setMobileTab('inspector')}>调参</button>
+          <button type="button" role="tab" aria-selected={mobileTab === 'keyboard'} onClick={() => setMobileTab('keyboard')}>琴键</button>
+        </div>
         <div className="workshop-body">
         <div className="workshop-workspace">
         <section className="workshop-rack workshop-panel" aria-labelledby="workshop-rack-title" data-tour="workshop-rack"><div className="workshop-rack-heading"><div className="workshop-rack-name"><h2 id="workshop-rack-title"><Layers size={17} />音效组合</h2><input aria-label="组合名称" maxLength={80} value={workspace.name} onChange={event => updateWorkspace({ type: 'rename', name: event.target.value })} /><span>{workspace.tracks.length} / {MAX_WORKSPACE_TRACKS}</span><WorkshopProjects disabled={!available || !!busy || !!exportBusy || cloudBusy} createSnapshot={() => workspaceDraft(workspaceRef.current)} onOpen={openProject} onBusyChange={projectActivity} /></div><div className="workshop-rack-actions"><button className="workshop-structural-history" disabled={!available || !structuralCounts.undo} onClick={structuralUndoOnce} title="撤销结构操作（增删轨 / 加入组合 / 换素材 / 顺序）" aria-label="撤销结构操作"><Undo2 size={14} /></button><button className="workshop-structural-history" disabled={!available || !structuralCounts.redo} onClick={structuralRedoOnce} title="重做结构操作" aria-label="重做结构操作"><Redo2 size={14} /></button><button disabled={!available || !!busy || atCapacity} onClick={addSynth}><Plus size={14} />合成音效</button><button disabled={!available || !!busy || atCapacity} onClick={() => chooseFiles('add')}><FolderOpen size={14} />添加音频</button><button className="workshop-combination-play" disabled={!available || !includedCount || mixPending || !!busy} onClick={() => void previewCombination()}><Play size={14} />{mixPending ? '正在准备…' : '试听组合成品'}</button><button disabled={!available || !includedCount || mixPending || !!busy} onClick={() => void previewCombination(true)}>组合旁路</button></div></div>

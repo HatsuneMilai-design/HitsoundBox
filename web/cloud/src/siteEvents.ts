@@ -10,7 +10,8 @@
 
 import type { Env } from './env';
 import { isAdmin, json, parseCookies, SESSION_COOKIE, sessionSubjectForStatus, statusGuard } from './guards';
-import { hashSessionToken } from './db';
+import { getLibrary, hashSessionToken } from './db';
+import { isPublicLibrary } from './publicLibraryPolicy';
 
 export type SiteEventScope =
   | 'libraries'
@@ -37,6 +38,8 @@ export interface SiteEventItem {
   loggedInOnly?: boolean;
   selfOnly?: boolean;
   targetUserId?: number;
+  allowAdmin?: boolean;
+  stripLibraryIdForOthers?: boolean;
 }
 
 export interface SiteEventWireItem {
@@ -435,17 +438,96 @@ export function dispatchMutationSiteEvents(
   if (!stub) return;
 
   const work = (async () => {
-    if (events.some(ev => ev.selfOnly)) {
-      const actor = await sessionSubjectForStatus(request, env).catch(err => {
+    let actorLoaded = false;
+    let actorId: number | null = null;
+    const loadActorId = async (): Promise<number | null> => {
+      if (actorLoaded) return actorId;
+      actorLoaded = true;
+      const actor = await sessionSubjectForStatus(request, env).catch((err) => {
         console.warn('[siteEvents] actor lookup failed', err);
         return null;
       });
-      const targetUserId = Number(actor?.id);
-      events = Number.isSafeInteger(targetUserId) && targetUserId > 0
-        ? events.map(ev => ev.selfOnly ? { ...ev, targetUserId } : ev)
-        : events.filter(ev => !ev.selfOnly);
+      const id = Number(actor?.id);
+      actorId = Number.isSafeInteger(id) && id > 0 ? id : null;
+      return actorId;
+    };
+
+    if (events.some((ev) => ev.selfOnly)) {
+      const targetUserId = await loadActorId();
+      events = targetUserId
+        ? events.map((ev) => (ev.selfOnly ? { ...ev, targetUserId } : ev))
+        : events.filter((ev) => !ev.selfOnly);
       if (!events.length) return;
     }
+
+    const libraryIds = [...new Set(events.map((ev) => ev.libraryId).filter((id): id is string => Boolean(id)))];
+    if (libraryIds.length > 0 && env.DB) {
+      const libById = new Map<string, any | null>();
+      for (const rawId of libraryIds) {
+        const numId = Number(rawId);
+        const lib =
+          Number.isSafeInteger(numId) && numId > 0
+            ? await getLibrary(env.DB, numId).catch((err) => {
+                console.warn('[siteEvents] library visibility lookup failed', err);
+                return null;
+              })
+            : null;
+        libById.set(rawId, lib ?? null);
+      }
+      const isAdminStatusHide = /^\/api\/admin\/libraries\/[^/]+\/status$/.test(path);
+      const isLibraryPatch = request.method.toUpperCase() === 'PATCH' && /^\/api\/libraries\/[^/]+$/.test(path);
+      const isLibraryDelete = request.method.toUpperCase() === 'DELETE' && /^\/api\/libraries\/[^/]+$/.test(path);
+      const isVisibilityOrStatusMutation = isAdminStatusHide || isLibraryPatch || isLibraryDelete;
+      const nextEvents: SiteEventItem[] = [];
+      for (const ev of events) {
+        if (!ev.libraryId) {
+          nextEvents.push(ev);
+          continue;
+        }
+        const lib = libById.get(ev.libraryId);
+        if (lib && isPublicLibrary(lib)) {
+          nextEvents.push(ev);
+          continue;
+        }
+        if (lib) {
+          const ownerId = Number(lib.owner_id);
+          const validOwner = Number.isSafeInteger(ownerId) && ownerId > 0 ? ownerId : undefined;
+          const stripForOthers = isAdminStatusHide || (isVisibilityOrStatusMutation && ev.scope === 'libraries');
+          if (lib.visibility !== 'public') {
+            if (validOwner !== undefined) {
+              nextEvents.push({
+                ...ev,
+                selfOnly: true,
+                targetUserId: validOwner,
+                ...(stripForOthers ? { stripLibraryIdForOthers: true } : {}),
+              });
+            } else if (stripForOthers) {
+              nextEvents.push({ scope: ev.scope });
+            }
+          } else {
+            nextEvents.push({
+              ...ev,
+              ...(validOwner !== undefined ? { targetUserId: validOwner } : {}),
+              allowAdmin: true,
+              ...(stripForOthers ? { stripLibraryIdForOthers: true } : {}),
+            });
+          }
+          continue;
+        }
+        // Library row no longer exists (e.g., DELETE /api/libraries/:id) or lookup unavailable:
+        // keep libraryId only for actor/admin and strip it for unauthorized/anonymous sockets.
+        const uid = await loadActorId();
+        nextEvents.push({
+          ...ev,
+          ...(uid !== null ? { targetUserId: uid } : {}),
+          allowAdmin: true,
+          stripLibraryIdForOthers: true,
+        });
+      }
+      events = nextEvents;
+      if (!events.length) return;
+    }
+
     await stub.fetch('https://site-events/emit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -612,8 +694,14 @@ export class SiteEventsDO {
           if (!ev || !ev.scope) continue;
           if (ev.adminOnly && !admin) continue;
           if (ev.loggedInOnly && userId === null) continue;
-          if (ev.selfOnly && !Number.isSafeInteger(ev.targetUserId)) continue;
-          if (ev.targetUserId !== undefined && userId !== ev.targetUserId) continue;
+          if (ev.selfOnly || ev.targetUserId !== undefined || ev.allowAdmin || ev.stripLibraryIdForOthers) {
+            const matchesTarget = Number.isSafeInteger(ev.targetUserId) && userId === ev.targetUserId;
+            const matchesAdmin = Boolean(ev.allowAdmin && admin);
+            if (!matchesTarget && !matchesAdmin) {
+              if (ev.stripLibraryIdForOthers) visible.push({ scope: ev.scope });
+              continue;
+            }
+          }
           visible.push(ev.libraryId ? { scope: ev.scope, libraryId: ev.libraryId } : { scope: ev.scope });
         }
         if (visible.length === 0) continue;

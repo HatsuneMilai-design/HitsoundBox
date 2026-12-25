@@ -595,4 +595,298 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     expect(rejected.ok).toBe(false);
     expect(rejected.message).toContain('其他难度已有后续修改');
   });
+
+  it('空操作不推进历史也不误撤前一步修改，跨难度预览后发生并发修改时拒绝覆盖', async () => {
+    const data = makeStdBeatmap('Normal');
+    data.hitObjects.push(createCircle({ x: 256, y: 192, time: 1000 }));
+    const beatmap = new EditorBeatmap(data);
+    const history = new EditorHistory(beatmap);
+    const store = new ProjectAssetStore(createMemoryBackend());
+
+    const step1 = await applyMascotEditProposal({
+      proposal: {
+        id: 'p1',
+        title: '加口哨音',
+        summary: ['加口哨'],
+        operations: [{ op: 'edit_objects', target: { kind: 'all' }, hitSound: { whistle: true } }],
+      },
+      beatmap,
+      history,
+      difficultySet: null,
+      projectId: null,
+      assetStore: store,
+      formatVersion: 14,
+      sampleMap: {},
+      selectedIds: [],
+      editMode: 'sound',
+      liveReadOnly: false,
+    });
+    expect(step1.result.ok).toBe(true);
+    expect(beatmap.objects[0].hitSound.whistle).toBe(true);
+    const revAfterStep1 = history.revision;
+
+    const noopRes = await applyMascotEditProposal({
+      proposal: {
+        id: 'p2',
+        title: '红线音量设 80',
+        summary: ['设音量 80'],
+        operations: [{ op: 'edit_timing_points', action: 'upsert_red', timeMs: 1000, volume: 80 }],
+      },
+      beatmap,
+      history,
+      difficultySet: null,
+      projectId: null,
+      assetStore: store,
+      formatVersion: 14,
+      sampleMap: {},
+      selectedIds: [],
+      editMode: 'sound',
+      liveReadOnly: false,
+    });
+    expect(noopRes.result.ok).toBe(false);
+    expect(noopRes.rollbackRecord).toBeUndefined();
+    expect(history.revision).toBe(revAfterStep1);
+    expect(beatmap.objects[0].hitSound.whistle).toBe(true);
+
+    const other = makeStdBeatmap('Hard');
+    let readCount = 0;
+    const racingStore = {
+      async loadDifficulty(_pid: string, _id: string) {
+        readCount += 1;
+        const copy = structuredClone(other);
+        if (readCount >= 2) copy.metadata.tags = 'concurrent-change';
+        return { kind: 'beatmap' as const, beatmap: copy, formatVersion: 14, sampleMap: {} };
+      },
+      async saveDifficulty() {
+        throw new Error('should not overwrite concurrent change');
+      },
+    } as unknown as ProjectAssetStore;
+
+    const diffSet: DifficultySet = {
+      currentId: 'd-cur',
+      entries: [
+        { id: 'd-cur', filename: 'Normal.osu', version: 'Normal', mode: 0, objectCount: 1 },
+        { id: 'd-other', filename: 'Hard.osu', version: 'Hard', mode: 0, objectCount: 0 },
+      ],
+    };
+
+    await expect(
+      applyMascotEditProposal({
+        proposal: {
+          id: 'p-race',
+          title: '同步元数据',
+          summary: ['同步 artist'],
+          operations: [{ op: 'sync_metadata', targetDifficulties: 'all', fields: ['artist'], overrides: { artist: 'NewArtist' } }],
+        },
+        beatmap,
+        history,
+        difficultySet: diffSet,
+        projectId: 'proj-race',
+        assetStore: racingStore,
+        formatVersion: 14,
+        sampleMap: {},
+        selectedIds: [],
+        editMode: 'sound',
+        liveReadOnly: false,
+      }),
+    ).rejects.toThrow('并发修改');
+  });
+});
+
+describe('multi-step working state', () => {
+  const copy = {
+    op: 'copy_hitsounds', sourceDifficulty: 'src', targetDifficulties: 'current',
+    includeTimingPoints: true, includeObjects: false, overwriteExisting: true,
+  } as const;
+
+  async function timingCase(operations: MascotEditProposal['operations']) {
+    const data = makeStdBeatmap('Hard');
+    const red = data.timingPoints[0];
+    const green = { ...red, uninherited: false, beatLength: -100, time: 1800 };
+    data.timingPoints.push({ ...green, time: 1200 }, { ...green, time: 1200 }, { ...red, time: 1500 }, green);
+    const source = makeStdBeatmap('Source');
+    source.timingPoints.push(...[1600, 1800].map(time => ({
+      ...green, time, sampleSet: 'drum' as const, sampleIndex: 7, volume: 55,
+    })));
+    const assetStore = new ProjectAssetStore(createMemoryBackend());
+    await assetStore.saveDifficulty('pid', 'src', { kind: 'beatmap', beatmap: source, formatVersion: 14, sampleMap: {} });
+    const beatmap = new EditorBeatmap(data);
+    const before = structuredClone(beatmap.data);
+    const history = new EditorHistory(beatmap);
+    const opts = {
+      proposal: { id: 'chain', title: 'chain', summary: [], operations },
+      difficultySet: { currentId: 'cur', entries: ['cur', 'src'].map(id => ({
+        id, filename: id + '.osu', version: id, mode: 0, objectCount: 0,
+      })) },
+      assetStore, projectId: 'pid', formatVersion: 14, sampleMap: {}, selectedIds: [],
+      editMode: 'sound' as const, liveReadOnly: false,
+    };
+    const preview = await previewMascotEditProposal({ ...opts, beatmap: beatmap.data });
+    expect(preview.preview.canApply).toBe(true);
+    expect(beatmap.data).toEqual(before);
+    const applied = await applyMascotEditProposal({ ...opts, beatmap, history });
+    expect(applied.result.ok).toBe(true);
+    const rows = structuredClone(beatmap.data.timingPoints);
+    expect(rows.filter(r => r.uninherited)).toEqual(before.timingPoints.filter(r => r.uninherited));
+    expect(new Set(rows.map(r => r.id)).size).toBe(rows.length);
+    history.undo();
+    expect(beatmap.data).toEqual(before);
+    expect(history.canUndo).toBe(false);
+    // New UUIDs are allocated independently on preview and commit.
+    const known = new Set(before.timingPoints.map(row => row.id));
+    const snapshot = (list: Readonly<typeof rows>) =>
+      list.map(row => known.has(row.id) ? row : { ...row, id: 'new' });
+    expect(snapshot(rows)).toEqual(snapshot(preview.currentTimingPoints!));
+    return { rows, before };
+  }
+
+  it('copies to the surviving green after overlap cleanup without targeting a red', async () => {
+    const { rows, before } = await timingCase([{ op: 'fix_issues', issueKinds: ['overlapping_green_lines'] }, copy]);
+    expect(rows.map(row => row.time)).toEqual([1000, 1200, 1500, 1600, 1800]);
+    expect(rows[4]).toEqual({ ...before.timingPoints[4], sampleSet: 'drum', sampleIndex: 7, volume: 55 });
+  });
+
+  it('edits both inserted and overwritten greens after copying', async () => {
+    const { rows, before } = await timingCase([copy,
+      { op: 'edit_timing_points', action: 'upsert_green', timeMs: 1600, volume: 30 },
+      { op: 'edit_timing_points', action: 'upsert_green', timeMs: 1800, volume: 40 },
+    ]);
+    expect(rows.slice(-2)).toMatchObject([
+      { id: expect.any(String), time: 1600, sampleSet: 'drum', sampleIndex: 7, volume: 30 },
+      { id: before.timingPoints[4].id, time: 1800, sampleSet: 'drum', sampleIndex: 7, volume: 40 },
+    ]);
+  });
+
+  it('re-copies after editing and deletes the updated lines in one transaction', async () => {
+    const { rows, before } = await timingCase([copy,
+      { op: 'edit_timing_points', action: 'upsert_green', timeMs: 1600, volume: 30 }, copy,
+      { op: 'edit_timing_points', action: 'delete', timeMs: 1600, lineKind: 'green' },
+      { op: 'edit_timing_points', action: 'delete', timeMs: 1800, lineKind: 'green' },
+    ]);
+    expect(rows).toEqual(before.timingPoints.slice(0, -1));
+  });
+
+  it('snaps circle, slider tail and both spinner times twice with one undo', async () => {
+    const data = makeStdBeatmap('Snap');
+    data.difficulty.sliderMultiplier = 1.4;
+    data.hitObjects.push(
+      createCircle({ id: 'c', time: 1140, x: 64, y: 64 }),
+      createSlider({ id: 'sl', time: 1500, x: 64, y: 64, spanCount: 1, pixelLength: 39.2,
+        curvePoints: [{ x: 64, y: 64 }, { x: 140, y: 64 }] }),
+      createSpinner({ id: 'sp', time: 2140, endTime: 3140 }),
+    );
+    const beatmap = new EditorBeatmap(data);
+    const before = structuredClone(beatmap.data);
+    const history = new EditorHistory(beatmap);
+    const proposal: MascotEditProposal = { id: 'snap', title: 'snap', summary: [],
+      operations: [4, 3].map(divisor => ({ op: 'snap_objects', divisors: [divisor],
+        includeSpinnerEnds: true, includeSliderTails: true })) };
+    const result = await applyMascotEditProposal({ proposal, beatmap, history, difficultySet: null, projectId: null,
+      assetStore: new ProjectAssetStore(createMemoryBackend()), formatVersion: 14, sampleMap: {},
+      selectedIds: [], editMode: 'objects', liveReadOnly: false });
+    expect(result.result.ok).toBe(true);
+    expect(beatmap.getObject('sl')).toMatchObject({ pixelLength: 46.6667 });
+    expect(beatmap.getObject('c')?.time).toBe(1167);
+    expect(beatmap.getObject('sp')).toMatchObject({ time: 2167, endTime: 3167 });
+    history.undo();
+    expect(beatmap.data).toEqual(before);
+    expect(history.canUndo).toBe(false);
+  });
+
+  it('preserves x/y offsets in raw .osu [Events] when replacing a background filename containing commas', () => {
+    const rawWithOffsets = [
+      'osu file format v14',
+      '',
+      '[Events]',
+      '//Background and Video events',
+      '0,0,"a,b,c.jpg",12,-34',
+      '',
+      '[HitObjects]',
+      '',
+    ].join('\r\n');
+    const patched = patchRawOsuText(rawWithOffsets, { backgroundFilename: 'next,bg.png' });
+    expect(patched).toContain('0,0,"next,bg.png",12,-34');
+    expect(patched).not.toContain('b,c.jpg');
+
+    const rawNoOffsets = [
+      'osu file format v14',
+      '',
+      '[Events]',
+      '0,0,"a,b.jpg"',
+      '',
+    ].join('\n');
+    const patchedNoOffsets = patchRawOsuText(rawNoOffsets, { backgroundFilename: 'clean.jpg' });
+    expect(patchedNoOffsets).toContain('0,0,"clean.jpg",0,0');
+  });
+
+  it('R-P1-3: sync_background 从含逗号背景文件名的 raw 难度读取时保留完整文件名而不截断', async () => {
+    const store = new ProjectAssetStore(createMemoryBackend());
+    const pid = 'proj-comma-bg-src';
+    const currentData = makeStdBeatmap('Insane');
+    currentData.events.background = 'old_bg.jpg';
+    const beatmap = new EditorBeatmap(currentData);
+    const history = new EditorHistory(beatmap);
+
+    const rawSrc = [
+      'osu file format v14',
+      '',
+      '[General]',
+      'Mode: 3',
+      '',
+      '[Events]',
+      '//Background and Video events',
+      '0,0,"bg,night.jpg",30,10',
+      '',
+      '[HitObjects]',
+      '',
+    ].join('\n');
+    await store.saveDifficulty(pid, 'd-raw-src', { kind: 'raw', text: rawSrc });
+
+    const rawDst = [
+      'osu file format v14',
+      '',
+      '[Events]',
+      '0,0,"old,target.png",5,-8',
+      '',
+    ].join('\n');
+    await store.saveDifficulty(pid, 'd-raw-dst', { kind: 'raw', text: rawDst });
+
+    const difficultySet: DifficultySet = {
+      currentId: 'd-insane',
+      entries: [
+        { id: 'd-insane', version: 'Insane', mode: 0, objectCount: 0, filename: 'insane.osu' },
+        { id: 'd-raw-src', version: '4K HD', mode: 3, objectCount: 0, filename: 'mania.osu' },
+        { id: 'd-raw-dst', version: 'Taiko', mode: 1, objectCount: 0, filename: 'taiko.osu' },
+      ],
+    };
+
+    const proposal: MascotEditProposal = {
+      id: 'prop-comma-bg',
+      title: '同步含逗号背景图',
+      summary: ['从 4K HD 同步背景到全难度'],
+      operations: [{ op: 'sync_background', sourceDifficulty: '4K HD', targetDifficulties: 'all' }],
+    };
+
+    const { result } = await applyMascotEditProposal({
+      proposal,
+      beatmap,
+      history,
+      difficultySet,
+      projectId: pid,
+      assetStore: store,
+      formatVersion: 14,
+      sampleMap: {},
+      selectedIds: [],
+      editMode: 'sound',
+      liveReadOnly: false,
+    });
+    expect(result.ok).toBe(true);
+    expect(beatmap.data.events.background).toBe('bg,night.jpg');
+
+    const updatedRawDst = await store.loadDifficulty(pid, 'd-raw-dst');
+    expect(updatedRawDst?.kind).toBe('raw');
+    if (updatedRawDst?.kind === 'raw') {
+      expect(updatedRawDst.text).toContain('0,0,"bg,night.jpg",5,-8');
+    }
+  });
 });

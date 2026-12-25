@@ -133,6 +133,7 @@ function parseMpegLayer3Frame(
   sampleRate: number;
   samplesPerFrame: number;
   frameLength: number;
+  crcBytes: number;
   sideInfoBytes: number;
 } | null {
   if (offset + 4 > bytes.length) return null;
@@ -145,6 +146,7 @@ function parseMpegLayer3Frame(
   const versionBits = (b1 >> 3) & 0x03; // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5, 1 = reserved
   const layerBits = (b1 >> 1) & 0x03; // 1 = Layer III
   if (versionBits === 1 || layerBits !== 1) return null;
+  const crcBytes = (b1 & 0x01) === 0 ? 2 : 0; // protection_bit=0 means 16-bit CRC follows 4-byte header
 
   const bitrateIdx = (b2 >> 4) & 0x0f;
   const sampleRateIdx = (b2 >> 2) & 0x03;
@@ -168,7 +170,7 @@ function parseMpegLayer3Frame(
   const isMono = channelMode === 3;
   const sideInfoBytes = isMpeg1 ? (isMono ? 17 : 32) : (isMono ? 9 : 17);
 
-  return { sampleRate, samplesPerFrame, frameLength, sideInfoBytes };
+  return { sampleRate, samplesPerFrame, frameLength, crcBytes, sideInfoBytes };
 }
 
 /**
@@ -223,7 +225,7 @@ export function parseMp3GaplessInfo(data: ArrayBuffer): Mp3GaplessInfo | null {
   let encoderPadding = 0;
   let delayFieldOffset: number | null = null;
 
-  const xingOffset = firstFrameOffset + 4 + frame.sideInfoBytes;
+  const xingOffset = firstFrameOffset + 4 + frame.crcBytes + frame.sideInfoBytes;
   const frameEnd = Math.min(bytes.length, firstFrameOffset + frame.frameLength);
   if (xingOffset + 8 <= frameEnd) {
     const tag = readAscii(bytes, xingOffset, 4);
@@ -401,10 +403,13 @@ export async function normalizeMp3GaplessStart<T extends AudioDecodeBufferLike>(
   }
 
   const bias = await measureBrowserMp3Bias(ctx);
-  const trimAtMp3Rate = info.hasXingFrame && info.delayFieldOffset !== null
-    ? info.encoderDelay * (1 - bias.tagHonoredRatio)
-      + bias.xingPrimingBias
-      + bias.xingSilenceFrames * info.samplesPerFrame
+  const xingSilenceSamples = info.hasXingFrame ? bias.xingSilenceFrames * info.samplesPerFrame : 0;
+  const trimAtMp3Rate = info.hasXingFrame
+    ? info.delayFieldOffset !== null
+      ? info.encoderDelay * (1 - bias.tagHonoredRatio)
+        + bias.xingPrimingBias
+        + xingSilenceSamples
+      : bias.rawMp3Bias + xingSilenceSamples
     : bias.rawMp3Bias;
 
   if (!Number.isFinite(trimAtMp3Rate) || trimAtMp3Rate <= TRIM_DEADZONE_SAMPLES) {

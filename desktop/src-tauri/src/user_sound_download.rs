@@ -76,6 +76,16 @@ pub struct UserSoundFailedItem {
     pub error: String,
 }
 
+/// URL, relative path, byte length, visibility, owner ID and digest.
+pub type IndexedSound = (
+    String,
+    String,
+    u64,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+);
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserSoundDownloadResult {
@@ -87,14 +97,7 @@ pub struct UserSoundDownloadResult {
     pub cancelled: bool,
     pub failed_items: Vec<UserSoundFailedItem>,
     #[serde(skip)]
-    pub indexed_items: Vec<(
-        String,
-        String,
-        u64,
-        Option<String>,
-        Option<i64>,
-        Option<String>,
-    )>,
+    pub indexed_items: Vec<IndexedSound>,
 }
 
 pub struct UserSoundDownloadManager {
@@ -178,6 +181,41 @@ pub fn resolve_hitsound_root() -> Result<PathBuf, String> {
         .parent()
         .ok_or_else(|| "无法解析程序根目录".to_string())?;
     Ok(parent.join("Hitsound"))
+}
+
+fn is_dir_writable_or_creatable(dir: &Path) -> bool {
+    let probe_dir = if dir.is_dir() {
+        dir
+    } else {
+        match dir.parent() {
+            Some(p) if p.is_dir() => p,
+            _ => return false,
+        }
+    };
+    let probe_name = format!(".hsb-write-probe-{}", std::process::id());
+    let probe = probe_dir.join(probe_name);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+pub fn resolve_hitsound_root_for(data_root: &Path, prefer_data_root: bool) -> PathBuf {
+    let fallback = data_root.join("Hitsound");
+    if prefer_data_root {
+        return fallback;
+    }
+    match resolve_hitsound_root() {
+        Ok(exe_hitsound) if is_dir_writable_or_creatable(&exe_hitsound) => exe_hitsound,
+        _ => fallback,
+    }
 }
 
 fn is_windows_reserved_name(segment: &str) -> bool {
@@ -686,10 +724,18 @@ fn fold_collision_key(value: &str) -> String {
         .to_lowercase()
 }
 
+pub(crate) struct DownloadTransport {
+    pub client: ProxyAwareClientPool,
+    pub server_port: u16,
+    pub session: DownloadSession,
+}
+
 pub(crate) async fn download_user_sounds<F>(
-    client: ProxyAwareClientPool,
-    server_port: u16,
-    session: DownloadSession,
+    DownloadTransport {
+        client,
+        server_port,
+        session,
+    }: DownloadTransport,
     hitsound_root: &Path,
     username: &str,
     download_id: String,
@@ -1028,9 +1074,11 @@ mod tests {
                 owner_id: None,
             });
             download_user_sounds(
-                UserSoundDownloadManager::new().client(),
-                port,
-                test_session("test-token"),
+                DownloadTransport {
+                    client: UserSoundDownloadManager::new().client(),
+                    server_port: port,
+                    session: test_session("test-token"),
+                },
                 tmp.path(),
                 "user",
                 "unicode".into(),
@@ -1063,9 +1111,11 @@ mod tests {
             owner_id: None,
         });
         let result = download_user_sounds(
-            UserSoundDownloadManager::new().client(),
-            0,
-            test_session("test-token"),
+            DownloadTransport {
+                client: UserSoundDownloadManager::new().client(),
+                server_port: 0,
+                session: test_session("test-token"),
+            },
             tmp.path(),
             "user",
             "batch".into(),
@@ -1146,9 +1196,11 @@ mod tests {
         let cancel = Arc::new(CancellationToken::new());
         let mut events = Vec::new();
         let res = download_user_sounds(
-            client.clone(),
-            port,
-            test_session("test-token"),
+            DownloadTransport {
+                client: client.clone(),
+                server_port: port,
+                session: test_session("test-token"),
+            },
             &hitsound_root,
             "Player1",
             "dl-1".to_string(),
@@ -1215,9 +1267,11 @@ mod tests {
         let cancel2 = Arc::new(CancellationToken::new());
         cancel2.cancel();
         let res2 = download_user_sounds(
-            client,
-            port,
-            test_session("test-token"),
+            DownloadTransport {
+                client,
+                server_port: port,
+                session: test_session("test-token"),
+            },
             &hitsound_root,
             "Player2",
             "dl-2".to_string(),
@@ -1252,9 +1306,11 @@ mod tests {
         });
         let manager = UserSoundDownloadManager::new();
         let result = download_user_sounds(
-            manager.client(),
-            port,
-            test_session(""),
+            DownloadTransport {
+                client: manager.client(),
+                server_port: port,
+                session: test_session(""),
+            },
             tmp.path(),
             "user",
             "large".into(),
@@ -1294,9 +1350,11 @@ mod tests {
             let client = manager.client();
             let handle = tokio::spawn(async move {
                 download_user_sounds(
-                    client,
-                    port,
-                    test_session("t"),
+                    DownloadTransport {
+                        client,
+                        server_port: port,
+                        session: test_session("t"),
+                    },
                     &root,
                     "Player",
                     "stalled".into(),
@@ -1364,9 +1422,11 @@ mod tests {
         assert!(validate_and_resolve_dest(&hitsound_root, "Pack/evil.exe").is_err());
 
         let res = download_user_sounds(
-            client,
-            port,
-            test_session("test-token"),
+            DownloadTransport {
+                client,
+                server_port: port,
+                session: test_session("test-token"),
+            },
             &hitsound_root,
             "Player1",
             "dl-redir".to_string(),
@@ -1387,5 +1447,12 @@ mod tests {
         assert_eq!(res.failed, 1);
 
         server_handle.abort();
+    }
+
+    #[test]
+    fn resolve_hitsound_root_for_prefers_data_root_when_custom_data_dir_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let resolved = resolve_hitsound_root_for(temp.path(), true);
+        assert_eq!(resolved, temp.path().join("Hitsound"));
     }
 }

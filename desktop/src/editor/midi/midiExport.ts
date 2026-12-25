@@ -574,13 +574,23 @@ export async function applyMidiTrackToExport(input: MidiExportInput): Promise<Mi
           sampleFiles[dstKey] = structuredClone(entry);
           break;
         }
-        const source = entry.kind === 'library'
-          ? await loadLibrary(entry.entryKey)
-          : {
-              bytes: await input.loadExistingEmbedded?.(entry.filename),
-              ext: sampleExtension(entry.filename),
-            };
-        if (!source?.bytes) continue;
+        let source: { bytes: Uint8Array | null | undefined; ext: string } | null = null;
+        try {
+          source = entry.kind === 'library'
+            ? await loadLibrary(entry.entryKey)
+            : {
+                bytes: await input.loadExistingEmbedded?.(entry.filename),
+                ext: sampleExtension(entry.filename),
+              };
+        } catch {
+          source = null;
+        }
+        if (!source?.bytes) {
+          const label = entry.kind === 'library' ? entry.entryKey : entry.filename;
+          const warning = `伴随样本加载失败，已跳过（${dstKey} ← ${label}）`;
+          if (!report.warnings.includes(warning)) report.warnings.push(warning);
+          continue;
+        }
         const filename = dstKey + sampleExtension('.' + source.ext.replace(/^\./, ''));
         files.set(filename, source.bytes);
         sampleFiles[dstKey] = { kind: 'embedded', filename };
@@ -814,8 +824,12 @@ function sampleExtension(filename: string): string {
 async function loadLibrarySample(entryKey: string) {
   const url = entryKeyUrl(entryKey);
   if (!url) return null;
-  const blob = await getAudioBlob(url, { maxBytes: 25 * 1024 * 1024 });
-  return { bytes: new Uint8Array(await blob.arrayBuffer()), ext: sampleExtension(entryKey) };
+  try {
+    const blob = await getAudioBlob(url, { maxBytes: 25 * 1024 * 1024 });
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), ext: sampleExtension(entryKey) };
+  } catch {
+    return null;
+  }
 }
 
 export interface MultiDifficultyMidiInput extends Pick<MidiExportInput,

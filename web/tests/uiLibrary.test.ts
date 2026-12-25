@@ -208,3 +208,38 @@ it.each([[2, -1, [5]], [2, 0, []], [0, -1, []], [Infinity, -1, []], [-2, -1, []]
     act(() => { find('input').dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true })); });
     expect(change.mock.calls.flat()).toEqual(expected);
   });
+
+it('A26: HsbSlider 校验非有限 max，并以 passive:false 原生监听阻止滚轮穿透并支持滚轮事务起止回调', () => {
+  vi.useFakeTimers();
+  try {
+    const change = vi.fn();
+    const onWheelBegin = vi.fn();
+    const onWheelEnd = vi.fn();
+    const addSpy = vi.spyOn(HTMLInputElement.prototype, 'addEventListener');
+    act(() => root.render(h(HsbSlider, {
+      value: 10, min: 0, max: NaN, step: 1, wheelStep: 5,
+      onValueChange: change, onWheelBegin, onWheelEnd,
+    })));
+    const input = find('input');
+    expect(Number.isFinite(Number(input.getAttribute('max')))).toBe(true);
+    expect(addSpy.mock.calls.some(([type, , opts]) => type === 'wheel' && typeof opts === 'object' && opts?.passive === false)).toBe(true);
+
+    const ev1 = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+    const ev2 = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+    act(() => {
+      input.dispatchEvent(ev1);
+      input.dispatchEvent(ev2);
+    });
+    expect(ev1.defaultPrevented).toBe(true);
+    expect(change).toHaveBeenCalledWith(15);
+    expect(Number.isNaN(change.mock.calls[0][0])).toBe(false);
+    expect(onWheelBegin).toHaveBeenCalledTimes(1);
+    expect(onWheelEnd).not.toHaveBeenCalled();
+
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(onWheelEnd).toHaveBeenCalledTimes(1);
+    addSpy.mockRestore();
+  } finally {
+    vi.useRealTimers();
+  }
+});

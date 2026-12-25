@@ -328,6 +328,76 @@ describe('useProjectOps local history operations', () => {
       mounted.unmount();
     }
   });
+
+  it('doClearOtherLocalProjects reports unsaved count, cancels cleanly, skips current project, and clears others with assets', async () => {
+    const backend = createMemoryBackend();
+    const projectStore = new EditorProjectStore(backend);
+    const assetStore = new ProjectAssetStore(backend);
+    const cur = makeProject('p-current', 'Current Map', 3000);
+    const unsaved = makeProject('p-unsaved', 'Unsaved Map', 2000);
+    const saved = makeProject('p-saved', 'Saved Map', 1000);
+    await projectStore.save(cur);
+    await projectStore.save(unsaved);
+    await projectStore.save(saved);
+    await backend.saveSnapshotWithAssets(saved, {
+      audio: null,
+      background: null,
+      backgroundFiles: [],
+      embeddedSamples: [],
+      difficulties: [],
+      extraFiles: [],
+    });
+    await assetStore.saveBackground('p-unsaved', 'bg.jpg', new Blob(['x']));
+    await assetStore.saveBackground('p-current', 'cur.jpg', new Blob(['y']));
+
+    const mounted = mountOps({ projectStore, assetStore });
+    try {
+      confirmDialogMock.mockResolvedValueOnce(false);
+      expect(await mounted.ops.doClearOtherLocalProjects()).toBe(0);
+      expect(confirmDialogMock).toHaveBeenCalledWith(expect.objectContaining({
+        tone: 'danger',
+        description: expect.stringContaining('1 个包含未保存的修改'),
+      }));
+      expect(await projectStore.load('p-unsaved')).not.toBeNull();
+
+      confirmDialogMock.mockResolvedValueOnce(true);
+      expect(await mounted.ops.doClearOtherLocalProjects()).toBe(2);
+      expect(await projectStore.load('p-current')).not.toBeNull();
+      expect(await assetStore.loadBackground('p-current')).not.toBeNull();
+      expect(await projectStore.load('p-unsaved')).toBeNull();
+      expect(await projectStore.load('p-saved')).toBeNull();
+      expect(await assetStore.loadBackground('p-unsaved')).toBeNull();
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('doClearOtherLocalProjects skips target updated during confirmation and handles list failure cleanly', async () => {
+    const backend = createMemoryBackend();
+    const projectStore = new EditorProjectStore(backend);
+    const assetStore = new ProjectAssetStore(backend);
+    await projectStore.save(makeProject('p-current', 'Current Map', 3000));
+    await projectStore.save(makeProject('p-updated', 'Updated Map', 2000));
+    await projectStore.save(makeProject('p-old', 'Old Map', 1000));
+
+    const mounted = mountOps({ projectStore, assetStore });
+    try {
+      confirmDialogMock.mockImplementationOnce(async () => {
+        await projectStore.save({ ...makeProject('p-updated', 'Updated Draft', 9000), unsavedChanges: true });
+        return true;
+      });
+      expect(await mounted.ops.doClearOtherLocalProjects()).toBe(1);
+      expect(await projectStore.load('p-updated')).not.toBeNull();
+      expect(await projectStore.load('p-old')).toBeNull();
+
+      const origSummaries = projectStore.cacheSummaries.bind(projectStore);
+      projectStore.cacheSummaries = async () => { throw new Error('idb read failed'); };
+      expect(await mounted.ops.doClearOtherLocalProjects()).toBe(0);
+      projectStore.cacheSummaries = origSummaries;
+    } finally {
+      mounted.unmount();
+    }
+  });
 });
 
 describe('LocalHistory component', () => {
@@ -384,6 +454,60 @@ describe('LocalHistory component', () => {
         search.dispatchEvent(new window.Event('input', { bubbles: true }));
       });
       expect(flyout.querySelectorAll('[data-testid="local-history-item"]')).toHaveLength(1);
+    } finally {
+      root.unmount();
+      host.remove();
+    }
+  });
+
+  it('supports custom label and clear-others button state', async () => {
+    const onClearOthers = vi.fn(async () => {});
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      flushSync(() => root.render(createElement(LocalHistory, {
+        label: '缓存图谱',
+        projects: [
+          { id: 'p-cur', name: 'Only Current', updatedAt: 2000, status: 'saved' },
+        ],
+        currentProjectId: 'p-cur',
+        busy: false,
+        error: null,
+        loadThumb: async () => null,
+        onRefresh: async () => {},
+        onOpen: vi.fn(),
+        onDelete: vi.fn(),
+        onClearOthers,
+      })));
+      const trigger = host.querySelector<HTMLButtonElement>('[data-testid="local-history-trigger"]')!;
+      expect(trigger.textContent).toContain('缓存图谱');
+      flushSync(() => trigger.click());
+      const flyout = document.body.querySelector<HTMLElement>('[data-testid="local-history-flyout"]')!;
+      expect(flyout.textContent).toContain('共 1 个缓存图谱');
+      const clearBtn = flyout.querySelector<HTMLButtonElement>('[data-testid="local-history-clear-others"]')!;
+      expect(clearBtn.disabled).toBe(true);
+
+      flushSync(() => root.render(createElement(LocalHistory, {
+        label: '缓存图谱',
+        projects: [
+          { id: 'p-cur', name: 'Current', updatedAt: 2000, status: 'saved' },
+          { id: 'p-old', name: 'Old', updatedAt: 1000, status: 'unsaved' },
+        ],
+        currentProjectId: 'p-cur',
+        busy: false,
+        error: null,
+        loadThumb: async () => null,
+        onRefresh: async () => {},
+        onOpen: vi.fn(),
+        onDelete: vi.fn(),
+        onClearOthers,
+      })));
+      const clearBtnEnabled = flyout.querySelector<HTMLButtonElement>('[data-testid="local-history-clear-others"]')!;
+      expect(clearBtnEnabled.disabled).toBe(false);
+      flushSync(() => clearBtnEnabled.click());
+      await Promise.resolve();
+      expect(onClearOthers).toHaveBeenCalledOnce();
     } finally {
       root.unmount();
       host.remove();

@@ -1,5 +1,5 @@
 import type { BeatmapLinkImportResult } from './beatmapLinkCache';
-import { clearEditorQueueContext, findMatchingSubmission, matchesBeatmapIdentity, sameQueueDifficulty, readEditorQueueContext,
+import { clearEditorQueueContext, findMatchingSubmission, matchesBeatmapIdentity, resolveQueueSubmissionOfficialUrl, sameQueueDifficulty, readEditorQueueContext,
   writeEditorQueueContext, type EditorBeatmapIdentity, type PersistedQueueTarget } from '../lib/editorQueueContext';
 import { startNoteDrag } from './noteDrag';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
@@ -122,6 +122,7 @@ export function EditorQueuePanel({
 
   const [modDetail, setModDetail] = useState<ModQueueDetailResponse | null>(null);
   const [eventDetail, setEventDetail] = useState<{
+    postId: string;
     postTitle: string;
     review: EventReviewDetailResponse;
   } | null>(null);
@@ -257,7 +258,7 @@ export function EditorQueuePanel({
           page.listHidden !== old.listHidden || page.viewerRole !== old.viewerRole ? page.submissions : appendUniqueItems(old.submissions,page.submissions) } : old);
       } else if (mounted.kind === 'event_review' && eventDetail?.review.nextCursor) {
         const page = await fetchEventReviewsPage(mounted.postId,eventDetail.review.nextCursor);
-        if (generation === detailRequest.current) setEventDetail(old => old === eventDetail ? { ...old, review: { ...page,
+        if (generation === detailRequest.current) setEventDetail(old => old === eventDetail && old.postId === mounted.postId ? { ...old, review: { ...page,
           submissions: old.review.viewer.canReview === page.viewer.canReview ? appendUniqueItems(old.review.submissions,page.submissions) : page.submissions } } : old);
       }
     } catch (e) { toast.error(e instanceof Error ? e.message : '加载下一页失败'); }
@@ -284,6 +285,7 @@ export function EditorQueuePanel({
           if (request !== detailRequest.current) return;
           if (res?.review) {
             setEventDetail({
+              postId: target.postId,
               postTitle: res.review.config.title || res.post.title,
               review: res.review,
             });
@@ -584,12 +586,17 @@ export function EditorQueuePanel({
     try {
       const updated = await reviewEventSubmissionApi(postId, sub.id, { status });
       setEventDetail((prev) => {
-        if (!prev) return prev;
+        if (!prev || prev.postId !== postId) return prev;
+        const oldItem = prev.review.submissions.find((item) => item.id === sub.id);
+        if (!oldItem) return prev;
         const submissions = prev.review.submissions.map((item) =>
           item.id === sub.id ? updated : item,
         );
-        const counts = { all: submissions.length, pending: 0, approved: 0, rejected: 0 };
-        for (const item of submissions) counts[item.status]++;
+        const counts = { ...prev.review.counts };
+        if (oldItem.status !== updated.status) {
+          counts[oldItem.status] = Math.max(0, (counts[oldItem.status] ?? 0) - 1);
+          counts[updated.status] = (counts[updated.status] ?? 0) + 1;
+        }
         return {
           ...prev,
           review: { ...prev.review, submissions, counts },
@@ -612,7 +619,7 @@ export function EditorQueuePanel({
     try {
       const updated = await reviewEventSubmissionApi(postId, sub.id, { vote });
       setEventDetail((prev) =>
-        prev
+        prev && prev.postId === postId
           ? {
               ...prev,
               review: {
@@ -639,7 +646,7 @@ export function EditorQueuePanel({
     try {
       const updated = await reviewEventSubmissionApi(postId, sub.id, { reviewNote: draft });
       setEventDetail((prev) =>
-        prev
+        prev && prev.postId === postId
           ? {
               ...prev,
               review: {
@@ -870,6 +877,8 @@ export function EditorQueuePanel({
               const isActive = sub.id === activeSubmissionId;
               const isExpanded = expandedNoteId === sub.id;
               const draft = noteDrafts[sub.id] ?? sub.ownerNote ?? '';
+              const titleText = sub.title || sub.oszFilename || '未命名谱面';
+              const officialUrl = resolveQueueSubmissionOfficialUrl(sub);
               return (
                 <div key={sub.id} className={`hsb-eqp-card ${isActive ? 'is-active' : ''}`}>
                   <div className="hsb-eqp-card-main">
@@ -882,9 +891,21 @@ export function EditorQueuePanel({
                     )}
                     <div className="hsb-eqp-card-info">
                       <div className="hsb-eqp-card-title-row">
-                        <div className="hsb-eqp-card-title">
-                          {sub.title || sub.oszFilename || '未命名谱面'}
-                        </div>
+                        {officialUrl ? (
+                          <a
+                            href={officialUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="hsb-eqp-card-title is-link"
+                            title={`${titleText} — 点击打开 osu! 官网谱面`}
+                          >
+                            {titleText}
+                          </a>
+                        ) : (
+                          <div className="hsb-eqp-card-title" title={titleText}>
+                            {titleText}
+                          </div>
+                        )}
                         <button
                           type="button"
                           className="hsb-eqp-open-btn"
@@ -1020,6 +1041,8 @@ export function EditorQueuePanel({
             const approveVotes = sub.voteCounts?.approve ?? 0;
             const rejectVotes = sub.voteCounts?.reject ?? 0;
             const draft = noteDrafts[sub.id] ?? myOwnNote;
+            const titleText = sub.title || sub.oszFilename || '未命名谱面';
+            const officialUrl = resolveQueueSubmissionOfficialUrl(sub);
             return (
               <div key={sub.id} className={`hsb-eqp-card ${isActive ? 'is-active' : ''}`}>
                 <div className="hsb-eqp-card-main">
@@ -1032,9 +1055,21 @@ export function EditorQueuePanel({
                   )}
                   <div className="hsb-eqp-card-info">
                     <div className="hsb-eqp-card-title-row">
-                      <div className="hsb-eqp-card-title">
-                        {sub.title || sub.oszFilename || '未命名谱面'}
-                      </div>
+                      {officialUrl ? (
+                        <a
+                          href={officialUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hsb-eqp-card-title is-link"
+                          title={`${titleText} — 点击打开 osu! 官网谱面`}
+                        >
+                          {titleText}
+                        </a>
+                      ) : (
+                        <div className="hsb-eqp-card-title" title={titleText}>
+                          {titleText}
+                        </div>
+                      )}
                       <button
                         type="button"
                         className="hsb-eqp-open-btn"
@@ -1056,14 +1091,30 @@ export function EditorQueuePanel({
                         .join(' · ') || '—'}
                     </div>
                     <div className="hsb-eqp-card-sub">
-                      <span className={`hsb-eqp-badge is-${sub.status}`}>
-                        {EVENT_STATUS_LABELS[sub.status]}
-                      </span>
-                      {(approveVotes > 0 || rejectVotes > 0) && (
-                        <span className="hsb-eqp-vote-sum">
-                          {approveVotes > 0 && <span className="is-approve">✓{approveVotes}</span>}
-                          {rejectVotes > 0 && <span className="is-reject">✕{rejectVotes}</span>}
+                      {canFinalize ? (
+                        <span
+                          className="hsb-eqp-vote-pills-inline"
+                          title={`审核员表决：通过 ${approveVotes} / 未通过 ${rejectVotes}`}
+                        >
+                          <span className={`hsb-eqp-vote-chip is-approve ${approveVotes === 0 ? 'is-zero' : ''}`}>
+                            ✓ {approveVotes}
+                          </span>
+                          <span className={`hsb-eqp-vote-chip is-reject ${rejectVotes === 0 ? 'is-zero' : ''}`}>
+                            ✕ {rejectVotes}
+                          </span>
                         </span>
+                      ) : (
+                        <>
+                          <span className={`hsb-eqp-badge is-${sub.status}`}>
+                            {EVENT_STATUS_LABELS[sub.status]}
+                          </span>
+                          {(approveVotes > 0 || rejectVotes > 0) && (
+                            <span className="hsb-eqp-vote-sum">
+                              {approveVotes > 0 && <span className="is-approve">✓{approveVotes}</span>}
+                              {rejectVotes > 0 && <span className="is-reject">✕{rejectVotes}</span>}
+                            </span>
+                          )}
+                        </>
                       )}
                       <span className="hsb-eqp-card-by">
                         by {sub.submitter.username} · {sub.sourceType === 'osz' ? '.osz' : '链接'}
@@ -1073,52 +1124,57 @@ export function EditorQueuePanel({
                   </div>
                 </div>
 
-                {sub.canReview && (
-                  <div className="hsb-eqp-card-actions">
-                    <div className="hsb-eqp-seg" role="group" aria-label="个人表决">
-                      {(['comment', 'approve', 'reject'] as const).map((vt) => (
-                        <button
-                          key={vt}
-                          type="button"
-                          className={`hsb-eqp-seg-btn is-vote-${vt} ${myVote === vt ? 'is-on' : ''}`}
-                          aria-pressed={myVote === vt}
-                          disabled={busySubId === sub.id || myVote === vt}
-                          onClick={() => void handleEventVoteChange(mounted.postId, sub, vt)}
-                        >
-                          {EVENT_VOTE_LABELS[vt]}
-                        </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      className={`hsb-eqp-icon-btn ${isExpanded ? 'is-on' : ''}`}
-                      title="审核意见"
-                      aria-label="审核意见"
-                      aria-expanded={isExpanded}
-                      onClick={() => setExpandedNoteId(isExpanded ? null : sub.id)}
-                    >
-                      <MessageSquare size={13} />
-                    </button>
-                  </div>
-                )}
-
-                {canFinalize && (
-                  <div className="hsb-eqp-finalize-row">
-                    <span className="hsb-eqp-finalize-label">最终</span>
-                    <div className="hsb-eqp-seg is-compact" role="group" aria-label="最终审核状态">
-                      {(['pending', 'approved', 'rejected'] as const).map((st) => (
-                        <button
-                          key={st}
-                          type="button"
-                          className={`hsb-eqp-seg-btn is-${st} ${sub.status === st ? 'is-on' : ''}`}
-                          aria-pressed={sub.status === st}
-                          disabled={busySubId === sub.id || sub.status === st}
-                          onClick={() => void handleEventStatusChange(mounted.postId, sub, st)}
-                        >
-                          {EVENT_STATUS_LABELS[st]}
-                        </button>
-                      ))}
-                    </div>
+                {(canFinalize || sub.canReview) && (
+                  <div className="hsb-eqp-card-footer">
+                    {canFinalize ? (
+                      <>
+                        <span className="hsb-eqp-footer-label">终审</span>
+                        <div className="hsb-eqp-vote-pills" role="group" aria-label="最终审核状态">
+                          {(['pending', 'approved', 'rejected'] as const).map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              className={`hsb-eqp-vote-pill-btn is-${st} ${sub.status === st ? 'is-on' : ''}`}
+                              aria-pressed={sub.status === st}
+                              disabled={busySubId === sub.id || sub.status === st}
+                              onClick={() => void handleEventStatusChange(mounted.postId, sub, st)}
+                            >
+                              {EVENT_STATUS_LABELS[st]}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span className="hsb-eqp-footer-label">表决</span>
+                        <div className="hsb-eqp-vote-pills" role="group" aria-label="个人表决">
+                          {(['comment', 'approve', 'reject'] as const).map((vt) => (
+                            <button
+                              key={vt}
+                              type="button"
+                              className={`hsb-eqp-vote-pill-btn is-vote-${vt} ${myVote === vt ? 'is-on' : ''}`}
+                              aria-pressed={myVote === vt}
+                              disabled={busySubId === sub.id || myVote === vt}
+                              onClick={() => void handleEventVoteChange(mounted.postId, sub, vt)}
+                            >
+                              {EVENT_VOTE_LABELS[vt]}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                    {sub.canReview && (
+                      <button
+                        type="button"
+                        className={`hsb-eqp-icon-btn hsb-eqp-footer-note-btn ${isExpanded ? 'is-on' : ''}`}
+                        title="审核意见"
+                        aria-label="审核意见"
+                        aria-expanded={isExpanded}
+                        onClick={() => setExpandedNoteId(isExpanded ? null : sub.id)}
+                      >
+                        <MessageSquare size={13} />
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -1284,15 +1340,31 @@ export function EditorQueuePanel({
                 <div className="hsb-eqp-docked-review-head">
                   <span className="hsb-eqp-docked-review-title">{titleText}</span>
                   {eventSub && (
-                    <span className={`hsb-eqp-badge is-${eventSub.status}`}>
-                      {EVENT_STATUS_LABELS[eventSub.status]}
-                    </span>
-                  )}
-                  {eventSub && (approveVotes > 0 || rejectVotes > 0) && (
-                    <span className="hsb-eqp-vote-sum">
-                      {approveVotes > 0 && <span className="is-approve">✓{approveVotes}</span>}
-                      {rejectVotes > 0 && <span className="is-reject">✕{rejectVotes}</span>}
-                    </span>
+                    canFinalizeEvent ? (
+                      <span
+                        className="hsb-eqp-vote-pills-inline"
+                        title={`审核员表决：通过 ${approveVotes} / 未通过 ${rejectVotes}`}
+                      >
+                        <span className={`hsb-eqp-vote-chip is-approve ${approveVotes === 0 ? 'is-zero' : ''}`}>
+                          ✓ {approveVotes}
+                        </span>
+                        <span className={`hsb-eqp-vote-chip is-reject ${rejectVotes === 0 ? 'is-zero' : ''}`}>
+                          ✕ {rejectVotes}
+                        </span>
+                      </span>
+                    ) : (
+                      <>
+                        <span className={`hsb-eqp-badge is-${eventSub.status}`}>
+                          {EVENT_STATUS_LABELS[eventSub.status]}
+                        </span>
+                        {(approveVotes > 0 || rejectVotes > 0) && (
+                          <span className="hsb-eqp-vote-sum">
+                            {approveVotes > 0 && <span className="is-approve">✓{approveVotes}</span>}
+                            {rejectVotes > 0 && <span className="is-reject">✕{rejectVotes}</span>}
+                          </span>
+                        )}
+                      </>
+                    )
                   )}
                 </div>
                 {targetSub.note && (
@@ -1350,7 +1422,7 @@ export function EditorQueuePanel({
                 )}
                 {(canEdit || (!isMod && eventSub && postId && (eventSub.canReview || canFinalizeEvent))) && (
                   <div className="hsb-eqp-my-review-box">
-                    {!isMod && eventSub && postId && eventSub.canReview && (
+                    {!isMod && eventSub && postId && !canFinalizeEvent && eventSub.canReview && (
                       <div className="hsb-eqp-float-ctrl-row">
                         <span className="hsb-eqp-float-ctrl-label">我的表决</span>
                         <div className="hsb-eqp-seg" role="group" aria-label="个人表决">
@@ -1548,7 +1620,7 @@ export function EditorQueuePanel({
                   )}
                   {(canEdit || (!isMod && eventSub && detachedNote.postId && (eventSub.canReview || canFinalizeEvent))) && (
                     <div className="hsb-eqp-my-review-box">
-                      {!isMod && eventSub && detachedNote.postId && eventSub.canReview && (
+                      {!isMod && eventSub && detachedNote.postId && !canFinalizeEvent && eventSub.canReview && (
                         <div className="hsb-eqp-float-ctrl-row">
                           <span className="hsb-eqp-float-ctrl-label">我的表决</span>
                           <div className="hsb-eqp-seg" role="group" aria-label="个人表决">

@@ -137,6 +137,9 @@ const EPHEMERAL_MAX_PER_WINDOW = 60;
 const PING_MAX_PER_WINDOW = 2;
 const RTC_SIGNAL_HOST_MAX_PER_WINDOW = 120;
 const RTC_SIGNAL_VIEWER_MAX_PER_WINDOW = 20;
+const OP_MAX_PER_WINDOW = 40;
+const CONTROL_MAX_PER_WINDOW = 10;
+const LIVE_RENAME_COOLDOWN_MS = 3_000;
 const PARTICIPANT_ACCESS_CACHE_MS = 2_000;
 const KEY_META = 'meta';
 const KEY_MAP = 'map';
@@ -582,9 +585,12 @@ export class LiveRoomDO {
   private mutationTail: Promise<void> = Promise.resolve();
   private wsConnectTail: Promise<void> = Promise.resolve();
   private readonly lastChatByClient = new Map<string, number>();
+  private readonly lastRenameByClient = new Map<string, number>();
   private readonly ephemeralRateByClient = new Map<string, { windowStart: number; count: number }>();
   private readonly pingRateByClient = new Map<string, { windowStart: number; count: number }>();
   private readonly rtcSignalRateByClient = new Map<string, { windowStart: number; count: number }>();
+  private readonly opRateByClient = new Map<string, { windowStart: number; count: number }>();
+  private readonly controlRateByClient = new Map<string, { windowStart: number; count: number }>();
   private participantAccessCache: {
     key: string;
     expiresAt: number;
@@ -746,6 +752,31 @@ export class LiveRoomDO {
       .sort()
       .join(',');
     return `${meta.generation ?? ''}|${ids}`;
+  }
+
+  private clearClientRateState(clientId: string): void {
+    this.lastChatByClient.delete(clientId);
+    this.lastRenameByClient.delete(clientId);
+    this.ephemeralRateByClient.delete(clientId);
+    this.pingRateByClient.delete(clientId);
+    this.rtcSignalRateByClient.delete(clientId);
+    this.opRateByClient.delete(clientId);
+    const controlPrefix = `${clientId}:`;
+    for (const key of this.controlRateByClient.keys()) {
+      if (key === clientId || key.startsWith(controlPrefix)) {
+        this.controlRateByClient.delete(key);
+      }
+    }
+  }
+
+  private clearAllClientRateStates(): void {
+    this.lastChatByClient.clear();
+    this.lastRenameByClient.clear();
+    this.ephemeralRateByClient.clear();
+    this.pingRateByClient.clear();
+    this.rtcSignalRateByClient.clear();
+    this.opRateByClient.clear();
+    this.controlRateByClient.clear();
   }
 
   private checkRateLimit(
@@ -915,6 +946,7 @@ export class LiveRoomDO {
     this.colorsCache = new Map();
     this.tokensCache = new Map();
     this.chatCache = [];
+    this.clearAllClientRateStates();
     this.lastChatByClient.clear();
     this.ephemeralRateByClient.clear();
     this.pingRateByClient.clear();
@@ -1364,7 +1396,7 @@ export class LiveRoomDO {
         } catch {
           // ignore
         }
-        this.lastChatByClient.delete(old.att.clientId);
+        this.clearClientRateState(old.att.clientId);
         this.send(old.ws, { type: 'room-closed', reason: 'replaced' });
         try {
           old.ws.close(LIVE_WS_CLOSE_REPLACED, 'replaced');
@@ -1453,7 +1485,7 @@ export class LiveRoomDO {
     }
     if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
 
-    // Reject excess ephemeral/ping/rtc-signal traffic before doing any authorization work.
+    // Reject excess traffic and enforce cooldowns before queuing into mutationTail or querying D1.
     if (msg.type === 'ephemeral' && !this.checkRateLimit(this.ephemeralRateByClient, att.clientId, EPHEMERAL_MAX_PER_WINDOW)) {
       return;
     }
@@ -1465,6 +1497,67 @@ export class LiveRoomDO {
       att.clientId,
       att.isHost ? RTC_SIGNAL_HOST_MAX_PER_WINDOW : RTC_SIGNAL_VIEWER_MAX_PER_WINDOW,
     )) {
+      return;
+    }
+    if (msg.type === 'chat') {
+      const clientMsgId =
+        typeof msg.clientMsgId === 'string' && msg.clientMsgId.trim().length > 0
+          ? msg.clientMsgId.trim().slice(0, 128)
+          : undefined;
+      const now = Date.now();
+      const prevSentAt = this.lastChatByClient.get(att.clientId) ?? 0;
+      if (now - prevSentAt < LIVE_CHAT_COOLDOWN_MS) {
+        this.send(ws, {
+          type: 'error',
+          message: '发言太快了，请稍等片刻',
+          ...(clientMsgId ? { clientMsgId } : {}),
+        });
+        return;
+      }
+      this.lastChatByClient.set(att.clientId, now);
+    } else if (msg.type === 'rename') {
+      if (!att.isGuest) return;
+      const now = Date.now();
+      const prevRenamedAt = this.lastRenameByClient.get(att.clientId) ?? 0;
+      if (now - prevRenamedAt < LIVE_RENAME_COOLDOWN_MS) {
+        this.send(ws, { type: 'error', message: '改名太频繁，请稍后再试' });
+        return;
+      }
+      this.lastRenameByClient.set(att.clientId, now);
+    } else if (msg.type === 'op') {
+      if (!this.checkRateLimit(this.opRateByClient, att.clientId, OP_MAX_PER_WINDOW)) {
+        const opId = typeof msg.opId === 'string' ? msg.opId.slice(0, 80) : undefined;
+        this.send(ws, {
+          type: 'error',
+          message: '协同操作过于频繁，请稍后再试',
+          ...(opId ? { opId } : {}),
+          rateLimited: true,
+        });
+        return;
+      }
+    } else if (
+      msg.type === 'map-snapshot' ||
+      msg.type === 'assets-updated' ||
+      msg.type === 'set-permissions' ||
+      msg.type === 'close-room'
+    ) {
+      const max =
+        msg.type === 'map-snapshot'
+          ? 4
+          : msg.type === 'assets-updated'
+            ? 20
+            : msg.type === 'set-permissions'
+              ? CONTROL_MAX_PER_WINDOW
+              : 2;
+      if (!this.checkRateLimit(this.controlRateByClient, `${att.clientId}:${msg.type}`, max)) {
+        this.send(ws, {
+          type: 'error',
+          message: '操作过于频繁，请稍后再试',
+          ...(msg.type === 'map-snapshot' ? { snapshotMapId: snapshotId(msg.snapshot) } : {}),
+        });
+        return;
+      }
+    } else if (msg.type !== 'ephemeral' && msg.type !== 'rtc-signal' && msg.type !== 'ping') {
       return;
     }
     const dispatch = () => this.handleMessage(ws, msg, rawBytes);
@@ -1498,7 +1591,7 @@ export class LiveRoomDO {
     if (access === 'read' && msg.type !== 'ping' && msg.type !== 'rtc-signal' && !(msg.type === 'ephemeral' && msg.payload?.kind === 'presence')) {
       this.send(ws, { type: 'error', message: '账号当前仅可观看',
         ...(msg.type === 'map-snapshot' ? { snapshotMapId: snapshotId(msg.snapshot) } : {}),
-        ...(msg.type === 'op' ? { opId: msg.opId, authoritativeMap: await this.loadMap() ?? undefined } : {}),
+        ...(msg.type === 'op' ? { opId: msg.opId } : {}),
       });
       return;
     }
@@ -1633,13 +1726,16 @@ export class LiveRoomDO {
       }
 
       case 'op': {
+        const editors = await this.loadEditors();
+        const allowed = att.isHost || meta.allowAllEdit || this.isIdentityEditor(editors, att);
+        if (!allowed) {
+          this.send(ws, { type: 'error', message: '当前没有编辑权限', opId: msg.opId });
+          return;
+        }
         const map = await this.loadMap();
         const reject = (message: string) => this.send(ws, {
           type: 'error', message, opId: msg.opId, authoritativeMap: map ?? undefined,
         });
-        const editors = await this.loadEditors();
-        const allowed = att.isHost || meta.allowAllEdit || this.isIdentityEditor(editors, att);
-        if (!allowed) return reject('当前没有编辑权限');
         if (!map || map.mapId !== msg.mapId) return reject('谱面已切换，操作已忽略');
         if (!isValidLiveOp(msg.op)) return reject(att.patchOps ? '无效的协同操作' : '当前客户端不支持此协同协议，请升级后重试');
         if (!fitsLiveOpBytes(msg.op, rawBytes)) return reject('单次操作体积过大');
@@ -1828,16 +1924,6 @@ export class LiveRoomDO {
           return;
         }
         const now = Date.now();
-        const prevSentAt = this.lastChatByClient.get(att.clientId) ?? 0;
-        if (now - prevSentAt < LIVE_CHAT_COOLDOWN_MS) {
-          this.send(ws, {
-            type: 'error',
-            message: '发言太快了，请稍等片刻',
-            ...(clientMsgId ? { clientMsgId } : {}),
-          });
-          return;
-        }
-        this.lastChatByClient.set(att.clientId, now);
 
         const chatMessage: LiveChatMessage = {
           id: `msg_${now.toString(36)}_${randomToken(4)}`,
@@ -1927,6 +2013,7 @@ export class LiveRoomDO {
   private async handleDisconnect(ws: WebSocket): Promise<void> {
     const att = ws.deserializeAttachment() as ClientAttachment | null;
     if (!att || att.replaced) return;
+    this.clearClientRateState(att.clientId);
     const meta = await this.loadMeta();
     if (!meta || meta.closed) return;
 
@@ -1937,10 +2024,7 @@ export class LiveRoomDO {
   }
 
   private async participantLeft(ws: WebSocket, att: ClientAttachment, meta: RoomMeta): Promise<void> {
-    this.lastChatByClient.delete(att.clientId);
-    this.ephemeralRateByClient.delete(att.clientId);
-    this.pingRateByClient.delete(att.clientId);
-    this.rtcSignalRateByClient.delete(att.clientId);
+    this.clearClientRateState(att.clientId);
     this.participantAccessCache = null;
     if (!att.isHost) {
       await this.revokeEditTokensForClient(att.clientId);

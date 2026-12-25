@@ -38,6 +38,7 @@
   --hsb-glow-soft: 0 6px 22px -10px rgb(255 102 171 / 55%);
   --hsb-ring: 0 0 0 3px rgb(255 102 171 / 22%);
   --hsb-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --hsb-mobile-nav-height: 0px;
   --hsb-page-max-width: 1520px;
   --hsb-page-gutter: 48px;
 
@@ -243,10 +244,16 @@ html:not([data-desktop-shell='true']) body .editor-view {
   .hsb-live-status-dialog,
   .hsb-live-push-toast,
   .hsb-mascot-bubble,
+  .hsb-mascot-drawer,
   .hsb-mascot-settings,
   .hsb-mascot-menu,
+  .hsb-mascot-collapsed-pill,
+  .hsb-mascot-quick-chat,
+  .hsb-mascot-quick-collapse,
   .hsb-mascot-clarify-card,
   .hsb-mascot-edit-card,
+  .hsb-mobile-bottom-nav,
+  .workshop-mobile-tabs,
   .hsb-mq-intro-bar,
   .hsb-mq-profile-card,
   .hsb-mq-card,
@@ -349,4 +356,51 @@ html:not([data-desktop-shell='true']) body .editor-view {
 
 :root[data-performance-mode='true'] .hsb-mascot-sprite-frame {
   filter: none !important;
+}
+
+:root[data-performance-mode='true'] .hsb-mobile-bottom-nav {
+  background: #141222;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* ── M3 Compact（<600px）全局令牌、安全区与浮层避让（仅网页端） ───────────────── */
+@media (max-width: 599px) {
+  :root {
+    --hsb-mobile-nav-height: calc(64px + env(safe-area-inset-bottom, 0px));
+  }
+
+  :root .hsb-mascot-stage,
+  :root .hsb-mascot-collapsed-pill,
+  :root .hsb-mascot-drawer,
+  :root .hsb-mascot-bubble,
+  :root .hsb-mascot-menu,
+  :root .hsb-mascot-settings {
+    display: none !important;
+  }
+
+  :root .toaster[data-sonner-toaster][data-y-position='bottom'] {
+    bottom: calc(var(--hsb-mobile-nav-height) + 12px) !important;
+  }
+
+  :root [data-slot='dialog-content'],
+  :root .anim-dialog {
+    width: calc(100vw - 16px);
+    max-width: none;
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  :root [data-slot='dialog-content'] :is(input:not([type='checkbox']):not([type='radio']):not([type='range']), textarea, select) {
+    font-size: 16px;
+  }
+
+  :root [data-slot='dialog-content'] [data-slot='dialog-close'] {
+    width: 44px;
+    height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
 }

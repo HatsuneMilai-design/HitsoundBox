@@ -483,7 +483,7 @@ export type LiveServerToClientMessage =
   | { type: 'rtc-signal'; from: string; signal: LiveRtcSignal }
   | { type: 'ephemeral'; payload: LiveEphemeralMessage }
   | { type: 'room-closed'; reason: string }
-  | { type: 'error'; message: string; snapshotMapId?: string; opId?: string; clientMsgId?: string; authoritativeMap?: LiveMapSnapshot }
+  | { type: 'error'; message: string; snapshotMapId?: string; opId?: string; clientMsgId?: string; authoritativeMap?: LiveMapSnapshot; rateLimited?: boolean }
   | { type: 'pong'; t: number };
 
 export interface LiveCreateRoomResponse {

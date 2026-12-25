@@ -62,8 +62,14 @@ export function ClientSettingsPage() {
   const followedLiveChecked = Boolean(
     user && notifLoaded && notifUserId === user.id && notifNotifyFollowedLive,
   );
+  const nativeUpdateInProgress =
+    updaterStatus === 'downloading' ||
+    updaterStatus === 'ready-to-install' ||
+    updaterStatus === 'installing';
   const hasVisibleUpdate =
-    Boolean(availableVersion) && (discoverySource === 'manual' || autoCheckUpdatesChecked);
+    Boolean(availableVersion) &&
+    (nativeUpdateInProgress || discoverySource === 'manual' || autoCheckUpdatesChecked);
+  const canShowOtaApply = Boolean(otaPendingVersion) && !hasVisibleUpdate && !nativeUpdateInProgress;
 
   useEffect(() => {
     let alive = true;
@@ -562,10 +568,14 @@ export function ClientSettingsPage() {
                 <strong>HitsoundBox v{bootstrap?.version ?? '1.0.0'}</strong>
                 <span>
                   {hasVisibleUpdate
-                    ? `发现新版本 v${availableVersion}，可立即升级`
+                    ? nativeUpdateInProgress
+                      ? `正在更新客户端 v${availableVersion}…`
+                      : `发现新版本 v${availableVersion}，可立即升级`
+                    : nativeUpdateInProgress
+                      ? '正在更新客户端…'
                     : checking
                       ? '正在检查更新…'
-                    : otaPendingVersion
+                    : canShowOtaApply
                       ? `发现界面热更新 (${otaPendingVersion})，刷新即可生效`
                       : updaterStatus === 'up-to-date'
                         ? autoCheckUpdatesChecked
@@ -588,7 +598,7 @@ export function ClientSettingsPage() {
                     <ArrowUpCircle size={13} />
                     查看更新 v{availableVersion}
                   </button>
-                ) : otaPendingVersion ? (
+                ) : canShowOtaApply ? (
                   <button
                     type="button"
                     className="hsb-settings-btn"
@@ -605,7 +615,7 @@ export function ClientSettingsPage() {
                   <button
                     type="button"
                     className="hsb-settings-btn"
-                    disabled={checking || updaterStatus === 'downloading' || updaterStatus === 'installing'}
+                    disabled={checking || nativeUpdateInProgress}
                     onClick={() => void checkForAppUpdate({ silent: false })}
                   >
                     <RefreshCw size={13} className={checking ? 'animate-spin' : ''} />

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::user_sound_download::{
     sanitize_path_segment, sanitize_relative_path_under_user, validate_and_resolve_dest,
-    validate_local_sound_url, UserSoundDownloadItem,
+    validate_local_sound_url, IndexedSound, UserSoundDownloadItem,
 };
 
 const CACHE_VERSION: u32 = 1;
@@ -604,14 +604,7 @@ impl LocalSoundCache {
     pub fn register_downloaded_items(
         &self,
         safe_user: &str,
-        entries: &[(
-            String,
-            String,
-            u64,
-            Option<String>,
-            Option<i64>,
-            Option<String>,
-        )],
+        entries: &[IndexedSound],
     ) -> Result<usize, String> {
         if entries.is_empty() {
             return Ok(0);

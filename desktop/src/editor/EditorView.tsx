@@ -100,6 +100,7 @@ import { openTransferInbox } from './cloud/transferInbox';
 import { SendMapDialog } from './SendMapDialog';
 import { useReceivedMap } from './useReceivedMap';
 import { CloudHistory } from './CloudHistory';
+import { LocalHistory } from './LocalHistory';
 import { setLeaveGuard } from '../lib/leaveGuard';
 import { requestEditorReturn } from '../lib/editorReturn';
 import { usePageReady } from '../lib/pageTransition';
@@ -107,7 +108,7 @@ import { usePresence } from '../lib/usePresence';
 import { editorPageReady } from './editorPageReady';
 import { LeaveDialog } from './LeaveDialog';
 import { SaveTargetDialog } from './SaveTargetDialog';
-import type { LocalSaveTarget } from './useProjectOps';
+import type { LocalProjectSummary, LocalSaveTarget } from './useProjectOps';
 import {
   AddObjectCommand,
   AddTimingPointCommand,
@@ -399,6 +400,7 @@ import { EditorMenuBar, type EditorMenuBarHandle } from './EditorMenuBar';
 import { EditorHelpDialog } from './EditorHelpDialog';
 import { SkinDialog } from './SkinDialog';
 import { SongSetupDialog } from './SongSetupDialog';
+import { MapsetToolsDialog } from './MapsetToolsDialog';
 import { BeatmapFilesWindow } from './BeatmapFilesWindow';
 import { type CreateDifficultyMode, type SongSetupDraft, type SongSetupErrorField, type SongSetupMode } from './beatmap/songSetup';
 import { sampleFileKeyOf } from './hitsound/beatmapSamples';
@@ -701,6 +703,7 @@ export default function EditorView() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [skinOpen, setSkinOpen] = useState(false);
   const [songSetupDialog, setSongSetupDialog] = useState<{ open: boolean; mode: SongSetupMode }>({ open: false, mode: 'edit' });
+  const [mapsetToolsOpen, setMapsetToolsOpen] = useState(false);
   const [songSetupImageChoices, setSongSetupImageChoices] = useState<string[]>([]);
   const [songSetupImagePreviews, setSongSetupImagePreviews] = useState<Record<string, string>>({});
   const [beatmapFilesOpen, setBeatmapFilesOpen] = useState(false);
@@ -1222,6 +1225,8 @@ export default function EditorView() {
   const [cloudSavesState, setCloudSavesState] = useState<{ userId: number | null; value: CloudSaveList | null }>({ userId: null, value: null });
   const [cloudErrorState, setCloudErrorState] = useState<{ userId: number | null; value: string | null }>({ userId: null, value: null });
   const [cloudBusy, setCloudBusy] = useState<string | null>(null);
+  const [localProjects, setLocalProjects] = useState<LocalProjectSummary[] | null>(null);
+  const [localProjectsError, setLocalProjectsError] = useState<string | null>(null);
   const [leavePrompt, setLeavePrompt] = useState<{ proceed: () => void; action?: 'join-live' } | null>(null);
   const [saveTargetPrompt, setSaveTargetPrompt] = useState<{
     sourceFolderPath: string;
@@ -1833,6 +1838,10 @@ export default function EditorView() {
     doOpenCloudSave,
     doDeleteCloudSave,
     doDeleteCloudFile,
+    listLocalProjects,
+    doOpenLocalProject,
+    doDeleteLocalProject,
+    doClearOtherLocalProjects,
     discardUnsaved,
     discardUnsavedRef,
     doSwitchDifficulty,
@@ -1884,6 +1893,7 @@ export default function EditorView() {
       setArmedSampleIndexSync(null);
     },
     flushMidiTrack: () => flushMidiTrackRef.current(),
+    isMidiDirty: () => midiDirtyRef.current,
     isLiveViewerMap: () => liveViewerMapRef.current,
     isLiveHost: () => !!liveSessionRef.current?.isHost && liveSessionRef.current.isActive,
     getLiveMapId: () => liveSessionRef.current?.mapId ?? null,
@@ -3362,10 +3372,33 @@ export default function EditorView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const listLocalProjectsRef = useRef(listLocalProjects);
+  useLayoutEffect(() => {
+    listLocalProjectsRef.current = listLocalProjects;
+  });
+  const refreshLocalProjects = useCallback(async () => {
+    try {
+      const list = await listLocalProjectsRef.current();
+      setLocalProjects(list);
+      setLocalProjectsError(null);
+    } catch (err) {
+      setLocalProjectsError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+  const loadLocalThumb = useCallback(
+    (projectId: string) =>
+      assetStore
+        .loadBackground(projectId)
+        .then((bg) => bg?.blob ?? null)
+        .catch(() => null),
+    [assetStore],
+  );
+
   // 云端历史记录（登录后）：进入编辑器 / 登录状态变化时拉取；每次存到云端 / 删除后由 useProjectOps 刷新。
   useEffect(() => {
     if (!cacheReady) return;
     void refreshCloudSaves();
+    void refreshLocalProjects();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cacheReady, cloudUserId, currentProjectId]);
 
@@ -3572,8 +3605,17 @@ export default function EditorView() {
   useLayoutEffect(() => {
     wheelSlotsRef.current = wheelSlots;
   });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const timingHitObjects = useMemo(() => [...beatmap.objects], [beatmapRev]);
+  const timingHitObjects = useMemo(
+    () =>
+      derived.objects.map((d) => ({
+        id: d.object.id,
+        kind: d.object.kind,
+        time: d.object.time,
+        endTime: d.endTime,
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [beatmapRev, derived],
+  );
   // 红 / 绿线浮窗对应的线已不在谱面里（撤销删线 / 换难度）→ 关闭；只是数值变了（含撤销 / 重做）→ 浮窗显示新值。
   const timingPopoverRow = timingPopover
     ? resolveTimingPopover(beatmap, timingPopover)
@@ -6107,6 +6149,7 @@ export default function EditorView() {
             if (closeSaveRef.current) return false;
             autosaveRef.current?.cancel();
             if (wantSave) {
+              const midiWasDirty = midiDirtyRef.current;
               const request: CloseSaveRequest = {
                 requestId: msg.requestId,
                 onTimeout: () => { if (history.dirty) autosaveRef.current?.trigger(); },
@@ -6117,7 +6160,7 @@ export default function EditorView() {
                 // A timeout during MIDI persistence must not open a late target prompt.
                 if (closeSaveRef.current !== request) return false;
                 request.onTimeout = undefined;
-                if (!history.dirty) return midiOk;
+                if (!history.dirty && !midiWasDirty) return midiOk;
                 const ok = Boolean(await saveNowRef.current());
                 if (!ok && history.dirty) autosaveRef.current?.trigger();
                 return ok && midiOk;
@@ -6334,6 +6377,7 @@ export default function EditorView() {
   };
   const computeEditorMascotStateRef = useRef(computeEditorMascotState);
   const mascotPreviewRef = useRef<{ proposal: MascotEditProposal; context: string } | null>(null);
+  const mascotPreviewSeqRef = useRef(0);
   const mascotEditContext = () => JSON.stringify([
     editorActive, projectIdRef.current, difficultySetRef.current?.currentId,
     history.revision, [...selection.ids].sort(), editModeRef.current,
@@ -6409,7 +6453,10 @@ export default function EditorView() {
     },
     previewEditProposal: async (proposal: MascotEditProposal) => {
       const context = mascotContextRef.current();
-      mascotPreviewRef.current = null;
+      const reqSeq = ++mascotPreviewSeqRef.current;
+      if (mascotPreviewRef.current?.proposal.id === proposal.id) {
+        mascotPreviewRef.current = null;
+      }
       const sim = await previewMascotEditProposal({
         proposal,
         beatmap: beatmap.data,
@@ -6423,8 +6470,17 @@ export default function EditorView() {
         liveReadOnly: liveReadOnlyRef.current,
         beatDivisor: divisorRef.current,
       });
-      if (context !== mascotContextRef.current()) throw new Error('谱面已变化，请重新预览。');
-      if (sim.preview.canApply) mascotPreviewRef.current = { proposal, context };
+      if (context !== mascotContextRef.current()) {
+        mascotPreviewRef.current = null;
+        throw new Error('谱面已变化，请重新预览。');
+      }
+      if (reqSeq === mascotPreviewSeqRef.current) {
+        if (sim.preview.canApply) {
+          mascotPreviewRef.current = { proposal, context };
+        } else if (mascotPreviewRef.current?.proposal.id === proposal.id) {
+          mascotPreviewRef.current = null;
+        }
+      }
       return sim.preview;
     },
     applyEditProposal: async (proposal: MascotEditProposal) => {
@@ -6432,7 +6488,6 @@ export default function EditorView() {
       if (!approved || approved.proposal !== proposal || approved.context !== mascotContextRef.current()) {
         return { ok: false as const, error: '谱面或选区已变化，请重新预览。' };
       }
-      mascotPreviewRef.current = null;
       const { result, rollbackRecord } = await applyMascotEditProposal({
         isCurrent: () => approved.context === mascotContextRef.current(),
         proposal,
@@ -6450,16 +6505,21 @@ export default function EditorView() {
         onDifficultySetUpdate: setDifficultySet,
         onBackgroundRefresh: refreshMascotBackground,
       });
-      if (result.ok && rollbackRecord) {
-        mascotRollbackStoreRef.current.set(result.rollbackToken.id, rollbackRecord);
-        if (mascotRollbackStoreRef.current.size > 12) {
-          const oldestKey = mascotRollbackStoreRef.current.keys().next().value;
-          if (oldestKey) mascotRollbackStoreRef.current.delete(oldestKey);
+      if (result.ok) {
+        if (mascotPreviewRef.current === approved) {
+          mascotPreviewRef.current = null;
         }
-        setDirty(true);
-        void cacheNowRef.current();
-        bumpBeatmapFiles();
-        syncLiveHostIfNeeded();
+        if (rollbackRecord) {
+          mascotRollbackStoreRef.current.set(result.rollbackToken.id, rollbackRecord);
+          if (mascotRollbackStoreRef.current.size > 12) {
+            const oldestKey = mascotRollbackStoreRef.current.keys().next().value;
+            if (oldestKey) mascotRollbackStoreRef.current.delete(oldestKey);
+          }
+          setDirty(true);
+          void cacheNowRef.current();
+          bumpBeatmapFiles();
+          syncLiveHostIfNeeded();
+        }
       }
       return result;
     },
@@ -6489,8 +6549,16 @@ export default function EditorView() {
       syncLiveHostIfNeeded();
       return res;
     },
-    clearGeometryPreview: () => {
-      mascotPreviewRef.current = null;
+    clearGeometryPreview: (proposalId?: string) => {
+      if (!proposalId) {
+        mascotPreviewSeqRef.current += 1;
+        mascotPreviewRef.current = null;
+        return;
+      }
+      if (mascotPreviewRef.current?.proposal.id === proposalId) {
+        mascotPreviewSeqRef.current += 1;
+        mascotPreviewRef.current = null;
+      }
     },
     switchToObjectsMode: () => {
       setEditMode('objects');
@@ -6516,6 +6584,7 @@ export default function EditorView() {
       seekToTime: (ms, objectId) => mascotControlsRef.current.seekToTime(ms, objectId),
       openHelp: () => mascotControlsRef.current.openHelp(),
       openAddSample: (entryKeyValue, entryName) => mascotControlsRef.current.openAddSample(entryKeyValue, entryName),
+      openMapsetTools: () => setMapsetToolsOpen(true),
       readMapsetSnapshot: (query?: string) => mascotControlsRef.current.readMapsetSnapshot(query),
       getLiveState: () => mascotControlsRef.current.getLiveState(),
       getContextKey: () => mascotControlsRef.current.getContextKey(),
@@ -6524,11 +6593,13 @@ export default function EditorView() {
       previewEditProposal: (proposal) => mascotControlsRef.current.previewEditProposal(proposal),
       applyEditProposal: (proposal) => mascotControlsRef.current.applyEditProposal(proposal),
       rollbackEdit: (token) => mascotControlsRef.current.rollbackEdit(token),
-      clearGeometryPreview: () => mascotControlsRef.current.clearGeometryPreview(),
+      clearGeometryPreview: (proposalId?: string) => mascotControlsRef.current.clearGeometryPreview(proposalId),
       switchToObjectsMode: () => mascotControlsRef.current.switchToObjectsMode(),
       triggerSave: (expectedProjectKey?: string) => mascotControlsRef.current.triggerSave(expectedProjectKey),
     });
     return () => {
+      mascotPreviewSeqRef.current += 1;
+      mascotPreviewRef.current = null;
       registerEditorMascotControls(null);
       publishEditorMascotState({ active: false, beatmapKey: '', difficultyId: '', difficultyVersion: '', issues: [] });
     };
@@ -6547,6 +6618,7 @@ export default function EditorView() {
   const lastMascotDiffKeyRef = useRef('');
   const mascotDiffId = difficultySet?.currentId ?? '';
   useEffect(() => {
+    mascotPreviewSeqRef.current += 1;
     mascotPreviewRef.current = null;
   }, [editorActive, currentProjectId, mascotDiffId]);
   useEffect(() => {
@@ -6638,6 +6710,7 @@ export default function EditorView() {
   const menuHandlers: Record<Exclude<MenuItemId, DevMenuItemId>, () => void> & Partial<Record<DevMenuItemId, () => void>> = {
     'file.save': () => void saveNowRef.current(),
     'file.save-cloud': () => void saveCloudNowRef.current(),
+    'file.local-history': () => {}, // 动态段（缓存图谱列表渲染在菜单内）
     'file.history': () => {}, // 动态段（云端历史记录渲染在菜单内）
     'file.send': () => { setSendOpen(true); void refreshCloudSaves(); },
     'file.inbox': () => openTransferInbox(cloudUserId ?? undefined),
@@ -6675,6 +6748,7 @@ export default function EditorView() {
     'feature.grid-spacing': cyclePositionGridSpacing,
     'feature.distance-snap': toggleDistanceSnap,
     'feature.bookmark-toggle': doToggleBookmark,
+    'feature.mapset-tools': () => setMapsetToolsOpen(true),
     'feature.live-broadcast': toggleLiveBroadcast,
     'feature.live-join': () => setJoinLiveOpen(true),
     'help.shortcuts': () => setShortcutsOpen(true),
@@ -6719,6 +6793,27 @@ export default function EditorView() {
   const renderMenuDynamic = (id: MenuItemId, close: () => void) => {
     const rowBtn =
       'flex h-8 w-full items-center gap-2 rounded-md px-3 text-left text-[12px] text-zinc-300 transition-colors enabled:cursor-pointer enabled:hover:bg-[#28243c] disabled:cursor-default disabled:opacity-60';
+    if (id === 'file.local-history') {
+      return (
+        <LocalHistory
+          label="缓存图谱"
+          projects={localProjects}
+          currentProjectId={currentProjectId}
+          busy={!!cloudBusy || linkImportBusy || receivedBusy}
+          error={localProjectsError}
+          loadThumb={loadLocalThumb}
+          onRefresh={refreshLocalProjects}
+          onOpen={(pid) => {
+            close();
+            void doOpenLocalProject(pid).then(() => refreshLocalProjects());
+          }}
+          onDelete={(pid) => {
+            void doDeleteLocalProject(pid).then(() => refreshLocalProjects());
+          }}
+          onClearOthers={() => doClearOtherLocalProjects().finally(() => { void refreshLocalProjects(); })}
+        />
+      );
+    }
     if (id === 'file.history') {
       // 云端历史记录（2026-10-08）：每次保存一版（每个文件保留 20 版）；点一条读回，可删除单条。
       if (!cloudUserId) {
@@ -8104,6 +8199,30 @@ export default function EditorView() {
         open={joinLiveOpen}
         onClose={() => setJoinLiveOpen(false)}
         onJoin={requestLiveJoin}
+      />
+      <MapsetToolsDialog
+        open={mapsetToolsOpen}
+        onClose={() => setMapsetToolsOpen(false)}
+        currentDifficultyVersion={beatmap.data.metadata.version || 'Current'}
+        difficulties={
+          difficultySet
+            ? difficultySet.entries.map((entry) => ({
+                id: entry.id,
+                version: entry.version,
+                mode: entry.mode,
+                isCurrent: entry.id === difficultySet.currentId,
+              }))
+            : [{ id: 'current', version: beatmap.data.metadata.version || 'Current', mode: 0, isCurrent: true }]
+        }
+        issues={mapsetToolsOpen ? computeEditorMascotStateRef.current(true).issues : []}
+        editMode={editMode}
+        selectedCount={selection.size}
+        liveReadOnly={liveReadOnlyRef.current}
+        onJumpToIssue={(ms, objectId) => mascotControlsRef.current.seekToTime(ms, objectId)}
+        onSwitchToObjectsMode={() => mascotControlsRef.current.switchToObjectsMode()}
+        onPreviewProposal={(proposal) => mascotControlsRef.current.previewEditProposal(proposal)}
+        onApplyProposal={(proposal) => mascotControlsRef.current.applyEditProposal(proposal)}
+        onRollbackEdit={(token) => mascotControlsRef.current.rollbackEdit(token)}
       />
       <SendMapDialog key={cloudUserId ?? 'guest'} open={sendOpen} onClose={() => setSendOpen(false)} api={transferApi} cloudApi={cloudApi} saves={cloudSaves} error={cloudError}
         userId={cloudUserId} currentFileKey={currentProjectId} onRefresh={() => void refreshCloudSaves()} onLoadMore={loadMoreCloudSaves} />

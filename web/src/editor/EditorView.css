@@ -197,3 +197,50 @@
   transform: translateX(2px);
   color: #fff1f2;
 }
+
+/* ── M3 Compact（<600px）：按视口宽度直接生效的编辑器移动端适配 ───────────────── */
+@media (max-width: 599px) {
+  .editor-view {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  .editor-mode-row {
+    flex-wrap: wrap;
+  }
+
+  .editor-file-status {
+    flex-basis: 100%;
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+
+  .editor-view [data-testid="playfield-wrap"] canvas {
+    touch-action: none;
+  }
+
+  .editor-view [data-layout="split"] [data-testid="tool-rail"],
+  .editor-view [data-layout="stack"] [data-testid="tool-rail"] {
+    width: 52px;
+    padding: 4px;
+    gap: 4px;
+  }
+
+  .editor-view [data-layout="split"] [data-testid="tool-rail"] > button,
+  .editor-view [data-layout="stack"] [data-testid="tool-rail"] > button {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    gap: 2px;
+    font-size: 10px;
+  }
+
+  .editor-compact-panels :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select) {
+    min-height: 40px;
+    font-size: 16px;
+  }
+
+  .editor-view [data-testid="divisor-select"] {
+    min-height: 36px;
+    font-size: 16px;
+  }
+}

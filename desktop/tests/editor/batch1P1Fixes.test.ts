@@ -128,7 +128,7 @@ it.each([false, true])('waits for workshop persistence before touching the edito
   expect(setEditorDirty).toHaveBeenCalledExactlyOnceWith(false);
 });
 
-function mountFlushListener(flushMidi = async () => true) {
+function mountFlushListener(flushMidi = async () => true, options?: { historyDirty?: boolean; midiDirty?: boolean }) {
   const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
   const state = source.slice(source.indexOf('const [saveTargetPrompt,'), source.indexOf('const [localLeaveBusy,'));
   const choose = source.slice(source.indexOf('chooseLocalSaveTarget:'), source.indexOf('saveLocalFolder: async'));
@@ -136,7 +136,8 @@ function mountFlushListener(flushMidi = async () => true) {
   const listener = source.slice(start, source.indexOf('}, [player, auditioner, discardUnsavedRef', start));
   const postMessage = vi.fn();
   vi.stubGlobal('window', { hitsoundboxDesktop: { postMessage } });
-  const history = { dirty: true, markSaved: vi.fn() };
+  const history = { dirty: options?.historyDirty ?? true, markSaved: vi.fn() };
+  const midiDirtyRef = { current: options?.midiDirty ?? false };
   const setDirty = vi.fn();
   const setPrompt = vi.fn();
   const autosave = { cancel: vi.fn(), trigger: vi.fn() };
@@ -145,9 +146,9 @@ function mountFlushListener(flushMidi = async () => true) {
     'const subscribe = () => { ' + listener + ' };', {
     useState: () => [null, setPrompt], useRef: (current: unknown) => ({ current }),
     useCallback: (fn: unknown) => fn, subscribeDesktopHostMessages, respondToEditorFlush, history, setDirty,
-    autosaveRef: { current: autosave }, flushMidiTrackRef: { current: flushMidi },
+    autosaveRef: { current: autosave }, flushMidiTrackRef: { current: flushMidi }, midiDirtyRef,
   }, 'subscribe()');
-  return { off, setPrompt, postMessage, history, setDirty, autosave };
+  return { off, setPrompt, postMessage, history, setDirty, autosave, midiDirtyRef };
 }
 
 it('cancels only the matching pending choice, reports failure and keeps the editor dirty', async () => {
@@ -197,4 +198,69 @@ it.each([null, { target: 'client', dontRemindThisMap: false }])('keeps the first
     expect(setPrompt).toHaveBeenCalledTimes(2);
     expect(setPrompt).toHaveBeenLastCalledWith(null);
   } finally { off(); }
+});
+
+it('A08: MIDI-only dirty flushBeforeClose(save=true) still invokes saveNowRef after flushing MIDI', async () => {
+  const flushMidi = vi.fn(async () => true);
+  const { off, setPrompt, postMessage } = mountFlushListener(flushMidi, {
+    historyDirty: false,
+    midiDirty: true,
+  });
+  try {
+    emitDesktopHostMessage({ type: 'flushBeforeClose', save: true, requestId: 21 });
+    await vi.waitFor(() => expect(setPrompt).toHaveBeenCalledOnce());
+    expect(flushMidi).toHaveBeenCalledOnce();
+    setPrompt.mock.calls[0][0].resolve({ target: 'client', dontRemindThisMap: false });
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledWith({
+      type: 'flushBeforeCloseDone', requestId: 21, ok: true,
+    }));
+  } finally { off(); }
+});
+
+it('A07: double-dirty workshop failure offers discard exit and destroyWindow rejection unlocks closingInProgressRef', async () => {
+  const source = readFileSync(new URL('../../src/desktop/DesktopShell.tsx', import.meta.url), 'utf8');
+  const start = source.indexOf('const flushAllBeforeExitOrUpdate = ');
+  const end = source.indexOf('useEffect(() => {\n    if (!isTauriRuntime()) return;\n    return registerFrontendOtaReloadFlush', start);
+  const request = vi.fn(async () => true);
+  const setEditorDirty = vi.fn();
+  const setClosingAction = vi.fn();
+  const setExitPromptMode = vi.fn();
+  const closingInProgressRef = { current: false };
+  const warning = vi.fn();
+  const error = vi.fn();
+  const destroyWindow = vi.fn()
+    .mockRejectedValueOnce(new Error('native destroy failed'))
+    .mockResolvedValueOnce(undefined);
+  const flushWorkshopDraftIfMounted = vi.fn(async () => false);
+
+  const executeFlushAndClose = runCallback(source.slice(start, end), {
+    useCallback: (fn: unknown) => fn,
+    useDesktopStore: { getState: () => ({ editorDirty: true, editorRevision: 1 }) },
+    editorFlush: { request },
+    setEditorDirty,
+    setClosingAction,
+    setExitPromptMode,
+    closingInProgressRef,
+    destroyWindow,
+    flushWorkshopDraftIfMounted,
+    toast: { warning, error },
+  }, 'executeFlushAndClose');
+
+  // 1. Discard exit fails workshop flush -> offers explicit discard-workshop toast action
+  await executeFlushAndClose(false);
+  expect(closingInProgressRef.current).toBe(false);
+  expect(destroyWindow).not.toHaveBeenCalled();
+  expect(warning).toHaveBeenCalledOnce();
+
+  // 2. Clicking the discard-workshop action proceeds, hits destroyWindow rejection, and STILL unlocks closingInProgressRef
+  const action = warning.mock.calls[0][1].action as { onClick(): void };
+  action.onClick();
+  await vi.waitFor(() => expect(destroyWindow).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(closingInProgressRef.current).toBe(false));
+  expect(error).toHaveBeenCalled();
+
+  // 3. Subsequent close succeeds instead of staying deadlocked
+  await executeFlushAndClose(false, true);
+  expect(destroyWindow).toHaveBeenCalledTimes(2);
+  expect(closingInProgressRef.current).toBe(false);
 });

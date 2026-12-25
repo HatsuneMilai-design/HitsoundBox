@@ -54,7 +54,8 @@ import { createSharedSoundBucket } from './sharedSoundStorage';
 import { recordStoredSound, recordSoundLocation, invalidateMutableSoundMetadata, withSoundMetadata, withSearchSoundMetadata } from './soundContents';
 import { runSoundContentBackfill } from './soundContentBackfill';
 import { apiSoundMaintenance } from './soundMaintenanceApi';
-import { json, sessionUser, isAdmin, canViewUnreviewed, canSeeLibrary, internalError, errorResponse } from './guards';
+import { json, privateJson, sessionSubjectForStatus, sessionUser, statusGuard, isAdmin, canViewUnreviewed, canSeeLibrary, internalError, errorResponse } from './guards';
+import { isPublicLibrary } from './publicLibraryPolicy';
 import {
   apiAuthOsu,
   apiAuthOsuCallback,
@@ -453,9 +454,9 @@ async function apiLibraries(request: Request, env: Env, url: URL) {
 /** GET /api/libraries/mine — upload.mjs:503（只读但需登录） */
 async function apiLibrariesMine(request: Request, env: Env) {
   const user = await sessionUser(request, env);
-  if (!user) return json({ error: '请先登录' }, 401);
+  if (!user) return privateJson({ error: '请先登录' }, 401);
   const filters = { ownerId: (user as any).id, publicOnly: false };
-  return json({
+  return privateJson({
     libraries: await listLibraries(env.DB, filters),
     totalCount: await countLibraries(env.DB, filters),
   });
@@ -490,7 +491,8 @@ async function apiLibraryDetail(request: Request, env: Env, seg: string) {
     ...frow,
     tags: tagsMap?.[frow.path] ?? [],
   }));
-  return json({
+  const respond = isPublicLibrary(lib) ? json : privateJson;
+  return respond({
     library: { ...lib, ...(await librarySocialStats(env.DB, id)) },
     owner: owner
       ? { username: (owner as any).username, avatar: (owner as any).avatar, osu_id: (owner as any).osu_id }
@@ -513,7 +515,8 @@ async function apiLibraryComments(request: Request, env: Env, seg: string) {
     created_at: c.created_at,
     user: { username: c.username, avatar: c.avatar, osu_id: c.osu_id },
   }));
-  return json({ comments: rows });
+  const respond = isPublicLibrary(lib) ? json : privateJson;
+  return respond({ comments: rows });
 }
 
 /** GET /api/libraries/:id/versions — versions.mjs:193（2026-10-08 安全自检：私有 / 下架 / 待审统一 canSeeLibrary） */
@@ -530,7 +533,8 @@ async function apiLibraryVersions(request: Request, env: Env, seg: string) {
     const revisions=await queryAll(env.DB,"SELECT * FROM library_revisions WHERE library_id=? AND state IN ('pending','rejected') ORDER BY created_at DESC LIMIT 100",[id]);
     versions.unshift(...revisions.map((r:any)=>({id:r.id,library_id:id,version:r.version,notes:r.notes,created_at:r.created_at,file_count:r.file_count,review_status:r.state,revision_id:r.id,file_changes:JSON.parse(r.diff)})));
   }
-  return json({ versions, current: (lib as any)!.version });
+  const respond = isPublicLibrary(lib) && !own ? json : privateJson;
+  return respond({ versions, current: (lib as any)!.version });
 }
 
 /** 候审预览有独立权限，不能因为旧正式库公开就让候审文件公开。 */
@@ -602,14 +606,27 @@ async function apiUserProfile(request: Request, env: Env, seg: string) {
   if (!user) return json({ error: '用户不存在' }, 404);
   const viewer = await sessionUser(request, env);
   const self = (viewer as any)?.id === (user as any).id;
+  const sp = new URL(request.url).searchParams;
+  const rawLimit = sp.get('libraries_limit');
+  const parsedLimit = rawLimit !== null ? Number(rawLimit) : 200;
+  const librariesLimit = Number.isFinite(parsedLimit)
+    ? Math.min(200, Math.max(1, Math.trunc(parsedLimit)))
+    : 200;
+  const rawOffset = sp.get('libraries_offset');
+  const parsedOffset = rawOffset !== null ? Number(rawOffset) : 0;
+  const librariesOffset = Number.isFinite(parsedOffset)
+    ? Math.max(0, Math.trunc(parsedOffset))
+    : 0;
   const libraries = await queryAll(
     env.DB,
     `${libSelect()}
      WHERE l.owner_id = ? ${self ? '' : `AND l.visibility = 'public' AND (l.is_system = 1 OR l.verification_status IN ('verified','approved')) AND (l.status IS NULL OR l.status != 'hidden')`}
-     ORDER BY l.is_system DESC, l.created_at DESC`,
-    [(user as any).id],
+     ORDER BY l.is_system DESC, l.created_at DESC, l.id DESC LIMIT ? OFFSET ?`,
+    [(user as any).id, librariesLimit, librariesOffset],
   );
-  return json({
+  const librariesTotal = await countLibraries(env.DB, { ownerId: user.id, publicOnly: !self });
+  const respond = viewer ? privateJson : json;
+  return respond({
     user: {
       id: (user as any).id,
       osu_id: (user as any).osu_id,
@@ -629,7 +646,10 @@ async function apiUserProfile(request: Request, env: Env, seg: string) {
       is_following: viewer ? await isFollowing(env.DB, (viewer as any).id, (user as any).id) : false,
     },
     libraries,
-    libraries_total: await countLibraries(env.DB, { ownerId: user.id, publicOnly: !self }),
+    libraries_total: librariesTotal,
+    libraries_offset: librariesOffset,
+    libraries_limit: librariesLimit,
+    libraries_has_more: librariesOffset + libraries.length < librariesTotal,
     recommendations_total: await countRecommendations(env.DB, user.id),
     recommendations: await listRecommendations(env.DB, { userId: (user as any).id }),
   });
@@ -894,16 +914,25 @@ async function rateLimit(request: Request, env: Env, path: string, method: strin
       ? null
       : json({ error: '连接太频繁，请稍后再试' }, 429, { 'Retry-After': '60' });
   }
+  if ((method === 'GET' || method === 'HEAD') && (path === '/api/auth/osu/callback' || path === '/api/auth/osu') && rateLimitsEnabled(env)) {
+    const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+    const scope = path === '/api/auth/osu/callback' ? 'callback' : 'start';
+    return (await hit(env, 'auth', `${scope}:ip:${ip}`))
+      ? null
+      : json({ error: '登录请求太频繁，请稍后再试' }, 429, { 'Retry-After': '60', 'Cache-Control': 'private, no-store' });
+  }
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return null;
   if (!path.startsWith('/api/')) return null;
   if (!rateLimitsEnabled(env)) return null;
   const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
   const tooMany = () => json({ error: '操作太频繁，请稍后再试' }, 429, { 'Retry-After': '60' });
   if (path === '/api/stats/play') return (await hit(env, 'play', `ip:${ip}`)) ? null : tooMany();
-  const user = await sessionUser(request, env);
   if (method === 'POST' && path === '/api/mascot/chat') {
-    if (user) {
-      return (await hit(env, 'mascotUser', `u:${(user as any).id}`))
+    const subject = await sessionSubjectForStatus(request, env);
+    if (subject) {
+      const deny = statusGuard(subject);
+      if (deny) return deny;
+      return (await hit(env, 'mascotUser', `u:${(subject as any).id}`))
         ? null
         : json({ error: '问太快了，歇会儿再聊。' }, 429, { 'Retry-After': '60' });
     }
@@ -911,6 +940,7 @@ async function rateLimit(request: Request, env: Env, path: string, method: strin
       ? null
       : json({ error: '问太快了，歇会儿再聊（登录后额度更高）。' }, 429, { 'Retry-After': '60' });
   }
+  const user = await sessionUser(request, env);
   const who = user ? `u:${(user as any).id}` : `ip:${ip}`;
   // 编辑器云端保存与直播临时资产上传单独一个桶（一次可能有上百个音效文件），不占普通写操作配额
   if (

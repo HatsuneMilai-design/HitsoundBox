@@ -1399,4 +1399,154 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
 
     session.dispose();
   });
+
+  it('uses fetch instead of XHR for single-blob upload when desktop bridge exposes shell.localServer', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const xhrOpen = vi.fn();
+    class SpyXhr {
+      open = xhrOpen;
+    }
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('XMLHttpRequest', SpyXhr as unknown as typeof XMLHttpRequest);
+    const prevDesktop = (globalThis.window as unknown as Record<string, unknown>).hitsoundboxDesktop;
+    (globalThis.window as unknown as Record<string, unknown>).hitsoundboxDesktop = {
+      shell: { localServer: true },
+    };
+    try {
+      const onProgress = vi.fn();
+      const blob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/wav' });
+      await liveApi.uploadLiveBlob('room1', 'a'.repeat(64), blob, 'tok', undefined, onProgress);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(xhrOpen).not.toHaveBeenCalled();
+      expect(onProgress).toHaveBeenCalledWith(4, 4);
+    } finally {
+      (globalThis.window as unknown as Record<string, unknown>).hitsoundboxDesktop = prevDesktop;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('resets hostFullUploadStartedForMapId on full fallback failure so same mapId can retry', async () => {
+    const audioBlob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/mpeg' });
+    const audioSha = await sha256Blob(audioBlob);
+    const beatmap = createEmptyBeatmapData();
+    beatmap.metadata.beatmapSetId = 55555;
+
+    const hostSelf = makeParticipant({
+      clientId: 'h1',
+      username: 'Host',
+      isHost: true,
+      isGuest: false,
+      canEdit: true,
+    });
+    const roomInfo = {
+      hostClientId: 'h1',
+      hostUsername: 'Host',
+      hostConnected: true,
+      hostGraceUntil: null,
+      allowAllEdit: false,
+      allowViewerDraw: true,
+      allowViewerChat: true,
+      createdAt: Date.now(),
+    };
+    let checkAttempts = 0;
+    vi.spyOn(liveApi, 'createLiveRoom').mockResolvedValue({
+      code: 'fb1234',
+      shareUrl: 'https://hitsoundbox.com/l/fb1234',
+      wsUrl: 'wss://hitsoundbox.com/api/live/rooms/fb1234/ws?ticket=h1',
+      editToken: 'tok-host',
+      expiresAt: Date.now() + 60_000,
+      self: hostSelf,
+    });
+    vi.spyOn(liveApi, 'checkLiveBlobs').mockImplementation(async (_code, hashes) => {
+      checkAttempts++;
+      if (checkAttempts === 1) throw new liveApi.LiveApiError('transient failure', 400);
+      return { existing: [], missing: [...hashes] };
+    });
+    const uploadSpy = vi.spyOn(liveApi, 'uploadLiveBlob').mockResolvedValue();
+
+    const session = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: () => {},
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+      onToast: vi.fn(),
+    });
+
+    await session.startHosting(
+      {
+        mapId: 'map-fb',
+        rev: 0,
+        formatVersion: 14,
+        beatmap,
+        sampleMap: {},
+        assets: { audio: null, background: null, embeddedSamples: {} },
+      },
+      {
+        audio: { filename: 'audio.mp3', blob: audioBlob },
+        background: null,
+        embeddedSamples: [],
+        mirrorSetId: 55555,
+        mirrorVerified: true,
+      },
+    );
+    const ws = MockWebSocket.instances.at(-1)!;
+    ws.receive({
+      type: 'welcome',
+      code: 'fb1234',
+      editToken: 'tok-host',
+      self: hostSelf,
+      room: roomInfo,
+      participants: [hostSelf],
+      map: null,
+    });
+    await vi.waitFor(() => expect(ws.sent.some((line) => JSON.parse(line).type === 'map-snapshot')).toBe(true));
+    ws.receive({ type: 'map-snapshot-ack', mapId: 'map-fb', rev: 1 });
+    await vi.waitFor(() => expect(ws.sent.some((line) => JSON.parse(line).type === 'assets-updated')).toBe(true));
+
+    ws.receive({ type: 'rtc-signal', from: 'v1', signal: { kind: 'asset-fallback', mapId: 'map-fb' } });
+    await vi.waitFor(() => expect(checkAttempts).toBe(1));
+    await Promise.resolve();
+    expect(uploadSpy).not.toHaveBeenCalled();
+
+    ws.receive({ type: 'rtc-signal', from: 'v1', signal: { kind: 'asset-fallback', mapId: 'map-fb' } });
+    await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
+    expect(uploadSpy.mock.calls[0]?.[1]).toBe(audioSha);
+    session.dispose();
+  });
+
+  it('aborts streaming R2 blob download without Content-Length once LIVE_MAX_BLOB_BYTES is exceeded', async () => {
+    const cancelSpy = vi.fn(async () => {});
+    const hugeChunk = new Uint8Array(10 * 1024 * 1024);
+    let pullCount = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pullCount++;
+        controller.enqueue(hugeChunk);
+      },
+      cancel: cancelSpy,
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream, { status: 200 })));
+
+    const session = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: () => {},
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+
+    await expect(
+      (session as unknown as { fetchAssetBlobFromR2: (code: string, sha: string) => Promise<Blob> })
+        .fetchAssetBlobFromR2('room1', 'd'.repeat(64)),
+    ).rejects.toThrow(/超过大小限制/);
+    expect(pullCount).toBeLessThanOrEqual(5);
+    expect(cancelSpy).toHaveBeenCalled();
+    session.dispose();
+  });
 });

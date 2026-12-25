@@ -7,7 +7,8 @@
 // 2. 反馈可观测性：每次试听（含连续两次解析到同一 URL）都必须推进序号并触发
 //    onPlayed——UI 依序号刷新，杜绝「同一 URL 被去重后无反馈」的假死。
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { musicDucking } from '@/lib/audio/musicDucking';
 import type {
   AudioBufferLike,
   AudioContextLike,
@@ -56,7 +57,7 @@ class FakeShaper implements WaveShaperLike {
 
 class FakeContext implements AudioContextLike {
   currentTime = 10;
-  state: 'running' | 'suspended' = 'running';
+  state: 'running' | 'suspended' | 'interrupted' = 'running';
   resumed = 0;
   readonly sources: FakeSource[] = [];
   readonly destination = { kind: 'dest' };
@@ -616,5 +617,63 @@ describe('EditorAuditioner：toggle 至全关回归（Phase 6 试听问题）', 
     await settle();
     expect(ctx.resumed).toBeGreaterThan(0);
     expect(played).toHaveLength(1);
+  });
+
+  it('AudioContext interrupted 时同样尝试 resume（iOS WebKit）', async () => {
+    const { ctx, auditioner, played } = setup();
+    ctx.state = 'interrupted';
+    auditioner.auditionObject('hitnormal', defaultHitSample(), 1000);
+    await settle();
+    expect(ctx.resumed).toBeGreaterThan(0);
+    expect(played).toHaveLength(1);
+  });
+
+  it('stopUrl 在 requestDuck 挂起期间立即中止 ducking 信号，且 onPlayed 中同步 stopUrl 不遗留定时器', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, cache, resolver } = setup();
+      let capturedSignal: AbortSignal | undefined;
+      const reqSpy = vi.spyOn(musicDucking, 'requestDuck').mockImplementation((_token, signal) => {
+        capturedSignal = signal;
+        return new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+        });
+      });
+      const relSpy = vi.spyOn(musicDucking, 'releaseDuck').mockImplementation(() => {});
+
+      const auditioner = new EditorAuditioner({
+        resolver,
+        cache,
+        samplePointAt: () => POINT,
+      });
+      auditioner.auditionUrl('/sounds/test.wav');
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal!.aborted).toBe(false);
+      auditioner.stopUrl();
+      expect(capturedSignal!.aborted).toBe(true);
+      expect(relSpy).toHaveBeenCalledWith('editor-audition');
+      await settle();
+
+      // Now test stopUrl called synchronously inside onPlayed
+      reqSpy.mockResolvedValue();
+      relSpy.mockClear();
+      const innerAuditioner = new EditorAuditioner({
+        resolver,
+        cache,
+        samplePointAt: () => POINT,
+        onPlayed: () => {
+          innerAuditioner.stopUrl();
+        },
+      });
+      innerAuditioner.auditionUrl('/sounds/test2.wav');
+      await settle();
+      expect(relSpy).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(5000);
+      expect(relSpy).toHaveBeenCalledTimes(1);
+      expect(ctx.sources.length).toBeGreaterThan(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 });

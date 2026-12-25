@@ -8,7 +8,7 @@ import {
   clampStackLeniency,
   sanitizeOsuSingleLine,
 } from './songSetup';
-import { ControlPoints } from './controlPoints';
+import { compareTimingPoints, ControlPoints, ensureTimingPointId } from './controlPoints';
 import type { DifficultySet, StoredDifficulty } from './difficultySet';
 import type { EditorBeatmap } from './editorBeatmap';
 import type {
@@ -269,7 +269,7 @@ export function patchRawOsuText(rawText: string, patch: RawOsuPatch): string {
       }
       if (bgLineIdx >= 0) {
         if (cleanBg) {
-          const existingParts = lines[bgLineIdx].split(',');
+          const existingParts = splitEventFields(lines[bgLineIdx]);
           const xOff = existingParts.length > 3 && existingParts[3].trim() !== '' ? existingParts[3].trim() : '0';
           const yOff = existingParts.length > 4 && existingParts[4].trim() !== '' ? existingParts[4].trim() : '0';
           lines[bgLineIdx] = `0,0,"${cleanBg}",${xOff},${yOff}`;
@@ -286,6 +286,23 @@ export function patchRawOsuText(rawText: string, patch: RawOsuPatch): string {
   return `${hasBom ? '\uFEFF' : ''}${lines.join(eol)}`;
 }
 
+/** 拆分 [Events] 逗号行，保留双引号包裹文件名内的逗号。 */
+function splitEventFields(line: string): string[] {
+  const fields: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (ch === ',' && !inQuotes) {
+      fields.push(line.slice(start, i));
+      start = i + 1;
+    }
+  }
+  fields.push(line.slice(start));
+  return fields;
+}
+
 // ---------------------------------------------------------------------------
 // 难度解析与仿真工作区
 // ---------------------------------------------------------------------------
@@ -299,6 +316,7 @@ interface WorkingDiff {
   isRaw: boolean;
   beatmap?: EditorBeatmapData;
   rawText?: string;
+  initialStored?: StoredDifficulty;
   formatVersion: number;
   sampleMap: Record<string, string>;
   changes: string[];
@@ -428,8 +446,9 @@ function extractRawBackground(rawText: string): string {
       continue;
     }
     if (!inEvents) continue;
-    const parts = line.split(',');
-    if ((parts[0] === '0' || parts[0] === 'Background') && parts[2]) {
+    const parts = splitEventFields(line);
+    const kind = parts[0]?.trim();
+    if ((kind === '0' || kind?.toLowerCase() === 'background') && parts[2]) {
       return parts[2].trim().replace(/^"+|"+$/g, '');
     }
   }
@@ -643,6 +662,7 @@ async function loadWorkingDiffs(params: {
           isCurrent: false,
           isRaw: false,
           beatmap: structuredClone(stored.beatmap),
+          initialStored: structuredClone(stored),
           formatVersion: stored.formatVersion,
           sampleMap: { ...stored.sampleMap },
           changes: [],
@@ -657,6 +677,7 @@ async function loadWorkingDiffs(params: {
           isCurrent: false,
           isRaw: true,
           rawText: stored.text,
+          initialStored: structuredClone(stored),
           formatVersion: 14,
           sampleMap: {},
           changes: [],
@@ -763,14 +784,23 @@ function simulateOperations(
   };
 
   const workingToLiveTimingRow = new WeakMap<TimingPointRow, TimingPointRow>();
-  if (opts.liveBeatmap) {
-    const liveRows = opts.liveBeatmap.controlPoints.rows;
-    const workingRows = currentDiff.beatmap?.timingPoints ?? [];
-    const count = Math.min(liveRows.length, workingRows.length);
-    for (let i = 0; i < count; i++) {
-      workingToLiveTimingRow.set(workingRows[i], liveRows[i]);
-    }
+  for (const row of currentDiff.beatmap?.timingPoints ?? []) {
+    const live = row.id ? opts.liveBeatmap?.getTimingPointById(row.id) : undefined;
+    workingToLiveTimingRow.set(row, live ?? row);
   }
+  // Commands execute after simulation. Each next command must expect the previous post-edit row.
+  const updateTimingRow = (existing: TimingPointRow, updated: TimingPointRow) => {
+    const liveTarget = workingToLiveTimingRow.get(existing) ?? existing;
+    updated.id = liveTarget.id ?? existing.id;
+    sim.currentCommands.push(new UpdateTimingPointCommand(liveTarget, updated));
+    workingToLiveTimingRow.delete(existing);
+    workingToLiveTimingRow.set(updated, updated);
+  };
+  const addTimingRow = (inserted: TimingPointRow) => {
+    ensureTimingPointId(inserted);
+    sim.currentCommands.push(new AddTimingPointCommand(inserted));
+    workingToLiveTimingRow.set(inserted, inserted);
+  };
 
   for (const op of operations) {
     if (op.op === 'sync_colours') {
@@ -1022,7 +1052,6 @@ function simulateOperations(
 
         if (op.includeTimingPoints && srcGreenLines.length > 0) {
           const cp = new ControlPoints(dstBeatmap.timingPoints);
-          const liveRows = dst.isCurrent && opts.liveBeatmap ? opts.liveBeatmap.controlPoints.rows : dstBeatmap.timingPoints;
           const usedDstGreenIndices = new Set<number>();
 
           for (const sg of srcGreenLines) {
@@ -1053,10 +1082,7 @@ function simulateOperations(
                   volume: sg.volume,
                   raw: undefined,
                 };
-                if (dst.isCurrent && opts.liveBeatmap) {
-                  const liveTarget = liveRows[matchedIdx];
-                  if (liveTarget) sim.currentCommands.push(new UpdateTimingPointCommand(liveTarget, updated));
-                }
+                if (dst.isCurrent) updateTimingRow(existing, updated);
                 dstBeatmap.timingPoints[matchedIdx] = updated;
                 tpChanged++;
               }
@@ -1074,15 +1100,14 @@ function simulateOperations(
                 uninherited: false,
                 effects: kiai ? 1 : 0,
               };
-              if (dst.isCurrent) {
-                sim.currentCommands.push(new AddTimingPointCommand(inserted));
-              }
+              if (dst.isCurrent) addTimingRow(inserted);
+              usedDstGreenIndices.add(dstBeatmap.timingPoints.length);
               dstBeatmap.timingPoints.push(inserted);
               tpChanged++;
             }
           }
-          if (!dst.isCurrent && tpChanged > 0) {
-            dstBeatmap.timingPoints.sort((a, b) => a.time - b.time);
+          if (tpChanged > 0) {
+            dstBeatmap.timingPoints.sort(compareTimingPoints);
           }
         }
 
@@ -1228,19 +1253,15 @@ function simulateOperations(
         }
         sim.requiresObjectEditing = true;
         if (dst.isCurrent) {
+          const workingObjects = new Map(data.hitObjects.map(obj => [obj.id, obj]));
           if (plan.timeChanges.length > 0 && opts.liveBeatmap) {
-            sim.currentCommands.push(new MoveObjectTimesCommand(opts.liveBeatmap, plan.timeChanges));
+            sim.currentCommands.push(new MoveObjectTimesCommand(
+              { getObject: id => workingObjects.get(id) }, plan.timeChanges,
+            ));
           }
           for (const sl of plan.sliderLengthChanges) {
-            const workingObj = data.hitObjects.find((o) => o.id === sl.id);
-            const liveObj = opts.liveBeatmap?.getObject(sl.id);
-            const targetSlider =
-              workingObj && workingObj.kind === 'slider'
-                ? workingObj
-                : liveObj && liveObj.kind === 'slider'
-                  ? liveObj
-                  : null;
-            if (targetSlider) {
+            const targetSlider = workingObjects.get(sl.id);
+            if (targetSlider?.kind === 'slider') {
               sim.currentCommands.push(
                 new SetSliderGeometryCommand(
                   targetSlider,
@@ -1454,11 +1475,7 @@ function simulateOperations(
           effects: nextEffects,
           raw: undefined,
         };
-        const liveTarget = workingToLiveTimingRow.get(existing);
-        if (liveTarget) {
-          sim.currentCommands.push(new UpdateTimingPointCommand(liveTarget, updated));
-          workingToLiveTimingRow.set(updated, updated);
-        }
+        updateTimingRow(existing, updated);
         data.timingPoints[existingIdx] = updated;
         noteFocus(existing.time);
         currentDiff.dirty = true;
@@ -1480,10 +1497,9 @@ function simulateOperations(
           uninherited: wantUninherited,
           effects: (op.kiai !== undefined ? op.kiai : cp.kiaiAt(timeMs)) ? 1 : 0,
         };
-        sim.currentCommands.push(new AddTimingPointCommand(inserted));
-        workingToLiveTimingRow.set(inserted, inserted);
+        addTimingRow(inserted);
         data.timingPoints.push(inserted);
-        data.timingPoints.sort((a, b) => a.time - b.time);
+        data.timingPoints.sort(compareTimingPoints);
         noteFocus(timeMs);
         currentDiff.dirty = true;
         currentDiff.changes.push(`新增 ${wantUninherited ? '红线' : '绿线'}（${timeMs}ms）`);
@@ -1499,6 +1515,7 @@ function simulateOperations(
 
 export interface MascotEditSimulationResult {
   preview: MascotEditPreview;
+  currentTimingPoints?: readonly TimingPointRow[];
 }
 
 export async function previewMascotEditProposal(params: {
@@ -1586,6 +1603,7 @@ export async function previewMascotEditProposal(params: {
   }
 
   return {
+    currentTimingPoints: sim.diffs.find(d => d.isCurrent)?.beatmap?.timingPoints,
     preview: {
       canApply: true,
       requiresObjectEditing: sim.requiresObjectEditing,
@@ -1653,25 +1671,39 @@ export async function applyMascotEditProposal(params: {
   }
 
   const previousDifficultySet = params.difficultySet ? structuredClone(params.difficultySet) : null;
-  const otherDiffSnapshots: { diffId: string; before: StoredDifficulty; after: StoredDifficulty }[] = [];
+  const otherDiffSnapshots: { diffId: string; before: StoredDifficulty; after: StoredDifficulty; initialStored?: StoredDifficulty }[] = [];
 
   if (params.projectId) {
     for (const d of dirtyDiffs) {
       if (d.isCurrent) continue;
       const before = await params.assetStore.loadDifficulty(params.projectId, d.id).catch(() => null);
       if (!before) throw new Error('无法读取难度快照，修改未应用。');
+      if (d.initialStored && JSON.stringify(before) !== JSON.stringify(d.initialStored)) {
+        throw new Error('其他难度在预览后发生了并发修改，请重新预览后再应用。');
+      }
       const after: StoredDifficulty = d.isRaw
         ? { kind: 'raw', text: d.rawText! }
         : { kind: 'beatmap', beatmap: d.beatmap!, formatVersion: d.formatVersion, sampleMap: d.sampleMap };
-      otherDiffSnapshots.push({ diffId: d.id, before: structuredClone(before), after });
+      otherDiffSnapshots.push({
+        diffId: d.id,
+        before: structuredClone(before),
+        after,
+        initialStored: d.initialStored,
+      });
     }
   }
 
   let currentHistoryUsed = false;
+  const revBeforeCurrent = params.history.revision;
   const written: typeof otherDiffSnapshots = [];
   try {
     for (const snapshot of otherDiffSnapshots) {
       if (params.isCurrent?.() === false) throw new Error('谱面或选区已变化，请重新预览。');
+      const latest = await params.assetStore.loadDifficulty(params.projectId!, snapshot.diffId).catch(() => null);
+      if (!latest) throw new Error('无法读取难度快照，修改未应用。');
+      if (snapshot.initialStored && JSON.stringify(latest) !== JSON.stringify(snapshot.initialStored)) {
+        throw new Error('其他难度在预览后发生了并发修改，请重新预览后再应用。');
+      }
       await params.assetStore.saveDifficulty(params.projectId!, snapshot.diffId, snapshot.after);
       written.push(snapshot);
     }
@@ -1683,15 +1715,24 @@ export async function applyMascotEditProposal(params: {
       } finally {
         params.history.end();
       }
-      currentHistoryUsed = true;
+      currentHistoryUsed = params.history.revision !== revBeforeCurrent;
     }
   } catch (error) {
-    const recovery = await Promise.allSettled(written.map((snapshot) =>
-      params.assetStore.saveDifficulty(params.projectId!, snapshot.diffId, snapshot.before)));
+    const recovery = await Promise.allSettled(
+      written.map(async (snapshot) => {
+        const cur = await params.assetStore.loadDifficulty(params.projectId!, snapshot.diffId).catch(() => null);
+        if (!cur || JSON.stringify(cur) !== JSON.stringify(snapshot.after)) return;
+        await params.assetStore.saveDifficulty(params.projectId!, snapshot.diffId, snapshot.before);
+      }),
+    );
     if (recovery.some((result) => result.status === 'rejected')) {
       throw new Error('批量写入失败，部分难度恢复失败。');
     }
     throw error;
+  }
+
+  if (!currentHistoryUsed && otherDiffSnapshots.length === 0) {
+    return { result: { ok: false, error: '没有需要实际应用的变更。' } };
   }
 
   const revisionAfterCurrent = params.history.revision;

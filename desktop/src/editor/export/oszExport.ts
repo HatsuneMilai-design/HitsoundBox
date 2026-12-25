@@ -252,7 +252,8 @@ export async function buildBeatmapFiles(input: OszExportInput): Promise<BeatmapF
     ...Object.entries(allSampleFiles).flatMap(([key, source]) => {
       if (source.kind === 'embedded') return [embeddedExportPath(key, source.filename).toLowerCase()];
       if (source.kind === 'default') return ['.wav', '.ogg', '.mp3'].map(ext => normalizeName(key + ext));
-      return source.kind === 'library' ? [] : [normalizeName(key + '.wav')];
+      if (source.kind === 'library') return [normalizeName(`${key}${entryKeyExtension(source.entryKey)}`)];
+      return [normalizeName(key + '.wav')];
     }),
     ...Object.values(input.sampleMap).map(normalizeName),
   ]);

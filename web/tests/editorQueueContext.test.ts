@@ -246,3 +246,50 @@ it.each([20, null])('discards both unconsumed queue link and archive navigation 
     expect(getEditorIntentForAccount(next)).toBe(publicLink);
   } finally { takeBeatmapEditorIntent(); }
 });
+
+it('resolves official beatmap URLs with safe protocol validation, HTTPS normalization, and difficulty preservation', () => {
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: '  https://osu.ppy.sh/beatmapsets/123#osu/456  ', beatmapId: 999, beatmapsetId: 888 }))
+    .toBe('https://osu.ppy.sh/beatmapsets/123#osu/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'https://osu.ppy.sh/beatmapsets/123', beatmapId: 456, beatmapsetId: 123 }))
+    .toBe('https://osu.ppy.sh/b/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'https://osu.ppy.sh/beatmapsets/123/', beatmapId: 456 }))
+    .toBe('https://osu.ppy.sh/b/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'https://osu.ppy.sh/beatmapsets/123', beatmapId: null, beatmapsetId: 123 }))
+    .toBe('https://osu.ppy.sh/beatmapsets/123');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'http://osu.ppy.sh/b/456' }))
+    .toBe('https://osu.ppy.sh/b/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'http://osu.ppy.sh/beatmapsets/123#mania/456' }))
+    .toBe('https://osu.ppy.sh/beatmapsets/123#mania/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'http://old.ppy.sh/s/123' }))
+    .toBe('https://osu.ppy.sh/beatmapsets/123');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'http://old.ppy.sh/s/123', beatmapId: 456 }))
+    .toBe('https://osu.ppy.sh/b/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'http://osu.ppy.sh/beatmapsets/123', beatmapId: 456 }))
+    .toBe('https://osu.ppy.sh/b/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'https://www.osu.ppy.sh/beatmaps/456' }))
+    .toBe('https://osu.ppy.sh/b/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'https://example.org/other', beatmapId: 456 }))
+    .toBe('https://osu.ppy.sh/b/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'https://example.org/other' }))
+    .toBeNull();
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'https://osu.ppy.sh/users/123', beatmapsetId: 123 }))
+    .toBe('https://osu.ppy.sh/beatmapsets/123');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'https://osu.ppy.sh:8080/b/456' }))
+    .toBeNull();
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'https://user:pass@osu.ppy.sh/b/456' }))
+    .toBeNull();
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'javascript:alert(1)', beatmapId: 456, beatmapsetId: 123 }))
+    .toBe('https://osu.ppy.sh/b/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'not-a-url', beatmapsetId: 123 }))
+    .toBe('https://osu.ppy.sh/beatmapsets/123');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: 'javascript:alert(1)' }))
+    .toBeNull();
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ beatmapId: 456, beatmapsetId: 123 }))
+    .toBe('https://osu.ppy.sh/b/456');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ beatmapId: 0, beatmapsetId: 123 }))
+    .toBe('https://osu.ppy.sh/beatmapsets/123');
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ beatmapId: -1, beatmapsetId: 1.5 }))
+    .toBeNull();
+  expect(ctx.resolveQueueSubmissionOfficialUrl({ osuUrl: null, beatmapId: null, beatmapsetId: null }))
+    .toBeNull();
+});

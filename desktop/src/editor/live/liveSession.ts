@@ -1,4 +1,4 @@
-import { assignTimingPointIds } from '../beatmap/controlPoints';
+import { assignTimingPointIds, compareTimingPoints } from '../beatmap/controlPoints';
 // 协同直播核心会话管理器（前端编辑器唯一权威状态机）。
 // - 兼容 React useSyncExternalStore（仅在房间/成员/权限/状态变化时通知 React）
 // - 高频光标、画笔、时间标线、选区与拖拽预览留在 overlay 对象中供三块 Canvas 60fps 直读，零 React 重渲染。
@@ -10,7 +10,7 @@ import {
   type StoredDifficulty,
 } from '../beatmap/difficultySet';
 import { getPublicSiteOrigin } from '@/lib/desktopBridge';
-import type { EditorBeatmapData, HitObject } from '../beatmap/types';
+import type { EditorBeatmapData, HitObject, TimingPointRow } from '../beatmap/types';
 import type { LiveViewerAssetStore } from './liveViewerAssets';
 import { prepareHostRejoinAssets } from './liveHostRejoin';
 import {
@@ -76,6 +76,8 @@ import {
   isValidLiveOp,
   isValidSnapshotBeatmap,
   normalizeLiveTimingPointsInPlace,
+  patchedHitObject,
+  patchedTimingPoints,
   conflictKeysIntersect,
   liveTimingPatchSize,
   liveOpConflictKeys,
@@ -91,6 +93,7 @@ import {
   type LiveClientToServerMessage,
   type LiveBrushPayload,
   type LiveEphemeralMessage,
+  type LiveHitObjectPatch,
   type LiveIceServer,
   type LiveMapSnapshot,
   type LiveParticipant,
@@ -108,6 +111,580 @@ import {
 import { LiveRtcMesh } from './rtcMesh';
 
 const HOST_SNAPSHOT_ACK_TIMEOUT_MS = 10_000;
+const OP_COALESCE_INTERVAL_MS = 45;
+const OP_RATE_LIMIT_RETRY_BASE_MS = 250;
+const OP_RATE_LIMIT_MAX_RETRIES = 2;
+
+function coalescableOpTargetKey(op: LiveAtomicOp): string | null {
+  if (op.kind === 'patch-timing-points') {
+    if ((op.patch.add && op.patch.add.length > 0) || (op.patch.remove && op.patch.remove.length > 0)) {
+      return null;
+    }
+    if (!op.patch.update || op.patch.update.length === 0) return null;
+    return 'timing-update';
+  }
+  if (op.kind === 'patch-objects') {
+    if (op.patches.length === 0) return null;
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const p of op.patches) {
+      if (p.replace || p.spanCount !== undefined || seen.has(p.id)) return null;
+      seen.add(p.id);
+      ids.push(p.id);
+    }
+    ids.sort();
+    return `objects:${ids.join(',')}`;
+  }
+  return null;
+}
+
+function mergeHitObjectPatch(prev: LiveHitObjectPatch, next: LiveHitObjectPatch): LiveHitObjectPatch | null {
+  if (prev.replace || next.replace || prev.spanCount !== undefined || next.spanCount !== undefined) {
+    return null;
+  }
+  if (prev.curvePoints && !next.curvePoints && (next.x !== undefined || next.y !== undefined)) {
+    return null;
+  }
+  if ((prev.edgeSounds && next.edgeSoundPatches) || (prev.edgeSets && next.edgeSetPatches)) {
+    return null;
+  }
+  const merged: LiveHitObjectPatch = { ...structuredClone(prev), ...structuredClone(next) };
+  if (next.edgeSounds) {
+    delete merged.edgeSoundPatches;
+  } else if (prev.edgeSoundPatches && next.edgeSoundPatches) {
+    const byIndex = new Map<number, { index: number; flags: NonNullable<LiveHitObjectPatch['hitSound']> }>();
+    for (const item of prev.edgeSoundPatches) byIndex.set(item.index, { index: item.index, flags: { ...item.flags } });
+    for (const item of next.edgeSoundPatches) byIndex.set(item.index, { index: item.index, flags: { ...item.flags } });
+    merged.edgeSoundPatches = [...byIndex.values()];
+  }
+  if (next.edgeSets) {
+    delete merged.edgeSetPatches;
+  } else if (prev.edgeSetPatches && next.edgeSetPatches) {
+    const byIndex = new Map<number, { index: number; sets: NonNullable<LiveHitObjectPatch['edgeSets']>[number] }>();
+    for (const item of prev.edgeSetPatches) byIndex.set(item.index, { index: item.index, sets: { ...item.sets } });
+    for (const item of next.edgeSetPatches) byIndex.set(item.index, { index: item.index, sets: { ...item.sets } });
+    merged.edgeSetPatches = [...byIndex.values()];
+  }
+  return merged;
+}
+
+function tryCoalesceLocalOp(prev: LiveAtomicOp, next: LiveAtomicOp): LiveAtomicOp | null {
+  const prevKey = coalescableOpTargetKey(prev);
+  const nextKey = coalescableOpTargetKey(next);
+  if (!prevKey || prevKey !== nextKey) return null;
+
+  if (prev.kind === 'patch-timing-points' && next.kind === 'patch-timing-points') {
+    const byId = new Map<
+      string,
+      { id: string; after: NonNullable<typeof prev.patch.update>[number]['after']; slot?: number }
+    >();
+    for (const item of prev.patch.update ?? []) {
+      byId.set(item.id, structuredClone(item));
+    }
+    for (const item of next.patch.update ?? []) {
+      const existing = byId.get(item.id);
+      const cloned = structuredClone(item);
+      if (
+        cloned.slot === undefined &&
+        existing?.slot !== undefined &&
+        compareTimingPoints(existing.after, cloned.after) === 0
+      ) {
+        cloned.slot = existing.slot;
+      }
+      byId.set(item.id, cloned);
+    }
+    return {
+      kind: 'patch-timing-points',
+      patch: { update: [...byId.values()] },
+    };
+  }
+
+  if (prev.kind === 'patch-objects' && next.kind === 'patch-objects') {
+    const prevById = new Map(prev.patches.map((p) => [p.id, p]));
+    const mergedPatches: LiveHitObjectPatch[] = [];
+    for (const nextPatch of next.patches) {
+      const prevPatch = prevById.get(nextPatch.id);
+      if (!prevPatch) return null;
+      const merged = mergeHitObjectPatch(prevPatch, nextPatch);
+      if (!merged) return null;
+      mergedPatches.push(merged);
+    }
+    return { kind: 'patch-objects', patches: mergedPatches };
+  }
+
+  return null;
+}
+
+function fitsLocalOpFrame(mapId: string, op: LiveAtomicOp): boolean {
+  const frame = { type: 'op' as const, opId: 'op_0000000000_00000', mapId, op };
+  const bytes = new TextEncoder().encode(JSON.stringify(frame)).byteLength;
+  return isValidLiveOp(op) && fitsLiveOpBytes(op, bytes);
+}
+
+interface LocalOpSupersessionState {
+  latestSeq: Map<string, number>;
+  latestTimingRows: Map<
+    string,
+    { seq: number; addedSeq?: number; kind: 'present' | 'removed'; row?: TimingPointRow & { slot?: number } }
+  >;
+  latestObjects: Map<string, { seq: number; kind: 'added' | 'removed'; obj?: HitObject }>;
+  localTimingPoints: TimingPointRow[] | null;
+}
+
+function createLocalOpSupersessionState(): LocalOpSupersessionState {
+  return {
+    latestSeq: new Map(),
+    latestTimingRows: new Map(),
+    latestObjects: new Map(),
+    localTimingPoints: null,
+  };
+}
+
+function clearLocalOpSupersessionState(state: LocalOpSupersessionState): void {
+  state.latestSeq.clear();
+  state.latestTimingRows.clear();
+  state.latestObjects.clear();
+  state.localTimingPoints = null;
+}
+
+function applyTimingOpToList(rows: TimingPointRow[], op: LiveAtomicOp): TimingPointRow[] {
+  if (op.kind === 'patch-timing-points') {
+    return patchedTimingPoints(rows, op.patch);
+  }
+  if (op.kind === 'batch') {
+    let cur = rows;
+    for (const child of op.ops) cur = applyTimingOpToList(cur, child);
+    return cur;
+  }
+  return rows;
+}
+
+function collectTimingOpIds(op: LiveAtomicOp, out: Set<string>): void {
+  if (op.kind === 'batch') {
+    for (const child of op.ops) collectTimingOpIds(child, out);
+    return;
+  }
+  if (op.kind !== 'patch-timing-points') return;
+  for (const row of op.patch.add ?? []) if (row.id) out.add(row.id);
+  for (const item of op.patch.update ?? []) out.add(item.id);
+  for (const id of op.patch.remove ?? []) out.add(id);
+}
+
+function rebindTimingOpSlotsToLocalOrder(
+  op: LiveAtomicOp,
+  localRows: TimingPointRow[],
+  baseServerRows: TimingPointRow[],
+  options?: { isRetry?: boolean; pendingTimingIds?: Set<string> },
+): LiveAtomicOp {
+  if (op.kind === 'batch') {
+    let curBase = baseServerRows;
+    const ops: LiveAtomicOp[] = [];
+    for (const child of op.ops) {
+      const rebound = rebindTimingOpSlotsToLocalOrder(child, localRows, curBase, options);
+      ops.push(rebound);
+      curBase = applyTimingOpToList(curBase, rebound);
+    }
+    return { kind: 'batch', ops };
+  }
+  if (op.kind !== 'patch-timing-points') return op;
+
+  const patch = structuredClone(op.patch);
+  const removedIds = new Set(patch.remove ?? []);
+  const localIndexById = new Map<string, number>();
+  for (let i = 0; i < localRows.length; i++) {
+    const id = localRows[i]?.id;
+    if (id) localIndexById.set(id, i);
+  }
+
+  const groupKeyOf = (row: Pick<TimingPointRow, 'time' | 'uninherited'>) =>
+    `${row.time}:${row.uninherited ? 1 : 0}`;
+  const baseRowById = new Map<string, TimingPointRow>();
+  for (const row of baseServerRows) {
+    if (row.id) baseRowById.set(row.id, row);
+  }
+
+  const targetedByGroup = new Map<string, Set<string>>();
+  const markTarget = (id: string, row: Pick<TimingPointRow, 'time' | 'uninherited'>) => {
+    const gk = groupKeyOf(row);
+    let set = targetedByGroup.get(gk);
+    if (!set) {
+      set = new Set();
+      targetedByGroup.set(gk, set);
+    }
+    set.add(id);
+  };
+
+  for (const row of patch.add ?? []) {
+    if (!row.id || !localIndexById.has(row.id)) continue;
+    if (row.slot !== undefined || options?.isRetry) {
+      markTarget(row.id, row);
+    }
+  }
+
+  for (const item of patch.update ?? []) {
+    if (!localIndexById.has(item.id)) continue;
+    const baseRow = baseRowById.get(item.id);
+    const groupChangedOnServer = !baseRow || compareTimingPoints(baseRow, item.after) !== 0;
+    const hasPending = options?.pendingTimingIds?.has(item.id) ?? false;
+    if (item.slot !== undefined || hasPending || (options?.isRetry && groupChangedOnServer)) {
+      markTarget(item.id, item.after);
+    }
+  }
+
+  if (targetedByGroup.size === 0) {
+    return { kind: 'patch-timing-points', patch };
+  }
+
+  const updatedIds = new Set((patch.update ?? []).map((u) => u.id));
+  const newGroupOfUpdated = new Map<string, string>();
+  for (const item of patch.update ?? []) {
+    newGroupOfUpdated.set(item.id, groupKeyOf(item.after));
+  }
+
+  const computedSlotById = new Map<string, number>();
+  for (const [gk, targetIds] of targetedByGroup) {
+    const freeIds: string[] = [];
+    for (const row of baseServerRows) {
+      const id = row.id;
+      if (!id || removedIds.has(id) || targetIds.has(id)) continue;
+      if (updatedIds.has(id)) {
+        if (newGroupOfUpdated.get(id) === gk) freeIds.push(id);
+      } else if (groupKeyOf(row) === gk) {
+        freeIds.push(id);
+      }
+    }
+    for (const row of patch.add ?? []) {
+      if (row.id && !targetIds.has(row.id) && groupKeyOf(row) === gk) {
+        freeIds.push(row.id);
+      }
+    }
+
+    const orderedTargets = [...targetIds].sort(
+      (a, b) => (localIndexById.get(a) ?? 0) - (localIndexById.get(b) ?? 0),
+    );
+    if (freeIds.length === 0 && orderedTargets.length === 1) {
+      continue;
+    }
+
+    for (let ti = 0; ti < orderedTargets.length; ti++) {
+      const tid = orderedTargets[ti]!;
+      const tLocalIdx = localIndexById.get(tid)!;
+      let freeBefore = 0;
+      for (const fid of freeIds) {
+        const fLocalIdx = localIndexById.get(fid);
+        if (fLocalIdx !== undefined && fLocalIdx < tLocalIdx) {
+          freeBefore++;
+        }
+      }
+      computedSlotById.set(tid, freeBefore + ti);
+    }
+  }
+
+  if (patch.add) {
+    for (const row of patch.add) {
+      if (row.id && computedSlotById.has(row.id)) {
+        row.slot = computedSlotById.get(row.id);
+      }
+    }
+  }
+  if (patch.update) {
+    for (const item of patch.update) {
+      if (computedSlotById.has(item.id)) {
+        item.slot = computedSlotById.get(item.id);
+      }
+    }
+  }
+
+  return { kind: 'patch-timing-points', patch };
+}
+
+function recordOpSupersession(op: LiveAtomicOp, seq: number, state: LocalOpSupersessionState): void {
+  switch (op.kind) {
+    case 'batch':
+      for (const child of op.ops) recordOpSupersession(child, seq, state);
+      break;
+    case 'add-objects':
+      for (const obj of op.objects) {
+        state.latestSeq.set(`object:${obj.id}:*`, seq);
+        state.latestObjects.set(obj.id, { seq, kind: 'added', obj: structuredClone(obj) });
+      }
+      break;
+    case 'remove-objects':
+      for (const id of op.ids) {
+        state.latestSeq.set(`object:${id}:*`, seq);
+        state.latestObjects.set(id, { seq, kind: 'removed' });
+      }
+      break;
+    case 'patch-timing-points':
+      for (const id of op.patch.remove ?? []) {
+        state.latestSeq.set(`timing:${id}`, seq);
+        state.latestTimingRows.set(id, { seq, kind: 'removed' });
+      }
+      for (const item of op.patch.update ?? []) {
+        state.latestSeq.set(`timing:${item.id}`, seq);
+        const prev = state.latestTimingRows.get(item.id);
+        const inheritedSlot =
+          item.slot !== undefined
+            ? item.slot
+            : prev?.kind === 'present' &&
+                prev.row &&
+                prev.row.slot !== undefined &&
+                compareTimingPoints(prev.row, item.after) === 0
+              ? prev.row.slot
+              : undefined;
+        state.latestTimingRows.set(item.id, {
+          seq,
+          addedSeq: prev?.addedSeq,
+          kind: 'present',
+          row: structuredClone({
+            ...item.after,
+            id: item.id,
+            ...(inheritedSlot !== undefined ? { slot: inheritedSlot } : {}),
+          }),
+        });
+      }
+      for (const row of op.patch.add ?? []) {
+        if (!row.id) continue;
+        state.latestSeq.set(`timing:${row.id}`, seq);
+        state.latestTimingRows.set(row.id, {
+          seq,
+          addedSeq: seq,
+          kind: 'present',
+          row: structuredClone(row),
+        });
+      }
+      break;
+    case 'patch-bookmarks':
+      for (const ms of op.add ?? []) state.latestSeq.set(`bookmark:${ms}`, seq);
+      for (const ms of op.remove ?? []) state.latestSeq.set(`bookmark:${ms}`, seq);
+      break;
+    case 'patch-objects':
+      for (const p of op.patches) {
+        const tracked = state.latestObjects.get(p.id);
+        if (tracked?.kind === 'added' && tracked.obj) {
+          tracked.obj = patchedHitObject(tracked.obj, p);
+        }
+        if (p.replace) {
+          state.latestSeq.set(`object:${p.id}:*`, seq);
+          continue;
+        }
+        const prefix = `object:${p.id}:`;
+        for (const [field, value] of Object.entries(p)) {
+          if (field === 'id' || value === undefined) continue;
+          if (field === 'edgeSounds') {
+            state.latestSeq.set(`${prefix}edgeSounds`, seq);
+            state.latestSeq.set(`${prefix}edgeSound:*`, seq);
+          } else if (field === 'edgeSets') {
+            state.latestSeq.set(`${prefix}edgeSets`, seq);
+            state.latestSeq.set(`${prefix}edgeSet:*`, seq);
+          } else if (field === 'edgeSoundPatches') {
+            for (const e of p.edgeSoundPatches ?? []) state.latestSeq.set(`${prefix}edgeSound:${e.index}`, seq);
+          } else if (field === 'edgeSetPatches') {
+            for (const e of p.edgeSetPatches ?? []) state.latestSeq.set(`${prefix}edgeSet:${e.index}`, seq);
+          } else if (field === 'spanCount') {
+            state.latestSeq.set(`${prefix}spanCount`, seq);
+            state.latestSeq.set(`${prefix}edgeSounds`, seq);
+            state.latestSeq.set(`${prefix}edgeSets`, seq);
+            state.latestSeq.set(`${prefix}edgeSound:*`, seq);
+            state.latestSeq.set(`${prefix}edgeSet:*`, seq);
+          } else {
+            state.latestSeq.set(`${prefix}${field}`, seq);
+          }
+        }
+      }
+      break;
+    case 'set-sample-file':
+      state.latestSeq.set(`sample:${op.key}`, seq);
+      break;
+    case 'set-difficulty':
+    case 'set-metadata':
+    case 'set-general':
+    case 'set-colours':
+    case 'set-background':
+      state.latestSeq.set(`doc:${op.kind}`, seq);
+      break;
+    default:
+      break;
+  }
+}
+
+function filterUnsupersededOp(
+  op: LiveAtomicOp,
+  seq: number | undefined,
+  state: LocalOpSupersessionState,
+): LiveAtomicOp | null {
+  if (seq === undefined) return op;
+  const latestItemSeq = state.latestSeq;
+  if (op.kind === 'batch') {
+    const filtered: LiveAtomicOp[] = [];
+    for (const child of op.ops) {
+      const nextChild = filterUnsupersededOp(child, seq, state);
+      if (nextChild) filtered.push(nextChild);
+    }
+    if (filtered.length === 0) return null;
+    return filtered.length === 1 ? filtered[0] : { kind: 'batch', ops: filtered };
+  }
+  if (op.kind === 'add-objects') {
+    const objects: HitObject[] = [];
+    for (const obj of op.objects) {
+      if ((latestItemSeq.get(`object:${obj.id}:*`) ?? 0) > seq) continue;
+      const tracked = state.latestObjects.get(obj.id);
+      if (tracked?.kind === 'added' && tracked.obj) {
+        objects.push(structuredClone(tracked.obj));
+      } else {
+        objects.push(structuredClone(obj));
+      }
+    }
+    if (objects.length === 0) return null;
+    return { kind: 'add-objects', objects };
+  }
+  if (op.kind === 'remove-objects') {
+    const ids = op.ids.filter((id) => (latestItemSeq.get(`object:${id}:*`) ?? 0) <= seq);
+    if (ids.length === 0) return null;
+    return { kind: 'remove-objects', ids };
+  }
+  if (op.kind === 'patch-timing-points') {
+    const added: (TimingPointRow & { slot?: number })[] = [];
+    for (const row of op.patch.add ?? []) {
+      if (!row.id) {
+        added.push(structuredClone(row));
+        continue;
+      }
+      const latest = state.latestTimingRows.get(row.id);
+      if (latest && latest.seq > seq) {
+        if (latest.kind === 'removed') continue;
+        if (latest.addedSeq !== undefined && latest.addedSeq > seq) continue;
+        if (latest.kind === 'present' && latest.row) {
+          added.push(structuredClone(latest.row));
+          continue;
+        }
+      }
+      added.push(structuredClone(row));
+    }
+    const updates = (op.patch.update ?? [])
+      .filter((item) => (latestItemSeq.get(`timing:${item.id}`) ?? 0) <= seq)
+      .map((item) => structuredClone(item));
+    const removes = (op.patch.remove ?? []).filter(
+      (id) => (latestItemSeq.get(`timing:${id}`) ?? 0) <= seq,
+    );
+    if (added.length === 0 && updates.length === 0 && removes.length === 0) return null;
+    const patch: Extract<LiveAtomicOp, { kind: 'patch-timing-points' }>['patch'] = {};
+    if (added.length > 0) patch.add = added;
+    if (updates.length > 0) patch.update = updates;
+    if (removes.length > 0) patch.remove = removes;
+    return { kind: 'patch-timing-points', patch };
+  }
+  if (op.kind === 'patch-bookmarks') {
+    const add = (op.add ?? []).filter((ms) => (latestItemSeq.get(`bookmark:${ms}`) ?? 0) <= seq);
+    const remove = (op.remove ?? []).filter((ms) => (latestItemSeq.get(`bookmark:${ms}`) ?? 0) <= seq);
+    if (add.length === 0 && remove.length === 0) return null;
+    return {
+      kind: 'patch-bookmarks',
+      ...(add.length > 0 ? { add } : {}),
+      ...(remove.length > 0 ? { remove } : {}),
+    };
+  }
+  if (op.kind === 'patch-objects') {
+    const filteredPatches: LiveHitObjectPatch[] = [];
+    for (const p of op.patches) {
+      const prefix = `object:${p.id}:`;
+      if ((latestItemSeq.get(`${prefix}*`) ?? 0) > seq) continue;
+      if (p.replace || p.spanCount !== undefined) {
+        filteredPatches.push(structuredClone(p));
+        continue;
+      }
+      const nextPatch: LiveHitObjectPatch = { id: p.id };
+      let keptFields = 0;
+      for (const [field, value] of Object.entries(p)) {
+        if (field === 'id' || value === undefined) continue;
+        if (field === 'edgeSoundPatches') {
+          if ((latestItemSeq.get(`${prefix}edgeSound:*`) ?? 0) > seq) continue;
+          const kept = (p.edgeSoundPatches ?? []).filter(
+            (e) => (latestItemSeq.get(`${prefix}edgeSound:${e.index}`) ?? 0) <= seq,
+          );
+          if (kept.length > 0) {
+            nextPatch.edgeSoundPatches = structuredClone(kept);
+            keptFields++;
+          }
+        } else if (field === 'edgeSetPatches') {
+          if ((latestItemSeq.get(`${prefix}edgeSet:*`) ?? 0) > seq) continue;
+          const kept = (p.edgeSetPatches ?? []).filter(
+            (e) => (latestItemSeq.get(`${prefix}edgeSet:${e.index}`) ?? 0) <= seq,
+          );
+          if (kept.length > 0) {
+            nextPatch.edgeSetPatches = structuredClone(kept);
+            keptFields++;
+          }
+        } else if (field === 'edgeSounds') {
+          if (
+            (latestItemSeq.get(`${prefix}edgeSounds`) ?? 0) > seq ||
+            (latestItemSeq.get(`${prefix}edgeSound:*`) ?? 0) > seq
+          ) {
+            continue;
+          }
+          const arr = p.edgeSounds ?? [];
+          const supersededAnyIndex = arr.some(
+            (_, idx) => (latestItemSeq.get(`${prefix}edgeSound:${idx}`) ?? 0) > seq,
+          );
+          if (!supersededAnyIndex) {
+            nextPatch.edgeSounds = structuredClone(arr);
+            keptFields++;
+          } else {
+            const partial = arr
+              .map((flags, index) => ({ index, flags }))
+              .filter((e) => (latestItemSeq.get(`${prefix}edgeSound:${e.index}`) ?? 0) <= seq);
+            if (partial.length > 0) {
+              nextPatch.edgeSoundPatches = structuredClone(partial);
+              keptFields++;
+            }
+          }
+        } else if (field === 'edgeSets') {
+          if (
+            (latestItemSeq.get(`${prefix}edgeSets`) ?? 0) > seq ||
+            (latestItemSeq.get(`${prefix}edgeSet:*`) ?? 0) > seq
+          ) {
+            continue;
+          }
+          const arr = p.edgeSets ?? [];
+          const supersededAnyIndex = arr.some(
+            (_, idx) => (latestItemSeq.get(`${prefix}edgeSet:${idx}`) ?? 0) > seq,
+          );
+          if (!supersededAnyIndex) {
+            nextPatch.edgeSets = structuredClone(arr);
+            keptFields++;
+          } else {
+            const partial = arr
+              .map((sets, index) => ({ index, sets }))
+              .filter((e) => (latestItemSeq.get(`${prefix}edgeSet:${e.index}`) ?? 0) <= seq);
+            if (partial.length > 0) {
+              nextPatch.edgeSetPatches = structuredClone(partial);
+              keptFields++;
+            }
+          }
+        } else if ((latestItemSeq.get(`${prefix}${field}`) ?? 0) <= seq) {
+          (nextPatch as unknown as Record<string, unknown>)[field] = structuredClone(value);
+          keptFields++;
+        }
+      }
+      if (keptFields > 0) filteredPatches.push(nextPatch);
+    }
+    if (filteredPatches.length === 0) return null;
+    return { kind: 'patch-objects', patches: filteredPatches };
+  }
+  if (op.kind === 'set-sample-file') {
+    return (latestItemSeq.get(`sample:${op.key}`) ?? 0) <= seq ? op : null;
+  }
+  if (
+    op.kind === 'set-difficulty' ||
+    op.kind === 'set-metadata' ||
+    op.kind === 'set-general' ||
+    op.kind === 'set-colours' ||
+    op.kind === 'set-background'
+  ) {
+    return (latestItemSeq.get(`doc:${op.kind}`) ?? 0) <= seq ? op : null;
+  }
+  return op;
+}
 
 export type LivePhase = 'idle' | 'starting' | 'joining' | 'connected' | 'reconnecting' | 'closed';
 
@@ -422,7 +999,22 @@ export class LiveSession {
   private preparingFallback: { mapId: string; full: boolean; samples: Set<string>; hashes: Set<string> } | null = null;
   private readonly pendingFallbackTasks = new Set<LiveUploadTask>();
   private fallbackUpload: Promise<void> = Promise.resolve();
-  private readonly pendingLocalOps = new Map<string, { mapId: string; op: LiveAtomicOp }>();
+  private readonly pendingLocalOps = new Map<
+    string,
+    { mapId: string; op: LiveAtomicOp; retryAttempts?: number; itemSeq?: number }
+  >();
+  private localOpSeq = 0;
+  private readonly opSupersession = createLocalOpSupersessionState();
+  private lastCoalescableOpSentAt = -Infinity;
+  private lastCoalescableOpTargetKey: string | null = null;
+  private bufferedCoalescableOp: { mapId: string; targetKey: string; op: LiveAtomicOp; itemSeq: number } | null = null;
+  private coalescedOpFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private rateLimitRetrySeq = 0;
+  private readonly rateLimitRetryOps = new Map<
+    string,
+    { mapId: string; op: LiveAtomicOp; targetKey: string | null; attempts: number; itemSeq?: number; timer: ReturnType<typeof setTimeout> }
+  >();
+  private disconnectedUnsentOps: Array<{ mapId: string; op: LiveAtomicOp; itemSeq?: number }> = [];
   private reconciling = false;
   private awaitingAuthoritativeMap = false;
   private currentAssets: LiveAssetManifest = { audio: null, background: null, embeddedSamples: {} };
@@ -899,6 +1491,7 @@ export class LiveSession {
     this.hostPublishedMirror = null;
     this.unpublishedAssetsMapId = null;
     this.pendingLocalOps.clear();
+    this.clearCoalescedAndRetryOps();
     this.reconciling = false;
     this.awaitingAuthoritativeMap = false;
     this.pendingHostSnapshot = null;
@@ -919,6 +1512,9 @@ export class LiveSession {
       this.clearIncompleteHostSamples();
     }
     this.hostProjectSetId = nextSetId;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.flushBufferedCoalescableOp();
+    }
     this.beginHostMapSwitch();
     const { preparedSnapshot, verifiedMirrorId } = this.prepareHostSnapshot(snapshot, localAssets);
     const hostDiffId = preparedSnapshot.difficultySet?.currentId ?? null;
@@ -965,6 +1561,7 @@ export class LiveSession {
       this.disconnectHostPreservingLocal('谱面快照格式不合法或超过 1.75 MB 限制，已断开协作并保留本地工程');
       return;
     }
+    this.flushBufferedCoalescableOp();
     if (!this.sendWs(frame)) {
       this.requestAuthoritativeMap();
       return;
@@ -1021,6 +1618,9 @@ export class LiveSession {
 
   /** 停止直播（主播关房 / 观众退房）。 */
   async stop(): Promise<void> {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.flushBufferedCoalescableOp();
+    }
     this.sessionEpoch++;
     const code = this.ui.code;
     const wasHost = this.isHost && !this.joiningByCode;
@@ -1106,9 +1706,7 @@ export class LiveSession {
     const nextSet = snap.difficultySet ? structuredClone(snap.difficultySet) : null;
     if (nextSet && hostDiffId) nextSet.currentId = hostDiffId;
     const projected = structuredClone(snap);
-    for (const { mapId, op } of this.pendingLocalOps.values()) {
-      if (mapId === snap.mapId) applyLiveOpToData(projected.beatmap, projected.assets, op);
-    }
+    this.projectPendingLocalOpsOnto(snap.mapId, projected.beatmap, projected.assets);
     const bgRef = this.resolveRemoteBackgroundRefForFilename(projected.beatmap.events.background, true);
     this.emitUi({ viewingDifficultyId: hostDiffId });
     this.bumpOverlay();
@@ -1356,6 +1954,300 @@ export class LiveSession {
     }
   }
 
+  private allPendingLocalOpsForMap(mapId: string): LiveAtomicOp[] {
+    const ops: LiveAtomicOp[] = [];
+    for (const entry of this.pendingLocalOps.values()) {
+      if (entry.mapId === mapId) ops.push(entry.op);
+    }
+    for (const entry of this.disconnectedUnsentOps) {
+      if (entry.mapId !== mapId) continue;
+      const live = filterUnsupersededOp(entry.op, entry.itemSeq, this.opSupersession);
+      if (live) ops.push(live);
+    }
+    for (const entry of this.rateLimitRetryOps.values()) {
+      if (entry.mapId !== mapId) continue;
+      const live = filterUnsupersededOp(entry.op, entry.itemSeq, this.opSupersession);
+      if (live) ops.push(live);
+    }
+    if (this.bufferedCoalescableOp && this.bufferedCoalescableOp.mapId === mapId) {
+      const live = filterUnsupersededOp(
+        this.bufferedCoalescableOp.op,
+        this.bufferedCoalescableOp.itemSeq,
+        this.opSupersession,
+      );
+      if (live) ops.push(live);
+    }
+    return ops;
+  }
+
+  private projectPendingLocalOpsOnto(
+    mapId: string,
+    beatmap: EditorBeatmapData,
+    assets: LiveAssetManifest,
+  ): number {
+    let applied = 0;
+    // In-flight ops are already on the wire with fixed slots; apply verbatim to match server FIFO order.
+    for (const entry of this.pendingLocalOps.values()) {
+      if (entry.mapId !== mapId) continue;
+      applyLiveOpToData(beatmap, assets, entry.op);
+      applied++;
+    }
+    const unsent: Array<{ op: LiveAtomicOp; itemSeq?: number }> = [];
+    for (const entry of this.disconnectedUnsentOps) {
+      if (entry.mapId === mapId) unsent.push(entry);
+    }
+    for (const entry of this.rateLimitRetryOps.values()) {
+      if (entry.mapId === mapId) unsent.push(entry);
+    }
+    if (this.bufferedCoalescableOp && this.bufferedCoalescableOp.mapId === mapId) {
+      unsent.push(this.bufferedCoalescableOp);
+    }
+    for (const entry of unsent) {
+      const liveOp = filterUnsupersededOp(entry.op, entry.itemSeq, this.opSupersession);
+      if (!liveOp) continue;
+      const reboundOp =
+        liveTimingPatchSize(liveOp) > 0 && this.opSupersession.localTimingPoints
+          ? rebindTimingOpSlotsToLocalOrder(
+              liveOp,
+              this.opSupersession.localTimingPoints,
+              beatmap.timingPoints,
+              { isRetry: true },
+            )
+          : liveOp;
+      const finalOp = fitsLocalOpFrame(mapId, reboundOp) ? reboundOp : liveOp;
+      applyLiveOpToData(beatmap, assets, finalOp);
+      applied++;
+    }
+    return applied;
+  }
+
+  private hasPendingLocalOps(): boolean {
+    return (
+      this.pendingLocalOps.size > 0 ||
+      this.disconnectedUnsentOps.length > 0 ||
+      this.rateLimitRetryOps.size > 0 ||
+      this.bufferedCoalescableOp !== null
+    );
+  }
+
+  private recordLocalOpItemSeq(op: LiveAtomicOp): number {
+    const seq = ++this.localOpSeq;
+    recordOpSupersession(op, seq, this.opSupersession);
+    return seq;
+  }
+
+  private collectPendingLocalTimingIds(mapId: string): Set<string> {
+    const ids = new Set<string>();
+    for (const op of this.allPendingLocalOpsForMap(mapId)) {
+      collectTimingOpIds(op, ids);
+    }
+    return ids;
+  }
+
+  private expectedServerTimingPoints(mapId: string): TimingPointRow[] | null {
+    const confirmed = this.hostMapSnapshot;
+    if (!confirmed || confirmed.mapId !== mapId) return null;
+    let rows = structuredClone(confirmed.beatmap.timingPoints);
+    for (const entry of this.pendingLocalOps.values()) {
+      if (entry.mapId === mapId && liveTimingPatchSize(entry.op) > 0) {
+        rows = applyTimingOpToList(rows, entry.op);
+      }
+    }
+    return rows;
+  }
+
+  private rebindTimingOpSlots(
+    mapId: string,
+    op: LiveAtomicOp,
+    options?: { isRetry?: boolean; pendingTimingIds?: Set<string> },
+  ): LiveAtomicOp {
+    if (liveTimingPatchSize(op) === 0) return op;
+    const localRows = this.opSupersession.localTimingPoints;
+    if (!localRows) return op;
+    const baseServerRows = this.expectedServerTimingPoints(mapId);
+    if (!baseServerRows) return op;
+    const rebound = rebindTimingOpSlotsToLocalOrder(op, localRows, baseServerRows, options);
+    return fitsLocalOpFrame(mapId, rebound) ? rebound : op;
+  }
+
+  private parkUnsentOpsForReconnect(): void {
+    if (this.coalescedOpFlushTimer !== null) {
+      clearTimeout(this.coalescedOpFlushTimer);
+      this.coalescedOpFlushTimer = null;
+    }
+    if (this.bufferedCoalescableOp) {
+      const buffered = this.bufferedCoalescableOp;
+      this.bufferedCoalescableOp = null;
+      this.disconnectedUnsentOps.push({
+        mapId: buffered.mapId,
+        op: buffered.op,
+        itemSeq: buffered.itemSeq,
+      });
+    }
+    for (const entry of this.rateLimitRetryOps.values()) {
+      clearTimeout(entry.timer);
+      this.disconnectedUnsentOps.push({
+        mapId: entry.mapId,
+        op: entry.op,
+        itemSeq: entry.itemSeq,
+      });
+    }
+    this.rateLimitRetryOps.clear();
+  }
+
+  private clearCoalescedAndRetryOps(options?: { preserveDisconnectedUnsentOps?: boolean }): void {
+    if (this.coalescedOpFlushTimer !== null) {
+      clearTimeout(this.coalescedOpFlushTimer);
+      this.coalescedOpFlushTimer = null;
+    }
+    this.bufferedCoalescableOp = null;
+    this.lastCoalescableOpSentAt = -Infinity;
+    this.lastCoalescableOpTargetKey = null;
+    for (const entry of this.rateLimitRetryOps.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.rateLimitRetryOps.clear();
+    if (!options?.preserveDisconnectedUnsentOps) {
+      this.disconnectedUnsentOps = [];
+      clearLocalOpSupersessionState(this.opSupersession);
+    }
+  }
+
+  private emitLocalOpNow(mapId: string, op: LiveAtomicOp, retryAttempts = 0, itemSeq?: number): void {
+    const opId = `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const frame = { type: 'op' as const, opId, mapId, op };
+    this.pendingLocalOps.set(opId, { mapId, op: structuredClone(op), retryAttempts, itemSeq });
+    // Don't discard the oldest op ID: its later rejection would be untraceable.
+    if (!this.sendWs(frame) || this.pendingLocalOps.size > 256) this.requestAuthoritativeMap();
+  }
+
+  private flushBufferedCoalescableOp(): void {
+    if (this.coalescedOpFlushTimer !== null) {
+      clearTimeout(this.coalescedOpFlushTimer);
+      this.coalescedOpFlushTimer = null;
+    }
+    const buffered = this.bufferedCoalescableOp;
+    if (!buffered) return;
+    this.bufferedCoalescableOp = null;
+    if (this.ui.phase === 'reconnecting' && buffered.mapId === this.currentMapId) {
+      this.disconnectedUnsentOps.push({
+        mapId: buffered.mapId,
+        op: buffered.op,
+        itemSeq: buffered.itemSeq,
+      });
+      return;
+    }
+    if (!this.isActive || !this.canEdit || buffered.mapId !== this.currentMapId) return;
+    const sendOp = this.rebindTimingOpSlots(buffered.mapId, buffered.op, { isRetry: true });
+    this.lastCoalescableOpSentAt = Date.now();
+    this.lastCoalescableOpTargetKey = buffered.targetKey;
+    this.emitLocalOpNow(buffered.mapId, sendOp, 0, buffered.itemSeq);
+  }
+
+  private handleRateLimitedOpError(
+    rejected: { mapId: string; op: LiveAtomicOp; retryAttempts?: number; itemSeq?: number },
+    message: string,
+  ): void {
+    if (!this.isActive || !this.canEdit || rejected.mapId !== this.currentMapId) return;
+    const unsuperseded = filterUnsupersededOp(rejected.op, rejected.itemSeq, this.opSupersession);
+    if (!unsuperseded) return;
+    const nextAttempt = (rejected.retryAttempts ?? 0) + 1;
+    if (nextAttempt > OP_RATE_LIMIT_MAX_RETRIES) {
+      const conflictKeys = liveOpConflictKeys(unsuperseded);
+      const confirmed = this.hostMapSnapshot;
+      if (confirmed?.mapId === this.currentMapId) this.renderReconciledBeatmap(confirmed, conflictKeys);
+      this.requestAuthoritativeMap();
+      this.callbacks.onToast?.('error', message);
+      return;
+    }
+
+    const targetKey = coalescableOpTargetKey(unsuperseded);
+    if (
+      targetKey &&
+      this.bufferedCoalescableOp &&
+      this.bufferedCoalescableOp.mapId === rejected.mapId &&
+      this.bufferedCoalescableOp.targetKey === targetKey
+    ) {
+      const merged = tryCoalesceLocalOp(unsuperseded, this.bufferedCoalescableOp.op);
+      if (merged && fitsLocalOpFrame(rejected.mapId, merged)) {
+        this.bufferedCoalescableOp.op = merged;
+        return;
+      }
+    }
+
+    const retryKey = targetKey ?? `retry_${++this.rateLimitRetrySeq}`;
+    const existing = this.rateLimitRetryOps.get(retryKey);
+    let opToRetry = structuredClone(unsuperseded);
+    let attempts = nextAttempt;
+    let itemSeq = rejected.itemSeq;
+    if (existing && existing.mapId === rejected.mapId && targetKey) {
+      clearTimeout(existing.timer);
+      const liveExisting = filterUnsupersededOp(existing.op, existing.itemSeq, this.opSupersession);
+      if (liveExisting) {
+        const olderFirst = (existing.itemSeq ?? 0) <= (itemSeq ?? 0);
+        const merged = olderFirst
+          ? tryCoalesceLocalOp(liveExisting, opToRetry)
+          : tryCoalesceLocalOp(opToRetry, liveExisting);
+        if (merged && fitsLocalOpFrame(rejected.mapId, merged)) {
+          opToRetry = merged;
+        } else if (!olderFirst) {
+          opToRetry = liveExisting;
+        }
+        itemSeq = Math.max(existing.itemSeq ?? 0, itemSeq ?? 0);
+      }
+      attempts = Math.max(existing.attempts, nextAttempt);
+    }
+
+    const delayMs = OP_RATE_LIMIT_RETRY_BASE_MS * attempts;
+    const mapId = rejected.mapId;
+    const timer = setTimeout(() => {
+      const current = this.rateLimitRetryOps.get(retryKey);
+      if (!current || current.timer !== timer) return;
+      this.rateLimitRetryOps.delete(retryKey);
+      if (this.ui.phase === 'reconnecting' && mapId === this.currentMapId) {
+        this.disconnectedUnsentOps.push({ mapId, op: current.op, itemSeq: current.itemSeq });
+        return;
+      }
+      if (!this.isActive || !this.canEdit || mapId !== this.currentMapId) return;
+      const liveOp = filterUnsupersededOp(current.op, current.itemSeq, this.opSupersession);
+      if (!liveOp) return;
+      let finalOp = liveOp;
+      let finalSeq = current.itemSeq;
+      if (
+        targetKey &&
+        this.bufferedCoalescableOp &&
+        this.bufferedCoalescableOp.mapId === mapId &&
+        this.bufferedCoalescableOp.targetKey === targetKey
+      ) {
+        const merged = tryCoalesceLocalOp(finalOp, this.bufferedCoalescableOp.op);
+        if (merged && fitsLocalOpFrame(mapId, merged)) {
+          if (this.coalescedOpFlushTimer !== null) {
+            clearTimeout(this.coalescedOpFlushTimer);
+            this.coalescedOpFlushTimer = null;
+          }
+          finalSeq = Math.max(finalSeq ?? 0, this.bufferedCoalescableOp.itemSeq);
+          this.bufferedCoalescableOp = null;
+          finalOp = merged;
+        }
+      }
+      finalOp = this.rebindTimingOpSlots(mapId, finalOp, { isRetry: true });
+      if (targetKey) {
+        this.lastCoalescableOpSentAt = Date.now();
+        this.lastCoalescableOpTargetKey = targetKey;
+      }
+      this.emitLocalOpNow(mapId, finalOp, current.attempts, finalSeq);
+    }, delayMs);
+
+    this.rateLimitRetryOps.set(retryKey, {
+      mapId,
+      op: opToRetry,
+      targetKey,
+      attempts,
+      itemSeq,
+      timer,
+    });
+  }
+
   /** 发送权威协同原子操作（仅在可编辑且已连接时发出）。 */
   sendLocalOp(op: LiveAtomicOp): void {
     if (!this.isActive || !this.canEdit) return;
@@ -1386,14 +2278,92 @@ export class LiveSession {
       entry.queuedOps.push(structuredClone(op));
       return;
     }
-    this.pendingLocalOps.set(opId, { mapId, op: structuredClone(op) });
-    // Don't discard the oldest op ID: its later rejection would be untraceable.
-    if (!this.sendWs(frame) || this.pendingLocalOps.size > 256) this.requestAuthoritativeMap();
+
+    const targetKey = coalescableOpTargetKey(op);
+    if (
+      !targetKey ||
+      (this.bufferedCoalescableOp &&
+        (this.bufferedCoalescableOp.mapId !== mapId || this.bufferedCoalescableOp.targetKey !== targetKey))
+    ) {
+      this.flushBufferedCoalescableOp();
+    }
+
+    const hasTimingChanges = liveTimingPatchSize(op) > 0;
+    const pendingTimingIds = hasTimingChanges ? this.collectPendingLocalTimingIds(mapId) : undefined;
+    if (hasTimingChanges) {
+      if (!this.opSupersession.localTimingPoints && this.hostMapSnapshot?.mapId === mapId) {
+        this.opSupersession.localTimingPoints = structuredClone(this.hostMapSnapshot.beatmap.timingPoints);
+      }
+      if (this.opSupersession.localTimingPoints) {
+        this.opSupersession.localTimingPoints = applyTimingOpToList(this.opSupersession.localTimingPoints, op);
+      }
+    }
+
+    let nextOp = structuredClone(op);
+    if (hasTimingChanges) {
+      nextOp = this.rebindTimingOpSlots(mapId, nextOp, { pendingTimingIds });
+    }
+    const itemSeq = this.recordLocalOpItemSeq(nextOp);
+
+    if (!targetKey) {
+      this.lastCoalescableOpTargetKey = null;
+      this.pendingLocalOps.set(opId, { mapId, op: structuredClone(nextOp), retryAttempts: 0, itemSeq });
+      const sendFrame = { type: 'op' as const, opId, mapId, op: nextOp };
+      // Don't discard the oldest op ID: its later rejection would be untraceable.
+      if (!this.sendWs(sendFrame) || this.pendingLocalOps.size > 256) this.requestAuthoritativeMap();
+      return;
+    }
+
+    const pendingRetry = this.rateLimitRetryOps.get(targetKey);
+    if (pendingRetry && pendingRetry.mapId === mapId) {
+      const liveRetry = filterUnsupersededOp(pendingRetry.op, pendingRetry.itemSeq, this.opSupersession);
+      if (!liveRetry) {
+        clearTimeout(pendingRetry.timer);
+        this.rateLimitRetryOps.delete(targetKey);
+      } else {
+        const mergedWithRetry = tryCoalesceLocalOp(liveRetry, nextOp);
+        if (mergedWithRetry && fitsLocalOpFrame(mapId, mergedWithRetry)) {
+          clearTimeout(pendingRetry.timer);
+          this.rateLimitRetryOps.delete(targetKey);
+          nextOp = this.rebindTimingOpSlots(mapId, mergedWithRetry, { isRetry: true });
+        }
+      }
+    }
+
+    if (this.bufferedCoalescableOp) {
+      if (this.bufferedCoalescableOp.mapId === mapId && this.bufferedCoalescableOp.targetKey === targetKey) {
+        const merged = tryCoalesceLocalOp(this.bufferedCoalescableOp.op, nextOp);
+        if (merged && fitsLocalOpFrame(mapId, merged)) {
+          this.bufferedCoalescableOp.op = merged;
+          this.bufferedCoalescableOp.itemSeq = itemSeq;
+          return;
+        }
+      }
+      this.flushBufferedCoalescableOp();
+    }
+
+    const now = Date.now();
+    const elapsed = now - this.lastCoalescableOpSentAt;
+    if (this.lastCoalescableOpTargetKey === targetKey && elapsed < OP_COALESCE_INTERVAL_MS) {
+      this.bufferedCoalescableOp = { mapId, targetKey, op: nextOp, itemSeq };
+      const delay = Math.max(1, OP_COALESCE_INTERVAL_MS - elapsed);
+      this.coalescedOpFlushTimer = setTimeout(() => {
+        this.flushBufferedCoalescableOp();
+      }, delay);
+      return;
+    }
+
+    this.lastCoalescableOpSentAt = now;
+    this.lastCoalescableOpTargetKey = targetKey;
+    this.pendingLocalOps.set(opId, { mapId, op: nextOp, retryAttempts: 0, itemSeq });
+    const sendFrame = { type: 'op' as const, opId, mapId, op: nextOp };
+    if (!this.sendWs(sendFrame) || this.pendingLocalOps.size > 256) this.requestAuthoritativeMap();
   }
 
   /** A fresh welcome also works with deployed Workers that omit authoritativeMap or opId. */
   private requestAuthoritativeMap(): void {
     if (this.ui.phase === 'reconnecting') return;
+    this.clearCoalescedAndRetryOps();
     this.awaitingAuthoritativeMap = true;
     const socket = this.ws;
     this.ws = null;
@@ -1895,6 +2865,7 @@ export class LiveSession {
   }
 
   private scheduleReconnect(isHost: boolean): void {
+    this.parkUnsentOpsForReconnect();
     this.cancelHostRejoin();
     // Neither confirmation nor timeout belongs to the next socket. Wait for welcome.
     const entry = this.unconfirmedHostSnapshot;
@@ -2099,8 +3070,8 @@ export class LiveSession {
   private rejectMissingPendingSamples(mapId: string, assets: LiveAssetManifest): Set<string> {
     const missing = new Set<string>();
     const pending: LiveAssetManifest = { audio: null, background: null, embeddedSamples: {} };
-    for (const entry of this.pendingLocalOps.values()) {
-      if (entry.mapId === mapId) applyLiveOpAssetsToManifest(pending, entry.op);
+    for (const op of this.allPendingLocalOpsForMap(mapId)) {
+      applyLiveOpAssetsToManifest(pending, op);
     }
     for (const [key, ref] of Object.entries(pending.embeddedSamples)) {
       if (assets.embeddedSamples[key] || assets.mirrorHashes?.[`sample:${key}`]) continue;
@@ -2113,14 +3084,17 @@ export class LiveSession {
   }
 
   private renderReconciledBeatmap(confirmed: LiveMapSnapshot, conflictKeys?: ReadonlySet<string>): void {
-    const pending = [...this.pendingLocalOps.values()].filter(entry => entry.mapId === confirmed.mapId);
-    this.reconciling = pending.length > 0;
+    const pendingCount = this.allPendingLocalOpsForMap(confirmed.mapId).length;
+    this.reconciling = pendingCount > 0;
     if (this.isViewingOtherDifficulty) return;
     const projected = structuredClone(confirmed);
     if (this.isHost && confirmed.mapId === this.currentMapId) {
       this.mergeCurrentHostUploadsIntoManifest(projected.assets, false);
     }
-    for (const entry of pending) applyLiveOpToData(projected.beatmap, projected.assets, entry.op);
+    const appliedCount = this.projectPendingLocalOpsOnto(confirmed.mapId, projected.beatmap, projected.assets);
+    this.reconciling = appliedCount > 0;
+    this.opSupersession.localTimingPoints =
+      appliedCount > 0 ? structuredClone(projected.beatmap.timingPoints) : null;
     // An own echo just moves an already projected edit across the confirmation boundary.
     if (!conflictKeys) this.callbacks.onReconciledBeatmap?.(projected.beatmap);
     else if (conflictKeys.size) this.callbacks.onReconciledBeatmap?.(projected.beatmap, conflictKeys);
@@ -2370,10 +3344,32 @@ export class LiveSession {
           }
         } else if (msg.map) {
           if (this.pendingLocalOps.size) this.callbacks.onToast?.('warning', '断线前有未确认的编辑，已同步服务器版本，请核对改动');
-          this.applyIncomingMapSnapshot(msg.code, msg.map);
+          const preserveUnsent =
+            this.disconnectedUnsentOps.length > 0 &&
+            this.canEdit &&
+            msg.map.mapId === this.currentMapId;
+          this.applyIncomingMapSnapshot(msg.code, msg.map, {
+            preserveDisconnectedUnsentOps: preserveUnsent,
+          });
         }
         this.awaitingAuthoritativeMap = false;
         this.callbacks.onReadOnlyChange(!this.canEdit);
+        if (this.disconnectedUnsentOps.length > 0) {
+          const unsent = this.disconnectedUnsentOps;
+          this.disconnectedUnsentOps = [];
+          const activeMapId = this.currentMapId;
+          if (activeMapId && this.canEdit && msg.map?.mapId === activeMapId) {
+            for (const item of unsent) {
+              if (item.mapId !== activeMapId) continue;
+              const liveOp = filterUnsupersededOp(item.op, item.itemSeq, this.opSupersession);
+              if (!liveOp) continue;
+              const sendOp = this.rebindTimingOpSlots(activeMapId, liveOp, { isRetry: true });
+              this.emitLocalOpNow(activeMapId, sendOp, 0, item.itemSeq);
+            }
+          } else if (activeMapId && this.hostMapSnapshot?.mapId === activeMapId && this.callbacks.onReconciledBeatmap) {
+            this.renderReconciledBeatmap(this.hostMapSnapshot);
+          }
+        }
         this.updateLocalPresence({}, true);
         break;
       }
@@ -2529,8 +3525,8 @@ export class LiveSession {
         if (this.hostMapSnapshot && this.hostMapSnapshot.mapId === msg.mapId) {
           this.hostMapSnapshot.assets = structuredClone(msg.assets);
         }
-        for (const entry of this.pendingLocalOps.values()) {
-          if (entry.mapId === msg.mapId) applyLiveOpAssetsToManifest(this.currentAssets, entry.op);
+        for (const op of this.allPendingLocalOpsForMap(msg.mapId)) {
+          applyLiveOpAssetsToManifest(this.currentAssets, op);
         }
         this.syncViewerBindings();
         const nextAvail = this.computeAvailableDifficultyIds();
@@ -2589,23 +3585,32 @@ export class LiveSession {
         }
         const ownEcho = msg.actorId === this.ui.self?.clientId && this.pendingLocalOps.delete(msg.opId);
         // Disjoint writes commute. Preserve undo history unless we need to replay server order.
-        const incoming = !ownEcho && (timingBefore || this.reconciling || this.pendingLocalOps.size > 0)
+        const incoming = !ownEcho && (timingBefore || this.reconciling || this.hasPendingLocalOps())
           ? liveOpConflictKeys(msg.op, undefined, timingBefore) : undefined;
-        const hasConflict = incoming !== undefined && !this.reconciling && [...this.pendingLocalOps.values()].some(entry =>
-          conflictKeysIntersect(liveOpConflictKeys(entry.op, undefined, timingBefore), incoming));
+        const hasConflict = incoming !== undefined && !this.reconciling && this.allPendingLocalOpsForMap(msg.mapId).some(op =>
+          conflictKeysIntersect(liveOpConflictKeys(op, undefined, timingBefore), incoming));
         const reconcile = this.reconciling || hasConflict;
         if (reconcile && confirmed?.mapId === msg.mapId && this.callbacks.onReconciledBeatmap) {
           this.renderReconciledBeatmap(confirmed, incoming ?? new Set());
           // Only the active difficulty was projected. Other difficulties still share sample downloads.
           if (!this.isViewingOtherDifficulty) return;
         } else if (ownEcho && !reconcile) {
+          if (!this.hasPendingLocalOps()) {
+            clearLocalOpSupersessionState(this.opSupersession);
+          }
           return;
         } else if (!this.isViewingOtherDifficulty) {
+          if (this.opSupersession.localTimingPoints && liveTimingPatchSize(msg.op) > 0) {
+            this.opSupersession.localTimingPoints = applyTimingOpToList(
+              this.opSupersession.localTimingPoints,
+              msg.op,
+            );
+          }
           // An acknowledged deletion can still leave an absolute slot in undo history.
           const slots = timingBefore && incoming && new Set([...incoming].filter(key => key.startsWith('timing-slot:')));
           if (slots?.size) this.callbacks.onRemoteOp(msg.op, msg.actorId, msg.rev, slots);
           else this.callbacks.onRemoteOp(msg.op, msg.actorId, msg.rev);
-          this.reconciling = reconcile && this.pendingLocalOps.size > 0;
+          this.reconciling = reconcile && this.hasPendingLocalOps();
         }
         const opAssets: LiveAssetRef[] = [];
         collectOpEmbeddedAssets(msg.op, opAssets);
@@ -2677,6 +3682,10 @@ export class LiveSession {
         }
         const rejected = msg.opId && this.pendingLocalOps.get(msg.opId);
         if (msg.opId && rejected && this.pendingLocalOps.delete(msg.opId)) {
+          if (msg.rateLimited) {
+            this.handleRateLimitedOpError(rejected, msg.message);
+            break;
+          }
           const conflictKeys = liveOpConflictKeys(rejected.op);
           const recovery = msg.authoritativeMap;
           if (recovery && !this.normalizeIncomingBeatmap(recovery.beatmap)) {
@@ -2698,7 +3707,7 @@ export class LiveSession {
             if (confirmed?.mapId === this.currentMapId) this.renderReconciledBeatmap(confirmed, conflictKeys);
             this.requestAuthoritativeMap();
           }
-        } else if (!msg.opId && !msg.clientMsgId && !msg.snapshotMapId && this.pendingLocalOps.size) {
+        } else if (!msg.opId && !msg.clientMsgId && !msg.snapshotMapId && !msg.rateLimited && this.pendingLocalOps.size) {
           // Cannot attribute a frame-level rejection to a particular optimistic edit.
           this.requestAuthoritativeMap();
         }
@@ -3459,7 +4468,18 @@ export class LiveSession {
     this.hostFullUploadStartedForMapId = mapId;
     const controller = this.uploadAbort ?? new AbortController();
     this.uploadAbort = controller;
-    void this.uploadTasksToR2(code, mapId, local.tasks, controller.signal, local.snapshotSampleVersions).catch((err) => {
+    this.fallbackUpload = this.fallbackUpload.then(async () => {
+      if (controller.signal.aborted || this.hostLocalAssets !== local || this.currentMapId !== mapId) {
+        if (this.hostFullUploadStartedForMapId === mapId) {
+          this.hostFullUploadStartedForMapId = null;
+        }
+        return;
+      }
+      await this.uploadTasksToR2(code, mapId, local.tasks, controller.signal, local.snapshotSampleVersions);
+    }).catch((err) => {
+      if (this.hostFullUploadStartedForMapId === mapId) {
+        this.hostFullUploadStartedForMapId = null;
+      }
       if (controller.signal.aborted) return;
       this.emitUi({ uploadProgress: null });
       this.callbacks.onToast?.('warning', err instanceof Error ? err.message : '回退同步直播资源失败');
@@ -3475,7 +4495,11 @@ export class LiveSession {
     return false;
   }
 
-  private applyIncomingMapSnapshot(code: string, snapshot: LiveMapSnapshot): void {
+  private applyIncomingMapSnapshot(
+    code: string,
+    snapshot: LiveMapSnapshot,
+    options?: { preserveDisconnectedUnsentOps?: boolean },
+  ): void {
     this.reconciling = false;
     const sanitizedSet = sanitizeLiveDifficultySet(snapshot.difficultySet);
     const nextHostDiffId = sanitizedSet?.currentId ?? null;
@@ -3501,11 +4525,12 @@ export class LiveSession {
     if (!this.normalizeIncomingBeatmap(normalizedSnap.beatmap)) return;
     const nextBgName = normalizedSnap.beatmap.events.background?.trim().toLowerCase() ?? null;
     assignTimingPointIds(normalizedSnap.beatmap.timingPoints);
-    if (this.pendingLocalOps.size && this.currentMapId === normalizedSnap.mapId) {
+    if (this.hasPendingLocalOps() && this.currentMapId === normalizedSnap.mapId) {
       const missing = this.rejectMissingPendingSamples(normalizedSnap.mapId, normalizedSnap.assets);
       for (const key of missing) this.invalidateEmbeddedSample(key);
     }
     this.pendingLocalOps.clear();
+    this.clearCoalescedAndRetryOps(options);
 
     const action = decideViewerHostSwitchAction({
       prevSetId,
@@ -3557,6 +4582,8 @@ export class LiveSession {
     const availIds = this.computeAvailableDifficultyIds();
 
     if (action === 'keep-local' && prevViewingDiffId && sanitizedSet) {
+      this.disconnectedUnsentOps = [];
+      clearLocalOpSupersessionState(this.opSupersession);
       this.syncViewerBindings();
       this.emitUi({
         followClientId: null,
@@ -3614,7 +4641,30 @@ export class LiveSession {
     });
     this.bumpOverlay();
     this.callbacks.onReadOnlyChange(!this.canEdit);
-    this.callbacks.onRemoteMapSnapshot(normalizedSnap, {
+    let snapshotForUi = normalizedSnap;
+    if (options?.preserveDisconnectedUnsentOps && this.disconnectedUnsentOps.length > 0) {
+      const projected = structuredClone(normalizedSnap);
+      let appliedAny = false;
+      for (const item of this.disconnectedUnsentOps) {
+        if (item.mapId !== normalizedSnap.mapId) continue;
+        const liveOp = filterUnsupersededOp(item.op, item.itemSeq, this.opSupersession);
+        if (!liveOp) continue;
+        const reboundOp =
+          liveTimingPatchSize(liveOp) > 0 && this.opSupersession.localTimingPoints
+            ? rebindTimingOpSlotsToLocalOrder(
+                liveOp,
+                this.opSupersession.localTimingPoints,
+                projected.beatmap.timingPoints,
+                { isRetry: true },
+              )
+            : liveOp;
+        const finalOp = fitsLocalOpFrame(normalizedSnap.mapId, reboundOp) ? reboundOp : liveOp;
+        applyLiveOpToData(projected.beatmap, projected.assets, finalOp);
+        appliedAny = true;
+      }
+      if (appliedAny) snapshotForUi = projected;
+    }
+    this.callbacks.onRemoteMapSnapshot(snapshotForUi, {
       bindViewerAssets: store => { this.viewerAssets = store; },
       preserveAudio,
       preserveBackground,
@@ -3814,11 +4864,38 @@ export class LiveSession {
       const res = await fetch(liveBlobUrl(code, sha256), { signal: opts.signal });
       checkConsumers();
       if (!res.ok) throw new Error(`拉取直播资源失败（${res.status}）`);
-      const declaredLen = Number(res.headers.get('Content-Length'));
+      const declaredHeader = res.headers.get('Content-Length');
+      const declaredLen =
+        declaredHeader !== null && declaredHeader.trim() !== '' ? Number(declaredHeader) : NaN;
       if (Number.isFinite(declaredLen) && declaredLen > LIVE_MAX_BLOB_BYTES) {
+        void res.body?.cancel?.().catch(() => {});
         throw new Error('直播资源超过大小限制');
       }
-      const blob = await res.blob();
+      let blob: Blob;
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array<ArrayBuffer>[] = [];
+        let totalBytes = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            checkConsumers();
+            if (!value || value.byteLength === 0) continue;
+            totalBytes += value.byteLength;
+            if (totalBytes > LIVE_MAX_BLOB_BYTES) {
+              await reader.cancel().catch(() => {});
+              throw new Error('直播资源超过大小限制');
+            }
+            chunks.push(new Uint8Array(value));
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        blob = new Blob(chunks, { type: res.headers.get('Content-Type') || 'application/octet-stream' });
+      } else {
+        blob = await res.blob();
+      }
       checkConsumers();
       if (blob.size > LIVE_MAX_BLOB_BYTES) {
         throw new Error('直播资源超过大小限制');
@@ -4081,6 +5158,7 @@ export class LiveSession {
     this.strokesMap.clear();
     this.recentBrushDeliveries.clear();
     this.pendingLocalOps.clear();
+    this.clearCoalescedAndRetryOps();
     this.reconciling = false;
     this.pendingHostSnapshot = null;
     this.hostMapSwitchPending = false;

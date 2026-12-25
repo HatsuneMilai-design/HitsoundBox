@@ -128,16 +128,28 @@ fn is_windows_reparse_point(meta: &fs::Metadata) -> bool {
     }
 }
 
+const MAX_SCAN_DEPTH: usize = 32;
+
+type DirectoryScan = (Vec<(String, Option<i64>, usize)>, Vec<DiscoveredFile>);
+
 fn scan_single_dir(
     folder: &str,
     dir_added_ms: Option<i64>,
+    depth: usize,
     root_prefix: &str,
-) -> Result<(Vec<(String, Option<i64>)>, Vec<DiscoveredFile>), String> {
+    cancel_flag: &AtomicBool,
+) -> Result<DirectoryScan, String> {
     let io_error = |e: std::io::Error| format!("无法完整扫描 {folder}：{e}；已保留原索引");
     let mut subdirs = Vec::new();
     let mut files = Vec::new();
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Ok((subdirs, files));
+    }
     let read_dir = fs::read_dir(folder).map_err(io_error)?;
     for entry_res in read_dir {
+        if cancel_flag.load(Ordering::Relaxed) {
+            break;
+        }
         let entry = entry_res.map_err(io_error)?;
         let file_type = entry.file_type().map_err(io_error)?;
         if file_type.is_symlink() {
@@ -161,10 +173,10 @@ fn scan_single_dir(
             format!("{folder}/{file_name}")
         };
         if file_type.is_dir() {
-            if file_name.starts_with(".hsb-save-") {
+            if file_name.starts_with(".hsb-save-") || depth >= MAX_SCAN_DEPTH {
                 continue;
             }
-            subdirs.push((full_path, birth_ms));
+            subdirs.push((full_path, birth_ms, depth + 1));
             continue;
         }
         if !file_type.is_file() {
@@ -175,11 +187,12 @@ fn scan_single_dir(
             .unwrap_or(file_name)
             .to_owned();
         let added_ms = dir_added_ms.or(birth_ms);
+        let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
         files.push(DiscoveredFile {
             relative_path,
             path: full_path,
             folder: folder.to_owned(),
-            size: meta.len() as i64,
+            size,
             modified_ms: mod_ms,
             added_ms,
         });
@@ -471,7 +484,7 @@ where
         format!("{root_clean}/")
     };
 
-    let mut directories: Vec<(String, Option<i64>)> = vec![(root_clean.clone(), None)];
+    let mut directories: Vec<(String, Option<i64>, usize)> = vec![(root_clean.clone(), None, 0)];
     let mut pending_batch: Vec<DiscoveredFile> = Vec::with_capacity(BATCH_SIZE);
     let mut enumerated: usize = 0;
     let mut published: usize = 0;
@@ -609,10 +622,12 @@ where
             }
             let take_n = directories.len().min(PARALLEL_DIR_CHUNK);
             let start = directories.len() - take_n;
-            let chunk: Vec<(String, Option<i64>)> = directories.drain(start..).collect();
+            let chunk: Vec<(String, Option<i64>, usize)> = directories.drain(start..).collect();
             let scanned: Vec<_> = chunk
                 .into_par_iter()
-                .map(|(folder, dir_added_ms)| scan_single_dir(&folder, dir_added_ms, &root_prefix))
+                .map(|(folder, dir_added_ms, depth)| {
+                    scan_single_dir(&folder, dir_added_ms, depth, &root_prefix, &cancel_flag)
+                })
                 .collect();
 
             for result in scanned {
@@ -655,7 +670,7 @@ where
             continue;
         }
 
-        let Some((folder, dir_added_ms)) = directories.pop() else {
+        let Some((folder, dir_added_ms, depth)) = directories.pop() else {
             break;
         };
         let on_error = |e: std::io::Error| format!("无法完整扫描 {folder}：{e}；已保留原索引");
@@ -714,10 +729,10 @@ where
             };
 
             if file_type.is_dir() {
-                if file_name.starts_with(".hsb-save-") {
+                if file_name.starts_with(".hsb-save-") || depth >= MAX_SCAN_DEPTH {
                     continue;
                 }
-                directories.push((full_path, birth_ms));
+                directories.push((full_path, birth_ms, depth + 1));
                 continue;
             }
             if !file_type.is_file() {
@@ -734,7 +749,7 @@ where
                 relative_path,
                 path: full_path,
                 folder: folder.clone(),
-                size: meta.len() as i64,
+                size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
                 modified_ms: mod_ms,
                 added_ms,
             });

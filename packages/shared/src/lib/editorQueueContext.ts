@@ -22,6 +22,59 @@ export function normalizePositiveId(id: number | null | undefined): number | nul
   return id != null && Number.isInteger(id) && id > 0 ? id : null;
 }
 
+const OSU_OFFICIAL_HOSTS = new Set(['osu.ppy.sh', 'www.osu.ppy.sh', 'old.ppy.sh']);
+
+export function resolveQueueSubmissionOfficialUrl(sub: {
+  osuUrl?: string | null;
+  beatmapsetId?: number | null;
+  beatmapId?: number | null;
+}): string | null {
+  const bid = normalizePositiveId(sub.beatmapId);
+  const sid = normalizePositiveId(sub.beatmapsetId);
+  const raw = sub.osuUrl?.trim();
+  if (raw && raw.length <= 2_048) {
+    try {
+      const parsed = new URL(raw);
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        OSU_OFFICIAL_HOSTS.has(parsed.hostname.toLowerCase()) &&
+        !parsed.username &&
+        !parsed.password &&
+        !parsed.port
+      ) {
+        const path = parsed.pathname.replace(/\/+$/, '');
+        const setMatch = /^\/(?:beatmapsets|s)\/(\d+)$/.exec(path);
+        if (setMatch) {
+          const urlSetId = normalizePositiveId(Number(setMatch[1]));
+          const diffFrag = /^#(osu|taiko|fruits|mania)\/(\d+)$/i.exec(parsed.hash);
+          const fragBeatmapId = diffFrag ? normalizePositiveId(Number(diffFrag[2])) : null;
+          if (urlSetId !== null && fragBeatmapId !== null) {
+            return `https://osu.ppy.sh/beatmapsets/${urlSetId}#${diffFrag![1].toLowerCase()}/${fragBeatmapId}`;
+          }
+          if (bid !== null) {
+            return `https://osu.ppy.sh/b/${bid}`;
+          }
+          if (urlSetId !== null) {
+            return `https://osu.ppy.sh/beatmapsets/${urlSetId}`;
+          }
+        }
+        const diffMatch = /^\/(?:beatmaps|b)\/(\d+)$/.exec(path);
+        if (diffMatch) {
+          const urlBeatmapId = normalizePositiveId(Number(diffMatch[1]));
+          if (urlBeatmapId !== null) {
+            return `https://osu.ppy.sh/b/${urlBeatmapId}`;
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed URLs and fall back to beatmap IDs.
+    }
+  }
+  if (bid !== null) return `https://osu.ppy.sh/b/${bid}`;
+  if (sid !== null) return `https://osu.ppy.sh/beatmapsets/${sid}`;
+  return null;
+}
+
 export function readEditorQueueContext(accountId: number | null = null): PersistedEditorQueueContext | null {
   try {
     const ctx = JSON.parse(localStorage.getItem(storageKey(accountId)) ?? 'null');

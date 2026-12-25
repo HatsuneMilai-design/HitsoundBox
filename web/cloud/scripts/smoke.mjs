@@ -931,6 +931,7 @@ console.log('\n阶段 2 smoke：auth + 社交 + 库管理断言开始\n');
 
 // ── OAuth 授权码全链（主实例已配 OSU_CLIENT_ID/SECRET，外发走 osuStub）──────
 let oauthState = '';
+let oauthStateSig = '';
 let oauthToken = '';
 await check('GET /api/auth/osu → 302 authorize + state cookie（http 不加 Secure）', async () => {
   const r = await mf.dispatchFetch(`${BASE}/api/auth/osu`, { redirect: 'manual' });
@@ -940,12 +941,15 @@ await check('GET /api/auth/osu → 302 authorize + state cookie（http 不加 Se
   ok(loc.includes('client_id=stub-client-id'), '带 client_id');
   ok(loc.includes('redirect_uri=http%3A%2F%2Fsmoke.local%2Fapi%2Fauth%2Fosu%2Fcallback'), '带 redirect_uri');
   ok(loc.includes('scope=public+identify'), 'scope=public identify');
-  const sc = r.headers.get('set-cookie') ?? '';
+  const sc = (r.headers.getSetCookie ? r.headers.getSetCookie() : [r.headers.get('set-cookie') ?? '']).join('\n');
   ok(sc.includes('osu_oauth_state='), 'Set-Cookie 带 state');
+  ok(sc.includes('osu_oauth_state_sig='), 'Set-Cookie 带服务端签名 state_sig');
   ok(sc.includes('Max-Age=600'), 'state cookie 10 分钟');
   ok(!sc.includes('; Secure'), 'http 请求不加 Secure');
   oauthState = /osu_oauth_state=([0-9a-f]{32})/.exec(sc)?.[1] ?? '';
+  oauthStateSig = /osu_oauth_state_sig=([^;\s]+)/.exec(sc)?.[1] ?? '';
   ok(oauthState.length === 32, 'state 是 16 字节 hex');
+  ok(oauthStateSig.length > 0, 'state_sig 非空');
 });
 
 // 登录失败统一 302 回首页 ?login_error=（auth.ts loginFail：回调地址上渲染错误页会让
@@ -974,7 +978,10 @@ await check('callback：缺 code / state 不符 → 302 /?login_error=', async (
 await check('callback 正确 state+code → 302 / + 会话 cookie → /api/me 拿到 osu! 用户', async () => {
   const r = await mf.dispatchFetch(
     `${BASE}/api/auth/osu/callback?code=good-code&state=${oauthState}`,
-    { headers: { Cookie: `osu_oauth_state=${oauthState}` }, redirect: 'manual' },
+    {
+      headers: { Cookie: `osu_oauth_state=${oauthState}; osu_oauth_state_sig=${oauthStateSig}` },
+      redirect: 'manual',
+    },
   );
   eq(r.status, 302);
   eq(r.headers.get('location'), '/');
@@ -3670,20 +3677,26 @@ await check('安全 L2：写操作带外站 Origin → 403；同源 / 无 Origin
 // —— L3：OAuth 回调用后即清 state cookie ——
 await check('安全 L3：OAuth 回调（成功 / 失败）都清掉 osu_oauth_state', async () => {
   const cookiesOf = (r) => (r.headers.getSetCookie ? r.headers.getSetCookie() : [r.headers.get('set-cookie') ?? '']).join('\n');
-  const okRes = await mf.dispatchFetch(`${BASE}/api/auth/osu/callback?code=good-code&state=s1`, {
-    headers: { Cookie: 'osu_oauth_state=s1' },
+  const startRes = await mf.dispatchFetch(`${BASE}/api/auth/osu`, { redirect: 'manual' });
+  const startCookies = cookiesOf(startRes);
+  const s1 = /osu_oauth_state=([0-9a-f]{32})/.exec(startCookies)?.[1] ?? '';
+  const sig1 = /osu_oauth_state_sig=([^;\s]+)/.exec(startCookies)?.[1] ?? '';
+  const okRes = await mf.dispatchFetch(`${BASE}/api/auth/osu/callback?code=good-code&state=${s1}`, {
+    headers: { Cookie: `osu_oauth_state=${s1}; osu_oauth_state_sig=${sig1}` },
     redirect: 'manual',
   });
   eq(okRes.status, 302);
   const okCookies = cookiesOf(okRes);
   ok(okCookies.includes('osl_session='), '成功：发会话');
   ok(/osu_oauth_state=;[^\n]*Max-Age=0/.test(okCookies), `成功：清 state（got ${okCookies}）`);
+  ok(/osu_oauth_state_sig=;[^\n]*Max-Age=0/.test(okCookies), `成功：清 state_sig（got ${okCookies}）`);
   const badRes = await mf.dispatchFetch(`${BASE}/api/auth/osu/callback?code=x&state=s2`, {
     headers: { Cookie: 'osu_oauth_state=other' },
     redirect: 'manual',
   });
   eq(badRes.status, 302);
   ok(/osu_oauth_state=;[^\n]*Max-Age=0/.test(cookiesOf(badRes)), '失败：同样清 state');
+  ok(/osu_oauth_state_sig=;[^\n]*Max-Age=0/.test(cookiesOf(badRes)), '失败：同样清 state_sig');
 });
 
 // —— 登录后回到原页面（2026-10-08）：next 只认本站页面地址（防开放跳转），回调成功 / 失败都回该页并清 cookie ——
@@ -3706,8 +3719,10 @@ await check('登录回原页：next 白名单、回调成功 / 失败跳回原�
   const noNext = await mf.dispatchFetch(`${BASE}/api/auth/osu`, { redirect: 'manual' });
   ok(/osu_oauth_next=;[^\n]*Max-Age=0/.test(cookiesOf(noNext)), '不带 next：清掉上次残留');
 
-  const okRes = await mf.dispatchFetch(`${BASE}/api/auth/osu/callback?code=good-code&state=s3`, {
-    headers: { Cookie: 'osu_oauth_state=s3; osu_oauth_next=/editor' },
+  const s3 = /osu_oauth_state=([0-9a-f]{32})/.exec(c1)?.[1] ?? '';
+  const sig3 = /osu_oauth_state_sig=([^;\s]+)/.exec(c1)?.[1] ?? '';
+  const okRes = await mf.dispatchFetch(`${BASE}/api/auth/osu/callback?code=good-code&state=${s3}`, {
+    headers: { Cookie: `osu_oauth_state=${s3}; osu_oauth_state_sig=${sig3}; osu_oauth_next=/editor` },
     redirect: 'manual',
   });
   eq(okRes.status, 302);
@@ -3724,8 +3739,11 @@ await check('登录回原页：next 白名单、回调成功 / 失败跳回原�
   ok((loc.searchParams.get('login_error') ?? '').length > 0, '失败：带错误提示');
   ok(/osu_oauth_next=;[^\n]*Max-Age=0/.test(cookiesOf(badRes)), '失败：清 next');
 
-  const evil = await mf.dispatchFetch(`${BASE}/api/auth/osu/callback?code=good-code&state=s5`, {
-    headers: { Cookie: 'osu_oauth_state=s5; osu_oauth_next=//evil.example' },
+  const c5 = await start('/editor');
+  const s5 = /osu_oauth_state=([0-9a-f]{32})/.exec(c5)?.[1] ?? '';
+  const sig5 = /osu_oauth_state_sig=([^;\s]+)/.exec(c5)?.[1] ?? '';
+  const evil = await mf.dispatchFetch(`${BASE}/api/auth/osu/callback?code=good-code&state=${s5}`, {
+    headers: { Cookie: `osu_oauth_state=${s5}; osu_oauth_state_sig=${sig5}; osu_oauth_next=//evil.example` },
     redirect: 'manual',
   });
   eq(evil.headers.get('location'), '/', '篡改成外站的 next cookie → 回首页');

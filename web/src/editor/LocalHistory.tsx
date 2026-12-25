@@ -6,6 +6,7 @@ import type { LocalProjectSummary } from './useProjectOps';
 import './CloudHistory.css';
 
 export interface LocalHistoryProps {
+  label?: string;
   projects: readonly LocalProjectSummary[] | null;
   currentProjectId: string | null;
   busy: boolean;
@@ -14,6 +15,7 @@ export interface LocalHistoryProps {
   onRefresh: () => Promise<void>;
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
+  onClearOthers?: () => Promise<unknown> | void;
 }
 
 const FLYOUT_WIDTH = 460;
@@ -43,6 +45,7 @@ function statusMeta(
 }
 
 interface LocalProjectCardProps {
+  title: string;
   project: LocalProjectSummary;
   isCurrent: boolean;
   busy: boolean;
@@ -53,6 +56,7 @@ interface LocalProjectCardProps {
 }
 
 function LocalProjectCard({
+  title,
   project,
   isCurrent,
   busy,
@@ -130,7 +134,7 @@ function LocalProjectCard({
               : 'border-[#312d4c] bg-[#1b192e] text-zinc-400 hover:border-red-400/50 hover:bg-red-500/10 hover:text-red-200'
           }`}
           disabled={isCurrent || busy}
-          title={isCurrent ? '当前正在编辑中，请先切换其他图谱后再删除' : confirmingDelete ? '再次点击确认删除' : '删除此本地图谱'}
+          title={isCurrent ? '当前正在编辑中，请先切换其他图谱后再删除' : confirmingDelete ? '再次点击确认删除' : `删除此${title}`}
           aria-label={confirmingDelete ? `确认删除 ${project.name}` : `删除 ${project.name}`}
           onClick={(e) => {
             e.stopPropagation();
@@ -150,10 +154,12 @@ function LocalProjectCard({
 }
 
 export function LocalHistory(props: LocalHistoryProps) {
+  const title = props.label ?? '本地图谱';
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const flyoutRef = useRef<HTMLDivElement | null>(null);
   const leaveTimerRef = useRef<number | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
+  const hoverOpenedRef = useRef(false);
   const [flyoutOpen, setFlyoutOpen] = useState(false);
   const [flyoutPos, setFlyoutPos] = useState<{ left: number; top: number; maxHeight: number }>({
     left: 0,
@@ -162,6 +168,7 @@ export function LocalHistory(props: LocalHistoryProps) {
   });
   const [query, setQuery] = useState('');
   const [reading, setReading] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const clearLeaveTimer = () => {
@@ -173,12 +180,14 @@ export function LocalHistory(props: LocalHistoryProps) {
 
   const openFlyout = () => {
     clearLeaveTimer();
+    hoverOpenedRef.current = true;
     setFlyoutOpen(true);
   };
 
   const scheduleClose = () => {
     clearLeaveTimer();
     leaveTimerRef.current = window.setTimeout(() => {
+      hoverOpenedRef.current = false;
       setFlyoutOpen(false);
       setConfirmDeleteId(null);
     }, HOVER_GRACE_MS);
@@ -224,12 +233,22 @@ export function LocalHistory(props: LocalHistoryProps) {
   }, [flyoutOpen, onRefresh]);
 
   const handleRefresh = async () => {
-    if (reading) return;
+    if (reading || clearing) return;
     setReading(true);
     try {
       await props.onRefresh();
     } finally {
       setReading(false);
+    }
+  };
+
+  const handleClearOthers = async () => {
+    if (!props.onClearOthers || clearing || reading || props.busy) return;
+    setClearing(true);
+    try {
+      await props.onClearOthers();
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -246,6 +265,11 @@ export function LocalHistory(props: LocalHistoryProps) {
       setConfirmDeleteId((cur) => (cur === id ? null : cur));
     }, 3000);
   };
+
+  const otherCount = useMemo(
+    () => (props.projects ?? []).filter((item) => item.id !== props.currentProjectId).length,
+    [props.projects, props.currentProjectId],
+  );
 
   const filtered = useMemo(() => {
     const list = props.projects ?? [];
@@ -271,11 +295,18 @@ export function LocalHistory(props: LocalHistoryProps) {
         onPointerLeave={(e) => {
           if (e.pointerType === 'mouse') scheduleClose();
         }}
-        onClick={() => setFlyoutOpen((v) => !v)}
+        onClick={() => {
+          if (hoverOpenedRef.current && flyoutOpen) {
+            hoverOpenedRef.current = false;
+            return;
+          }
+          hoverOpenedRef.current = false;
+          setFlyoutOpen((v) => !v);
+        }}
         data-testid="local-history-trigger"
       >
         <HardDrive size={14} className="shrink-0 text-[#ff66ab]" />
-        <span className="flex-1">本地图谱</span>
+        <span className="flex-1">{title}</span>
         {props.projects?.length ? (
           <span className="text-[11px] text-zinc-400">{props.projects.length}</span>
         ) : null}
@@ -302,12 +333,25 @@ export function LocalHistory(props: LocalHistoryProps) {
             <div className="hsb-cloud-flyout-header">
               <div className="hsb-cloud-quota-row">
                 <span className="flex-1">
-                  {props.projects ? `共 ${props.projects.length} 个本地图谱` : '读取中…'}
+                  {props.projects ? `共 ${props.projects.length} 个${title}` : '读取中…'}
                 </span>
+                {props.onClearOthers && (
+                  <button
+                    type="button"
+                    className="hsb-cloud-refresh-btn hover:!border-red-400/60 hover:!bg-red-500/15 hover:!text-red-200"
+                    disabled={clearing || reading || props.busy || otherCount === 0}
+                    title={otherCount === 0 ? '没有可清理的其它图谱' : `清空除当前编辑外的所有${title}`}
+                    onClick={() => void handleClearOthers()}
+                    data-testid="local-history-clear-others"
+                  >
+                    <Trash2 size={11} aria-hidden="true" />
+                    清空其它
+                  </button>
+                )}
                 <button
                   type="button"
                   className="hsb-cloud-refresh-btn"
-                  disabled={reading || props.busy}
+                  disabled={reading || clearing || props.busy}
                   onClick={() => void handleRefresh()}
                   data-testid="local-history-refresh"
                 >
@@ -322,8 +366,8 @@ export function LocalHistory(props: LocalHistoryProps) {
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索本地图谱名称"
-                  aria-label="搜索本地图谱"
+                  placeholder={`搜索${title}名称`}
+                  aria-label={`搜索${title}`}
                   data-testid="local-history-search"
                 />
                 {query && (
@@ -344,17 +388,18 @@ export function LocalHistory(props: LocalHistoryProps) {
             <div className="hsb-cloud-list">
               {props.projects?.length === 0 ? (
                 <div className="hsb-cloud-empty" data-testid="local-history-empty">
-                  还没有本地图谱——导入或编辑谱面后会自动缓存在这里
+                  还没有{title}——导入或编辑谱面后会自动缓存在这里
                 </div>
               ) : filtered.length === 0 && props.projects ? (
-                <div className="hsb-cloud-empty">没有匹配的本地图谱</div>
+                <div className="hsb-cloud-empty">没有匹配的{title}</div>
               ) : (
                 filtered.map((project) => (
                   <LocalProjectCard
                     key={project.id}
+                    title={title}
                     project={project}
                     isCurrent={project.id === props.currentProjectId}
-                    busy={props.busy}
+                    busy={props.busy || clearing}
                     confirmingDelete={confirmDeleteId === project.id}
                     loadThumb={props.loadThumb}
                     onOpen={props.onOpen}

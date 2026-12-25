@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,7 +41,7 @@ use crate::timing_anlyz::{
     validated_exe, ExternalTimingAnlyzResult,
 };
 use crate::user_sound_download::{
-    download_user_sounds, resolve_hitsound_root, sanitize_path_segment, DownloadSession,
+    download_user_sounds, sanitize_path_segment, DownloadSession, DownloadTransport,
     UserSoundDownloadItem, UserSoundDownloadManager, UserSoundDownloadResult,
 };
 
@@ -80,12 +80,121 @@ impl ApprovedBeatmapSource {
     }
 }
 
+pub struct BoundedApprovalSet {
+    max_len: usize,
+    order: VecDeque<String>,
+    set: HashSet<String>,
+    queued_pending: HashMap<String, usize>,
+    drained_pending: HashMap<String, usize>,
+}
+
+impl BoundedApprovalSet {
+    pub fn new(max_len: usize) -> Self {
+        Self {
+            max_len: max_len.max(1),
+            order: VecDeque::new(),
+            set: HashSet::new(),
+            queued_pending: HashMap::new(),
+            drained_pending: HashMap::new(),
+        }
+    }
+
+    pub fn insert(&mut self, key: String) {
+        if self.set.contains(&key) {
+            return;
+        }
+        while self.set.len() >= self.max_len {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.set.insert(key);
+    }
+
+    /// Retain one-shot authorization for queued launch files without being evicted by `max_len`
+    /// until drained and consumed.
+    pub fn insert_pending(&mut self, key: String) {
+        *self.queued_pending.entry(key).or_insert(0) += 1;
+    }
+
+    /// Move only the specific drained launch authorizations into the active WebView's drained batch
+    /// when `take_pending_launch_actions` runs, leaving concurrently enqueued approvals untouched.
+    pub fn mark_pending_drained_keys<I>(&mut self, keys: I)
+    where
+        I: IntoIterator<Item = String>,
+    {
+        for key in keys {
+            if let Some(count) = self.queued_pending.get_mut(&key) {
+                if *count <= 1 {
+                    self.queued_pending.remove(&key);
+                } else {
+                    *count -= 1;
+                }
+                *self.drained_pending.entry(key).or_insert(0) += 1;
+            }
+        }
+    }
+
+    /// Reclaim unconsumed authorizations from a previous WebView document load when a new
+    /// document (`index.html`) is served, preventing unbounded retention across reloads.
+    pub fn purge_drained_pending(&mut self) {
+        self.drained_pending.clear();
+    }
+
+    /// Consume a pending launch authorization (moving it into the bounded retained set) or verify
+    /// an already retained authorization.
+    pub fn consume(&mut self, key: &str) -> bool {
+        let mut consumed = false;
+        for map in [&mut self.drained_pending, &mut self.queued_pending] {
+            if let Some(count) = map.get_mut(key) {
+                if *count <= 1 {
+                    map.remove(key);
+                } else {
+                    *count -= 1;
+                }
+                consumed = true;
+                break;
+            }
+        }
+        if consumed {
+            self.insert(key.to_string());
+            return true;
+        }
+        self.set.contains(key)
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.drained_pending.contains_key(key)
+            || self.queued_pending.contains_key(key)
+            || self.set.contains(key)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.set.len()
+    }
+
+    #[cfg(test)]
+    pub fn pending_len(&self) -> usize {
+        self.queued_pending.len() + self.drained_pending.len()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.set.is_empty() && self.queued_pending.is_empty() && self.drained_pending.is_empty()
+    }
+}
+
 pub struct AppState {
     pub save_recovery_failed: bool,
     pub startup_splash: Arc<crate::startup_splash::StartupSplashController>,
     pub frontend_ota: Arc<crate::frontend_ota::FrontendOtaManager>,
     pub data_root: PathBuf,
     pub default_saved_songs_root: PathBuf,
+    pub hitsound_root: PathBuf,
     pub resources_root: PathBuf,
     pub auth: Arc<AuthManager>,
     pub beatmap_downloads: Arc<BeatmapDownloadManager>,
@@ -99,7 +208,7 @@ pub struct AppState {
     pub beatmap_catalogs: RwLock<[Option<Arc<BeatmapCatalog>>; 2]>,
     pub beatmap_revision: AtomicU64,
     pub pending_launch: Arc<Mutex<Vec<LaunchAction>>>,
-    pub approved_launch_files: Arc<Mutex<HashSet<String>>>,
+    pub approved_launch_files: Arc<Mutex<BoundedApprovalSet>>,
     pub approved_settings_roots: Mutex<HashSet<String>>,
     pub approved_beatmap_sources: Mutex<BTreeMap<u64, ApprovedBeatmapSource>>,
     pub approved_beatmap_source_gen: AtomicU64,
@@ -135,6 +244,15 @@ impl AppState {
         self.approved_launch_files
             .lock()
             .is_ok_and(|guard| guard.contains(&key))
+    }
+
+    pub fn consume_launch_file_approval(&self, path: &Path) -> bool {
+        let Some(key) = normalize_approval_key(path) else {
+            return false;
+        };
+        self.approved_launch_files
+            .lock()
+            .is_ok_and(|mut guard| guard.consume(&key))
     }
     pub fn beatmap_db_path_for(&self, is_saved: bool) -> PathBuf {
         if is_saved {
@@ -526,6 +644,24 @@ fn is_path_inside_norm(parent_norm: &str, child_norm: &str) -> bool {
     c == p || c.starts_with(&format!("{p}/"))
 }
 
+pub(crate) fn is_canonical_local_path(canon: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(
+            canon.components().next(),
+            Some(std::path::Component::Prefix(p))
+                if matches!(
+                    p.kind(),
+                    std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+                )
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        canon.is_absolute() && !is_unc_or_device_path(canon)
+    }
+}
+
 fn canonicalize_logical_path(candidate: &Path) -> Option<String> {
     if is_unc_or_device_path(candidate) {
         return None;
@@ -538,6 +674,9 @@ fn canonicalize_logical_path(candidate: &Path) -> Option<String> {
         existing = existing.parent()?.to_path_buf();
     }
     let mut canon = fs::canonicalize(&existing).ok()?;
+    if !is_canonical_local_path(&canon) {
+        return None;
+    }
     for seg in missing.into_iter().rev() {
         let s = seg.to_string_lossy();
         if s.is_empty() || s == "." || s == ".." {
@@ -562,6 +701,9 @@ fn is_path_inside(parent: &Path, child: &Path) -> bool {
     let Ok(c) = fs::canonicalize(child) else {
         return false;
     };
+    if !is_canonical_local_path(&p) || !is_canonical_local_path(&c) {
+        return false;
+    }
     let ps = p.to_string_lossy().replace('\\', "/").to_lowercase();
     let cs = c.to_string_lossy().replace('\\', "/").to_lowercase();
     is_path_inside_norm(&ps, &cs)
@@ -574,6 +716,9 @@ pub(crate) fn is_safe_songs_root(candidate: &Path, data_root: &Path) -> bool {
     let Ok(canon) = fs::canonicalize(candidate) else {
         return false;
     };
+    if !is_canonical_local_path(&canon) {
+        return false;
+    }
     // Reject filesystem roots (e.g. C:\ or /).
     if canon.parent().is_none() {
         return false;
@@ -828,7 +973,7 @@ fn approved_audio_path(
     settings: &ClientSettings,
     data_root: &Path,
     default_saved_root: &Path,
-    launch: &HashSet<String>,
+    launch: &BoundedApprovalSet,
     loaded: &HashSet<PathBuf>,
 ) -> Result<Option<PathBuf>, String> {
     if !local_path_syntax(path) {
@@ -1737,11 +1882,8 @@ pub async fn open_local_beatmap_in_editor(
         })
     };
     let local_source_folder = if local_folder_name.is_none() {
-        if let Some(parent) = path.parent() {
-            Some(parent.to_string_lossy().replace('\\', "/"))
-        } else {
-            None
-        }
+        path.parent()
+            .map(|parent| parent.to_string_lossy().replace('\\', "/"))
     } else {
         None
     };
@@ -1775,7 +1917,7 @@ pub async fn import_local_file_path(
     if is_unc_or_device_path(&p) {
         return Err("不支持打开网络 UNC 或设备路径".to_string());
     }
-    if !state.is_launch_file_approved(&p) {
+    if !state.consume_launch_file_approval(&p) {
         return Err("仅允许导入通过客户端启动参数授权打开的本地文件".to_string());
     }
     let ext = p
@@ -2124,7 +2266,7 @@ pub fn open_local_folder_cmd(
 
     let target = match path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some("__hitsound__") => {
-            let root = resolve_hitsound_root()?;
+            let root = state.hitsound_root.clone();
             fs::create_dir_all(&root).map_err(|e| format!("无法创建 Hitsound 目录：{e}"))?;
             root
         }
@@ -2151,8 +2293,7 @@ pub fn open_local_folder_cmd(
             let root = Path::new(&settings.local_skins_folder);
             is_safe_skins_root(root, &state.data_root) && is_path_inside(root, &target)
         })
-        || resolve_hitsound_root()
-            .is_ok_and(|root| root.is_dir() && is_path_inside(&root, &target));
+        || (state.hitsound_root.is_dir() && is_path_inside(&state.hitsound_root, &target));
     if !allowed {
         return Err("仅允许打开已配置的本地目录".to_string());
     }
@@ -2171,11 +2312,26 @@ pub fn open_local_folder_cmd(
 
 #[tauri::command]
 pub fn take_pending_launch_actions(state: State<'_, Arc<AppState>>) -> Vec<LaunchAction> {
-    state
+    let actions = state
         .pending_launch
         .lock()
         .map(|mut g| std::mem::take(&mut *g))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if !actions.is_empty() {
+        let drained_keys: Vec<String> = actions
+            .iter()
+            .filter_map(|action| match action {
+                LaunchAction::OpenFile { path } => normalize_approval_key(Path::new(path)),
+                LaunchAction::ShowPage { .. } => None,
+            })
+            .collect();
+        if !drained_keys.is_empty() {
+            if let Ok(mut approved) = state.approved_launch_files.lock() {
+                approved.mark_pending_drained_keys(drained_keys);
+            }
+        }
+    }
+    actions
 }
 
 #[tauri::command]
@@ -2257,7 +2413,7 @@ pub async fn download_user_sounds_cmd(
     if clean_id.is_empty() || clean_id.len() > 128 {
         return Err("无效的下载标识".to_string());
     }
-    let hitsound_root = resolve_hitsound_root()?;
+    let hitsound_root = state.hitsound_root.clone();
     let client = state.user_sound_downloads.client();
     let cancel = state.user_sound_downloads.register(&clean_id)?;
     let app_for_progress = app.clone();
@@ -2266,9 +2422,11 @@ pub async fn download_user_sounds_cmd(
         DownloadSession::capture(state.server.session_token.clone(), Arc::clone(&state.auth));
 
     let result = download_user_sounds(
-        client,
-        server_port,
-        session.clone(),
+        DownloadTransport {
+            client,
+            server_port,
+            session: session.clone(),
+        },
         &hitsound_root,
         &username,
         clean_id.clone(),
@@ -2490,9 +2648,9 @@ mod tests {
             ..Default::default()
         };
         let mut loaded = HashSet::new();
-        let mut launch = HashSet::new();
+        let mut launch = BoundedApprovalSet::new(256);
         let outside = sibling.join("song.ogg");
-        let check = |p: &Path, launch: &HashSet<String>, loaded: &HashSet<PathBuf>| {
+        let check = |p: &Path, launch: &BoundedApprovalSet, loaded: &HashSet<PathBuf>| {
             approved_audio_path(p, &settings, &data, &saved, launch, loaded)
         };
         for dir in [&songs, &saved] {
@@ -2824,6 +2982,93 @@ mod tests {
             assert!(!is_safe_saved_songs_root(&startup, &data_root));
         }
     }
+
+    #[test]
+    fn bounded_approval_set_evicts_oldest_instead_of_clearing_all() {
+        let mut set = BoundedApprovalSet::new(3);
+        set.insert("a".into());
+        set.insert("b".into());
+        set.insert("c".into());
+        assert_eq!(set.len(), 3);
+        set.insert("d".into());
+        assert_eq!(set.len(), 3);
+        assert!(!set.contains("a"));
+        assert!(set.contains("b"));
+        assert!(set.contains("c"));
+        assert!(set.contains("d"));
+        set.insert("c".into());
+        assert_eq!(set.len(), 3);
+        assert!(set.contains("b"));
+    }
+
+    #[test]
+    fn pending_launch_approvals_preserve_first_file_past_256_and_bound_after_consume() {
+        let mut set = BoundedApprovalSet::new(256);
+        for i in 0..260 {
+            set.insert_pending(format!("c:/maps/file_{i}.osu"));
+        }
+        assert_eq!(set.pending_len(), 260);
+        assert_eq!(set.len(), 0);
+        // Entry #0 MUST remain authorized even after 259 subsequent files were queued.
+        assert!(set.contains("c:/maps/file_0.osu"));
+        assert!(set.consume("c:/maps/file_0.osu"));
+        for i in 1..260 {
+            assert!(
+                set.consume(&format!("c:/maps/file_{i}.osu")),
+                "file_{i} should be authorized on consume"
+            );
+        }
+        assert_eq!(set.pending_len(), 0);
+        // Retained set is still capped at 256 after consumption.
+        assert_eq!(set.len(), 256);
+        assert!(!set.contains("c:/maps/file_0.osu"));
+        assert!(set.contains("c:/maps/file_259.osu"));
+
+        // Drained pending approvals from a reloaded WebView are purged on next document load,
+        // while brand-new or concurrently enqueued pending items (including duplicate paths) survive.
+        let mut reload_set = BoundedApprovalSet::new(256);
+        let mut first_batch = Vec::new();
+        for i in 0..300 {
+            let key = format!("c:/maps/batch_{i}.osu");
+            reload_set.insert_pending(key.clone());
+            first_batch.push(key);
+        }
+        // Concurrent second-instance enqueue happens before mark_pending_drained_keys runs.
+        reload_set.insert_pending("c:/maps/fresh.osu".into());
+        reload_set.insert_pending("c:/maps/batch_1.osu".into());
+        reload_set.mark_pending_drained_keys(first_batch);
+        assert!(reload_set.consume("c:/maps/batch_0.osu"));
+        // WebView reloads -> purge orphaned drained entries from first_batch only.
+        reload_set.purge_drained_pending();
+        assert_eq!(reload_set.pending_len(), 2);
+        assert!(!reload_set.contains("c:/maps/batch_2.osu"));
+        assert!(reload_set.contains("c:/maps/batch_0.osu"));
+        assert!(reload_set.contains("c:/maps/batch_1.osu"));
+        assert!(reload_set.contains("c:/maps/fresh.osu"));
+
+        // Reverse consumption order: consuming 259..=1 must NOT evict unconsumed pending file_0.
+        let mut rev = BoundedApprovalSet::new(256);
+        for i in 0..260 {
+            rev.insert_pending(format!("c:/maps/rev_{i}.osu"));
+        }
+        for i in (1..260).rev() {
+            assert!(rev.consume(&format!("c:/maps/rev_{i}.osu")));
+        }
+        assert!(rev.contains("c:/maps/rev_0.osu"));
+        assert!(rev.consume("c:/maps/rev_0.osu"));
+        assert_eq!(rev.pending_len(), 0);
+        assert_eq!(rev.len(), 256);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_local_path_accepts_verbatim_disk_and_rejects_unc_or_device() {
+        assert!(is_canonical_local_path(Path::new(r"\\?\C:\Songs")));
+        assert!(is_canonical_local_path(Path::new(r"C:\Songs")));
+        assert!(!is_canonical_local_path(Path::new(r"\\?\UNC\server\share")));
+        assert!(!is_canonical_local_path(Path::new(r"\\server\share")));
+        assert!(!is_canonical_local_path(Path::new(r"\\.\PhysicalDrive0")));
+    }
 }
 
 #[tauri::command]
@@ -2851,9 +3096,13 @@ pub fn apply_pending_frontend_ota(
 #[tauri::command]
 pub fn confirm_frontend_boot_ok(
     state: State<'_, Arc<AppState>>,
+    boot_token: Option<String>,
+    bundle_version: Option<String>,
 ) -> Result<crate::frontend_ota::FrontendOtaStatus, String> {
     state.startup_splash.notify_frontend_ready();
-    state.frontend_ota.confirm_boot_ok()
+    state
+        .frontend_ota
+        .confirm_boot_ok(boot_token.as_deref(), bundle_version.as_deref())
 }
 
 #[tauri::command]

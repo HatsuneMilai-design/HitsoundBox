@@ -530,3 +530,85 @@
 @media (prefers-reduced-transparency: reduce) {
   .workshop-panel, .workshop-heading { background: #1a172b; -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
+
+.workshop-mobile-tabs { display: none; }
+
+/* ── M3 Compact（<600px）：音效工坊三段切换与单页流式排版 ───────────────── */
+@media (max-width: 599px) {
+  .workshop-content {
+    width: calc(100% - 32px);
+    padding-bottom: calc(var(--hsb-mobile-nav-height, 64px) + 28px);
+  }
+
+  .workshop-mobile-tabs {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px;
+    margin-bottom: 12px;
+    border: 1px solid var(--hsb-line-glass);
+    border-radius: 12px;
+    background: var(--hsb-glass-strong);
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
+    backdrop-filter: blur(16px) saturate(140%);
+  }
+
+  .workshop-mobile-tabs button {
+    min-height: 44px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--hsb-muted);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 150ms ease, color 150ms ease, transform 100ms ease;
+  }
+
+  .workshop-mobile-tabs button[aria-selected='true'] {
+    background: var(--hsb-grad-soft);
+    color: var(--hsb-accent-text);
+    box-shadow: inset 0 0 0 1px rgb(255 102 171 / 28%);
+  }
+
+  .workshop-page[data-mobile-tab='workspace'] .workshop-sidebar { display: none; }
+  .workshop-page[data-mobile-tab='inspector'] .workshop-workspace,
+  .workshop-page[data-mobile-tab='inspector'] .workshop-keyboard { display: none; }
+  .workshop-page[data-mobile-tab='keyboard'] .workshop-workspace,
+  .workshop-page[data-mobile-tab='keyboard'] .workshop-inspector { display: none; }
+
+  .workshop-sidebar {
+    height: auto;
+    max-height: none;
+    min-height: 0;
+  }
+
+  .workshop-inspector-scroll {
+    overflow: visible;
+    padding-bottom: 16px;
+  }
+
+  .workshop-site-library {
+    height: auto;
+    max-height: 60dvh;
+  }
+
+  .workshop-page :is(input:not([type='checkbox']):not([type='radio']):not([type='range']), select) {
+    font-size: 16px;
+  }
+
+  .workshop-heading-actions button,
+  .workshop-rack-actions button,
+  .workshop-transport button,
+  .workshop-piano-navigation button,
+  .workshop-library-toggle {
+    min-height: 44px;
+  }
+
+  .workshop-piano {
+    height: 132px;
+  }
+}

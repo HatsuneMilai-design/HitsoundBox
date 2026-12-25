@@ -39,6 +39,13 @@ struct BundleState {
     active_hashes: Option<Arc<AssetHashes>>,
     #[serde(skip)]
     good_hashes: Option<Arc<AssetHashes>>,
+    // In-process boot generation and last generation whose index.html was actually served.
+    #[serde(skip)]
+    boot_generation: u64,
+    #[serde(skip)]
+    served_boot_generation: u64,
+    #[serde(skip)]
+    boot_token_injected_generation: u64,
 }
 
 impl BundleState {
@@ -56,7 +63,18 @@ impl BundleState {
             active_confirmed: true,
             active_hashes: None,
             good_hashes: None,
+            boot_generation: 1,
+            served_boot_generation: 0,
+            boot_token_injected_generation: 0,
         }
+    }
+
+    fn boot_token(&self) -> String {
+        format!(
+            "g{}:{}",
+            self.boot_generation,
+            self.active_bundle.as_deref().unwrap_or("embedded")
+        )
     }
 
     fn promote(&mut self, attempts: u32, hashes: Arc<AssetHashes>) {
@@ -66,6 +84,7 @@ impl BundleState {
         self.pending_pub_date = None;
         self.active_confirmed = false;
         self.boot_attempts = attempts;
+        self.boot_generation = self.boot_generation.saturating_add(1).max(1);
     }
 }
 
@@ -80,6 +99,7 @@ pub struct FrontendOtaStatus {
     last_good_bundle_version: Option<String>,
     using_ota: bool,
     boot_confirmed: bool,
+    boot_token: String,
 }
 
 #[derive(Serialize)]
@@ -238,6 +258,21 @@ fn asset_hashes(root: &Path, version: &str) -> Option<AssetHashes> {
 #[cfg(test)]
 thread_local! {
     static ON_VERIFY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+fn bundle_supports_boot_token(root: &Path, version: &str, hashes: &AssetHashes) -> bool {
+    let Some(digest) = hashes.get(BUNDLE_MANIFEST) else {
+        return false;
+    };
+    let Some(bytes) = verified_asset(root, version, BUNDLE_MANIFEST, digest) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    val.get("bootTokenProtocol")
+        .and_then(|v| v.as_u64())
+        .is_some_and(|v| v >= 1)
 }
 
 fn verified_asset(root: &Path, version: &str, rel: &str, expected: &str) -> Option<Vec<u8>> {
@@ -493,6 +528,9 @@ impl FrontendOtaManager {
         state
             .failed_bundles
             .drain(..state.failed_bundles.len().saturating_sub(16));
+        state.boot_generation = 1;
+        state.served_boot_generation = 0;
+        state.boot_token_injected_generation = 0;
         let manager = Self {
             root,
             source: Some(UpdateSource {
@@ -555,6 +593,7 @@ impl FrontendOtaManager {
             last_good_bundle_version: s.last_good_bundle.clone(),
             using_ota: s.active_bundle.is_some(),
             boot_confirmed: s.active_confirmed,
+            boot_token: s.boot_token(),
         }
     }
     pub fn status(&self) -> FrontendOtaStatus {
@@ -588,12 +627,73 @@ impl FrontendOtaManager {
         next.last_good_bundle = next.active_bundle.clone();
         next.active_confirmed = true;
         next.boot_attempts = 0;
+        next.boot_generation = next.boot_generation.saturating_add(1).max(1);
         // Even on a read-only disk stop serving an inconsistent bundle in memory.
         let _ = self.persist(&next);
         *lock_unpoisoned(&self.state) = next;
     }
     pub fn lookup_asset(&self, rel: &str) -> Option<(Vec<u8>, String)> {
         self.resolve_asset(rel, || None)
+    }
+    pub fn resolve_document_index(
+        &self,
+        embedded: impl FnOnce() -> Option<(Vec<u8>, String)>,
+    ) -> Option<(Vec<u8>, String, String, Option<String>)> {
+        let mut embedded = Some(embedded);
+        loop {
+            let (slot, boot_token, active_ver, generation) = {
+                let state = lock_unpoisoned(&self.state);
+                (
+                    state.active_bundle.clone().zip(state.active_hashes.clone()),
+                    state.boot_token(),
+                    state.active_bundle.clone(),
+                    state.boot_generation,
+                )
+            };
+            let Some((v, hashes)) = slot else {
+                let (bytes, mime) = embedded.take()?()?;
+                let (injected, was_injected) =
+                    inject_boot_meta_tags_with_status(&bytes, &boot_token, active_ver.as_deref());
+                let mut state = lock_unpoisoned(&self.state);
+                if state.active_bundle.is_none() && state.boot_generation == generation {
+                    state.served_boot_generation = generation;
+                    if was_injected {
+                        state.boot_token_injected_generation = generation;
+                    }
+                }
+                return Some((injected, mime, boot_token, active_ver));
+            };
+            let Some(digest) = hashes.get("index.html") else {
+                self.retire_corrupt(&v, &hashes);
+                continue;
+            };
+            if let Some(bytes) = verified_asset(&self.root, &v, "index.html", digest) {
+                let supports_boot_token = bundle_supports_boot_token(&self.root, &v, &hashes);
+                let mut state = lock_unpoisoned(&self.state);
+                if state
+                    .active_hashes
+                    .as_ref()
+                    .is_some_and(|h| Arc::ptr_eq(h, &hashes))
+                {
+                    state.served_boot_generation = state.boot_generation;
+                    let token = state.boot_token();
+                    let active = state.active_bundle.clone();
+                    let (injected, was_injected) =
+                        inject_boot_meta_tags_with_status(&bytes, &token, active.as_deref());
+                    if was_injected && supports_boot_token {
+                        state.boot_token_injected_generation = state.boot_generation;
+                    }
+                    return Some((
+                        injected,
+                        crate::server::mime_type_for_path("index.html").into(),
+                        token,
+                        active,
+                    ));
+                }
+            } else {
+                self.retire_corrupt(&v, &hashes);
+            }
+        }
     }
     pub fn resolve_asset(
         &self,
@@ -613,10 +713,7 @@ impl FrontendOtaManager {
             };
             let digest = hashes.get(rel)?; // unrelated/old URL is an ordinary 404
             if let Some(bytes) = verified_asset(&self.root, &v, rel, digest) {
-                if self
-                    .state
-                    .lock()
-                    .unwrap()
+                if lock_unpoisoned(&self.state)
                     .active_hashes
                     .as_ref()
                     .is_some_and(|h| Arc::ptr_eq(h, &hashes))
@@ -823,11 +920,42 @@ impl FrontendOtaManager {
         Ok(self.status())
     }
 
-    pub fn confirm_boot_ok(&self) -> Result<FrontendOtaStatus, String> {
+    pub fn confirm_boot_ok(
+        &self,
+        expected_boot_token: Option<&str>,
+        expected_bundle_version: Option<&str>,
+    ) -> Result<FrontendOtaStatus, String> {
         let _commit = lock_unpoisoned(&self.commit_lock);
         let state = lock_unpoisoned(&self.state).clone();
         if self.source.is_none() {
             return Ok(self.snapshot(&state));
+        }
+        let provided_token = expected_boot_token.map(str::trim).filter(|t| !t.is_empty());
+        if let Some(token) = provided_token {
+            let expected = state.boot_token();
+            if token != expected {
+                return Err(format!(
+                    "前端启动令牌不匹配，已拒绝过旧确认（收到 {token}，当前 {expected}）"
+                ));
+            }
+        }
+        if let Some(bundle_version) = expected_bundle_version {
+            let expected = bundle_version.trim();
+            let current = state.active_bundle.as_deref().unwrap_or("");
+            if expected != current {
+                return Err(format!(
+                    "前端包版本不匹配，已拒绝过旧确认（收到 {expected}，当前 {current}）"
+                ));
+            }
+        }
+        if !state.active_confirmed && state.served_boot_generation != state.boot_generation {
+            return Err("新版本前端尚未加载完成，已拒绝过早确认".into());
+        }
+        if !state.active_confirmed
+            && state.boot_token_injected_generation == state.boot_generation
+            && provided_token.is_none()
+        {
+            return Err("缺少前端启动令牌，已拒绝未绑定确认".into());
         }
         let mut next = state.clone();
         next.active_confirmed = true;
@@ -839,6 +967,55 @@ impl FrontendOtaManager {
         self.prune(&next);
         Ok(self.snapshot(&next))
     }
+}
+
+fn inject_boot_meta_tags_with_status(
+    html_bytes: &[u8],
+    boot_token: &str,
+    bundle_version: Option<&str>,
+) -> (Vec<u8>, bool) {
+    let Ok(html) = std::str::from_utf8(html_bytes) else {
+        return (html_bytes.to_vec(), false);
+    };
+    let safe_token: String = boot_token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '_' | '+' | '-'))
+        .collect();
+    if safe_token.is_empty() {
+        return (html_bytes.to_vec(), false);
+    }
+    let lower = html.to_ascii_lowercase();
+    if lower.contains("name=\"hsb-ota-boot\"") {
+        return (html_bytes.to_vec(), true);
+    }
+    let Some(head_start) = lower.find("<head") else {
+        return (html_bytes.to_vec(), false);
+    };
+    let Some(rel_close) = html[head_start..].find('>') else {
+        return (html_bytes.to_vec(), false);
+    };
+    let insert_at = head_start + rel_close + 1;
+    let safe_ver: String = bundle_version
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+        .collect();
+    let meta = format!(
+        "<meta name=\"hsb-ota-boot\" content=\"{safe_token}\" /><meta name=\"hsb-ota-bundle\" content=\"{safe_ver}\" />"
+    );
+    let mut out = String::with_capacity(html.len() + meta.len());
+    out.push_str(&html[..insert_at]);
+    out.push_str(&meta);
+    out.push_str(&html[insert_at..]);
+    (out.into_bytes(), true)
+}
+
+pub fn inject_boot_meta_tags(
+    html_bytes: &[u8],
+    boot_token: &str,
+    bundle_version: Option<&str>,
+) -> Vec<u8> {
+    inject_boot_meta_tags_with_status(html_bytes, boot_token, bundle_version).0
 }
 
 async fn bounded_response(mut res: reqwest::Response, limit: u64) -> Result<Vec<u8>, String> {
@@ -951,7 +1128,7 @@ mod tests {
         }
         assert_eq!(fs::read(&path).unwrap(), before);
         ota.apply_pending().unwrap();
-        ota.confirm_boot_ok().unwrap();
+        ota.confirm_boot_ok(None, None).unwrap();
         assert!(!ota.has_active_bundle());
         assert_eq!(fs::read(path).unwrap(), before);
     }
@@ -1058,7 +1235,7 @@ mod tests {
         fs::write(slot.join(INVENTORY),serde_json::json!({"index.html":format!("{:x}",Sha256::digest(index)),"entry.js":format!("{:x}",Sha256::digest(b"ok"))}).to_string()).unwrap();
         assert!(
             open(dir.path(), "1.1.0")
-                .confirm_boot_ok()
+                .confirm_boot_ok(None, None)
                 .unwrap()
                 .using_ota
         );
@@ -1147,6 +1324,17 @@ mod tests {
             assert!(compare_bundle_versions(new, old).is_gt());
         }
         assert!(compare_bundle_versions("web-01", "web-1").is_eq());
+        assert!(compare_bundle_versions("web-001", "web-1a").is_lt());
+        assert!(compare_bundle_versions("web-1a", "web-001").is_gt());
+        assert!(compare_bundle_versions("web-001", "web-01a").is_lt());
+        assert!(compare_bundle_versions("web-001", "web-1").is_eq());
+        assert!(compare_bundle_versions("2026.12.25-1", "2026.12.25-10").is_lt());
+        let mut st = BundleState::embedded("1.1.0");
+        st.active_bundle = Some("web-001".into());
+        assert!(reject_downgrade(&st, "web-1a").is_ok());
+        assert!(reject_downgrade(&st, "web-1").is_err());
+        st.active_bundle = Some("web-1a".into());
+        assert!(reject_downgrade(&st, "web-001").is_err());
     }
 
     #[test]
@@ -1490,9 +1678,15 @@ mod tests {
         );
         assert!(!ota.apply_pending().unwrap().boot_confirmed);
         assert!(ota.lookup_asset(".hsb-ota-manifest.json").is_none());
-        assert_eq!(ota.lookup_asset("index.html").unwrap().0, b"OTA");
+        let (index_bytes, _, token, active_ver) = ota.resolve_document_index(|| None).unwrap();
+        assert_eq!(index_bytes, b"OTA");
+        assert_eq!(active_ver.as_deref(), Some("b1"));
         assert_eq!(ota.check_and_stage().await.unwrap().status, "upToDate");
-        assert!(ota.confirm_boot_ok().unwrap().boot_confirmed);
+        assert!(
+            ota.confirm_boot_ok(Some(&token), active_ver.as_deref())
+                .unwrap()
+                .boot_confirmed
+        );
         assert_eq!(
             open(dir.path(), "1.1.0")
                 .status()
@@ -1519,5 +1713,200 @@ mod tests {
             assert_eq!(alias.lookup_asset("index.html").unwrap().0, b"B1");
         }
         server.abort();
+    }
+
+    #[test]
+    fn stale_page_confirm_after_apply_pending_is_rejected_and_preserves_rollback_slot() {
+        let dir = tempdir().unwrap();
+        seed(dir.path(), Some("v1"), None, Some("v1"));
+
+        let ota = open(dir.path(), "1.1.0");
+        let (_, _, v1_token, v1_ver) = ota.resolve_document_index(|| None).unwrap();
+        assert_eq!(v1_ver.as_deref(), Some("v1"));
+
+        // Stage pending v2 slot on disk (as check_and_stage would) and promote while v1 is still open.
+        let v2_slot = dir.path().join("web-bundles/slots/v2");
+        fs::create_dir_all(&v2_slot).unwrap();
+        fs::write(
+            v2_slot.join("index.html"),
+            b"<html><head></head><body>v2</body></html>",
+        )
+        .unwrap();
+        fs::write(
+            v2_slot.join(INVENTORY),
+            serde_json::json!({
+                "index.html": format!("{:x}", Sha256::digest(b"<html><head></head><body>v2</body></html>"))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let mut st = lock_unpoisoned(&ota.state);
+            st.pending_bundle = Some("v2".into());
+        }
+        let applied = ota.apply_pending().unwrap();
+        assert_eq!(applied.active_bundle_version.as_deref(), Some("v2"));
+        assert!(!applied.boot_confirmed);
+        assert_ne!(applied.boot_token, v1_token);
+
+        // 1. Delayed v1 confirmation with old boot token MUST be rejected and MUST NOT prune v1.
+        assert!(ota.confirm_boot_ok(Some(&v1_token), Some("v1")).is_err());
+        assert!(!ota.status().boot_confirmed);
+        assert_eq!(ota.status().last_good_bundle_version.as_deref(), Some("v1"));
+        assert!(dir.path().join("web-bundles/slots/v1/index.html").is_file());
+
+        // 2. Unbound legacy confirmation before v2 index.html has ever been served MUST also be rejected.
+        assert!(ota.confirm_boot_ok(None, None).is_err());
+        assert!(!ota.status().boot_confirmed);
+        assert!(dir.path().join("web-bundles/slots/v1/index.html").is_file());
+
+        // 3. Even after v2 index.html is served, delayed v1 token MUST still be rejected.
+        let (v2_html, _, v2_token, v2_ver) = ota.resolve_document_index(|| None).unwrap();
+        assert_eq!(v2_ver.as_deref(), Some("v2"));
+        let injected = inject_boot_meta_tags(&v2_html, &v2_token, v2_ver.as_deref());
+        let injected_str = String::from_utf8(injected).unwrap();
+        assert!(injected_str.contains(&format!("content=\"{v2_token}\"")));
+        assert!(injected_str.contains("name=\"hsb-ota-bundle\" content=\"v2\""));
+        assert!(ota.confirm_boot_ok(Some(&v1_token), Some("v1")).is_err());
+        assert!(dir.path().join("web-bundles/slots/v1/index.html").is_file());
+
+        // 4. Genuine confirmation from v2 succeeds, marks confirmed, and prunes old v1 slot.
+        let confirmed = ota.confirm_boot_ok(Some(&v2_token), Some("v2")).unwrap();
+        assert!(confirmed.boot_confirmed);
+        assert_eq!(confirmed.last_good_bundle_version.as_deref(), Some("v2"));
+        assert!(!dir.path().join("web-bundles/slots/v1").exists());
+    }
+
+    #[test]
+    fn argless_confirm_after_serving_token_injected_v2_is_rejected_and_preserves_v1() {
+        let dir = tempdir().unwrap();
+        seed(dir.path(), Some("v1"), None, Some("v1"));
+
+        let ota = open(dir.path(), "1.1.0");
+        let _ = ota.resolve_document_index(|| None).unwrap();
+
+        let v2_html = b"<html><head><title>v2</title></head><body>v2</body></html>";
+        let v2_manifest = br#"{"kind":"frontend-ota","bundleVersion":"v2","minShellVersion":"1.1.0","builtForShellVersion":"1.1.0","bootTokenProtocol":1}"#;
+        let v2_slot = dir.path().join("web-bundles/slots/v2");
+        fs::create_dir_all(&v2_slot).unwrap();
+        fs::write(v2_slot.join("index.html"), v2_html).unwrap();
+        fs::write(v2_slot.join(BUNDLE_MANIFEST), v2_manifest).unwrap();
+        fs::write(
+            v2_slot.join(INVENTORY),
+            serde_json::json!({
+                "index.html": format!("{:x}", Sha256::digest(v2_html)),
+                BUNDLE_MANIFEST: format!("{:x}", Sha256::digest(v2_manifest)),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let mut st = lock_unpoisoned(&ota.state);
+            st.pending_bundle = Some("v2".into());
+        }
+
+        let applied = ota.apply_pending().unwrap();
+        assert_eq!(applied.active_bundle_version.as_deref(), Some("v2"));
+        assert!(!applied.boot_confirmed);
+
+        // Serve v2 index.html (marks served_boot_generation and injects boot token).
+        let (served_html, _, v2_token, v2_ver) = ota.resolve_document_index(|| None).unwrap();
+        assert_eq!(v2_ver.as_deref(), Some("v2"));
+        let served_str = String::from_utf8(served_html).unwrap();
+        assert!(served_str.contains(&format!("name=\"hsb-ota-boot\" content=\"{v2_token}\"")));
+
+        // Stale arg-less confirm_boot_ok(None, None) MUST fail and keep v2 unconfirmed + v1 intact.
+        assert!(ota.confirm_boot_ok(None, None).is_err());
+        assert!(ota.confirm_boot_ok(Some(""), Some("v2")).is_err());
+        assert!(ota.confirm_boot_ok(None, Some("v2")).is_err());
+        assert!(!ota.status().boot_confirmed);
+        assert_eq!(ota.status().last_good_bundle_version.as_deref(), Some("v1"));
+        assert!(dir.path().join("web-bundles/slots/v1/index.html").is_file());
+
+        // Matching boot token + bundle version confirms v2 and prunes v1.
+        let confirmed = ota.confirm_boot_ok(Some(&v2_token), Some("v2")).unwrap();
+        assert!(confirmed.boot_confirmed);
+        assert_eq!(confirmed.last_good_bundle_version.as_deref(), Some("v2"));
+        assert!(!dir.path().join("web-bundles/slots/v1").exists());
+    }
+
+    #[test]
+    fn legacy_bundle_without_injected_boot_token_still_allows_argless_confirm_only_after_serving() {
+        let dir = tempdir().unwrap();
+        seed(dir.path(), Some("v1"), None, Some("v1"));
+
+        let ota = open(dir.path(), "1.1.0");
+        let legacy_html = b"legacy-bundle-without-head-tag";
+        let v2_slot = dir.path().join("web-bundles/slots/v2");
+        fs::create_dir_all(&v2_slot).unwrap();
+        fs::write(v2_slot.join("index.html"), legacy_html).unwrap();
+        fs::write(
+            v2_slot.join(INVENTORY),
+            serde_json::json!({
+                "index.html": format!("{:x}", Sha256::digest(legacy_html))
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let mut st = lock_unpoisoned(&ota.state);
+            st.pending_bundle = Some("v2".into());
+        }
+        ota.apply_pending().unwrap();
+
+        // Before serving v2 index.html, arg-less confirm MUST fail.
+        assert!(ota.confirm_boot_ok(None, None).is_err());
+
+        // Serving <head>-less legacy index.html cannot inject boot token.
+        let (served_html, _, _, _) = ota.resolve_document_index(|| None).unwrap();
+        assert_eq!(served_html, legacy_html);
+
+        // Arg-less legacy confirm succeeds once served when no boot token was injected.
+        let confirmed = ota.confirm_boot_ok(None, None).unwrap();
+        assert!(confirmed.boot_confirmed);
+        assert_eq!(confirmed.last_good_bundle_version.as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn legacy_bundle_with_head_but_no_protocol_flag_allows_argless_confirm_after_serving() {
+        let dir = tempdir().unwrap();
+        seed(dir.path(), Some("v1"), None, Some("v1"));
+
+        let ota = open(dir.path(), "1.1.0");
+        let legacy_html = b"<html><head><title>legacy</title></head><body>legacy</body></html>";
+        let legacy_manifest =
+            br#"{"kind":"frontend-ota","bundleVersion":"v2","minShellVersion":"1.1.0"}"#;
+        let v2_slot = dir.path().join("web-bundles/slots/v2");
+        fs::create_dir_all(&v2_slot).unwrap();
+        fs::write(v2_slot.join("index.html"), legacy_html).unwrap();
+        fs::write(v2_slot.join(BUNDLE_MANIFEST), legacy_manifest).unwrap();
+        fs::write(
+            v2_slot.join(INVENTORY),
+            serde_json::json!({
+                "index.html": format!("{:x}", Sha256::digest(legacy_html)),
+                BUNDLE_MANIFEST: format!("{:x}", Sha256::digest(legacy_manifest)),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let mut st = lock_unpoisoned(&ota.state);
+            st.pending_bundle = Some("v2".into());
+        }
+        ota.apply_pending().unwrap();
+
+        // Before serving v2 index.html, arg-less confirm MUST still fail.
+        assert!(ota.confirm_boot_ok(None, None).is_err());
+
+        // Serving legacy HTML with <head> injects meta tag harmlessly, but does NOT require boot token
+        // because the embedded manifest lacks bootTokenProtocol >= 1.
+        let (served_html, _, v2_token, _) = ota.resolve_document_index(|| None).unwrap();
+        assert!(String::from_utf8(served_html)
+            .unwrap()
+            .contains(&format!("content=\"{v2_token}\"")));
+
+        let confirmed = ota.confirm_boot_ok(None, None).unwrap();
+        assert!(confirmed.boot_confirmed);
+        assert_eq!(confirmed.last_good_bundle_version.as_deref(), Some("v2"));
     }
 }

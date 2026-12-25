@@ -35,7 +35,7 @@ use crate::midi_timbres::{
 use crate::server::{start_local_server, AssetLookupFn, DEFAULT_PREFERRED_PORT};
 use crate::settings::{load_or_migrate_settings, DisplayMode};
 use crate::startup_splash::StartupSplashController;
-use crate::user_sound_download::{resolve_hitsound_root, UserSoundDownloadManager};
+use crate::user_sound_download::{resolve_hitsound_root_for, UserSoundDownloadManager};
 
 struct CliOptions {
     data_dir: Option<PathBuf>,
@@ -278,6 +278,21 @@ impl StartupSlot {
     }
 }
 
+fn approve_pending_launch_actions(
+    actions: &[LaunchAction],
+    approved_launch_files: &Mutex<commands::BoundedApprovalSet>,
+) {
+    if let Ok(mut guard) = approved_launch_files.lock() {
+        for action in actions {
+            if let LaunchAction::OpenFile { path } = action {
+                if let Some(key) = commands::normalize_approval_key(Path::new(path)) {
+                    guard.insert_pending(key);
+                }
+            }
+        }
+    }
+}
+
 pub fn run() {
     #[cfg(windows)]
     hold_installer_mutex();
@@ -300,16 +315,8 @@ pub fn run() {
 
     let initial_route = initial_route(cli.initial_page.as_deref());
     let initial_actions = launch_actions(cli.initial_page, cli.open_files, &launch_cwd);
-    let approved_launch_files = Arc::new(Mutex::new(HashSet::new()));
-    if let Ok(mut guard) = approved_launch_files.lock() {
-        for action in &initial_actions {
-            if let LaunchAction::OpenFile { path } = action {
-                if let Some(key) = commands::normalize_approval_key(Path::new(path)) {
-                    guard.insert(key);
-                }
-            }
-        }
-    }
+    let approved_launch_files = Arc::new(Mutex::new(commands::BoundedApprovalSet::new(256)));
+    approve_pending_launch_actions(&initial_actions, &approved_launch_files);
     let pending_launch = Arc::new(Mutex::new(initial_actions));
 
     let mut builder = tauri::Builder::default();
@@ -323,18 +330,7 @@ pub fn run() {
             let parsed = parse_cli_args(&argv);
             let batch = launch_actions(parsed.initial_page, parsed.open_files, Path::new(&cwd));
             if !batch.is_empty() {
-                if let Ok(mut guard) = approved_files.lock() {
-                    if guard.len() >= 256 {
-                        guard.clear();
-                    }
-                    for action in &batch {
-                        if let LaunchAction::OpenFile { path } = action {
-                            if let Some(key) = commands::normalize_approval_key(Path::new(path)) {
-                                guard.insert(key);
-                            }
-                        }
-                    }
-                }
+                approve_pending_launch_actions(&batch, &approved_files);
                 pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -419,6 +415,9 @@ pub fn run() {
                 .map(|(bytes, _)| bytes)
                 .or(index_html_bytes);
             let ota_for_assets = frontend_ota.clone();
+            let ota_for_doc = frontend_ota.clone();
+            let app_handle_for_doc = app.handle().clone();
+            let approved_for_doc = Arc::clone(&approved_files_for_state);
             let asset_lookup: AssetLookupFn = Arc::new(move |rel_path: &str| {
                 ota_for_assets.resolve_asset(rel_path, || {
                     let asset = app_handle_for_assets
@@ -436,6 +435,18 @@ pub fn run() {
                     }
                     Some((asset.bytes, asset.mime_type))
                 })
+            });
+            let document_lookup: AssetLookupFn = Arc::new(move |_rel_path: &str| {
+                if let Ok(mut guard) = approved_for_doc.lock() {
+                    guard.purge_drained_pending();
+                }
+                let (bytes, mime, _, _) = ota_for_doc.resolve_document_index(|| {
+                    let asset = app_handle_for_doc
+                        .asset_resolver()
+                        .get("index.html".to_string())?;
+                    Some((asset.bytes, asset.mime_type))
+                })?;
+                Some((bytes, mime))
             });
 
             let app_handle_for_auth = app.handle().clone();
@@ -467,11 +478,10 @@ pub fn run() {
                 String::new()
             };
 
-            let hitsound_root =
-                resolve_hitsound_root().unwrap_or_else(|_| data_root.join("Hitsound"));
+            let hitsound_root = resolve_hitsound_root_for(&data_root, has_custom_data_dir);
             let local_sound_cache = Arc::new(LocalSoundCache::load(
                 data_root.join("local_sound_cache.json"),
-                hitsound_root,
+                hitsound_root.clone(),
             ));
             let midi_timbres_root = resolve_midi_timbres_root(&data_root);
             if let Err(err) = ensure_builtin_piano_installed(&resources_root, &midi_timbres_root) {
@@ -497,6 +507,7 @@ pub fn run() {
                 on_auth_changed,
             ))
             .map_err(std::io::Error::other)?;
+            server.set_document_lookup(document_lookup);
 
             let beatmap_downloads = BeatmapDownloadManager::new();
             let user_sound_downloads = Arc::new(UserSoundDownloadManager::new());
@@ -535,6 +546,7 @@ pub fn run() {
                 frontend_ota,
                 data_root: data_root.clone(),
                 default_saved_songs_root,
+                hitsound_root,
                 resources_root,
                 auth: auth.clone(),
                 beatmap_downloads,
@@ -776,7 +788,12 @@ fn is_app_document_path(path: &str) -> bool {
                         .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_' || ch == b'-')
             }
             "user" | "mod-queue" => key.bytes().all(|ch| ch.is_ascii_digit()),
-            "admin" => key.bytes().all(|ch| ch.is_ascii_lowercase()),
+            "admin" => {
+                !key.starts_with('-')
+                    && !key.ends_with('-')
+                    && !key.contains("..")
+                    && key.bytes().all(|ch| ch.is_ascii_lowercase() || ch == b'-')
+            }
             "l" => {
                 (4..=12).contains(&key.len())
                     && key
@@ -817,7 +834,7 @@ mod tests {
                 .0,
             b"embedded"
         );
-        assert!(ota.confirm_boot_ok().is_ok());
+        assert!(ota.confirm_boot_ok(None, None).is_ok());
         assert!(ota.check_and_stage().await.is_err());
         assert_eq!(std::fs::read_to_string(blocked).unwrap(), "keep");
         assert!(std::fs::read_to_string(dir.path().join("startup.log"))
@@ -842,7 +859,7 @@ mod tests {
             .unwrap();
         for key in [Some("key"), None] {
             let ota = init_frontend_ota(dir.path(), "1.1.0", "http://127.0.0.1", key);
-            assert!(ota.confirm_boot_ok().is_ok());
+            assert!(ota.confirm_boot_ok(None, None).is_ok());
             assert!(!ota.has_active_bundle());
         }
         assert_eq!(std::fs::read_to_string(state).unwrap(), "{}");
@@ -862,10 +879,21 @@ mod tests {
             "/events/newcomer-event",
             "/events/post_1234-ab",
             "/newcomer-event",
+            "/admin/event-reviewers",
+            "/admin/users",
         ] {
             assert!(is_app_document_path(path), "{path}");
         }
-        for path in ["/events/ab", "/events/a/b", "/api/events/media/picture.png"] {
+        for path in [
+            "/events/ab",
+            "/events/a/b",
+            "/api/events/media/picture.png",
+            "/admin/-bad",
+            "/admin/bad-",
+            "/admin/a..b",
+            "/admin/bad_name",
+            "/admin/a/b",
+        ] {
             assert!(!is_app_document_path(path), "{path}");
         }
     }
@@ -946,6 +974,35 @@ mod tests {
                 WINDOWS_WEBVIEW2_BROWSER_ARGS.contains(expected),
                 "missing expected WebView2 arg {expected} in {WINDOWS_WEBVIEW2_BROWSER_ARGS}"
             );
+        }
+    }
+
+    #[test]
+    fn cold_start_over_256_launch_files_keeps_first_file_authorized_until_consumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Vec::with_capacity(260);
+        for i in 0..260 {
+            let file = dir.path().join(format!("beatmap_{i}.osu"));
+            std::fs::write(&file, b"osu file format v14").unwrap();
+            files.push(file.to_string_lossy().into_owned());
+        }
+        let actions = launch_actions(None, files.clone(), dir.path());
+        assert_eq!(actions.len(), 260);
+        let approved = Mutex::new(commands::BoundedApprovalSet::new(256));
+        approve_pending_launch_actions(&actions, &approved);
+
+        // First file must still be authorized when consumed after all 260 files were queued.
+        let first_key = commands::normalize_approval_key(Path::new(&files[0])).unwrap();
+        {
+            let mut guard = approved.lock().unwrap();
+            assert!(guard.contains(&first_key));
+            assert!(guard.consume(&first_key));
+            for file in &files[1..] {
+                let key = commands::normalize_approval_key(Path::new(file)).unwrap();
+                assert!(guard.consume(&key), "missing authorization for {file}");
+            }
+            assert_eq!(guard.pending_len(), 0);
+            assert_eq!(guard.len(), 256);
         }
     }
 }

@@ -64,7 +64,7 @@ export function EditorAccountMenu({ onOpenSettings }: { onOpenSettings: () => vo
             <DropdownMenuSeparator className="my-1 bg-[#28243c]" />
             <DropdownMenuItem
               className="cursor-pointer focus:bg-[#28243c]"
-              onClick={() => navigateWithGuard(() => setView('profile'))}
+              onClick={() => setView('profile')}
             >
               <UserIcon className="h-3.5 w-3.5" />
               个人主页
@@ -80,7 +80,7 @@ export function EditorAccountMenu({ onOpenSettings }: { onOpenSettings: () => vo
             {(user.role === 'admin' || user.role === 'superadmin') && (
               <DropdownMenuItem
                 className="cursor-pointer focus:bg-[#28243c]"
-                onClick={() => navigateWithGuard(() => setView('admin'))}
+                onClick={() => setView('admin')}
               >
                 <ShieldCheck className="h-3.5 w-3.5 text-[#FF66AB]" />
                 管理后台

@@ -219,6 +219,28 @@ describe('parseMp3GaplessInfo', () => {
     expect(infoBogus!.delayFieldOffset).toBeNull();
     expect(infoBogus!.encoderDelay).toBe(0);
   });
+
+  it('parses Xing/Info/LAME frame when CRC16 protection bit is set (b1 & 0x01 === 0, +2 byte offset)', () => {
+    const base = new Uint8Array(probeBuf);
+    const orig = parseMp3GaplessInfo(probeBuf)!;
+    // Frame 1 starts at 45, length 417. Clear protection bit (0xfb -> 0xfa) and shift side info + Xing/Info/LAME right by 2 bytes.
+    const crcBuf = new Uint8Array(base.length);
+    crcBuf.set(base);
+    const frameStart = orig.firstFrameOffset;
+    const frameEnd = frameStart + orig.firstFrameLength;
+    crcBuf[frameStart + 1] = crcBuf[frameStart + 1] & ~0x01;
+    // Zero the 2-byte CRC16 slot and shift payload within frame right by 2 bytes (trailing bytes in Info frame are zero padding).
+    crcBuf.set(base.subarray(frameStart + 4, frameEnd - 2), frameStart + 6);
+    crcBuf[frameStart + 4] = 0xab;
+    crcBuf[frameStart + 5] = 0xcd;
+
+    const info = parseMp3GaplessInfo(crcBuf.buffer);
+    expect(info).not.toBeNull();
+    expect(info!.hasXingFrame).toBe(true);
+    expect(info!.encoderDelay).toBe(576);
+    expect(info!.encoderPadding).toBe(576);
+    expect(info!.delayFieldOffset).toBe(orig.delayFieldOffset! + 2);
+  });
 });
 
 describe('normalizeMp3GaplessStart browser matrix', () => {
@@ -398,6 +420,20 @@ describe('TrackPlayer MP3 gapless integration', () => {
     noLame.fill(0, 186, 222);
     const buf = makeImpulseBuffer(8000, 3105);
     expect(await normalizeMp3GaplessStart(ctx, noLame.buffer, buf)).toBe(buf);
+  });
+
+  it('trims silent Xing/Info frame on non-LAME Xing MP3 when browser decodes Xing frame as silence', async () => {
+    const { ctx } = makeMockContext({
+      withXingPeak: 4257,
+      zeroDelayPeak: 4257,
+      noXingPeak: 3105,
+    });
+    const noLame = new Uint8Array(probeBuf.slice(0));
+    noLame.fill(0, 186, 222);
+    const buf = makeImpulseBuffer(10000, 4257);
+    const out = await normalizeMp3GaplessStart(ctx, noLame.buffer, buf);
+    expect(out.getChannelData(0).length).toBe(10000 - 1152);
+    expect(findPeak(out)).toBe(4257 - 1152);
   });
 
   it('does not poison cache after probe failure and isolates cache per AudioContext', async () => {

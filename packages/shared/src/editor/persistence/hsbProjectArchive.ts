@@ -232,7 +232,7 @@ export async function packHsbProject<TProject = unknown>(
   const manifest: HsbManifest<TProject> = {
     formatVersion: HSB_FORMAT_VERSION,
     exportedAt: bundle.exportedAt ?? Date.now(),
-    project: bundle.project,
+    project: portableProject(bundle.project),
     midiTracks: sanitizedMidi,
     ...(customMidiMeta.length > 0 ? { customMidiSamples: customMidiMeta } : {}),
     audio: audioMeta,
@@ -267,6 +267,31 @@ export async function packHsbProject<TProject = unknown>(
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// Archive v1 carries only EditorProjectFile fields. Never mutate a bound local project.
+function portableProject<T>(project: T): T {
+  if (!record(project)) throw new Error('.hsb 工程清单损坏');
+  const result: Record<string, unknown> = {};
+  for (const key of [
+    'version', 'name', 'beatmap', 'formatVersion', 'sampleMap', 'audioRef',
+    'embeddedSamples', 'extraFiles', 'difficultySet', 'createdAt', 'updatedAt',
+  ]) {
+    if (Object.hasOwn(project, key)) result[key] = project[key];
+  }
+  const set = result.difficultySet;
+  if (record(set) && Array.isArray(set.entries)) {
+    result.difficultySet = {
+      ...set,
+      entries: set.entries.map(entry => {
+        if (!record(entry)) return entry;
+        const copy = { ...entry };
+        delete copy.sourceOsuFilename;
+        return copy;
+      }),
+    };
+  }
+  return result as T;
 }
 
 function validStoredDifficulty(value: unknown): boolean {
@@ -486,7 +511,7 @@ export async function unpackHsbProject<TProject = unknown>(
     exportedAt: typeof manifest.exportedAt === 'number' && Number.isFinite(manifest.exportedAt)
       ? manifest.exportedAt
       : Date.now(),
-    project: manifest.project,
+    project: portableProject(manifest.project),
     midiTracks,
     customMidiSamples,
     audio: readBlob(manifest.audio, '音频'),

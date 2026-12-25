@@ -738,6 +738,12 @@ export interface FrontendOtaStatus {
   lastGoodBundleVersion: string | null;
   usingOta: boolean;
   bootConfirmed: boolean;
+  bootToken?: string;
+}
+
+export interface ConfirmFrontendBootParams {
+  bootToken?: string;
+  bundleVersion?: string;
 }
 
 export interface FrontendOtaCheckResult {
@@ -752,7 +758,13 @@ export interface FrontendOtaCheckResult {
 export const getFrontendOtaStatus = () => invoke<FrontendOtaStatus>('get_frontend_ota_status');
 export const checkFrontendOta = () => invoke<FrontendOtaCheckResult>('check_frontend_ota');
 export const applyPendingFrontendOta = () => invoke<FrontendOtaStatus>('apply_pending_frontend_ota');
-export const confirmFrontendBootOk = () => invoke<FrontendOtaStatus>('confirm_frontend_boot_ok');
+export const confirmFrontendBootOk = (params?: ConfirmFrontendBootParams) =>
+  params && (params.bootToken !== undefined || params.bundleVersion !== undefined)
+    ? invoke<FrontendOtaStatus>('confirm_frontend_boot_ok', {
+        ...(params.bootToken !== undefined ? { bootToken: params.bootToken } : {}),
+        ...(params.bundleVersion !== undefined ? { bundleVersion: params.bundleVersion } : {}),
+      })
+    : invoke<FrontendOtaStatus>('confirm_frontend_boot_ok');
 
 export interface NativeMidiTimbreStatus {
   id: string;

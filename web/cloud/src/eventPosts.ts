@@ -1,7 +1,7 @@
 import { detailPage, DETAIL_PAGE_SIZE, readDetailCursor } from './pageCursor';
 import { readBoundedBody } from './bodyLimit';
 import { queryAll, queryOne } from './db';
-import type { Env } from './env';
+import { parseIdList, type Env } from './env';
 import { ensureEventPostsSchema } from './eventPostSchema';
 import { ensureEventMediaGc, withEventMediaReferences } from './eventMediaLifecycle';
 import { ensureModQueueSchema } from './modQueues';
@@ -319,17 +319,29 @@ function imageExtension(bytes: Uint8Array): keyof typeof imageTypes | null {
   if (signature.startsWith('RIFF') && signature.slice(8) === 'WEBP') return 'webp';
   return null;
 }
+function ignoreMissingTable(err: unknown): null {
+  if (/no such table/i.test(String(err))) return null;
+  throw err;
+}
+
 async function mediaUpload(request: Request, env: Env) {
   const a = await requireWriter(request, env);
   if ('res' in a) return a.res;
   if (!isAdmin(env, a.user)) {
-    await ensureModQueueSchema(env.DB);
-    const [isReviewer, hasQueue] = await Promise.all([
+    const [isReviewer, isPostAuthor, hasActiveQueue] = await Promise.all([
       queryOne(env.DB, 'SELECT 1 FROM event_review_reviewers WHERE osu_id=? LIMIT 1', [a.user.osu_id])
-        .catch(review.missingEventTable),
-      queryOne(env.DB, 'SELECT 1 FROM mod_queues WHERE user_id=? LIMIT 1', [a.user.id]),
+        .catch(ignoreMissingTable),
+      queryOne(env.DB, 'SELECT 1 FROM event_posts WHERE author_id=? AND deleting=0 LIMIT 1', [a.user.id])
+        .catch(ignoreMissingTable),
+      queryOne(
+        env.DB,
+        'SELECT 1 FROM mod_queues q JOIN mod_queue_submissions s ON s.queue_user_id=q.user_id WHERE q.user_id=? AND s.submitter_id<>? LIMIT 1',
+        [a.user.id, a.user.id],
+      ).catch(ignoreMissingTable),
     ]);
-    if (!isReviewer && !hasQueue) throw fail(403, '需要管理员或审核员权限');
+    if (!isReviewer && !isPostAuthor && !hasActiveQueue) {
+      throw fail(403, '需要管理员、活动作者、审核员或有效审图队列负责人权限');
+    }
   }
   await ensureEventPostsSchema(env.DB);
   const max = 10 * 1024 * 1024;
@@ -371,11 +383,19 @@ export async function cleanupOrphanEventMedia(env: Env, { graceMs = 86_400_000, 
   await ensureEventMediaGc(env.DB);
   const url = "('/api/events/media/' || m.id)";
   const batchSize = Math.max(0, Math.min(200, Math.floor(limit)));
+  const adminOsuIds = parseIdList(env.ADMIN_OSU_IDS);
+  const adminIdClause = adminOsuIds.length ? ` OR u.osu_id IN (${adminOsuIds.join(',')})` : '';
   const unreferenced = `NOT EXISTS (SELECT 1 FROM event_posts WHERE deleting=0 AND (cover_image=${url} OR instr(body,${url})>0))
-    AND NOT EXISTS (SELECT 1 FROM event_post_comments WHERE instr(body,${url})>0)
+    AND NOT EXISTS (
+      SELECT 1 FROM event_post_comments c
+      JOIN event_posts p ON p.id=c.post_id AND p.deleting=0
+      LEFT JOIN users u ON u.id=c.author_id
+      WHERE instr(c.body,${url})>0
+        AND (c.author_id=p.author_id OR u.role IN ('admin','superadmin')${adminIdClause})
+    )
     AND NOT EXISTS (SELECT 1 FROM event_review_submissions WHERE instr(review_note,${url})>0)
     AND NOT EXISTS (SELECT 1 FROM event_review_submission_notes WHERE instr(note,${url})>0)
-    AND NOT EXISTS (SELECT 1 FROM mod_queue_submissions WHERE instr(owner_note,${url})>0)`;
+    AND NOT EXISTS (SELECT 1 FROM mod_queue_submissions WHERE submitter_id<>queue_user_id AND instr(owner_note,${url})>0)`;
   await env.DB.prepare(`INSERT OR IGNORE INTO event_media_gc(id,r2_key)
     SELECT id,r2_key FROM event_media m WHERE created_at <= ?
     AND NOT EXISTS (SELECT 1 FROM event_media_gc g WHERE g.id=m.id)

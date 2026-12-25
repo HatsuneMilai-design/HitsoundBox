@@ -83,6 +83,34 @@ describe('全站统一动效层 motion.css 双端一致与护栏', () => {
     expect(scanUiSourceViolations('packages/shared/src/components/ui/hsb-switch.tsx', `export const S = () => <button role="switch" />;`)).toHaveLength(0);
   });
 
+  it('A29: verify-ui-library AST 门禁拦截 <Input type="range|checkbox"> 及解构/强转原生弹窗', async () => {
+    const { scanUiSourceViolations } = await import('../../scripts/verify-ui-library.mjs');
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `export const R = () => <Input type="range" />;`)).toMatchObject([
+      { message: 'Use HsbSlider or HsbSliderField' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `export const C = () => <Input type="checkbox" />;`)).toMatchObject([
+      { message: 'Use HsbCheckbox' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `export const S = () => <Input {...{ type: 'range' }} />;`)).toMatchObject([
+      { message: 'Use HsbSlider or HsbSliderField' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `(window as any).alert('hi');`)).toMatchObject([
+      { message: 'Use alertDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `(globalThis as unknown as Window)['confirm']('del');`)).toMatchObject([
+      { message: 'Use confirmDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const { prompt } = window; prompt('x');`)).toMatchObject([
+      { message: 'Use promptDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const { alert: a } = (globalThis as any); a('x');`)).toMatchObject([
+      { message: 'Use alertDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const fn = window.confirm; fn('x');`)).toMatchObject([
+      { message: 'Use confirmDialog' },
+    ]);
+  });
+
   it('PlayPauseMorphIcon 使用全浏览器通用顶点插值而非 CSS d: path(...)，支持平滑播放↔暂停变形', () => {
     const playFrame = playPauseMorphFrame(0);
     const midFrame = playPauseMorphFrame(0.5);

@@ -20,6 +20,10 @@ export function json(data: any, status = 200, headers: Record<string, string> = 
   });
 }
 
+export function privateJson(data: any, status = 200, headers: Record<string, string> = {}) {
+  return json(data, status, { 'Cache-Control': 'private, no-store', ...headers });
+}
+
 /**
  * 内部错误出口（2026-10-08 安全自检 M5）：细节只进 Worker 日志，客户端只拿通用文案——
  * 原先 D1 原始报错（含表名、SQL 偏移）会原样回给前端。
@@ -121,7 +125,7 @@ export type AuthResult = { user: any } | { res: Response };
 export async function requireAuth(request: Request, env: Env): Promise<AuthResult> {
   const user = await sessionSubjectForStatus(request, env);
   if (user?.status === 'banned') return { res: statusGuard(user)! };
-  if (!user) return { res: json({ error: '请先登录' }, 401) };
+  if (!user) return { res: privateJson({ error: '请先登录' }, 401) };
   return { user };
 }
 
@@ -132,7 +136,7 @@ export async function requireAuth(request: Request, env: Env): Promise<AuthResul
 export function statusGuard(user: any): Response | null {
   const status = user?.status ?? 'normal';
   if (status === 'suspended' || status === 'banned') {
-    return json(
+    return privateJson(
       {
         error: status === 'banned' ? '账号已被封禁' : '账号处于 Suspended 状态',
         status,
@@ -168,7 +172,7 @@ export async function requireRole(
   const ok = role === 'superadmin' ? isSuperAdmin(user) : isAdmin(env, user);
   if (!ok) {
     return {
-      res: json({ error: role === 'superadmin' ? '需要超级管理员权限' : '需要管理员权限' }, 403),
+      res: privateJson({ error: role === 'superadmin' ? '需要超级管理员权限' : '需要管理员权限' }, 403),
     };
   }
   // 2026-10-08 安全自检 L6：被暂停 / 封禁的管理员同样不能操作后台

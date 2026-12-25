@@ -1174,8 +1174,13 @@ export function useImportExport(deps: ImportExportDeps) {
       if (!owns()) return 'cancelled';
 
       const record: StoredProject = {
-        ...parsedProject,
         id: pid,
+        version: parsedProject.version,
+        name: parsedProject.name,
+        beatmap: parsedProject.beatmap,
+        formatVersion: parsedProject.formatVersion,
+        sampleMap: parsedProject.sampleMap,
+        difficultySet: parsedProject.difficultySet,
         audioRef: bundle.audio ? { filename: bundle.audio.filename } : null,
         embeddedSamples: bundle.embeddedSamples.map((b) => b.filename),
         extraFiles: bundle.extraFiles.map((b) => b.filename),

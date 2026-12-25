@@ -21,7 +21,7 @@ import {
 } from '../../src/lib/changelog';
 import { readBoundedBody } from './bodyLimit';
 import { parseIdList, type Env } from './env';
-import { isAdmin, json, requireRole, sessionUser, statusGuard } from './guards';
+import { isAdmin, json, privateJson, requireRole, sessionUser, statusGuard } from './guards';
 import { logAdminAction } from './libraries';
 import { ensureNotificationPrefsSchema } from './notificationPrefs';
 import { ensureSchemaOnce, readSchemaVersion } from './schemaOnce';
@@ -526,7 +526,7 @@ export async function apiAdminChangelogList(request: Request, env: Env): Promise
   const actor = await requireAdminActor(request, env);
   if (actor instanceof Response) return actor;
   const resolved = await resolveEffectiveChangelog(env.DB);
-  return json({
+  return privateJson({
     entries: resolved.entries.map((entry) => ({
       ...entry,
       ...(resolved.metaById[entry.id] ?? { source: 'builtin' as const, updatedAt: null }),

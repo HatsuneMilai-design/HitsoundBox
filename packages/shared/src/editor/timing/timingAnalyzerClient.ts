@@ -92,17 +92,29 @@ export class TimingAnalyzerClient {
         const total = buffer?.getChannelData(0).length ?? 0;
         const size = buffer ? Math.max(1, Math.round(4 * buffer.sampleRate)) : 0;
         if (!worker) {
-          if (buffer) {
-            const extractor = createTimingFeatureExtractor(buffer.sampleRate, buffer.numberOfChannels, buffer.duration * 1000);
-            for (let i = 0; i < total; i += size) {
-              extractor.pushChunk(readChunk(buffer, i, i + size), i);
-              onProgress?.(0.85 * Math.min(total, i + size) / total, extracting);
-              if (!current()) return;
+          void (async () => {
+            try {
+              if (buffer) {
+                const extractor = createTimingFeatureExtractor(buffer.sampleRate, buffer.numberOfChannels, buffer.duration * 1000);
+                let sliceStart = performance.now();
+                for (let i = 0; i < total; i += size) {
+                  extractor.pushChunk(readChunk(buffer, i, i + size), i);
+                  onProgress?.(0.85 * Math.min(total, i + size) / total, extracting);
+                  if (!current()) return;
+                  if (i + size < total && performance.now() - sliceStart >= 12) {
+                    await new Promise<void>(resolve => setTimeout(resolve, 0));
+                    if (!current()) return;
+                    sliceStart = performance.now();
+                  }
+                }
+                this.features = extractor.finalize();
+              }
+              if (!this.features) throw new Error('No cached features');
+              finish(analyzeTimingFromFeatures(this.features, params));
+            } catch (error) {
+              if (current()) fail(error instanceof Error ? error : new Error(String(error)));
             }
-            this.features = extractor.finalize();
-          }
-          if (!this.features) throw new Error('No cached features');
-          finish(analyzeTimingFromFeatures(this.features, params));
+          })();
           return;
         }
 

@@ -71,6 +71,7 @@ export class EditorAuditioner {
   private urlReadyAt = 0;
   private urlDuckTimer: ReturnType<typeof setTimeout> | null = null;
   private urlDuckActive = false;
+  private urlAbortController: AbortController | null = null;
 
   constructor(options: EditorAuditionerOptions) {
     this.resolver = options.resolver;
@@ -125,6 +126,10 @@ export class EditorAuditioner {
   /** 离开编辑器时取消控件/文件试听和在途加载；实例可在 StrictMode 第二轮挂载复用。 */
   stopUrl(): void {
     this.urlGeneration++;
+    if (this.urlAbortController) {
+      this.urlAbortController.abort();
+      this.urlAbortController = null;
+    }
     if (this.urlDuckTimer !== null) {
       clearTimeout(this.urlDuckTimer);
       this.urlDuckTimer = null;
@@ -143,7 +148,9 @@ export class EditorAuditioner {
   private playPreview(entries: readonly { url: string; volume: number }[], generation: number, duck = false): void {
     if (entries.length === 0) return;
     const ctx = this.cache.audioContext;
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') void ctx.resume().catch(() => {});
+    const controller = new AbortController();
+    this.urlAbortController = controller;
     const loadPromise = Promise.all(entries.map(async (entry) => {
       try {
         return { ...entry, buffer: await this.cache.get(entry.url) };
@@ -153,10 +160,11 @@ export class EditorAuditioner {
       }
     }));
     const duckPromise = duck
-      ? ((this.urlDuckActive = true), musicDucking.requestDuck('editor-audition'))
+      ? ((this.urlDuckActive = true), musicDucking.requestDuck('editor-audition', controller.signal))
       : Promise.resolve();
     void Promise.all([loadPromise, duckPromise]).then(([loaded]) => {
-      if (generation !== this.urlGeneration) return;
+      if (this.urlAbortController === controller) this.urlAbortController = null;
+      if (generation !== this.urlGeneration || controller.signal.aborted) return;
       const when = Math.max(ctx.currentTime, this.urlReadyAt);
       let maxDurationS = 0;
       let started = false;
@@ -168,6 +176,7 @@ export class EditorAuditioner {
         this.played++;
         this.onPlayed?.(entry.url, this.played);
       }
+      if (generation !== this.urlGeneration) return;
       if (duck) {
         if (!started) {
           this.urlDuckActive = false;
@@ -183,6 +192,12 @@ export class EditorAuditioner {
           }, delayMs);
         }
       }
+    }).catch(() => {
+      if (this.urlAbortController === controller) this.urlAbortController = null;
+      if (generation === this.urlGeneration && this.urlDuckActive) {
+        this.urlDuckActive = false;
+        musicDucking.releaseDuck('editor-audition');
+      }
     });
   }
 
@@ -193,7 +208,7 @@ export class EditorAuditioner {
       return;
     }
     const ctx = this.cache.audioContext;
-    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') void ctx.resume().catch(() => {});
     void Promise.allSettled(urls.map(url => this.cache.get(url))).then(results => {
       const when = ctx.currentTime;
       results.forEach((result, i) => {

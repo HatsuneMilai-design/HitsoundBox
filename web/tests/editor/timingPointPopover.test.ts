@@ -95,7 +95,7 @@ describe('TimingPointPopover', () => {
     const range = p(byId(el, 'tp-volume'));
     expect(range.value).toBe(70);
     range.onPointerDown();
-    range.onChange({ target: { value: '55' } });
+    range.onValueChange(55);
     range.onPointerUp();
     expect(onVolumeBegin).toHaveBeenCalled();
     expect(onChange).toHaveBeenCalledWith({ volume: 55 });
@@ -125,6 +125,27 @@ describe('TimingPointPopover', () => {
 
     const redEl = TimingPointPopover(props({ row: { ...green, uninherited: true, beatLength: 400 }, svText: '' }));
     expect(byId(redEl, 'tp-sv')).toBeUndefined();
+  });
+
+  it('A26: 滚轮调 SV 与音量接入 onWheelBegin / onWheelEnd 折叠为单次撤销批处理', () => {
+    const onVolumeBegin = vi.fn();
+    const onVolumeEnd = vi.fn();
+    const greenEl = TimingPointPopover(props({ onVolumeBegin, onVolumeEnd }));
+    const svSlider = p(byId(greenEl, 'tp-sv'));
+    expect(typeof svSlider.onWheelBegin).toBe('function');
+    expect(typeof svSlider.onWheelEnd).toBe('function');
+    svSlider.onWheelBegin();
+    svSlider.onWheelEnd();
+    expect(onVolumeBegin).toHaveBeenCalledWith('修改滑条速度');
+    expect(onVolumeEnd).toHaveBeenCalledTimes(1);
+
+    const volSlider = p(byId(greenEl, 'tp-volume'));
+    expect(typeof volSlider.onWheelBegin).toBe('function');
+    expect(typeof volSlider.onWheelEnd).toBe('function');
+    volSlider.onWheelBegin();
+    volSlider.onWheelEnd();
+    expect(onVolumeBegin).toHaveBeenCalledWith('修改音量');
+    expect(onVolumeEnd).toHaveBeenCalledTimes(2);
   });
 
   it('关闭：× 按钮 / 浮窗内按 Esc → onClose（点击外面由调用方处理）', () => {

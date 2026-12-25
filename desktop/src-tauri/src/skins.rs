@@ -453,6 +453,18 @@ fn resolve_subdir_case_insensitive(
     Some(current)
 }
 
+fn read_bounded_bytes(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > limit as u64 {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    file.take(limit as u64 + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() <= limit).then_some(buf)
+}
+
 fn discover_skin_folder(skin_dir: &Path, display_name: &str) -> Option<SkinFolderDiscovery> {
     if !skin_dir.is_dir() {
         return None;
@@ -504,13 +516,11 @@ fn discover_skin_folder(skin_dir: &Path, display_name: &str) -> Option<SkinFolde
                 continue;
             }
             if (m.len() as usize) <= MAX_INI_BYTES {
-                if let Ok(raw) = fs::read(p) {
-                    if raw.len() <= MAX_INI_BYTES {
-                        let text = decode_ini_bytes(&raw);
-                        out.meta = parse_ini_meta(&text);
-                        out.skin_ini_text = Some(text);
-                        out.latest_mtime_ms = out.latest_mtime_ms.max(mtime_ms(m));
-                    }
+                if let Some(raw) = read_bounded_bytes(p, MAX_INI_BYTES) {
+                    let text = decode_ini_bytes(&raw);
+                    out.meta = parse_ini_meta(&text);
+                    out.skin_ini_text = Some(text);
+                    out.latest_mtime_ms = out.latest_mtime_ms.max(mtime_ms(m));
                 }
             }
             break;
@@ -867,10 +877,9 @@ pub fn read_local_skin_preview(
                 content_type: "image/png",
             });
         }
-        let Ok(raw) = fs::read(&path) else { continue };
-        if raw.len() > MAX_FILE_BYTES {
+        let Some(raw) = read_bounded_bytes(&path, MAX_FILE_BYTES) else {
             continue;
-        }
+        };
         let Ok(reader) = ImageReader::new(Cursor::new(&raw)).with_guessed_format() else {
             continue;
         };
@@ -969,14 +978,13 @@ pub fn pack_local_skin_bundle(root_folder: &str, skin_key: &str) -> Result<Vec<u
                 warnings.push(format!("「{}」超过单文件 16 MiB 限制，已跳过", v.rel_lower));
                 continue;
             }
-            let Ok(raw) = fs::read(&v.abs_path) else {
-                warnings.push(format!("「{}」无法读取，已跳过", v.rel_lower));
+            let Some(raw) = read_bounded_bytes(&v.abs_path, MAX_FILE_BYTES) else {
+                warnings.push(format!(
+                    "「{}」无法读取或超过单文件 16 MiB 限制，已跳过",
+                    v.rel_lower
+                ));
                 continue;
             };
-            if raw.len() > MAX_FILE_BYTES {
-                warnings.push(format!("「{}」超过单文件 16 MiB 限制，已跳过", v.rel_lower));
-                continue;
-            }
             let ext = v.rel_lower.rsplit('.').next().unwrap_or("");
             let stem = v
                 .rel_lower

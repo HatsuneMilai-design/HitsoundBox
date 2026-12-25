@@ -13,6 +13,7 @@ import {
   startUserSoundDownload,
 } from '@/lib/userSoundDownload';
 import { OFFICIAL_STABLE_SOUNDS } from '@/lib/officialStable';
+import * as api from '@/lib/api';
 import { useStore } from '@/store';
 import type { CommunityLibrary, SoundEntry } from '@/types';
 
@@ -248,5 +249,111 @@ describe('userSoundDownload', () => {
     await promise;
 
     expect(getUserSoundDownloadState().phase).toBe('cancelled');
+  });
+
+  it('drops stale private library detail and resets tray state when account switches mid-download', async () => {
+    let resolveDetail!: (value: Awaited<ReturnType<typeof api.fetchLibraryDetail>>) => void;
+    vi.spyOn(api, 'fetchLibraryDetail').mockImplementation(
+      () => new Promise((resolve) => { resolveDetail = resolve; }),
+    );
+    const lib = makeLib(99, 'PrivatePack', { owner_id: 1, visibility: 'private' });
+    useStore.setState({
+      user: { id: 1, osu_id: 1, username: 'AccountA', avatar: null, role: 'user', status: 'active' } as never,
+      communityFiles: {},
+    });
+
+    const job = startUserSoundDownload({ kind: 'user', username: 'AccountA', libraries: [lib] });
+    await vi.waitFor(() => expect(resolveDetail).toBeTypeOf('function'));
+
+    useStore.setState({
+      user: { id: 2, osu_id: 2, username: 'AccountB', avatar: null, role: 'user', status: 'active' } as never,
+    });
+    expect(getUserSoundDownloadState().phase).toBe('idle');
+
+    resolveDetail({
+      library: lib,
+      files: [{
+        filename: 'secret.wav',
+        path: 'secret.wav',
+        category: 'misc',
+        format: 'wav',
+        size: 128,
+        duration: null,
+        tags: '',
+        sha256: 'abc',
+      }],
+    } as never);
+    await job;
+
+    expect(useStore.getState().communityFiles[99]).toBeUndefined();
+    expect(getUserSoundDownloadState().phase).toBe('idle');
+    expect(getUserSoundDownloadState().username).toBe('');
+  });
+
+  it('R-P1-7: paginates remaining public profile libraries beyond the initial 200 cap before downloading', async () => {
+    const first200 = Array.from({ length: 200 }, (_, i) => makeLib(i + 1, `Pack-${i + 1}`));
+    const remaining5 = Array.from({ length: 5 }, (_, i) => makeLib(201 + i, `Pack-${201 + i}`));
+
+    const cachedFiles: Record<number, SoundEntry[]> = {};
+    for (const lib of [...first200, ...remaining5]) {
+      cachedFiles[lib.id] = [makeSound(`s-${lib.id}.wav`, 4, `/community/${lib.id}`)];
+    }
+    useStore.setState({ communityFiles: cachedFiles });
+
+    const fetchUserSpy = vi.spyOn(api, 'fetchPublicUserApi').mockResolvedValueOnce({
+      user: {
+        id: 10,
+        osu_id: 202020,
+        username: 'Prolific',
+        avatar: null,
+        profile_url: '',
+        country: null,
+        pp: null,
+        accuracy: null,
+        rank: null,
+        bio: '',
+        is_system_user: false,
+        created_at: '2026-01-01T00:00:00Z',
+        follower_count: 0,
+        following_count: 0,
+        is_following: false,
+      },
+      libraries: remaining5,
+      libraries_total: 205,
+      recommendations: [],
+    } as never);
+
+    const downloadMock = vi.fn(async ({ items }) => ({
+      folderPath: 'C:/Hitsound/Prolific',
+      total: items.length,
+      downloaded: items.length,
+      skipped: 0,
+      failed: 0,
+      cancelled: false,
+      failedItems: [],
+    }));
+    registerNativeUserSoundDownloader({
+      download: downloadMock,
+      openFolder: vi.fn(async () => {}),
+    });
+
+    await startUserSoundDownload({
+      kind: 'user',
+      username: 'Prolific',
+      osuId: 202020,
+      libraries: first200,
+      librariesTotal: 205,
+    });
+
+    expect(fetchUserSpy).toHaveBeenCalledTimes(1);
+    expect(fetchUserSpy).toHaveBeenCalledWith(
+      202020,
+      expect.objectContaining({ librariesOffset: 200, librariesLimit: 200 }),
+    );
+    expect(downloadMock).toHaveBeenCalledTimes(1);
+    const items = downloadMock.mock.calls[0][0].items as Array<{ relativePath: string }>;
+    expect(items).toHaveLength(205);
+    expect(items.some((item) => item.relativePath === 'Pack-201/s-201.wav')).toBe(true);
+    expect(items.some((item) => item.relativePath === 'Pack-205/s-205.wav')).toBe(true);
   });
 });

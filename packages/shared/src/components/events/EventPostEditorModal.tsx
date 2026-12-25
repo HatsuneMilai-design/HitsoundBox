@@ -93,6 +93,12 @@ function EventPostEditorModalInner({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const inlineUploadCountRef = useRef(0);
+  const coverUploadCountRef = useRef(0);
+  const bodyRef = useRef(body);
+  useEffect(() => {
+    bodyRef.current = body;
+  }, [body]);
 
   const busy = saving || uploadingImage || uploadingCover;
   const [initial] = useState(() => ({
@@ -136,23 +142,38 @@ function EventPostEditorModalInner({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [videoPopoverOpen, requestClose]);
 
-  const insertSnippet = (before: string, after = '', placeholder = '') => {
+  const MAX_BODY_LENGTH = 40000;
+
+  const insertSnippet = (before: string, after = '', placeholder = ''): boolean => {
     const el = textareaRef.current;
     if (!el) {
-      setBody((prev) => `${prev}${prev && !prev.endsWith('\n') ? '\n' : ''}${before}${placeholder}${after}`);
-      return;
+      const prev = bodyRef.current;
+      const candidate = `${prev}${prev && !prev.endsWith('\n') ? '\n' : ''}${before}${placeholder}${after}`;
+      if (candidate.length > MAX_BODY_LENGTH) {
+        toast.error(`文章正文不能超过 ${MAX_BODY_LENGTH} 字`);
+        return false;
+      }
+      bodyRef.current = candidate;
+      setBody(candidate);
+      return true;
     }
-    const body = el.value;
-    const start = el.selectionStart ?? body.length;
-    const end = el.selectionEnd ?? body.length;
-    const selected = body.slice(start, end) || placeholder;
-    const next = body.slice(0, start) + before + selected + after + body.slice(end);
+    const current = el.value;
+    const start = el.selectionStart ?? current.length;
+    const end = el.selectionEnd ?? current.length;
+    const selected = current.slice(start, end) || placeholder;
+    const next = current.slice(0, start) + before + selected + after + current.slice(end);
+    if (next.length > MAX_BODY_LENGTH) {
+      toast.error(`文章正文不能超过 ${MAX_BODY_LENGTH} 字`);
+      return false;
+    }
+    bodyRef.current = next;
     setBody(next);
     requestAnimationFrame(() => {
       el.focus();
       const cursorStart = start + before.length;
       el.setSelectionRange(cursorStart, cursorStart + selected.length);
     });
+    return true;
   };
 
   const handleUploadInlineImage = async (file: File | null) => {
@@ -165,16 +186,19 @@ function EventPostEditorModalInner({
       toast.error('单张图片不能超过 10 MB');
       return;
     }
+    inlineUploadCountRef.current += 1;
     setUploadingImage(true);
     try {
       const uploaded = await uploadEventMediaApi(file);
       const alt = file.name.replace(/\.[^.]+$/, '').replace(/[[\]()]/g, '').trim() || '图片';
-      insertSnippet(`\n![${alt}](${uploaded.url})\n`);
-      toast.success('图片已上传并插入正文');
+      if (insertSnippet(`\n![${alt}](${uploaded.url})\n`)) {
+        toast.success('图片已上传并插入正文');
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '图片上传失败');
     } finally {
-      setUploadingImage(false);
+      inlineUploadCountRef.current = Math.max(0, inlineUploadCountRef.current - 1);
+      if (inlineUploadCountRef.current === 0) setUploadingImage(false);
     }
   };
 
@@ -188,6 +212,7 @@ function EventPostEditorModalInner({
       toast.error('封面图片不能超过 10 MB');
       return;
     }
+    coverUploadCountRef.current += 1;
     setUploadingCover(true);
     try {
       const uploaded = await uploadEventMediaApi(file);
@@ -196,7 +221,8 @@ function EventPostEditorModalInner({
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '封面图上传失败');
     } finally {
-      setUploadingCover(false);
+      coverUploadCountRef.current = Math.max(0, coverUploadCountRef.current - 1);
+      if (coverUploadCountRef.current === 0) setUploadingCover(false);
     }
   };
 
@@ -206,7 +232,7 @@ function EventPostEditorModalInner({
       toast.error('请输入有效的 B站链接（含 BV 号）或 YouTube 视频链接');
       return;
     }
-    insertSnippet(`\n@[video](${parsed.sourceUrl})\n`);
+    if (!insertSnippet(`\n@[video](${parsed.sourceUrl})\n`)) return;
     setVideoInput('');
     setVideoPopoverOpen(false);
     toast.success(`已插入${parsed.provider === 'bilibili' ? 'B站' : 'YouTube'}视频播放器`);
@@ -648,6 +674,7 @@ function EventPostEditorModalInner({
                   value={videoInput}
                   onChange={(e) => setVideoInput(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       handleInsertVideo();

@@ -16,6 +16,26 @@ const memoryCacheFallback = new Map<string, Blob>();
 const activeBlobUrls = new Map<BuiltinMidiTimbreId, string[]>();
 const loadInflight = new Map<BuiltinMidiTimbreId, Promise<readonly TimbreSample[]>>();
 const packMutationEpoch = new Map<BuiltinMidiTimbreId, number>();
+const packWriteQueue = new Map<BuiltinMidiTimbreId, Promise<void>>();
+const activeDownloadControllers = new Map<BuiltinMidiTimbreId, AbortController>();
+
+function serializePackWrite<T>(id: BuiltinMidiTimbreId, task: () => Promise<T>): Promise<T> {
+  const prev = packWriteQueue.get(id) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  packWriteQueue.set(id, tail);
+  return prev
+    .then(task)
+    .finally(() => {
+      release();
+      if (packWriteQueue.get(id) === tail) {
+        packWriteQueue.delete(id);
+      }
+    });
+}
 
 function packCachePrefix(id: BuiltinMidiTimbreId): string {
   return `/__midi_timbre_cache__/${id}/`;
@@ -86,6 +106,25 @@ function revokeBlobUrls(id: BuiltinMidiTimbreId): void {
     }
   }
   activeBlobUrls.delete(id);
+}
+
+/** 离页或卸载编辑器时显式释放已创建的音色 Blob URL，防止内存滞留。 */
+export function releaseMidiTimbreBlobUrls(id?: BuiltinMidiTimbreId): void {
+  if (id) {
+    bumpPackEpoch(id);
+    loadInflight.delete(id);
+    revokeBlobUrls(id);
+    return;
+  }
+  const ids = new Set<BuiltinMidiTimbreId>([
+    ...activeBlobUrls.keys(),
+    ...loadInflight.keys(),
+  ]);
+  for (const packId of ids) {
+    bumpPackEpoch(packId);
+    loadInflight.delete(packId);
+    revokeBlobUrls(packId);
+  }
 }
 
 async function openTimbreCache(): Promise<Cache | null> {
@@ -162,113 +201,133 @@ export async function downloadMidiTimbrePack(
   onProgress?: (progress: number) => void,
 ): Promise<MidiTimbreDownloadState> {
   const info = getMidiTimbreCatalogItem(id);
-  if (info.builtIn || !info.packId) {
+  const packId = info.packId;
+  if (info.builtIn || !packId) {
     throw new Error('内置基础钢琴无需下载');
   }
 
-  const controller = new AbortController();
-  const catalog = await loadInstrumentCatalog(controller.signal);
-  const pack = catalog.packs.find((p) => p.id === info.packId);
-  if (!pack) {
-    throw new Error(`找不到音色数据源（${info.packId}）`);
-  }
-  const curated = curatePackSamples(info.packId, pack.samples);
-  if (curated.length === 0) {
-    throw new Error(`音色数据源为空（${info.name}）`);
-  }
+  return serializePackWrite(id, async () => {
+    const controller = new AbortController();
+    activeDownloadControllers.set(id, controller);
+    let cache: Cache | null = null;
+    let totalBytes = 0;
+    const manifestSamples: MidiTimbreManifest['samples'] = [];
+    let cacheMutated = false;
 
-  const cache = await openTimbreCache();
-  onProgress?.(0);
-
-  let completed = 0;
-  let totalBytes = 0;
-  const manifestSamples: MidiTimbreManifest['samples'] = [];
-  let cacheMutated = false;
-  const downloaded: { key: string; blob: Blob }[] = [];
-
-  try {
-    for (const sample of curated) {
-      const url = drumSampleUrl({ kind: 'drum', packId: info.packId, file: sample.file });
-      const res = await fetch(url, { signal: controller.signal });
-      if (!res.ok) {
-        throw new Error(`下载音色采样失败：${sample.file}（${res.status}）`);
+    try {
+      const catalog = await loadInstrumentCatalog(controller.signal);
+      const pack = catalog.packs.find((p) => p.id === packId);
+      if (!pack) {
+        throw new Error(`找不到音色数据源（${packId}）`);
       }
-      const ab = await res.arrayBuffer();
-      if (isValidSha256Hex(sample.sha256)) {
-        const actualSha = await sha256Hex(ab);
-        if (actualSha.toLowerCase() !== sample.sha256.toLowerCase()) {
-          throw new Error(`音色采样校验失败：${sample.file}`);
+      const curated = curatePackSamples(packId, pack.samples);
+      if (curated.length === 0) {
+        throw new Error(`音色数据源为空（${info.name}）`);
+      }
+
+      cache = await openTimbreCache();
+      onProgress?.(0);
+
+      let completed = 0;
+      const downloaded: { key: string; blob: Blob }[] = [];
+
+      for (const sample of curated) {
+        if (controller.signal.aborted) {
+          throw new DOMException('音色下载已取消', 'AbortError');
         }
+        const url = drumSampleUrl({ kind: 'drum', packId, file: sample.file });
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) {
+          throw new Error(`下载音色采样失败：${sample.file}（${res.status}）`);
+        }
+        const ab = await res.arrayBuffer();
+        if (controller.signal.aborted) {
+          throw new DOMException('音色下载已取消', 'AbortError');
+        }
+        if (isValidSha256Hex(sample.sha256)) {
+          const actualSha = await sha256Hex(ab);
+          if (actualSha.toLowerCase() !== sample.sha256.toLowerCase()) {
+            throw new Error(`音色采样校验失败：${sample.file}`);
+          }
+        }
+        const contentType = res.headers.get('Content-Type') || 'audio/wav';
+        const blob = new Blob([ab], { type: contentType });
+        downloaded.push({ key: sampleCacheKey(id, sample.file), blob });
+        totalBytes += blob.size;
+        manifestSamples.push({
+          file: sample.file,
+          rootNote: sample.rootNote,
+          layer: 'single',
+          bytes: blob.size,
+          sha256: sample.sha256,
+        });
+        completed += 1;
+        onProgress?.(completed / curated.length);
       }
-      const contentType = res.headers.get('Content-Type') || 'audio/wav';
-      const blob = new Blob([ab], { type: contentType });
-      downloaded.push({ key: sampleCacheKey(id, sample.file), blob });
-      totalBytes += blob.size;
-      manifestSamples.push({
-        file: sample.file,
-        rootNote: sample.rootNote,
-        layer: 'single',
-        bytes: blob.size,
-        sha256: sample.sha256,
-      });
-      completed += 1;
-      onProgress?.(completed / curated.length);
-    }
 
-    bumpPackEpoch(id);
-    loadInflight.delete(id);
-    cacheMutated = true;
-    await clearPackCache(id, cache);
-
-    for (const item of downloaded) {
-      if (cache) {
-        await cache.put(
-          item.key,
-          new Response(item.blob, {
-            headers: { 'Content-Type': item.blob.type || 'audio/wav' },
-          }),
-        );
-      } else {
-        memoryCacheFallback.set(item.key, item.blob);
+      if (controller.signal.aborted) {
+        throw new DOMException('音色下载已取消', 'AbortError');
       }
-    }
 
-    const manifest: MidiTimbreManifest = {
-      version: 1,
-      id,
-      license: 'CC0-1.0',
-      samples: manifestSamples,
-    };
-    const mKey = manifestCacheKey(id);
-    const mText = JSON.stringify(manifest);
-    if (cache) {
-      await cache.put(
-        mKey,
-        new Response(mText, { headers: { 'Content-Type': 'application/json; charset=utf-8' } }),
-      );
-    } else {
-      memoryCacheFallback.set(mKey, new Blob([mText], { type: 'application/json' }));
-    }
-    revokeBlobUrls(id);
-  } catch (err) {
-    if (cacheMutated) {
       bumpPackEpoch(id);
       loadInflight.delete(id);
+      cacheMutated = true;
       await clearPackCache(id, cache);
-    }
-    throw err;
-  }
 
-  return {
-    id,
-    builtIn: false,
-    installed: true,
-    downloading: false,
-    progress: 1,
-    fileCount: manifestSamples.length,
-    totalBytes,
-    error: null,
-  };
+      for (const item of downloaded) {
+        if (cache) {
+          await cache.put(
+            item.key,
+            new Response(item.blob, {
+              headers: { 'Content-Type': item.blob.type || 'audio/wav' },
+            }),
+          );
+        } else {
+          memoryCacheFallback.set(item.key, item.blob);
+        }
+      }
+
+      const manifest: MidiTimbreManifest = {
+        version: 1,
+        id,
+        license: 'CC0-1.0',
+        samples: manifestSamples,
+      };
+      const mKey = manifestCacheKey(id);
+      const mText = JSON.stringify(manifest);
+      if (cache) {
+        await cache.put(
+          mKey,
+          new Response(mText, { headers: { 'Content-Type': 'application/json; charset=utf-8' } }),
+        );
+      } else {
+        memoryCacheFallback.set(mKey, new Blob([mText], { type: 'application/json' }));
+      }
+      revokeBlobUrls(id);
+    } catch (err) {
+      if (cacheMutated) {
+        bumpPackEpoch(id);
+        loadInflight.delete(id);
+        await clearPackCache(id, cache);
+      }
+      throw err;
+    } finally {
+      if (activeDownloadControllers.get(id) === controller) {
+        activeDownloadControllers.delete(id);
+      }
+    }
+
+    return {
+      id,
+      builtIn: false,
+      installed: true,
+      downloading: false,
+      progress: 1,
+      fileCount: manifestSamples.length,
+      totalBytes,
+      error: null,
+    };
+  });
 }
 
 export async function deleteMidiTimbrePack(id: BuiltinMidiTimbreId): Promise<MidiTimbreDownloadState> {
@@ -276,22 +335,25 @@ export async function deleteMidiTimbrePack(id: BuiltinMidiTimbreId): Promise<Mid
   if (!info || info.builtIn) {
     throw new Error('内置基础钢琴不可删除');
   }
-  bumpPackEpoch(id);
-  loadInflight.delete(id);
-  revokeBlobUrls(id);
-  const cache = await openTimbreCache();
-  await clearPackCache(id, cache);
+  activeDownloadControllers.get(id)?.abort();
+  return serializePackWrite(id, async () => {
+    bumpPackEpoch(id);
+    loadInflight.delete(id);
+    revokeBlobUrls(id);
+    const cache = await openTimbreCache();
+    await clearPackCache(id, cache);
 
-  return {
-    id,
-    builtIn: false,
-    installed: false,
-    downloading: false,
-    progress: 0,
-    fileCount: 0,
-    totalBytes: 0,
-    error: null,
-  };
+    return {
+      id,
+      builtIn: false,
+      installed: false,
+      downloading: false,
+      progress: 0,
+      fileCount: 0,
+      totalBytes: 0,
+      error: null,
+    };
+  });
 }
 
 export async function loadInstalledTimbreSamples(id: BuiltinMidiTimbreId): Promise<readonly TimbreSample[]> {

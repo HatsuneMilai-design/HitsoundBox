@@ -181,15 +181,25 @@ export function extractMirrorSnapshotAssets(
     embeddedSamples.push({ filename, blob: toBlob(s.bytes, filename) });
   }
 
-  // 检查主播快照里引用的 embedded 音效是否在镜像包中缺失（例如主播本地新拖入的自定义音效）
+  // 检查主播快照里引用的 embedded 音效（含 composite 复合层）是否在镜像包中缺失（例如主播本地新拖入的自定义音效）
   const missingEmbeddedFilenames: string[] = [];
   const missingSeen = new Set<string>();
-  for (const source of Object.values(snapshot.beatmap.sampleFiles ?? {})) {
-    if (source.kind !== 'embedded') continue;
-    const lower = source.filename.toLowerCase();
+  const checkEmbeddedFilename = (filename: string) => {
+    const lower = filename.toLowerCase();
     if (!availableSampleLower.has(lower) && !missingSeen.has(lower)) {
       missingSeen.add(lower);
-      missingEmbeddedFilenames.push(source.filename);
+      missingEmbeddedFilenames.push(filename);
+    }
+  };
+  for (const source of Object.values(snapshot.beatmap.sampleFiles ?? {})) {
+    if (source.kind === 'embedded') {
+      checkEmbeddedFilename(source.filename);
+    } else if (source.kind === 'composite') {
+      for (const layer of source.layers) {
+        if (layer.kind === 'embedded') {
+          checkEmbeddedFilename(layer.filename);
+        }
+      }
     }
   }
 

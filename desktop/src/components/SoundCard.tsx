@@ -6,7 +6,7 @@ import { recordPlay } from '@/lib/playStats';
 import { startSoundCardPlayback, type SoundCardPlaybackHandle } from '@/lib/audio/audition';
 import { claimAudition } from '@/lib/audio/auditionGate';
 import { emitMascotSoundEvent } from '@/lib/mascotEditorBridge';
-import { formatBytes, formatDuration } from '@/lib/format';
+import { formatBytes } from '@/lib/format';
 import { STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '@/lib/officialStable';
 import { FavoriteButton } from '@/components/social/widgets';
 import { Download, Loader2, Play, Pause, SlidersHorizontal, Tag } from 'lucide-react';
@@ -203,7 +203,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     <div
       role="button"
       tabIndex={0}
-      aria-label={`${sound.name}，${formatDuration(sound.duration)}`}
+      aria-label={sound.name}
       onClick={favorite ? undefined : () => setSelectedSound(sound)}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -252,7 +252,6 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
       </div>
       {favorite?.libraryName && <span className="profile-favorite-library-name" title={favorite.libraryName}>{favorite.libraryName}</span>}
       {!favorite && <span className="home-sound-format">{sound.format}</span>}
-      {!favorite && <span className="home-sound-duration">{formatDuration(sound.duration)}</span>}
       {!favorite && <span className="home-sound-size">{formatBytes(sound.size)}</span>}
       <div className="home-sound-actions flex shrink-0 items-center gap-1">
         {canTag && libraryId !== null && (

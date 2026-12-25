@@ -185,3 +185,32 @@ it('renders merged display-and-appearance card without window mode or resolution
   expect(html).not.toContain('窗口模式');
   expect(html).not.toContain('窗口分辨率');
 });
+
+it.each(['downloading', 'ready-to-install', 'installing'] as const)(
+  'hides OTA apply button in ClientSettingsPage during native %s even with auto-check disabled',
+  (nativeStatus) => {
+    useDesktopStore.setState({
+      settings: { ...useDesktopStore.getState().settings, updateNotifications: false },
+    });
+    ota.useFrontendOtaStore.setState({
+      otaStatus: {
+        shellVersion: '1.1.0',
+        activeBundleVersion: null,
+        pendingBundleVersion: 'web-9',
+        pendingNotes: null,
+        pendingPubDate: null,
+        lastGoodBundleVersion: null,
+        usingOta: false,
+        bootConfirmed: true,
+      },
+    });
+    useUpdaterStore.setState({
+      status: nativeStatus,
+      availableVersion: '2.0.0',
+      discoverySource: 'silent',
+    });
+    const html = renderToStaticMarkup(createElement(ClientSettingsPage));
+    expect(html).not.toContain('立即刷新');
+    expect(html).toContain('查看更新 v2.0.0');
+  },
+);

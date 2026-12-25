@@ -23,11 +23,24 @@ function canActivateFrontendOta() {
   return !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):1420$/i.test(window.location.origin);
 }
 
+function readLoadedOtaBootBinding(): { bootToken?: string; bundleVersion?: string } | undefined {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return undefined;
+  const bootToken = document.querySelector('meta[name="hsb-ota-boot"]')?.getAttribute('content')?.trim() || undefined;
+  const bundleEl = document.querySelector('meta[name="hsb-ota-bundle"]');
+  const bundleVersion = bundleEl ? (bundleEl.getAttribute('content')?.trim() ?? '') : undefined;
+  if (bootToken === undefined && bundleVersion === undefined) return undefined;
+  return {
+    ...(bootToken !== undefined ? { bootToken } : {}),
+    ...(bundleVersion !== undefined ? { bundleVersion } : {}),
+  };
+}
+
 export async function confirmFrontendBootOnMount() {
   if (!canActivateFrontendOta()) return;
   const previous = useFrontendOtaStore.getState().otaStatus;
   try {
-    const otaStatus = await confirmFrontendBootOk();
+    const binding = readLoadedOtaBootBinding();
+    const otaStatus = binding ? await confirmFrontendBootOk(binding) : await confirmFrontendBootOk();
     if (useFrontendOtaStore.getState().otaStatus === previous) {
       useFrontendOtaStore.setState({ otaStatus });
     }
@@ -109,19 +122,19 @@ export function applyFrontendOtaAndReload(onFlushBeforeReload = registeredFlush)
 }
 
 async function applyAndReload(onFlushBeforeReload?: Flush): Promise<boolean> {
-  if (!canActivateFrontendOta()) return false;
+  if (!canActivateFrontendOta() || nativeHasPriority()) return false;
   const pendingVersion = () => useFrontendOtaStore.getState().otaStatus?.pendingBundleVersion;
   const selected = pendingVersion();
   if (!selected) return false;
   try {
     // A failed network check leaves the previously verified slot available offline.
     if (inFlightCheck) await inFlightCheck.catch(() => {});
-    if (pendingVersion() !== selected) return false;
+    if (nativeHasPriority() || pendingVersion() !== selected) return false;
     if (!await onFlushBeforeReload?.(true)) {
       toast.error('未能确认草稿已保存，已取消应用更新');
       return false;
     }
-    if (pendingVersion() !== selected) return false;
+    if (nativeHasPriority() || pendingVersion() !== selected) return false;
     if (inFlightCheck) {
       toast.info('正在检查前端更新，请稍后重试');
       return false;

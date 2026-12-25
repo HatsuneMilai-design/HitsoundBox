@@ -8,7 +8,8 @@ import {
   hashCandidatesBounded,
   runWithTransientRetry,
 } from '@/editor/live/liveAssetTransfer';
-import { clearMirrorProbeCache, probeMirrorBeatmapSet } from '@/editor/live/liveMirror';
+import { clearMirrorProbeCache, extractMirrorSnapshotAssets, probeMirrorBeatmapSet } from '@/editor/live/liveMirror';
+import { unpackOsz } from '@/editor/oszArchive';
 import { LiveSession } from '@/editor/live/liveSession';
 import {
   LIVE_BATCH_ITEM_MAX_BYTES,
@@ -1558,5 +1559,29 @@ describe('LiveRtcMesh ephemeral channel and R2 downloads', () => {
       'https://api.sayobot.cn/v2/beatmapinfo?K=91001&T=0',
       'https://osu.direct/api/d/91001?noVideo=1',
     ]);
+  });
+
+  it('extractMirrorSnapshotAssets reports missing embedded filenames inside composite sample layers', async () => {
+    const archive = await unpackOsz(buildTestOszBytes({ withExtraSample: false }));
+    const beatmap = createEmptyBeatmapData();
+    beatmap.general.audioFilename = 'audio.mp3';
+    beatmap.sampleFiles = {
+      'normal-hitclap': {
+        kind: 'composite',
+        layers: [
+          { kind: 'embedded', filename: 'normal-hitnormal.wav' },
+          { kind: 'embedded', filename: 'custom-layer-only.wav' },
+        ],
+      },
+    };
+    const extracted = extractMirrorSnapshotAssets(archive, {
+      mapId: 'm-comp',
+      rev: 1,
+      formatVersion: 14,
+      beatmap,
+      sampleMap: {},
+      assets: { audio: null, background: null, embeddedSamples: {} },
+    });
+    expect(extracted.missingEmbeddedFilenames).toEqual(['custom-layer-only.wav']);
   });
 });

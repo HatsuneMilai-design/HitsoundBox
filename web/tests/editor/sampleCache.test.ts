@@ -65,6 +65,7 @@ class FakeSource implements BufferSourceLike {
   connectedTo: unknown = null;
   startArgs: { when: number; offset: number } | null = null;
   stopped = false;
+  disconnected = 0;
   stopArgs: number[] = [];
   onended: (() => void) | null = null;
   /** 所属 context（判断 stop 时刻是否已到）。 */
@@ -72,7 +73,9 @@ class FakeSource implements BufferSourceLike {
   connect(node: unknown): void {
     this.connectedTo = node;
   }
-  disconnect(): void {}
+  disconnect(): void {
+    this.disconnected++;
+  }
   start(when: number, offset = 0): void {
     this.startArgs = { when, offset };
   }
@@ -88,8 +91,12 @@ class FakeSource implements BufferSourceLike {
 class FakeGain implements GainNodeLike {
   gain: FakeParam = new FakeParam();
   connectedTo: unknown = null;
+  disconnected = 0;
   connect(node: unknown): void {
     this.connectedTo = node;
+  }
+  disconnect(): void {
+    this.disconnected++;
   }
 }
 
@@ -765,5 +772,32 @@ describe('音效库换号、替换与预取', () => {
     expect(cache.fetchedCount).toBe(5);
     expect(cache.cachedCount).toBe(0);
     cache.disconnectBus();
+  });
+
+  it('主动停止（cancelPending / stopSample / stopAll / loop.stop）断开 source 与 gain 节点避免图泄漏', () => {
+    const { ctx, cache } = setup();
+    // 1) 未起播的排程 voice（startAt > now）：cancelPending 立即断开
+    const pendingSource = cache.playSample(fakeBuffer(), { when: ctx.currentTime + 2 }) as FakeSource;
+    const pendingGain = pendingSource.connectedTo as FakeGain;
+    cache.cancelPending();
+    expect(pendingSource.disconnected).toBeGreaterThanOrEqual(1);
+    expect(pendingGain.disconnected).toBeGreaterThanOrEqual(1);
+
+    // 2) 正在播放的一次性 voice：stopSample 淡出后在 onended 断开
+    const activeSource = cache.playSample(fakeBuffer()) as FakeSource;
+    const activeGain = activeSource.connectedTo as FakeGain;
+    cache.stopSample(activeSource);
+    expect(activeSource.disconnected).toBeGreaterThanOrEqual(1);
+    expect(activeGain.disconnected).toBeGreaterThanOrEqual(1);
+
+    // 3) 循环 voice：loop.stop() 淡出后同时断开 source、volumeGain 与 envelopeGain
+    const loop = cache.playLoop(fakeBuffer());
+    const loopSource = ctx.sources.at(-1)!;
+    const volumeGain = loopSource.connectedTo as FakeGain;
+    const envGain = volumeGain.connectedTo as FakeGain;
+    loop.stop();
+    expect(loopSource.disconnected).toBeGreaterThanOrEqual(1);
+    expect(volumeGain.disconnected).toBeGreaterThanOrEqual(1);
+    expect(envGain.disconnected).toBeGreaterThanOrEqual(1);
   });
 });

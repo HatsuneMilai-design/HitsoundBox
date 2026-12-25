@@ -85,6 +85,7 @@ export interface SampleCacheOptions {
 interface Voice {
   source: BufferSourceLike;
   gain: GainNodeLike;
+  volumeGain?: GainNodeLike;
   /** 开始出声的 context 时间（秒；排程 voice = when）。 */
   startAt: number;
   /** 循环 voice（循环声道管理生命周期）。 */
@@ -406,7 +407,7 @@ export class SampleCache {
     gain.connect(bus);
 
     const voice: Voice = {
-      source, gain, startAt, loop: true,
+      source, gain, volumeGain, startAt, loop: true,
       envelopeValueAt: canFadeIn
         ? (when) => Math.min(1, Math.max(0, (when - startAt) / fadeInS))
         : () => 1,
@@ -559,24 +560,40 @@ export class SampleCache {
    * 淡出结束后再延迟 10ms 切断；AudioParam 无 ramp 方法时以 setTargetAtTime（τ = 时长/5，
    * 到时剩余 <1%）近似。
    */
+  private disconnectVoice(v: Voice): void {
+    try { (v.source as { disconnect?: () => void }).disconnect?.(); } catch { /* 已断开 */ }
+    try { (v.volumeGain as { disconnect?: () => void } | undefined)?.disconnect?.(); } catch { /* 已断开 */ }
+    try { (v.gain as { disconnect?: () => void }).disconnect?.(); } catch { /* 已断开 */ }
+  }
+
   private stopVoice(v: Voice, fadeOutMs = 0): number {
     const now = this.context.currentTime;
-    v.source.onended = null;
     audioDebug.sampleSourceStopped();
     if (v.startAt > now) {
-      // 包括 pause/seek 的 cancelPending：尚未开始的声音无需淡出。
+      // 包括 pause/seek 的 cancelPending：尚未开始的声音无需淡出，直接停并断连。
+      v.source.onended = null;
       try { v.source.stop(now); } catch { /* 已停止 */ }
+      this.disconnectVoice(v);
       this.stoppedAt.set(v.source, now);
       return now;
     }
-    this.fadeAndStop(v, now, fadeOutMs);
+    // 保留极简 onended 回调用于淡出结束后断连节点，不重复计 sampleSourceStopped。
+    v.source.onended = () => {
+      v.source.onended = null;
+      this.disconnectVoice(v);
+    };
+    const stoppedOk = this.fadeAndStop(v, now, fadeOutMs);
+    if (!stoppedOk) {
+      v.source.onended = null;
+      this.disconnectVoice(v);
+    }
     const stoppedAt = now + Math.max(0, fadeOutMs) / 1000 + VOICE_STOP_DELAY_S;
     this.stoppedAt.set(v.source, stoppedAt);
     return stoppedAt;
   }
 
   /** 在 context 时刻 t 起淡出并切断（立即停止 = t 取现在；预排停止 = 未来时刻）。 */
-  private fadeAndStop(v: Voice, t: number, fadeOutMs = 0): void {
+  private fadeAndStop(v: Voice, t: number, fadeOutMs = 0): boolean {
     const param = v.gain.gain;
     const fadeS = Math.max(0, fadeOutMs) / 1000;
     const canRamp = !!param.cancelScheduledValues && !!param.setValueAtTime && !!param.linearRampToValueAtTime;
@@ -618,8 +635,10 @@ export class SampleCache {
     }
     try {
       v.source.stop(t + fadeS + VOICE_STOP_DELAY_S);
+      return true;
     } catch {
       // 已停止
+      return false;
     }
   }
 }

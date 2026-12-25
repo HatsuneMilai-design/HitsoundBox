@@ -388,6 +388,9 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
     };
 
     const applyAuthSnap = (snap: AuthStateSnapshot, triggerFetch: boolean) => {
+      if (snap.generation < useDesktopStore.getState().auth.generation) {
+        return;
+      }
       const nextIdentity = authIdentityOf(snap);
       const identityChanged = lastAuthIdentity !== null && lastAuthIdentity !== nextIdentity;
       lastAuthIdentity = nextIdentity;
@@ -795,7 +798,10 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
   }, [closeAfterWorkshopFlush]);
 
   const flushAllBeforeExitOrUpdate = useCallback(
-    async (request: InstallFlushMode | boolean): Promise<boolean> => {
+    async (
+      request: InstallFlushMode | boolean,
+      options?: { skipWorkshopFlush?: boolean; offerDiscardWorkshop?: (retryWithoutWorkshop: () => void) => void },
+    ): Promise<boolean> => {
       // Window close and frontend OTA still pass an explicit save/discard boolean.
       const mode = typeof request === 'boolean' ? (request ? 'save' : 'discard') : request;
       const before = useDesktopStore.getState();
@@ -803,8 +809,21 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
       let editorOk: boolean;
       try {
         // Discard rolls the local cache back immediately. Confirm the workshop draft first.
-        const workshopOk = await flushWorkshopDraftIfMounted();
-        if (!workshopOk) return false;
+        if (!options?.skipWorkshopFlush) {
+          const workshopOk = await flushWorkshopDraftIfMounted();
+          if (!workshopOk) {
+            if (options?.offerDiscardWorkshop) {
+              toast.warning('工坊草稿未保存', {
+                description: '可返回工坊导出备份，或明确放弃工坊草稿并继续关闭。',
+                action: {
+                  label: mode === 'save' ? '放弃工坊草稿并保存退出' : '放弃全部草稿并退出',
+                  onClick: () => options.offerDiscardWorkshop?.(() => {}),
+                },
+              });
+            }
+            return false;
+          }
+        }
         const after = useDesktopStore.getState();
         if (mode === 'auto') {
           return !after.editorDirty && before.editorRevision === after.editorRevision;
@@ -824,20 +843,29 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
     [editorFlush, flushWorkshopDraftIfMounted, setEditorDirty],
   );
 
-  const executeFlushAndClose = async (saveBeforeClose: boolean) => {
+  const executeFlushAndClose = async (saveBeforeClose: boolean, skipWorkshopFlush = false) => {
     if (closingInProgressRef.current) return;
     closingInProgressRef.current = true;
     setClosingAction(saveBeforeClose ? 'save' : 'discard');
-    const ok = await flushAllBeforeExitOrUpdate(saveBeforeClose);
-    if (!ok) {
+    try {
+      const ok = await flushAllBeforeExitOrUpdate(saveBeforeClose, {
+        skipWorkshopFlush,
+        offerDiscardWorkshop: () => {
+          void executeFlushAndClose(saveBeforeClose, true);
+        },
+      });
+      if (!ok) {
+        return;
+      }
+
+      setExitPromptMode(null);
+      await destroyWindow();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '关闭窗口失败，请重试');
+    } finally {
       closingInProgressRef.current = false;
       setClosingAction(null);
-      return;
     }
-
-    setClosingAction(null);
-    setExitPromptMode(null);
-    await destroyWindow();
   };
 
   useEffect(() => {

@@ -57,3 +57,10 @@
   .editor-view [data-layout='split'] [data-testid='compact-panels'] { margin-top: 0; margin-left: 6px; }
   .editor-panel-header > button { width: 30px; height: 30px; }
 }
+
+@media (max-width: 599px) {
+  .editor-view [data-testid='compact-panels'] { border-radius: 16px 16px 0 0; overscroll-behavior: contain; }
+  .editor-view [data-testid='compact-panels'] > [role='tablist'] { border-radius: 16px 16px 0 0; }
+  .editor-view [data-testid='compact-panels'] [role='tab'] { min-height: 44px; font-size: 12px; }
+  .editor-panel-header > button { width: 36px; height: 36px; }
+}

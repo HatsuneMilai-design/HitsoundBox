@@ -291,11 +291,18 @@ pub struct LocalServerState {
     local_imports: Mutex<HashMap<String, LocalImportEntry>>,
     pub local_sound_cache: Arc<LocalSoundCache>,
     asset_lookup: AssetLookupFn,
+    document_lookup: RwLock<Option<AssetLookupFn>>,
     on_auth_changed: Arc<dyn Fn() + Send + Sync>,
     auth_refresh_in_flight: AtomicBool,
 }
 
 impl LocalServerState {
+    pub fn set_document_lookup(&self, lookup: AssetLookupFn) {
+        if let Ok(mut guard) = self.document_lookup.write() {
+            *guard = Some(lookup);
+        }
+    }
+
     async fn lookup_asset(&self, path: &str) -> Option<(Vec<u8>, String)> {
         let lookup = self.asset_lookup.clone();
         let path = path.to_owned();
@@ -303,6 +310,22 @@ impl LocalServerState {
             .await
             .ok()
             .flatten()
+    }
+
+    async fn lookup_document_index(
+        &self,
+        is_document_navigation: bool,
+    ) -> Option<(Vec<u8>, String)> {
+        if is_document_navigation {
+            let doc_lookup = self.document_lookup.read().ok().and_then(|g| g.clone());
+            if let Some(lookup) = doc_lookup {
+                return tokio::task::spawn_blocking(move || lookup("index.html"))
+                    .await
+                    .ok()
+                    .flatten();
+            }
+        }
+        self.lookup_asset("index.html").await
     }
 
     pub fn origin(&self) -> String {
@@ -432,6 +455,7 @@ pub async fn start_local_server(
         local_imports: Mutex::new(HashMap::new()),
         local_sound_cache,
         asset_lookup,
+        document_lookup: RwLock::new(None),
         on_auth_changed,
         auth_refresh_in_flight: AtomicBool::new(false),
     });
@@ -918,7 +942,7 @@ async fn serve_open_disk_file(
     if *method == Method::HEAD {
         return sized_response(status, mime, len, Body::empty(), &extra);
     }
-    if status == StatusCode::OK && len > MAX_DISK_SERVE_BYTES {
+    if len > MAX_DISK_SERVE_BYTES {
         return build_response(
             method,
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -1584,7 +1608,7 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
                     let cc = if path.starts_with("/assets/") {
                         "public, max-age=31536000, immutable"
                     } else {
-                        "public, max-age=3600"
+                        "no-cache"
                     };
                     return serve_bytes_with_range(
                         &method,
@@ -1616,7 +1640,13 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
     }
 
     // 6. SPA index.html fallback with signed-in hint cookie & live-collab-compatible CSP
-    let Some((index_bytes, _)) = state.lookup_asset("index.html").await else {
+    let is_document_navigation = method == Method::GET
+        && headers
+            .get("sec-fetch-dest")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.eq_ignore_ascii_case("document"))
+            .unwrap_or(true);
+    let Some((index_bytes, _)) = state.lookup_document_index(is_document_navigation).await else {
         return build_response(
             &method,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1794,11 +1824,36 @@ fn session_changed(method: &Method) -> Response {
 
 // The response may be polled long after headers are built (including disk audio, ZIP and SSE).
 // A chunk already delivered to the transport cannot be recalled.
+struct DeferredAuthRefresh {
+    state: Arc<LocalServerState>,
+    epoch: u64,
+    notify_changed: bool,
+}
+
+impl Drop for DeferredAuthRefresh {
+    fn drop(&mut self) {
+        if self.notify_changed && self.state.auth.generation() == self.epoch {
+            (self.state.on_auth_changed)();
+        }
+        trigger_auth_refresh(&self.state, self.epoch);
+    }
+}
+
 fn guard_response(
     auth: &Arc<AuthManager>,
     epoch: u64,
     method: &Method,
     response: Response,
+) -> Response {
+    guard_response_with_refresh(auth, epoch, method, response, None)
+}
+
+fn guard_response_with_refresh(
+    auth: &Arc<AuthManager>,
+    epoch: u64,
+    method: &Method,
+    response: Response,
+    deferred_refresh: Option<DeferredAuthRefresh>,
 ) -> Response {
     use futures_util::StreamExt;
     if auth.generation() != epoch {
@@ -1806,13 +1861,26 @@ fn guard_response(
     }
     let (parts, body) = response.into_parts();
     let auth = Arc::clone(auth);
-    let stream = body.into_data_stream().map(move |chunk| {
-        if auth.generation() != epoch {
-            Err(std::io::Error::other("账号状态已变更"))
-        } else {
-            chunk.map_err(std::io::Error::other)
-        }
-    });
+    let inner = body.into_data_stream();
+    let stream = futures_util::stream::unfold(
+        (inner, auth, deferred_refresh),
+        move |(mut inner, auth, mut deferred_refresh)| async move {
+            match inner.next().await {
+                Some(chunk) => {
+                    let item = if auth.generation() != epoch {
+                        Err(std::io::Error::other("账号状态已变更"))
+                    } else {
+                        chunk.map_err(std::io::Error::other)
+                    };
+                    Some((item, (inner, auth, deferred_refresh)))
+                }
+                None => {
+                    drop(deferred_refresh.take());
+                    None
+                }
+            }
+        },
+    );
     Response::from_parts(parts, Body::from_stream(stream))
 }
 
@@ -1959,12 +2027,23 @@ async fn proxy_upstream(
         .iter()
         .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
         .collect();
+    let mut deferred_refresh = None;
     if !set_cookies.is_empty() {
+        let prev_epoch = epoch;
         match state
             .auth
             .apply_response_cookies(epoch, set_cookies.iter().map(String::as_str))
         {
-            Ok(Some(new_epoch)) => epoch = new_epoch,
+            Ok(Some(new_epoch)) => {
+                epoch = new_epoch;
+                if new_epoch != prev_epoch {
+                    deferred_refresh = Some(DeferredAuthRefresh {
+                        state: Arc::clone(state),
+                        epoch: new_epoch,
+                        notify_changed: true,
+                    });
+                }
+            }
             Ok(None) => return session_changed(&method),
             Err(_) => {
                 return build_response(
@@ -2002,7 +2081,7 @@ async fn proxy_upstream(
             }
             out_headers.push((k.as_str().to_string(), vs.to_string()));
         } else if kl == "location" {
-            let loc = rewrite_matching_origin_url(vs, &upstream_origin, &local_origin_str);
+            let loc = rewrite_matching_origin_url(vs, upstream_origin, &local_origin_str);
             out_headers.push(("Location".to_string(), loc));
         }
     }
@@ -2030,7 +2109,13 @@ async fn proxy_upstream(
     };
     if let Some((archive_type, limit)) = archive.filter(|_| status.is_success()) {
         let response = stream_archive(resp, &method, status, &out_headers, archive_type, limit);
-        return guard_response(&state.auth, epoch, &method, response);
+        return guard_response_with_refresh(
+            &state.auth,
+            epoch,
+            &method,
+            response,
+            deferred_refresh,
+        );
     }
 
     if status.is_success()
@@ -2068,7 +2153,13 @@ async fn proxy_upstream(
                 Body::from_stream(stream)
             })
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-        return guard_response(&state.auth, epoch, &method, response);
+        return guard_response_with_refresh(
+            &state.auth,
+            epoch,
+            &method,
+            response,
+            deferred_refresh,
+        );
     }
 
     let mut payload = Vec::new();
@@ -2119,11 +2210,19 @@ async fn proxy_upstream(
         && target.starts_with("/api/")
         && state.auth.snapshot().signed_in
     {
-        trigger_auth_refresh(state, epoch);
+        deferred_refresh.get_or_insert_with(|| DeferredAuthRefresh {
+            state: Arc::clone(state),
+            epoch,
+            notify_changed: false,
+        });
     } else if method == Method::GET && is_me_route && status == StatusCode::OK {
         if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&payload) {
             if doc.get("user").is_some_and(|u| u.is_null()) && state.auth.snapshot().signed_in {
-                trigger_auth_refresh(state, epoch);
+                deferred_refresh.get_or_insert_with(|| DeferredAuthRefresh {
+                    state: Arc::clone(state),
+                    epoch,
+                    notify_changed: false,
+                });
             }
         }
     } else if method == Method::POST
@@ -2161,7 +2260,7 @@ async fn proxy_upstream(
         .map(|(k, v)| (k.as_str(), v.clone()))
         .collect();
     let response = build_response(&method, status, &content_type, payload, &refs);
-    guard_response(&state.auth, epoch, &method, response)
+    guard_response_with_refresh(&state.auth, epoch, &method, response, deferred_refresh)
 }
 
 #[cfg(test)]
@@ -2420,7 +2519,7 @@ mod tests {
         .unwrap();
         let epoch = auth.generation();
         let body = Body::from_stream(futures_util::stream::iter(
-            [b'a', b'b'].map(|b| Ok::<_, std::io::Error>(Bytes::from(vec![b]))),
+            (*b"ab").map(|b| Ok::<_, std::io::Error>(Bytes::from(vec![b]))),
         ));
         let response = guard_response(&auth, epoch, &Method::GET, Response::new(body));
         let mut stream = response.into_body().into_data_stream();
@@ -3129,5 +3228,420 @@ mod tests {
         let text = resp.text().await.unwrap();
         assert!(text.contains("event: stage"));
         assert!(text.contains("event: done"));
+    }
+
+    #[tokio::test]
+    async fn non_assets_spa_static_file_uses_no_cache_and_cookie_rotation_notifies_auth_changed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let upstream_app = Router::new()
+            .route(
+                "/api/rotate",
+                axum::routing::get(|| async {
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::SET_COOKIE, "osl_session=rotated_token; Path=/")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(r#"{"ok":true}"#))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/api/me",
+                axum::routing::get(|| async {
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            r#"{"user":{"id":1,"osu_id":1,"username":"u","avatar":null,"role":"user","status":"active"}}"#,
+                        ))
+                        .unwrap()
+                }),
+            );
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(upstream_listener, upstream_app).await.unwrap();
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let origin_url = reqwest::Url::parse(&format!("http://{}", upstream_addr)).unwrap();
+        let auth = AuthManager::new(temp.path().to_path_buf(), origin_url).unwrap();
+        auth.absorb_set_cookies(["osl_session=initial_token; Path=/"])
+            .unwrap();
+        let auth_events = Arc::new(AtomicUsize::new(0));
+        let auth_events_cb = Arc::clone(&auth_events);
+        let cache = Arc::new(LocalSoundCache::load(
+            temp.path().join("cache.json"),
+            temp.path().join("hs"),
+        ));
+        let server = start_local_server(
+            0,
+            temp.path().to_path_buf(),
+            temp.path().join("MidiTimbres"),
+            temp.path().join("hs"),
+            auth,
+            String::new(),
+            String::new(),
+            String::new(),
+            cache,
+            Arc::new(|rel| {
+                if rel == "manifest.webmanifest" {
+                    Some((b"{}".to_vec(), "application/manifest+json".into()))
+                } else {
+                    None
+                }
+            }),
+            Arc::new(move || {
+                auth_events_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .await
+        .unwrap();
+
+        let client = reqwest::Client::new();
+        let manifest_resp = client
+            .get(format!("{}/manifest.webmanifest", server.origin()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(manifest_resp.status(), StatusCode::OK);
+        assert_eq!(
+            manifest_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+
+        let rotate_resp = client
+            .get(format!("{}/api/rotate", server.origin()))
+            .header("Origin", server.origin())
+            .header(
+                "Cookie",
+                format!("hsb_local_token={}", server.session_token),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rotate_resp.status(), StatusCode::OK);
+        assert!(
+            auth_events.load(Ordering::SeqCst) >= 1,
+            "cookie rotation must notify frontend via on_auth_changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn range_request_exceeding_max_disk_serve_bytes_is_rejected_with_413() {
+        let temp = tempfile::tempdir().unwrap();
+        let big = temp.path().join("huge.bin");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len((MAX_DISK_SERVE_BYTES as u64) + 1024).unwrap();
+        drop(file);
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            header::RANGE,
+            format!("bytes=0-{}", MAX_DISK_SERVE_BYTES).parse().unwrap(),
+        );
+        let resp = serve_disk_file(&Method::GET, &big, &headers, "no-store", false).await;
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn cookie_rotation_defers_auth_refresh_until_delayed_response_body_completes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let me_calls = Arc::new(AtomicUsize::new(0));
+        let me_calls_srv = Arc::clone(&me_calls);
+        let me_done = Arc::new(tokio::sync::Notify::new());
+        let me_done_srv = Arc::clone(&me_done);
+        let me_calls_body = Arc::clone(&me_calls);
+        let upstream_app = Router::new()
+            .route(
+                "/api/rotate-slow",
+                axum::routing::get(move || {
+                    let me_calls_body = Arc::clone(&me_calls_body);
+                    async move {
+                        let stream = futures_util::stream::unfold(0u8, move |step| {
+                            let me_calls_body = Arc::clone(&me_calls_body);
+                            async move {
+                                match step {
+                                    0 => Some((Ok::<Bytes, std::io::Error>(Bytes::from_static(b"chunk1-")), 1)),
+                                    1 => {
+                                        tokio::time::sleep(Duration::from_millis(80)).await;
+                                        // Refresh must not have fired while response body is still streaming.
+                                        let seen = me_calls_body.load(Ordering::SeqCst);
+                                        let tail = format!("chunk2(me={seen})");
+                                        Some((Ok::<Bytes, std::io::Error>(Bytes::from(tail)), 2))
+                                    }
+                                    _ => None,
+                                }
+                            }
+                        });
+                        axum::response::Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::SET_COOKIE, "osl_session=rotated_slow; Path=/")
+                            .header(header::CONTENT_TYPE, "text/plain")
+                            .body(Body::from_stream(stream))
+                            .unwrap()
+                    }
+                }),
+            )
+            .route(
+                "/api/me",
+                axum::routing::get(move || {
+                    let me_calls_srv = Arc::clone(&me_calls_srv);
+                    let me_done_srv = Arc::clone(&me_done_srv);
+                    async move {
+                        me_calls_srv.fetch_add(1, Ordering::SeqCst);
+                        me_done_srv.notify_waiters();
+                        axum::response::Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(
+                                r#"{"user":{"id":42,"osu_id":42,"username":"rot","avatar":null,"role":"user","status":"active"}}"#,
+                            ))
+                            .unwrap()
+                    }
+                }),
+            );
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_task = tokio::spawn(async move {
+            axum::serve(upstream_listener, upstream_app).await.unwrap();
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let origin_url = reqwest::Url::parse(&format!("http://{}", upstream_addr)).unwrap();
+        let auth = AuthManager::new(temp.path().to_path_buf(), origin_url).unwrap();
+        auth.absorb_set_cookies(["osl_session=initial_slow; Path=/"])
+            .unwrap();
+        let cache = Arc::new(LocalSoundCache::load(
+            temp.path().join("cache.json"),
+            temp.path().join("hs"),
+        ));
+        let server = start_local_server(
+            0,
+            temp.path().to_path_buf(),
+            temp.path().join("MidiTimbres"),
+            temp.path().join("hs"),
+            auth.clone(),
+            String::new(),
+            String::new(),
+            String::new(),
+            cache,
+            Arc::new(|_| None),
+            Arc::new(|| {}),
+        )
+        .await
+        .unwrap();
+
+        let client = reqwest::Client::new();
+        let resp = client
+            .get(format!("{}/api/rotate-slow", server.origin()))
+            .header("Origin", server.origin())
+            .header(
+                "Cookie",
+                format!("hsb_local_token={}", server.session_token),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let text = resp.text().await.unwrap();
+        assert_eq!(text, "chunk1-chunk2(me=0)");
+
+        // After the response completes, background /api/me refresh must run and populate user.
+        if me_calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::timeout(Duration::from_secs(2), me_done.notified())
+                .await
+                .expect("deferred /api/me refresh should run after response completes");
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while auth.snapshot().user.is_none() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            auth.snapshot()
+                .user
+                .as_ref()
+                .and_then(|u| u.get("id"))
+                .and_then(|v| v.as_i64()),
+            Some(42)
+        );
+        upstream_task.abort();
+    }
+
+    #[tokio::test]
+    async fn real_logout_during_delayed_body_still_aborts_response_with_401() {
+        use tokio::sync::oneshot;
+        let (chunk1_tx, chunk1_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let gate = Arc::new(tokio::sync::Mutex::new(Some((chunk1_tx, release_rx))));
+        let upstream_app = Router::new().route(
+            "/api/slow-secret",
+            axum::routing::get(move || {
+                let gate = Arc::clone(&gate);
+                async move {
+                    let pair = gate.lock().await.take();
+                    let stream = futures_util::stream::unfold(
+                        (0u8, pair),
+                        move |(step, mut pair)| async move {
+                            match step {
+                                0 => Some((
+                                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b"part1")),
+                                    (1, pair),
+                                )),
+                                1 => {
+                                    if let Some((tx, rx)) = pair.take() {
+                                        let _ = tx.send(());
+                                        let _ = rx.await;
+                                    }
+                                    Some((
+                                        Ok::<Bytes, std::io::Error>(Bytes::from_static(b"part2")),
+                                        (2, None),
+                                    ))
+                                }
+                                _ => None,
+                            }
+                        },
+                    );
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/plain")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            }),
+        );
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let upstream_task = tokio::spawn(async move {
+            axum::serve(upstream_listener, upstream_app).await.unwrap();
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let origin_url = reqwest::Url::parse(&format!("http://{}", upstream_addr)).unwrap();
+        let auth = AuthManager::new(temp.path().to_path_buf(), origin_url).unwrap();
+        auth.absorb_set_cookies(["osl_session=active_sess; Path=/"])
+            .unwrap();
+        let initial_gen = auth.generation();
+        let cache = Arc::new(LocalSoundCache::load(
+            temp.path().join("cache.json"),
+            temp.path().join("hs"),
+        ));
+        let server = start_local_server(
+            0,
+            temp.path().to_path_buf(),
+            temp.path().join("MidiTimbres"),
+            temp.path().join("hs"),
+            auth.clone(),
+            String::new(),
+            String::new(),
+            String::new(),
+            cache,
+            Arc::new(|_| None),
+            Arc::new(|| {}),
+        )
+        .await
+        .unwrap();
+
+        let client = reqwest::Client::new();
+        let url = format!("{}/api/slow-secret", server.origin());
+        let origin = server.origin();
+        let cookie = format!("hsb_local_token={}", server.session_token);
+        let req_task = tokio::spawn(async move {
+            client
+                .get(url)
+                .header("Origin", origin)
+                .header("Cookie", cookie)
+                .send()
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(Duration::from_secs(2), chunk1_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(auth.clear_if_current(initial_gen).unwrap().is_some());
+        let _ = release_tx.send(());
+        let resp = req_task.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        upstream_task.abort();
+    }
+
+    #[tokio::test]
+    async fn head_and_non_document_requests_do_not_trigger_document_lookup_side_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let origin_url = reqwest::Url::parse("https://hitsoundbox.com").unwrap();
+        let auth = AuthManager::new(temp.path().to_path_buf(), origin_url).unwrap();
+        let cache = Arc::new(LocalSoundCache::load(
+            temp.path().join("cache.json"),
+            temp.path().join("hs"),
+        ));
+        let doc_hits = Arc::new(AtomicU64::new(0));
+        let asset_hits = Arc::new(AtomicU64::new(0));
+        let doc_hits_cb = Arc::clone(&doc_hits);
+        let asset_hits_cb = Arc::clone(&asset_hits);
+        let server = start_local_server(
+            0,
+            temp.path().to_path_buf(),
+            temp.path().join("MidiTimbres"),
+            temp.path().join("hs"),
+            auth,
+            String::new(),
+            String::new(),
+            String::new(),
+            cache,
+            Arc::new(move |rel| {
+                if rel == "index.html" {
+                    asset_hits_cb.fetch_add(1, Ordering::SeqCst);
+                    return Some((
+                        b"<html><head></head><body>asset</body></html>".to_vec(),
+                        "text/html; charset=utf-8".into(),
+                    ));
+                }
+                None
+            }),
+            Arc::new(|| {}),
+        )
+        .await
+        .unwrap();
+        server.set_document_lookup(Arc::new(move |_rel| {
+            doc_hits_cb.fetch_add(1, Ordering::SeqCst);
+            Some((
+                b"<html><head></head><body>doc</body></html>".to_vec(),
+                "text/html; charset=utf-8".into(),
+            ))
+        }));
+
+        let client = reqwest::Client::new();
+        let url = format!("{}/", server.origin());
+
+        let head_resp = client.head(&url).send().await.unwrap();
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(doc_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(asset_hits.load(Ordering::SeqCst), 1);
+
+        let fetch_resp = client
+            .get(&url)
+            .header("Sec-Fetch-Dest", "empty")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fetch_resp.status(), StatusCode::OK);
+        assert_eq!(doc_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(asset_hits.load(Ordering::SeqCst), 2);
+
+        let nav_resp = client
+            .get(&url)
+            .header("Sec-Fetch-Dest", "document")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(nav_resp.status(), StatusCode::OK);
+        assert_eq!(
+            nav_resp.text().await.unwrap(),
+            "<html><head></head><body>doc</body></html>"
+        );
+        assert_eq!(doc_hits.load(Ordering::SeqCst), 1);
     }
 }

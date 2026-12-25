@@ -49,7 +49,7 @@ pub(crate) fn canonical_local(path: &Path) -> Result<PathBuf, String> {
             return Err("路径目标不是本地磁盘文件".into());
         }
         let text = resolved.to_str().ok_or("无效的本地路径")?;
-        return Ok(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text)));
+        Ok(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text)))
     }
     #[cfg(not(windows))]
     Ok(resolved)

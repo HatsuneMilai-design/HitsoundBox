@@ -20,6 +20,7 @@ import { installDesktopShortcutGuard } from './lib/desktopShortcutGuard';
 import './App.css';
 import { createEditorTransferApi } from './editor/cloud/transferApi';
 import { clearTransferRequest, requestOpenTransfer } from './editor/cloud/transferInbox';
+import { requestLeave } from './lib/leaveGuard';
 import { clearWorkshopEdit } from './workshop/libraryRequest';
 import { resolveLoginErrorMessage } from './lib/loginError';
 import { DesktopShell } from './desktop/DesktopShell';
@@ -218,8 +219,12 @@ function MainApp() {
             userId={transferUserId}
             api={transferApi}
             onAccept={(transfer) => {
-              requestOpenTransfer(transfer.id, transferUserId);
-              useStore.getState().setView('editor');
+              const openTransfer = () => {
+                useStore.getState().setView('editor');
+                requestOpenTransfer(transfer.id, transferUserId);
+              };
+              if (useStore.getState().view === 'editor') openTransfer();
+              else requestLeave(openTransfer);
             }}
           />
         </Suspense>

@@ -27,6 +27,7 @@ export const TOPBAR_ALLOWED = ['back', 'menus', 'beatmap-link', 'fullscreen', 'e
 export type FileMenuItemId =
   | 'file.save'
   | 'file.save-cloud'
+  | 'file.local-history'
   | 'file.history'
   | 'file.send'
   | 'file.inbox'
@@ -58,6 +59,7 @@ export type FeatureMenuItemId =
   | 'feature.distance-snap'
   | 'feature.quick-hitsound'
   | 'feature.bookmark-toggle'
+  | 'feature.mapset-tools'
   | 'feature.live-broadcast'
   | 'feature.live-join';
 export type HelpMenuItemId = 'help.shortcuts' | 'help.guide' | 'help.changelog';
@@ -103,6 +105,7 @@ export const EDITOR_MENUS: EditorMenuDef[] = [
     items: [
       { id: 'file.save', label: '保存', desc: '存到本机（客户端支持选择 Hitsound 客户端或源路径）' },
       { id: 'file.save-cloud', label: '保存到云端', desc: '手动上传当前版本到云端历史记录' },
+      { id: 'file.local-history', label: '缓存图谱', desc: '浏览、切换与清理本机缓存的图谱（保存后同步写入 Songs 目录）', dynamic: true },
       { id: 'file.history', label: '云端图谱', desc: '浏览已上传到云端的图谱与历史版本', dynamic: true },
       { id: 'file.send', label: '发送给玩家', desc: '发送一份云端保存的版本' },
       { id: 'file.inbox', label: '收到的地图', desc: '接收或拒收玩家发送的地图' },
@@ -169,6 +172,7 @@ export const EDITOR_MENUS: EditorMenuDef[] = [
       { id: 'feature.grid-spacing', label: '切换网格间距' },
       { id: 'feature.distance-snap', label: '固定间距吸附（DS）', checkable: true },
       { id: 'feature.bookmark-toggle', label: '添加/移除当前书签', separatorBefore: true },
+      { id: 'feature.mapset-tools', label: '图集工具与自检…', separatorBefore: true },
       { id: 'feature.live-broadcast', label: '开始直播', checkable: true, separatorBefore: true },
       { id: 'feature.live-join', label: '加入直播间…' },
     ],
@@ -291,6 +295,8 @@ export function menuItemDisabledReason(id: MenuItemId, s: MenuState): string | n
       if (!s.hasContent) return '还没有谱面（先导入 .osz / .osu）';
       if (s.liveActive && !s.liveIsHost) return '正在观看他人直播，不能修改谱面设置';
       return null;
+    case 'feature.mapset-tools':
+      return s.hasContent ? null : '还没有谱面（先导入 .osz / .osu）';
     case 'file.beatmap-files':
       return s.hasContent ? null : '还没有谱面文件（先导入 .osz / .osu）';
     default:

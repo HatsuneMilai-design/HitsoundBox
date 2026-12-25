@@ -64,10 +64,11 @@ describe('renderHeadersFile（dist/_headers）', () => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) expect(lines).toContain(`${k}: ${v}`);
   });
 
-  it('带哈希的 /assets/* 一年不可变；fonts / samples 一天；不含 Set-Cookie 之类的动态头', () => {
+  it('带哈希的 /assets/* 一年不可变；fonts / samples 一天；/sw.js 显式 no-cache；不含 Set-Cookie 之类的动态头', () => {
     expect(block('/assets/*')).toContain('Cache-Control: public, max-age=31536000, immutable');
     expect(block('/fonts/*')).toContain('Cache-Control: public, max-age=86400');
     expect(block('/samples/*')).toContain('Cache-Control: public, max-age=86400');
+    expect(block('/sw.js')).toContain('Cache-Control: no-cache');
     expect(text).not.toMatch(/Set-Cookie/i);
     expect(text.endsWith('\n')).toBe(true);
   });

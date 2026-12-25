@@ -242,10 +242,11 @@ export const useDesktopStore = create<DesktopState>()((set) => ({
   beatmapSortBy: initialBeatmapPrefs.sortBy,
   beatmapMyMapsOnly: Boolean(initialBeatmapPrefs.myMapsOnly),
 
-  setBootstrap: (info) => {
+  setBootstrap: (info) => set((s) => {
     const settings = normalizeSettings(info.settings);
-    set({ ready: true, bootstrap: { ...info, settings }, settings, auth: info.auth });
-  },
+    const auth = info.auth.generation >= s.auth.generation ? info.auth : s.auth;
+    return { ready: true, bootstrap: { ...info, settings }, settings, auth };
+  }),
   setSettings: (settings) => set((s) => {
     const folderChanged =
       (s.beatmapSource === 'songs' && s.settings.localSongsFolder !== settings.localSongsFolder) ||
@@ -255,7 +256,7 @@ export const useDesktopStore = create<DesktopState>()((set) => ({
       settings: normalizeSettings(settings),
     };
   }),
-  setAuth: (auth) => set({ auth }),
+  setAuth: (auth) => set((s) => (auth.generation < s.auth.generation ? s : { auth })),
   setSidebarExpanded: (sidebarExpanded) => set({ sidebarExpanded }),
   setLoginModalOpen: (loginModalOpen) => set({ loginModalOpen }),
   setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),

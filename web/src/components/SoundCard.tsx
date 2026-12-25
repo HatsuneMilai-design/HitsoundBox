@@ -6,7 +6,7 @@ import { recordPlay } from '@/lib/playStats';
 import { LazySoundAudio } from '@/lib/audio/lazySoundAudio';
 import { claimAudition } from '@/lib/audio/auditionGate';
 import { musicDucking } from '@/lib/audio/musicDucking';
-import { formatBytes, formatDuration } from '@/lib/format';
+import { formatBytes } from '@/lib/format';
 import { STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '@/lib/officialStable';
 import { FavoriteButton } from '@/components/social/widgets';
 import { Download, Loader2, Play, Pause, SlidersHorizontal, Tag } from 'lucide-react';
@@ -20,6 +20,11 @@ interface SoundCardProps {
   sound: SoundEntry;
   /** 收藏侧栏复用试听与下载逻辑，只调整行内布局。 */
   favorite?: { targetId: string; libraryName: string | null; onOpen: () => void; onChange: (favorited: boolean) => void };
+}
+
+function clampMediaVolume(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.max(0, Math.min(1, value));
 }
 
 export default function SoundCard({ sound, favorite }: SoundCardProps) {
@@ -85,7 +90,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
         if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = URL.createObjectURL(blob);
         media.src = objectUrlRef.current;
-        media.volume = useStore.getState().volume * rec.normGain;
+        media.volume = clampMediaVolume(useStore.getState().volume * rec.normGain);
         media.load();
       },
     });
@@ -103,13 +108,14 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
       // 播放请求留在全站状态里；卡片卸载（离开首页、列表滚出）后再挂载会把它当成新请求重播，故一并撤销。
       useStore.getState().clearPlayRequest(myKey);
     };
-    // sound 的音源身份由 myKey 决定，元数据变化不应重建音源。
+    // sound 的音源身份由 myKey / sourceKey 决定，元数据变化不应重建音源。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [myKey, setPlayingPath, audioActive]);
+  }, [myKey, sourceKey, setPlayingPath, audioActive]);
 
   useEffect(() => {
     if (playingPath !== myKey) {
       mediaRef.current?.pause();
+      setLoading(false);
       musicDucking.releaseDuck(`sound-card:${myKey}`);
     }
   }, [playingPath, myKey]);
@@ -122,6 +128,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     if (!media || !audio) return;
     lastReqTs.current = reqTs;
     let live = true;
+    const duckAbort = new AbortController();
     const current = () => {
       const state = useStore.getState();
       return live && audioRef.current === audio && state.playingPath === myKey
@@ -134,12 +141,12 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     claimAudition('sound-card', () => useStore.getState().setPlayingPath(null));
     setPlayingPath(myKey);
     const duckToken = `sound-card:${myKey}`;
-    void Promise.all([audio.load(), musicDucking.requestDuck(duckToken)]).then(async ([record]) => {
+    void Promise.all([audio.load(), musicDucking.requestDuck(duckToken, duckAbort.signal)]).then(async ([record]) => {
       if (!record || !current()) {
         musicDucking.releaseDuck(duckToken);
         return;
       }
-      media.volume = useStore.getState().volume * normGainRef.current;
+      media.volume = clampMediaVolume(useStore.getState().volume * normGainRef.current);
       await media.play();
       if (!current()) {
         // 同一媒体元素可能已有更新的播放请求，迟到的旧 Promise 不得将它暂停。
@@ -160,6 +167,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     });
     return () => {
       live = false;
+      duckAbort.abort();
       const state = useStore.getState();
       if (state.playingPath === myKey && state.playRequest?.path !== myKey) {
         media.pause();
@@ -171,13 +179,15 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
   }, [reqTs, myKey, sound.baseUrl, sound.path, setPlayingPath, audioActive]);
 
   useEffect(() => {
-    if (mediaRef.current) mediaRef.current.volume = volume * normGainRef.current;
+    if (mediaRef.current) mediaRef.current.volume = clampMediaVolume(volume * normGainRef.current);
   }, [volume]);
 
   const togglePlay = (event: React.MouseEvent) => {
     event.stopPropagation();
     if (isPlaying) {
       mediaRef.current?.pause();
+      setLoading(false);
+      musicDucking.releaseDuck(`sound-card:${myKey}`);
       setPlayingPath(null);
       return;
     }
@@ -194,7 +204,7 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     <div
       role="button"
       tabIndex={0}
-      aria-label={`${sound.name}，${formatDuration(sound.duration)}`}
+      aria-label={sound.name}
       onClick={favorite ? undefined : () => setSelectedSound(sound)}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -235,7 +245,9 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
             if (useStore.getState().playingPath === myKey) setPlayingPath(null);
           }}
           onError={() => {
+            if (!objectUrlRef.current) return;
             musicDucking.releaseDuck(`sound-card:${myKey}`);
+            setLoading(false);
             setFailed(true);
             if (useStore.getState().playingPath === myKey) setPlayingPath(null);
           }}
@@ -265,7 +277,6 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
       </div>
       {favorite?.libraryName && <span className="profile-favorite-library-name" title={favorite.libraryName}>{favorite.libraryName}</span>}
       {!favorite && <span className="home-sound-format">{sound.format}</span>}
-      {!favorite && <span className="home-sound-duration">{formatDuration(sound.duration)}</span>}
       {!favorite && <span className="home-sound-size">{formatBytes(sound.size)}</span>}
       <div className="home-sound-actions flex shrink-0 items-center gap-1">
         {canTag && libraryId !== null && (

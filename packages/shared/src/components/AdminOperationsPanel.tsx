@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from './ui/button';
 
 type Sample = { checked:number; invalid:number[] };
@@ -26,23 +26,49 @@ export function AdminOperationsPanel({ fetchJson, openBackup }: {
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
   const [now,setNow] = useState(0);
-  const load = useCallback(async (check = false, signal?:AbortSignal) => {
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const load = useCallback(async (check = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++reqSeqRef.current;
     setBusy(true);
     setError('');
     try {
-      if (check) setSample(await fetchJson<Sample>(api,{method:'POST'}));
-      else setSample(undefined);
-      const status = await fetchJson<Status>(api,{cache:'no-store',signal});
-      if (!signal?.aborted) { setData(status); setNow(Date.now()); }
+      if (check) {
+        const nextSample = await fetchJson<Sample>(api, { method: 'POST', signal: controller.signal });
+        if (!mountedRef.current || controller.signal.aborted || seq !== reqSeqRef.current) return;
+        setSample(nextSample);
+      } else {
+        setSample(undefined);
+      }
+      const status = await fetchJson<Status>(api, { cache: 'no-store', signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted || seq !== reqSeqRef.current) return;
+      setData(status);
+      setNow(Date.now());
     } catch {
-      if (!signal?.aborted) setError('请求失败，请重新检查权限和网络。下方保留上次结果。');
-    } finally { if (!signal?.aborted) setBusy(false); }
+      if (!mountedRef.current || controller.signal.aborted || seq !== reqSeqRef.current) return;
+      setError('请求失败，请重新检查权限和网络。下方保留上次结果。');
+    } finally {
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        if (abortRef.current === controller) abortRef.current = null;
+        setBusy(false);
+      }
+    }
   }, [fetchJson]);
   useEffect(() => {
-    const c = new AbortController();
-    queueMicrotask(() => { if (!c.signal.aborted) void load(false, c.signal); });
+    mountedRef.current = true;
+    queueMicrotask(() => { if (mountedRef.current) void load(false); });
     const timer = window.setInterval(() => setNow(Date.now()),60000);
-    return () => { c.abort(); window.clearInterval(timer); };
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      window.clearInterval(timer);
+    };
   }, [load]);
   const latest = data?.runs[0];
   const report = data?.report;

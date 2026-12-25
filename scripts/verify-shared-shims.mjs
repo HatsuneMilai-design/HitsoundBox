@@ -48,6 +48,23 @@ function checkImports(source, file, sharedRoot) {
   }
 }
 
+function checkCssImports(cssText, file, sharedRoot) {
+  const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const importRe = /@import\s+(?:url\(\s*)?(?:(['"])([^'"]+)\1|([^)\s;]+))\s*\)?/g;
+  for (const match of stripped.matchAll(importRe)) {
+    const specifier = (match[2] ?? match[3] ?? '').trim();
+    if (!specifier || /^(?:https?:|data:)/i.test(specifier)) continue;
+    const clean = specifier.split(/[?#]/)[0];
+    const target = path.resolve(path.dirname(file), clean);
+    if (!/^\.\.?\//.test(specifier) || !target.startsWith(sharedRoot + path.sep)) {
+      throw new Error(`${file} imports outside shared source: ${specifier}`);
+    }
+    if (!statSync(target, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`${file} has unresolved CSS import: ${specifier}`);
+    }
+  }
+}
+
 const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
 function expectedShim(rel, target, source) {
   if (workerEntries.has(rel)) {
@@ -68,8 +85,10 @@ export function verifySharedShims(root = repoRoot) {
     const file = path.join(entry.parentPath, entry.name);
     const rel = path.relative(sharedRoot, file).split(path.sep).join('/');
     const isCss = path.extname(file) === '.css';
-    const source = isCss ? null : parse(file, readFileSync(file, 'utf8'));
+    const rawText = readFileSync(file, 'utf8');
+    const source = isCss ? null : parse(file, rawText);
     if (source) checkImports(source, file, sharedRoot);
+    else checkCssImports(rawText, file, sharedRoot);
     if (rel === 'platform/adapter.ts') continue;
     for (const app of ['desktop', 'web']) {
       const shim = path.resolve(root, app, 'src', rel);

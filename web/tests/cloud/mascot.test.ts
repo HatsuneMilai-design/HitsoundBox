@@ -9,7 +9,6 @@ import {
   apiMascotChat,
   buildPlayableSound,
   cleanMascotReplyFormatting,
-  detectSoundSearchIntent,
   expandSoundSearchQueries,
   lookupOsuPlayers,
   parseMoodReply,
@@ -389,22 +388,36 @@ describe('看板娘「十云」后端对话与工具检索', () => {
     expect(violinHits[0].entryKey).toContain('/samples/instruments/vsco-violin|');
   });
 
-  it('detectSoundSearchIntent 识别纯找音效请求并在模型偷懒编造文件名时自动补搜并返回真实卡片', async () => {
-    expect(detectSoundSearchIntent('帮我找钢琴音效')).toBe('帮我找钢琴音效');
-    expect(detectSoundSearchIntent('有没有太鼓')).toBe('有没有太鼓');
-    expect(detectSoundSearchIntent('来点军鼓')).toBe('来点军鼓');
-    expect(detectSoundSearchIntent('你好十云')).toBeNull();
-    expect(detectSoundSearchIntent('查一下玩家 mrekk')).toBeNull();
-    expect(detectSoundSearchIntent('找白金迪斯科谱面')).toBeNull();
-    expect(detectSoundSearchIntent('帮我找 crisp 音效、Freedom Dive 谱面和 HitMaker')).toBeNull();
-
+  it('模型调用 search_sounds 搜「适合当前谱面的打击音效」不被硬拦截，并在幻觉文件名时诚实替换', async () => {
     const { env } = securityDbFixture();
-    let seenToolChoice: unknown = null;
+    let step = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input) === 'https://api.deepseek.com/chat/completions') {
         const payload = JSON.parse(String(init?.body ?? '{}'));
-        seenToolChoice = payload.tool_choice;
-        // 模拟 DeepSeek 异常忽略 tool_choice 并直接幻觉输出虚假文件名
+        step += 1;
+        expect(payload.tool_choice).toBe('auto');
+        if (step === 1) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: '',
+                    tool_calls: [
+                      {
+                        id: 'call_rec_sound',
+                        type: 'function',
+                        function: { name: 'search_sounds', arguments: '{"query":"piano"}' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
         return new Response(
           JSON.stringify({
             choices: [
@@ -427,7 +440,7 @@ describe('看板娘「十云」后端对话与工具检索', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: '给我找几个钢琴音效',
+          message: '给我推荐几条适合当前谱面的打击音效',
           currentView: 'editor',
         }),
       }),
@@ -436,7 +449,6 @@ describe('看板娘「十云」后端对话与工具检索', () => {
     );
 
     expect(chatRes.status).toBe(200);
-    expect(seenToolChoice).toEqual({ type: 'function', function: { name: 'search_sounds' } });
     const json = (await chatRes.json()) as {
       reply: string;
       mood: string;
@@ -509,9 +521,7 @@ describe('看板娘「十云」后端对话与工具检索', () => {
     expect(capturedContextPrompt).toContain('42 个音效文件');
   });
 
-  it('apiMascotChat 注入完整 mapset 上下文至 <untrusted_context>、支持 lookup_ranking_criteria 工具且不误触发 search_sounds', async () => {
-    expect(detectSoundSearchIntent('帮我按 MV 查一下当前地图有哪些音效文件有没有静音')).toBeNull();
-    expect(detectSoundSearchIntent('当前地图音频码率和背景图合规吗')).toBeNull();
+  it('apiMascotChat 注入完整 mapset 上下文至 <untrusted_context> 并支持 lookup_ranking_criteria 工具', async () => {
 
     const { env } = securityDbFixture();
     let capturedSystemPrompt = '';
@@ -1195,22 +1205,7 @@ describe('十云音效与改图契约边界', () => {
     }
   }
 
-  it.each([
-    '普通', '标准', '滑条', '转盘', '菜单', '界面', '失败', '重音', '柔和', '轻柔', '电子', '合成', '日本',
-    '这首钢琴曲怎么排', '这首 piano 曲怎么排', '画一个滑条', '长度拉到400', '保存失败', '你来决定长度', '确认',
-    '找个普通方案', '推荐几个日本钢琴曲', '不要找军鼓音效', '给我讲讲什么是军鼓音效', "don't find a piano sample",
-  ])('日常、审图和改图不触发音效搜索：%s', (message) => {
-    expect(detectSoundSearchIntent(message)).toBeNull();
-  });
-
-  it.each([
-    '帮我找钢琴音效', '有没有太鼓', '来点军鼓', '给我找几个钢琴音效', '推荐点吉他采样', 'find a piano sample',
-    '帮我搜索太鼓', '能推荐几个滑条音效吗', '帮我找几个钢琴音效好吗',
-  ])('显式请求强制搜索：%s', (message) => {
-    expect(detectSoundSearchIntent(message)).toBe(message);
-  });
-
-  it('无搜索意图时，模型提到文件名也不自动补搜', async () => {
+  it('无搜索意图时，模型提到不存在的文件名会被拦截且不自动补搜', async () => {
     const result = await chat([{ content: '[mood:normal] 可以用 fake-piano.wav。' }], { message: '这首钢琴曲怎么排' });
     expect(result.status).toBe(200);
     expect(result.requests[0].tool_choice).toBe('auto');
@@ -1218,15 +1213,79 @@ describe('十云音效与改图契约边界', () => {
     expect(result.body.reply).not.toContain('fake-piano.wav');
   });
 
-  it('拒绝未请求的模型音效工具调用，并在系统提示词中明确限制', async () => {
-    const result = await chat([
-      { tool_calls: [call('search_sounds', 'unsolicited', { query: 'piano' })] },
-      { content: '先看滑条。' },
-    ]);
-    expect(result.body).not.toHaveProperty('sounds');
-    expect(result.requests[0].messages[0].content).toMatch(/未明确要求[^。]*禁止调用 `search_sounds`/u);
-    const outputs = result.requests[1].messages.filter((message) => message.role === 'tool');
-    expect(JSON.parse(outputs[0].content)).toMatchObject({ ok: false });
+  it('系统提示词要求非找音效场景不要调用 search_sounds，且严格校验布尔和 lineKind 参数', async () => {
+    const result = await chat([{ content: '先看滑条。' }]);
+    expect(result.requests[0].messages[0].content).toContain('search_sounds');
+    expect(validateEditProposalArgs({
+      title: '布尔校验',
+      summary: ['测试字符串 false'],
+      operations: [{ op: 'snap_objects', includeSliderTails: 'false', includeSpinnerEnds: 'true' }],
+    })).toMatchObject({
+      ok: true,
+      value: {
+        operations: [{ op: 'snap_objects', includeSliderTails: false, includeSpinnerEnds: true }],
+      },
+    });
+    expect(validateEditProposalArgs({
+      title: '布尔校验拒绝',
+      summary: ['非法值'],
+      operations: [{ op: 'snap_objects', includeSliderTails: 'maybe' }],
+    }).ok).toBe(false);
+    expect(validateEditProposalArgs({
+      title: 'lineKind 校验',
+      summary: ['非法值'],
+      operations: [{ op: 'edit_timing_points', action: 'delete', timeMs: 1000, lineKind: 'greens' }],
+    }).ok).toBe(false);
+    expect(validateEditProposalArgs({
+      title: 'lineKind 合法',
+      summary: ['仅删绿线'],
+      operations: [{ op: 'edit_timing_points', action: 'delete', timeMs: 1000, lineKind: 'green' }],
+    })).toMatchObject({
+      ok: true,
+      value: { operations: [{ op: 'edit_timing_points', action: 'delete', timeMs: 1000, lineKind: 'green' }] },
+    });
+  });
+
+  it('音效检索仅查公开与官方库，不向模型回传用户私有库文件路径', async () => {
+    const { sqlite, db, env } = securityDbFixture();
+    sqlite.exec(`
+      INSERT INTO users (id, osu_id, username, role, status) VALUES (71, 710071, 'PrivOwner', 'user', 'normal');
+      INSERT INTO libraries (id, owner_id, library_name, visibility, verification_status, status)
+      VALUES (701, 71, 'My Secret Pack', 'private', 'verified', 'visible');
+      INSERT INTO library_files (library_id, path, filename, category, format, size)
+      VALUES (701, 'secret/priv-only-clap.wav', 'priv-only-clap.wav', 'secret', 'wav', 1024);
+    `);
+    const tok = await createSession(db, 71);
+    let round = 0;
+    let leaked = false;
+    const fetchMock: typeof fetch = async (_input, init) => {
+      const payload = JSON.parse(String(init?.body ?? '{}'));
+      round += 1;
+      if (round === 1) {
+        return Response.json({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [call('search_sounds', 'p1', { query: 'priv-only-clap' })],
+            },
+          }],
+        });
+      }
+      leaked = JSON.stringify(payload.messages).includes('priv-only-clap.wav');
+      return Response.json({ choices: [{ message: { role: 'assistant', content: '[mood:normal] 没搜到' } }] });
+    };
+    const res = await apiMascotChat(
+      new Request('https://hitsoundbox.com/api/mascot/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: `${SESSION_COOKIE}=${tok}` },
+        body: JSON.stringify({ message: '帮我搜一下 priv-only-clap', currentView: 'library' }),
+      }),
+      { ...env, DEEPSEEK_API_KEY: 'sk-test-key' },
+      fetchMock,
+    );
+    expect(res.status).toBe(200);
+    expect(leaked).toBe(false);
   });
 
   it('多意图查询由模型主动搜过后，才允许按提及的文件名条件补搜', async () => {
@@ -1244,14 +1303,14 @@ describe('十云音效与改图契约边界', () => {
     ['ask_edit_clarification', clarification, 'clarification'],
   ] as const)('最后一轮执行 %s，收尾忽略额外工具调用并为无正文生成口语', async (name, args, field) => {
     const result = await chat([
-      ...Array.from({ length: 4 }, (_, i) => ({ tool_calls: [lookup(`lookup-${i}`)] })),
+      ...Array.from({ length: 2 }, (_, i) => ({ tool_calls: [lookup(`lookup-${i}`)] })),
       { tool_calls: [call(name, 'last', args)] },
       { content: null, tool_calls: [call('propose_osu_edit', 'over-budget', { ...proposal, title: '不应执行' })] },
     ]);
     expect(result.status).toBe(200);
-    expect(result.requests).toHaveLength(6);
-    expect(result.requests[5].tool_choice).toBe('none');
-    expect(result.requests[5].messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'last' });
+    expect(result.requests).toHaveLength(4);
+    expect(result.requests[3].tool_choice).toBe('none');
+    expect(result.requests[3].messages.at(-1)).toMatchObject({ role: 'tool', tool_call_id: 'last' });
     expect(result.body).toHaveProperty(field);
     if (field === 'editProposal') expect(result.body.editProposal.title).toBe(proposal.title);
     else expect(result.body).not.toHaveProperty('editProposal');
@@ -1420,5 +1479,89 @@ describe('十云音效与改图契约边界', () => {
     expect(validateEditProposalArgs({ ...proposal, operations }).ok).toBe(false);
   });
 
-  
+  it('A24: 封禁账号调用 apiMascotChat 与 /api/mascot/chat 显式返回 403，既不回落游客限流桶也不调用 DeepSeek', async () => {
+    const { sqlite, db, env } = securityDbFixture();
+    try {
+      sqlite.exec(`
+        INSERT INTO users (id, osu_id, username, role, status, status_reason)
+        VALUES (81, 818181, 'BannedUser', 'user', 'normal', '');
+      `);
+      const bannedToken = await createSession(db, 81);
+      sqlite.exec(`
+        UPDATE users SET status = 'banned', status_reason = 'abuse' WHERE id = 81;
+      `);
+      const fetchSpy = vi.fn(async () => {
+        throw new Error('DeepSeek must not be called for banned user');
+      });
+      const testEnv = {
+        ...env,
+        DEEPSEEK_API_KEY: 'sk-test',
+        RATE_LIMITS: 'on',
+        RATE_LIMIT_MASCOT_GUEST: '1',
+      };
+
+      // 1) 直接调用 apiMascotChat 返回 403 且不调用 DeepSeek
+      const directRes = await apiMascotChat(
+        new Request('https://hitsoundbox.com/api/mascot/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: `${SESSION_COOKIE}=${bannedToken}` },
+          body: JSON.stringify({ message: '帮我查一下' }),
+        }),
+        testEnv,
+        fetchSpy as unknown as typeof fetch,
+      );
+      expect(directRes.status).toBe(403);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // 2) 经 worker.fetch 调用同样返回 403，且不消耗同 IP 游客配额
+      const viaWorker = await worker.fetch(
+        new Request('https://hitsoundbox.com/api/mascot/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '198.51.100.81',
+            Cookie: `${SESSION_COOKIE}=${bannedToken}`,
+          },
+          body: JSON.stringify({ message: 'hi' }),
+        }),
+        testEnv,
+        { waitUntil() {} } as unknown as ExecutionContext,
+      );
+      expect(viaWorker.status).toBe(403);
+
+      // 真实游客同 IP 仍有完整 1 次额度（未配置 key 时到达处理器返回 503 而非 429）
+      const guestAfter = await worker.fetch(
+        new Request('https://hitsoundbox.com/api/mascot/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '198.51.100.81',
+          },
+          body: JSON.stringify({ message: 'hi' }),
+        }),
+        { ...testEnv, DEEPSEEK_API_KEY: '' },
+        { waitUntil() {} } as unknown as ExecutionContext,
+      );
+      expect(guestAfter.status).toBe(503);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('A24: 单请求总 DeepSeek 补全调用严格不超过上限（4 次），消除 7 次串行放大路径', async () => {
+    const result = await chat([
+      { tool_calls: [lookup('l-1')] },
+      { tool_calls: [lookup('l-2')] },
+      { tool_calls: [lookup('l-3')] },
+      { content: readyClaim, tool_calls: [lookup('l-4')] },
+      { tool_calls: [call('propose_osu_edit', 'should-not-run', proposal)] },
+      { content: 'should-not-run' },
+      { content: 'should-not-run' },
+    ]);
+    expect(result.status).toBe(200);
+    expect(result.requests.length).toBeLessThanOrEqual(4);
+    expect(result.requests.at(-1)?.tool_choice).toBe('none');
+    expect(result.body).not.toHaveProperty('editProposal');
+    expect(result.body.mood).toBe('speechless');
+  });
 });

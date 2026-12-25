@@ -483,32 +483,33 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
         )}
       </div>
 
-      {activeTab === 'analyzer' ? (
-        <TimingAnalyzerPanel
-          visible={visible}
-          rows={rows}
-          hitObjects={hitObjects}
-          selectedRedRow={singleItem?.kind === 'red' ? singleItem.row : null}
-          getAudioBuffer={getAudioBuffer}
-          audioGeneration={audioGeneration}
-          audioOffsetMs={audioOffsetMs}
-          readOnly={readOnly}
-          onAddRedTiming={(timeMs, bpm, preserveSv) => {
-            if (readOnly) return;
-            if (filter !== 'all' && filter !== 'red') setFilter('all');
-            const created = onAddTiming('red', timeMs, {
-              bpm,
-              preserveSv,
-              label: '应用测速结果',
-            });
-            if (created) pendingSelectRowRef.current = created;
-            return created;
-          }}
-          onUpdateRedTiming={(updates, label, objectChanges) => {
-            commitUpdates(updates, label, objectChanges);
-          }}
-        />
-      ) : (
+      <TimingAnalyzerPanel
+        visible={visible && activeTab === 'analyzer'}
+        rows={rows}
+        hitObjects={hitObjects}
+        selectedRedRow={singleItem?.kind === 'red' ? singleItem.row : null}
+        multiRedSelected={selectedItems.length > 1 && selectedItems.some((item) => item.kind === 'red')}
+        getAudioBuffer={getAudioBuffer}
+        audioGeneration={audioGeneration}
+        audioOffsetMs={audioOffsetMs}
+        readOnly={readOnly}
+        onAddRedTiming={(timeMs, bpm, preserveSv) => {
+          if (readOnly) return;
+          if (filter !== 'all' && filter !== 'red') setFilter('all');
+          const created = onAddTiming('red', timeMs, {
+            bpm,
+            preserveSv,
+            label: '应用测速结果',
+          });
+          if (created) pendingSelectRowRef.current = created;
+          return created;
+        }}
+        onUpdateRedTiming={(updates, label, objectChanges) => {
+          commitUpdates(updates, label, objectChanges);
+        }}
+      />
+
+      {activeTab === 'points' && (
         <>
           {/* 主体：窄屏上下堆叠，宽屏（≥520px）左右分栏 */}
           <div className="flex min-h-0 flex-1 flex-col @min-[520px]:flex-row">

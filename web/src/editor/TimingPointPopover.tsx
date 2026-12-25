@@ -164,6 +164,9 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
                 data-testid="tp-sv"
                 onPointerDown={() => props.onVolumeBegin('修改滑条速度')}
                 onPointerUp={props.onVolumeEnd}
+                onPointerCancel={props.onVolumeEnd}
+                onWheelBegin={() => props.onVolumeBegin('修改滑条速度')}
+                onWheelEnd={props.onVolumeEnd}
                 onValueChange={(nextSv) => props.onChange({ beatLength: beatLengthFromSv(clampSv(nextSv)) })}
               />
               <DecimalCommitInput
@@ -198,12 +201,16 @@ export function TimingPointPopover(props: TimingPointPopoverProps) {
               min={5}
               max={100}
               step={1}
+              wheelStep={5}
               className="min-w-0 flex-1"
               value={row.volume}
               data-testid="tp-volume"
               onPointerDown={() => props.onVolumeBegin('修改音量')}
               onPointerUp={props.onVolumeEnd}
-              onChange={(e) => props.onChange({ volume: Math.min(100, Math.max(5, Math.round(Number(e.target.value)))) })}
+              onPointerCancel={props.onVolumeEnd}
+              onWheelBegin={() => props.onVolumeBegin('修改音量')}
+              onWheelEnd={props.onVolumeEnd}
+              onValueChange={(nextVolume) => props.onChange({ volume: Math.min(100, Math.max(5, Math.round(nextVolume))) })}
             />
             <span className="w-9 text-right text-[11px] tabular-nums text-zinc-200" data-testid="tp-volume-text">
               {row.volume}%

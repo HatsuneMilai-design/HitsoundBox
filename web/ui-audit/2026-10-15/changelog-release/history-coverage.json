@@ -2,9 +2,59 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 322,
+  "publicEntries": 325,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "dual-end-full-audit-stability-and-mobile-fixes",
+      "sources": [
+        "docs/audits/FULL_AUDIT_2026-12-25.md",
+        "packages/shared/src/editor/persistence/hsbProjectArchive.ts",
+        "packages/shared/src/components/mascot/MascotWidgetCore.tsx",
+        "desktop/src-tauri/src/local_save.rs",
+        "desktop/src-tauri/src/frontend_ota.rs",
+        "desktop/src/desktop/DesktopShell.tsx",
+        "desktop/src/editor/EditorView.tsx",
+        "desktop/src/editor/beatmap/mascotEditEngine.ts",
+        "web/src/editor/beatmap/mascotEditEngine.ts",
+        "web/cloud/src/liveRoom.ts",
+        "web/cloud/src/archiveReader.ts",
+        "web/src/styles/lazer.css"
+      ],
+      "basis": "Resolved all 29 findings from the 2026-12-25 full-codebase audit across shared, desktop, Rust native, web mobile, and cloud Worker (hsb import field sanitization, local_save leading-space journal recovery, mascotEditEngine multi-step mapping, OTA boot confirmation binding, cross-account download isolation, DesktopShell close/MIDI flush, LiveRoomDO rate limiting, RAR lock fencing, live fallback retry, mascot lifecycle/confirmation, osz library slot conflict, web mobile nav/mascot/workshop fixes, and clippy cleanups).",
+      "evidence": "全站双端稳定性、安全防护与移动端体验专项修复",
+      "sourceTimestamp": "2026-12-25T16:05:00.000Z"
+    },
+    {
+      "id": "timing-analyzer-and-redline-sync-fixes",
+      "sources": [
+        "packages/shared/src/editor/timing/TimingAnalyzerPanel.tsx",
+        "packages/shared/src/editor/timing/timingPanelModel.ts",
+        "packages/shared/src/editor/timing/timingAnalyzerClient.ts",
+        "packages/shared/src/editor/TimingPointsPanel.tsx",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx"
+      ],
+      "basis": "Fixed 12 logic issues plus post-review edge cases in Timing Analyzer and red-line sync: default/guard first red line (incl. multi-select), neighbor conflict checks on plain apply, first-red lower bound, non-first red earlier-move invasion checks (incl. pre-first-red tail), negative mapped object rejection, spinner final-end & slider endTime checks, persistent tab state, reactive audioOffsetMs conversion, approximate/section warnings, safe follow-up sync preserving original baseline & slider tails, BPM float epsilon, and responsive non-Worker fallback yielding.",
+      "evidence": "修复编辑器时间点测速分析与红线同步多项逻辑问题",
+      "sourceTimestamp": "2026-12-25T07:00:00.000Z"
+    },
+    {
+      "id": "mapset-tools-dialog-and-shiyun-streamline",
+      "sources": [
+        "packages/shared/src/editor/MapsetToolsDialog.tsx",
+        "packages/shared/src/components/mascot/MascotWidgetCore.tsx",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx",
+        "desktop/src/editor/beatmap/mascotEditEngine.ts",
+        "web/src/editor/beatmap/mascotEditEngine.ts",
+        "web/cloud/src/mascot.ts",
+        "web/cloud/src/mascotEditSchema.ts"
+      ],
+      "basis": "Added native MapsetToolsDialog under Feature menu (inspect/jump, fix overlapping green lines, snap alignment, cross-difficulty sync/copy hitsounds with preview & undo), streamlined Shiyun into light bubble + unified drawer, shared mascot core across desktop/web, removed fragile desktop/backend regex interceptors, and fixed undo no-op, concurrent overwrite, account history bleed, /download whitelist, and schema validation bugs.",
+      "evidence": "新增「图集工具与自检」窗口并优化十云看板娘体验",
+      "sourceTimestamp": "2026-12-23T17:20:00.000Z"
+    },
     {
       "id": "full-audit-editor-live-desktop-hardening",
       "sources": [

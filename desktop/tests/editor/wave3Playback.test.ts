@@ -77,10 +77,11 @@ it('restores sibling difficulties when executing the current batch throws', asyn
   const history = new EditorHistory(beatmap);
   vi.spyOn(history, 'executeBatch').mockImplementation(() => { throw new Error('batch failed'); });
   const before = { kind: 'raw', text: '[Metadata]\nTitle:old\n' };
-  const saveDifficulty = vi.fn(async () => {});
+  let stored: unknown = before;
+  const saveDifficulty = vi.fn(async (_pid: string, _id: string, value: unknown) => { stored = value; });
   const params = { beatmap, history, projectId: 'p', selectedIds: [], editMode: 'objects', formatVersion: 14,
     sampleMap: {}, liveReadOnly: false, difficultySet: { currentId: 'one', entries: [{ id: 'one' }, { id: 'two' }] },
-    assetStore: { loadDifficulty: async () => before, saveDifficulty },
+    assetStore: { loadDifficulty: async () => stored, saveDifficulty },
     proposal: { title: 'sync', operations: [{ op: 'sync_metadata', fields: ['title'], targetDifficulties: 'all', overrides: { title: 'new' } }] } };
   await expect(applyMascotEditProposal(params as unknown as Parameters<typeof applyMascotEditProposal>[0])).rejects.toThrow('batch failed');
   expect(saveDifficulty).toHaveBeenCalledTimes(2);

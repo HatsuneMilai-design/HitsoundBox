@@ -40,7 +40,7 @@ export default function SoundList({ sounds, error }: SoundListProps) {
     return communityLibraries.find((library) => library.id === [...ids][0]) ?? null;
   }, [libraryScope, selectedCategory, sounds, communityLibraries]);
 
-  const [sort, setSort] = useState<'name' | 'duration' | 'size' | 'format'>('name');
+  const [sort, setSort] = useState<'name' | 'size' | 'format'>('name');
   const [pagination, setPagination] = useState({ category: selectedCategory, search, sort, count: PAGE });
   const visibleCount = pagination.category === selectedCategory && pagination.search === search && pagination.sort === sort
     ? pagination.count : PAGE;
@@ -74,7 +74,6 @@ export default function SoundList({ sounds, error }: SoundListProps) {
     });
     const byName = (a: SoundEntry, b: SoundEntry) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true });
     return [...list].sort((a, b) => {
-      if (sort === 'duration') return (b.duration ?? -1) - (a.duration ?? -1) || byName(a, b);
       if (sort === 'size') return b.size - a.size || byName(a, b);
       if (sort === 'format') return a.format.localeCompare(b.format) || byName(a, b);
       return byName(a, b);
@@ -135,7 +134,6 @@ export default function SoundList({ sounds, error }: SoundListProps) {
             title="音效列表排序"
           >
             <option value="name">文件名</option>
-            <option value="duration">时长（长→短）</option>
             <option value="size">大小（大→小）</option>
             <option value="format">格式</option>
           </AppSelect>
@@ -154,7 +152,7 @@ export default function SoundList({ sounds, error }: SoundListProps) {
           </button>
         )}
       </div>
-      <div className="home-sound-columns" aria-hidden="true"><span>音效文件</span><span>格式</span><span>时长</span><span>大小</span><span /></div>
+      <div className="home-sound-columns" aria-hidden="true"><span>音效文件</span><span>格式</span><span>大小</span><span /></div>
 
       {/* body */}
       {error ? (

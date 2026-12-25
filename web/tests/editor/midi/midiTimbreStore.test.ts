@@ -13,6 +13,7 @@ import {
   deleteMidiTimbrePack,
   downloadMidiTimbrePack,
   loadInstalledTimbreSamples,
+  releaseMidiTimbreBlobUrls,
 } from '@/editor/midi/midiTimbreStore';
 
 class FakeCache {
@@ -203,5 +204,59 @@ describe('web midiTimbreStore integrity, cleanup, and Blob URL serialization', (
     expect(first[0].url).toBe(second[0].url);
     expect(createdUrls).toHaveLength(1);
     expect(revokedUrls).toEqual([]);
+
+    releaseMidiTimbreBlobUrls();
+    expect(revokedUrls).toEqual(createdUrls);
+  });
+
+  it('serializes concurrent download and delete writes so a late download cannot resurrect deleted cache', async () => {
+    const sampleBytes = new Uint8Array([5, 6, 7, 8]);
+    const hash = await sha256Hex(sampleBytes);
+    catalogMock.loadInstrumentCatalog.mockResolvedValue({
+      version: 1,
+      packs: [
+        {
+          id: 'classical-guitar',
+          samples: [
+            {
+              file: 'e2.wav',
+              label: 'E2',
+              rootNote: 40,
+              category: '尼龙弦拨奏',
+              velocity: 64,
+              roundRobin: 1,
+              bytes: sampleBytes.byteLength,
+              duration: 1,
+              frames: 44100,
+              sampleRate: 44100,
+              channels: 2,
+              bits: 16,
+              sha256: hash,
+            },
+          ],
+          skipped: [],
+        },
+      ],
+    } as unknown as InstrumentCatalog);
+
+    let resolveFetch!: (res: Response) => void;
+    globalThis.fetch = vi.fn(
+      () => new Promise<Response>((resolve) => { resolveFetch = resolve; }),
+    ) as unknown as typeof fetch;
+
+    const dlPromise = downloadMidiTimbrePack('acoustic-guitar');
+    // Wait until fetch is initiated
+    await vi.waitFor(() => expect(resolveFetch).toBeDefined());
+
+    const delPromise = deleteMidiTimbrePack('acoustic-guitar');
+    resolveFetch(new Response(sampleBytes, { status: 200 }));
+
+    await dlPromise.catch(() => {});
+    const delState = await delPromise;
+    expect(delState.installed).toBe(false);
+    const remaining = [...fakeCache.store.keys()].filter((k) =>
+      k.startsWith('/__midi_timbre_cache__/acoustic-guitar/'),
+    );
+    expect(remaining).toEqual([]);
   });
 });

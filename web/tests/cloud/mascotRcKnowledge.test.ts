@@ -65,5 +65,9 @@ describe('osu!standard RC + MapsetVerifier 模块化知识库', () => {
     ];
     expect(filterActiveRcRules(sampleRules).some((r) => r.id === 'legacy-deprecated-rule')).toBe(false);
     expect(getRcRuleById('legacy-deprecated-rule', sampleRules)).toBeUndefined();
+
+    const noHit = searchRcKnowledge({ query: 'zzzzxyz12345' });
+    expect(noHit.matched).toBe(false);
+    expect(noHit.rules).toEqual([]);
   });
 });

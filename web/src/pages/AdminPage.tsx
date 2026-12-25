@@ -511,7 +511,10 @@ export default function AdminPage() {
               </button>
             ))}
           </nav>
-          <main data-testid="admin-content" className={adaptDevice ? "min-h-0 min-w-0 flex-1 overflow-y-auto p-4 osu-scroll" : "min-w-0 flex-1 overflow-y-auto p-4 osu-scroll"}>
+          <main
+            data-testid="admin-content"
+            className={adaptDevice ? "min-h-0 min-w-0 flex-1 overflow-y-auto p-4 pb-[calc(var(--hsb-mobile-nav-height,0px)+1rem)] osu-scroll" : "min-w-0 flex-1 overflow-y-auto p-4 pb-[calc(var(--hsb-mobile-nav-height,0px)+1rem)] osu-scroll"}
+          >
             {tab === 'dashboard' && <Dashboard />}
             {tab === 'users' && <UsersTab />}
             {tab === 'libraries' && <AdminLibraries />}

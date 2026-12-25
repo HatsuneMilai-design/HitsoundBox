@@ -130,6 +130,17 @@ function clampNum(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
 }
 
+function parseOptionalBoolean(v: unknown): boolean | 'invalid' | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') {
+    const lower = v.trim().toLowerCase();
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+  }
+  return 'invalid';
+}
+
 function parseRgbTuple(v: unknown): [number, number, number] | null {
   if (!Array.isArray(v) || v.length !== 3) return null;
   const r = finiteNumber(v[0]);
@@ -317,6 +328,10 @@ export function validateEditProposalArgs(
         if (!parsed) return { ok: false, error: `operations[${i}].sliderBorder 格式无效` };
         sliderBorder = parsed;
       }
+      const includeSliderColours = parseOptionalBoolean(item.includeSliderColours);
+      if (includeSliderColours === 'invalid') {
+        return { ok: false, error: `operations[${i}].includeSliderColours 必须是布尔值` };
+      }
       operations.push({
         op,
         ...(sourceDifficulty ? { sourceDifficulty } : {}),
@@ -324,7 +339,7 @@ export function validateEditProposalArgs(
         ...(comboColours ? { comboColours } : {}),
         ...(sliderTrackOverride !== undefined ? { sliderTrackOverride } : {}),
         ...(sliderBorder !== undefined ? { sliderBorder } : {}),
-        ...(item.includeSliderColours !== undefined ? { includeSliderColours: Boolean(item.includeSliderColours) } : {}),
+        ...(includeSliderColours !== undefined ? { includeSliderColours } : {}),
       });
       continue;
     }
@@ -404,13 +419,19 @@ export function validateEditProposalArgs(
       const targetDifficulties = parseTargetDiffs(item.targetDifficulties);
       if (!targetDifficulties) return { ok: false, error: `operations[${i}] 缺少有效的 targetDifficulties` };
       const tol = finiteNumber(item.timeToleranceMs);
+      const includeTimingPoints = parseOptionalBoolean(item.includeTimingPoints);
+      const includeObjects = parseOptionalBoolean(item.includeObjects);
+      const overwriteExisting = parseOptionalBoolean(item.overwriteExisting);
+      if (includeTimingPoints === 'invalid' || includeObjects === 'invalid' || overwriteExisting === 'invalid') {
+        return { ok: false, error: `operations[${i}] 的布尔选项必须是 true 或 false` };
+      }
       operations.push({
         op,
         ...(sourceDifficulty ? { sourceDifficulty } : {}),
         targetDifficulties,
-        includeTimingPoints: item.includeTimingPoints !== false,
-        includeObjects: item.includeObjects !== false,
-        overwriteExisting: item.overwriteExisting === true,
+        includeTimingPoints: includeTimingPoints !== false,
+        includeObjects: includeObjects !== false,
+        overwriteExisting: overwriteExisting === true,
         ...(tol !== null ? { timeToleranceMs: clampNum(tol, 1, 10) } : {}),
       });
       continue;
@@ -463,14 +484,19 @@ export function validateEditProposalArgs(
         if (divisors.length === 0) return { ok: false, error: `operations[${i}].divisors 没有合法细分` };
       }
       const tol = finiteNumber(item.toleranceMs);
+      const includeSliderTails = parseOptionalBoolean(item.includeSliderTails);
+      const includeSpinnerEnds = parseOptionalBoolean(item.includeSpinnerEnds);
+      if (includeSliderTails === 'invalid' || includeSpinnerEnds === 'invalid') {
+        return { ok: false, error: `operations[${i}] 的 includeSliderTails/includeSpinnerEnds 必须是布尔值` };
+      }
       operations.push({
         op,
         targetDifficulties,
         ...(target ? { target } : {}),
         ...(divisors ? { divisors } : {}),
         ...(tol !== null ? { toleranceMs: clampNum(tol, 1, 10) } : {}),
-        ...(item.includeSliderTails !== undefined ? { includeSliderTails: Boolean(item.includeSliderTails) } : {}),
-        ...(item.includeSpinnerEnds !== undefined ? { includeSpinnerEnds: Boolean(item.includeSpinnerEnds) } : {}),
+        ...(includeSliderTails !== undefined ? { includeSliderTails } : {}),
+        ...(includeSpinnerEnds !== undefined ? { includeSpinnerEnds } : {}),
       });
       continue;
     }
@@ -543,8 +569,13 @@ export function validateEditProposalArgs(
       const volume = finiteNumber(item.volume);
       const sampleSet =
         typeof item.sampleSet === 'string' && VALID_SAMPLE_SETS.has(item.sampleSet) ? item.sampleSet : undefined;
-      const lineKind =
-        item.lineKind === 'green' || item.lineKind === 'red' || item.lineKind === 'all' ? item.lineKind : undefined;
+      let lineKind: 'green' | 'red' | 'all' | undefined;
+      if (item.lineKind !== undefined) {
+        if (item.lineKind !== 'green' && item.lineKind !== 'red' && item.lineKind !== 'all') {
+          return { ok: false, error: `operations[${i}].lineKind 必须是 green | red | all` };
+        }
+        lineKind = item.lineKind;
+      }
       operations.push({
         op,
         action,

@@ -359,7 +359,9 @@ import {
   deleteMidiTimbrePack,
   downloadMidiTimbrePack,
   getMidiTimbreStates,
+  releaseMidiTimbreBlobUrls,
 } from './midi/midiTimbreStore';
+import { createWindowFileDropGuards, executeApprovedMascotApply } from './editorViewGuards';
 import { useMidiTrack } from './midi/useMidiTrack';
 import { resolveTimingPopover, timingMarkerKey } from './timeline/timingMarkers';
 import type { GreenLineMove } from './timeline/greenLineDrag';
@@ -382,6 +384,7 @@ import { EditorMenuBar, type EditorMenuBarHandle } from './EditorMenuBar';
 import { EditorHelpDialog } from './EditorHelpDialog';
 import { SkinDialog } from './SkinDialog';
 import { SongSetupDialog } from './SongSetupDialog';
+import { MapsetToolsDialog } from './MapsetToolsDialog';
 import { BeatmapFilesWindow } from './BeatmapFilesWindow';
 import { type CreateDifficultyMode, type SongSetupDraft, type SongSetupErrorField, type SongSetupMode } from './beatmap/songSetup';
 import { sampleFileKeyOf } from './hitsound/beatmapSamples';
@@ -658,6 +661,7 @@ export default function EditorView() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [skinOpen, setSkinOpen] = useState(false);
   const [songSetupDialog, setSongSetupDialog] = useState<{ open: boolean; mode: SongSetupMode }>({ open: false, mode: 'edit' });
+  const [mapsetToolsOpen, setMapsetToolsOpen] = useState(false);
   const [songSetupImageChoices, setSongSetupImageChoices] = useState<string[]>([]);
   const [songSetupImagePreviews, setSongSetupImagePreviews] = useState<Record<string, string>>({});
   const [beatmapFilesOpen, setBeatmapFilesOpen] = useState(false);
@@ -1103,11 +1107,16 @@ export default function EditorView() {
       setDragOverEditor(false);
       setDragOverFile(false);
     };
+    const { onDragOver, onDrop } = createWindowFileDropGuards(clearDrop);
     window.addEventListener('dragend', clearDrop);
     window.addEventListener('blur', clearDrop);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('drop', onDrop);
     return () => {
       window.removeEventListener('dragend', clearDrop);
       window.removeEventListener('blur', clearDrop);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('drop', onDrop);
     };
   }, []);
   /** 四角范围与上方变换条；高频范围变化只更新局部外部 store。 */
@@ -1760,6 +1769,7 @@ export default function EditorView() {
     listLocalProjects,
     doOpenLocalProject,
     doDeleteLocalProject,
+    doClearOtherLocalProjects,
     discardUnsaved,
     doSwitchDifficulty,
     doCreateDifficulty,
@@ -2484,7 +2494,7 @@ export default function EditorView() {
               lastFollowSeekAtRef.current = now;
             }
           }
-          if (player.audioContext?.state === 'suspended') {
+          if (player.audioContext?.state === 'suspended' || player.audioContext?.state === 'interrupted') {
             return false;
           }
         } else {
@@ -3378,8 +3388,17 @@ export default function EditorView() {
   useLayoutEffect(() => {
     wheelSlotsRef.current = wheelSlots;
   });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const timingHitObjects = useMemo(() => [...beatmap.objects], [beatmapRev]);
+  const timingHitObjects = useMemo(
+    () =>
+      derived.objects.map((d) => ({
+        id: d.object.id,
+        kind: d.object.kind,
+        time: d.object.time,
+        endTime: d.endTime,
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [beatmapRev, derived],
+  );
   // 红 / 绿线浮窗对应的线已不在谱面里（撤销删线 / 换难度）→ 关闭；只是数值变了（含撤销 / 重做）→ 浮窗显示新值。
   const timingPopoverRow = timingPopover
     ? resolveTimingPopover(beatmap, timingPopover)
@@ -5793,6 +5812,7 @@ export default function EditorView() {
       sampleCache.disconnectBus();
       midiSampler.stopAll(40);
       midiSampler.disconnectBus();
+      releaseMidiTimbreBlobUrls();
       auditioner.stopUrl();
       timingVolumeAbortRef.current?.abort();
       timingVolumeAbortRef.current = null;
@@ -5902,6 +5922,8 @@ export default function EditorView() {
   const computeEditorMascotStateRef = useRef(computeEditorMascotState);
   computeEditorMascotStateRef.current = computeEditorMascotState;
   const mascotPreviewRef = useRef<{ proposal: MascotEditProposal; context: string } | null>(null);
+  const mascotPreviewSeqRef = useRef(0);
+  const mascotApplyingRef = useRef(false);
   const mascotEditContext = () => JSON.stringify([
     true, projectIdRef.current, difficultySetRef.current?.currentId,
     history.revision, [...selection.ids].sort(), editModeRef.current,
@@ -5946,14 +5968,17 @@ export default function EditorView() {
     previewEditProposal: (proposal: MascotEditProposal) => Promise<MascotEditPreview>;
     applyEditProposal: (proposal: MascotEditProposal) => Promise<MascotEditApplyResult>;
     rollbackEdit: (token: MascotEditRollbackToken) => Promise<{ ok: boolean; message: string }>;
-    clearGeometryPreview: () => void;
+    clearGeometryPreview: (proposalId?: string) => void;
     switchToObjectsMode: () => boolean;
     triggerSave: (expectedProjectKey?: string) => Promise<boolean>;
   }>(null!);
   mascotEditApiRef.current = {
     previewEditProposal: async (proposal: MascotEditProposal) => {
       const context = mascotContextRef.current();
-      mascotPreviewRef.current = null;
+      const reqSeq = ++mascotPreviewSeqRef.current;
+      if (mascotPreviewRef.current?.proposal.id === proposal.id) {
+        mascotPreviewRef.current = null;
+      }
       const sim = await previewMascotEditProposal({
         proposal,
         beatmap: beatmap.data,
@@ -5967,46 +5992,57 @@ export default function EditorView() {
         liveReadOnly: liveReadOnlyRef.current,
         beatDivisor: divisorRef.current,
       });
-      if (context !== mascotContextRef.current()) throw new Error('谱面已变化，请重新预览。');
-      if (sim.preview.canApply) mascotPreviewRef.current = { proposal, context };
+      if (context !== mascotContextRef.current()) {
+        mascotPreviewRef.current = null;
+        throw new Error('谱面已变化，请重新预览。');
+      }
+      if (reqSeq === mascotPreviewSeqRef.current) {
+        if (sim.preview.canApply) {
+          mascotPreviewRef.current = { proposal, context };
+        } else if (mascotPreviewRef.current?.proposal.id === proposal.id) {
+          mascotPreviewRef.current = null;
+        }
+      }
       return sim.preview;
     },
-    applyEditProposal: async (proposal: MascotEditProposal) => {
-      const approved = mascotPreviewRef.current;
-      if (!approved || approved.proposal !== proposal || approved.context !== mascotContextRef.current()) {
-        return { ok: false as const, error: '谱面或选区已变化，请重新预览。' };
-      }
-      mascotPreviewRef.current = null;
-      const { result, rollbackRecord } = await applyMascotEditProposal({
-        isCurrent: () => approved.context === mascotContextRef.current(),
+    applyEditProposal: async (proposal: MascotEditProposal) =>
+      executeApprovedMascotApply({
         proposal,
-        beatmap,
-        history,
-        difficultySet: difficultySetRef.current,
-        projectId: projectIdRef.current ?? currentProjectId,
-        assetStore,
-        formatVersion: derived.formatVersion,
-        sampleMap: sampleMapRef.current,
-        selectedIds: [...selection.ids],
-        editMode: editModeRef.current,
-        liveReadOnly: liveReadOnlyRef.current,
-        beatDivisor: divisorRef.current,
-        onDifficultySetUpdate: setDifficultySet,
-        onBackgroundRefresh: refreshMascotBackground,
-      });
-      if (result.ok && rollbackRecord) {
-        mascotRollbackStoreRef.current.set(result.rollbackToken.id, rollbackRecord);
-        if (mascotRollbackStoreRef.current.size > 12) {
-          const oldestKey = mascotRollbackStoreRef.current.keys().next().value;
-          if (oldestKey) mascotRollbackStoreRef.current.delete(oldestKey);
-        }
-        setDirty(true);
-        void cacheNowRef.current();
-        bumpBeatmapFiles();
-        syncLiveHostIfNeeded();
-      }
-      return result;
-    },
+        previewRef: mascotPreviewRef,
+        applyingRef: mascotApplyingRef,
+        getCurrentContext: () => mascotContextRef.current(),
+        runApply: (isCurrent) =>
+          applyMascotEditProposal({
+            isCurrent,
+            proposal,
+            beatmap,
+            history,
+            difficultySet: difficultySetRef.current,
+            projectId: projectIdRef.current ?? currentProjectId,
+            assetStore,
+            formatVersion: derived.formatVersion,
+            sampleMap: sampleMapRef.current,
+            selectedIds: [...selection.ids],
+            editMode: editModeRef.current,
+            liveReadOnly: liveReadOnlyRef.current,
+            beatDivisor: divisorRef.current,
+            onDifficultySetUpdate: setDifficultySet,
+            onBackgroundRefresh: refreshMascotBackground,
+          }),
+        onSuccess: (result, rollbackRecord) => {
+          if (rollbackRecord) {
+            mascotRollbackStoreRef.current.set(result.rollbackToken.id, rollbackRecord);
+            if (mascotRollbackStoreRef.current.size > 12) {
+              const oldestKey = mascotRollbackStoreRef.current.keys().next().value;
+              if (oldestKey) mascotRollbackStoreRef.current.delete(oldestKey);
+            }
+            setDirty(true);
+            void cacheNowRef.current();
+            bumpBeatmapFiles();
+            syncLiveHostIfNeeded();
+          }
+        },
+      }),
     rollbackEdit: async (token: MascotEditRollbackToken) => {
       const record = mascotRollbackStoreRef.current.get(token.id);
       if (!record) return { ok: false, message: '没有找到对应的撤销快照，可能已被清理或已撤销。' };
@@ -6033,8 +6069,16 @@ export default function EditorView() {
       syncLiveHostIfNeeded();
       return res;
     },
-    clearGeometryPreview: () => {
-      mascotPreviewRef.current = null;
+    clearGeometryPreview: (proposalId?: string) => {
+      if (!proposalId) {
+        mascotPreviewSeqRef.current += 1;
+        mascotPreviewRef.current = null;
+        return;
+      }
+      if (mascotPreviewRef.current?.proposal.id === proposalId) {
+        mascotPreviewSeqRef.current += 1;
+        mascotPreviewRef.current = null;
+      }
     },
     switchToObjectsMode: () => {
       setEditMode('objects');
@@ -6054,6 +6098,7 @@ export default function EditorView() {
       seekToTime: (ms, objectId) => mascotSeekRef.current(ms, objectId),
       openHelp: () => setHelpOpen(true),
       openAddSample: (key, name) => mascotAddSampleRef.current(key, name),
+      openMapsetTools: () => setMapsetToolsOpen(true),
       readMapsetSnapshot: (query?: string) => mascotReadMapsetRef.current(query),
       getLiveState: () => computeEditorMascotStateRef.current(true),
       getContextKey: () => mascotContextRef.current(),
@@ -6075,11 +6120,12 @@ export default function EditorView() {
       previewEditProposal: (proposal) => mascotEditApiRef.current.previewEditProposal(proposal),
       applyEditProposal: (proposal) => mascotEditApiRef.current.applyEditProposal(proposal),
       rollbackEdit: (token) => mascotEditApiRef.current.rollbackEdit(token),
-      clearGeometryPreview: () => mascotEditApiRef.current.clearGeometryPreview(),
+      clearGeometryPreview: (proposalId?: string) => mascotEditApiRef.current.clearGeometryPreview(proposalId),
       switchToObjectsMode: () => mascotEditApiRef.current.switchToObjectsMode(),
       triggerSave: (expectedProjectKey?: string) => mascotEditApiRef.current.triggerSave(expectedProjectKey),
     });
     return () => {
+      mascotPreviewSeqRef.current += 1;
       mascotPreviewRef.current = null;
       registerEditorMascotControls(null);
       publishEditorMascotState({ active: false, beatmapKey: '', difficultyId: '', difficultyVersion: '', issues: [] });
@@ -6100,6 +6146,7 @@ export default function EditorView() {
   const lastMascotDiffKeyRef = useRef('');
   const mascotDiffId = difficultySet?.currentId ?? '';
   useEffect(() => {
+    mascotPreviewSeqRef.current += 1;
     mascotPreviewRef.current = null;
   }, [currentProjectId, mascotDiffId]);
   useEffect(() => {
@@ -6248,6 +6295,7 @@ export default function EditorView() {
     'feature.grid-spacing': cyclePositionGridSpacing,
     'feature.distance-snap': toggleDistanceSnap,
     'feature.bookmark-toggle': doToggleBookmark,
+    'feature.mapset-tools': () => setMapsetToolsOpen(true),
     'feature.live-broadcast': toggleLiveBroadcast,
     'feature.live-join': () => setJoinLiveOpen(true),
     'help.shortcuts': () => setShortcutsOpen(true),
@@ -6308,6 +6356,7 @@ export default function EditorView() {
           onDelete={(pid) => {
             void doDeleteLocalProject(pid).then(() => refreshLocalProjects());
           }}
+          onClearOthers={() => doClearOtherLocalProjects().finally(() => { void refreshLocalProjects(); })}
         />
       );
     }
@@ -7670,6 +7719,30 @@ export default function EditorView() {
         onJoin={requestLiveJoin}
       />
       <WebSettingsDialog open={webSettingsOpen} onOpenChange={setWebSettingsOpen} />
+      <MapsetToolsDialog
+        open={mapsetToolsOpen}
+        onClose={() => setMapsetToolsOpen(false)}
+        currentDifficultyVersion={beatmap.data.metadata.version || 'Current'}
+        difficulties={
+          difficultySet
+            ? difficultySet.entries.map((entry) => ({
+                id: entry.id,
+                version: entry.version,
+                mode: entry.mode,
+                isCurrent: entry.id === difficultySet.currentId,
+              }))
+            : [{ id: 'current', version: beatmap.data.metadata.version || 'Current', mode: 0, isCurrent: true }]
+        }
+        issues={mapsetToolsOpen ? computeEditorMascotStateRef.current(true).issues : []}
+        editMode={editMode}
+        selectedCount={selection.size}
+        liveReadOnly={liveReadOnlyRef.current}
+        onJumpToIssue={(ms, objectId) => mascotSeekRef.current(ms, objectId)}
+        onSwitchToObjectsMode={() => mascotEditApiRef.current.switchToObjectsMode()}
+        onPreviewProposal={(proposal) => mascotEditApiRef.current.previewEditProposal(proposal)}
+        onApplyProposal={(proposal) => mascotEditApiRef.current.applyEditProposal(proposal)}
+        onRollbackEdit={(token) => mascotEditApiRef.current.rollbackEdit(token)}
+      />
       <SendMapDialog key={cloudUserId ?? 'guest'} open={sendOpen} onClose={() => setSendOpen(false)} api={transferApi} cloudApi={cloudApi} saves={cloudSaves} error={cloudError}
         userId={cloudUserId} currentFileKey={projectIdRef.current} onRefresh={() => void refreshCloudSaves()} onLoadMore={loadMoreCloudSaves} />
       <SongSetupDialog

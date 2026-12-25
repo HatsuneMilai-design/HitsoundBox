@@ -130,5 +130,10 @@ export function parseProjectFile(text: string): EditorProjectFile {
   if (cleanUnmounted.length > 0) bm.unmountedSampleKeys = cleanUnmounted;
   else delete bm.unmountedSampleKeys;
   delete bm.customSamples;
-  return p;
+  return {
+    version: p.version, name: p.name, beatmap: bm, formatVersion: p.formatVersion,
+    sampleMap: p.sampleMap, audioRef: p.audioRef, embeddedSamples: p.embeddedSamples,
+    ...(p.extraFiles === undefined ? {} : { extraFiles: p.extraFiles }),
+    difficultySet: p.difficultySet, createdAt: p.createdAt, updatedAt: p.updatedAt,
+  };
 }

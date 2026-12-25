@@ -89,7 +89,9 @@ pub fn sanitize_folder_name(raw: &str) -> String {
 
 fn is_valid_existing_folder_name(name: &str) -> bool {
     let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed != name {
+    // Existing NTFS components may start with ASCII spaces. Keep the exact
+    // spelling for both the target and its journal, and validate the remainder.
+    if trimmed.is_empty() || trimmed != name.trim_start_matches(' ') {
         return false;
     }
     if trimmed == "."
@@ -214,7 +216,7 @@ fn find_existing_folder_by_set_id(
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(".hsb-save-") || name == base {
+        if name.starts_with(".hsb-save-") || name == base || !is_valid_existing_folder_name(&name) {
             continue;
         }
         let is_prefix = name == id_str
@@ -248,6 +250,35 @@ fn find_existing_folder_by_set_id(
     None
 }
 
+fn normalize_dir_key(path: &Path) -> String {
+    let mut s = path.to_string_lossy().replace('\\', "/");
+    if let Some(stripped) = s.strip_prefix("//?/") {
+        s = stripped.to_string();
+    }
+    while s.len() > 1 && s.ends_with('/') {
+        #[cfg(windows)]
+        if s.len() == 3 && s.as_bytes()[1] == b':' {
+            break;
+        }
+        s.pop();
+    }
+    #[cfg(windows)]
+    {
+        s.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        s
+    }
+}
+
+fn paths_match_dir(a: &Path, b: &Path) -> bool {
+    if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+        return normalize_dir_key(&ca) == normalize_dir_key(&cb);
+    }
+    normalize_dir_key(a) == normalize_dir_key(b)
+}
+
 pub fn resolve_target_folder(
     songs_root: &Path,
     existing_folder_name: Option<&str>,
@@ -267,7 +298,11 @@ pub fn resolve_target_folder(
         .map(str::to_owned)
         .unwrap_or_else(|| sanitize_folder_name(suggested_folder_name));
     if let (Some(path), Some(name)) = (bound, known_name) {
-        if path.is_absolute() && path.parent() == Some(songs_root) {
+        if path.is_absolute()
+            && path
+                .parent()
+                .is_some_and(|parent| paths_match_dir(parent, songs_root))
+        {
             let target = songs_root.join(name);
             if !is_symlink_or_reparse(&target) && target.is_dir() {
                 let target_id = extract_beatmap_set_id_from_dir(&target);
@@ -1734,14 +1769,72 @@ mod tests {
 
     #[test]
     fn restores_interrupted_save_on_reopen() {
+        check_interrupted_save("Map");
+    }
+
+    #[test]
+    fn leading_space_recovery_preserves_folder_and_originals() {
+        check_interrupted_save(" 12345 Artist - Title");
+    }
+
+    #[test]
+    fn leading_space_existing_names_still_reject_invalid_components() {
+        assert!(is_valid_existing_folder_name(" 12345 Artist - Title"));
+        assert_eq!(sanitize_folder_name(" Unsubmitted Map"), "Unsubmitted Map");
+        for bad in [
+            "", "  ", ".", "..", " .", " ..", "x ", "x.", "x/y", "x\\y", "x:y", "<", ">", "\"",
+            "|", "?", "*", "\tx", "\rx", "\nx", "\x7fx", " CON.txt", "NUL", " LPT1",
+        ] {
+            assert!(!is_valid_existing_folder_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn leading_space_unsubmitted_source_saves_in_place() {
         let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("Map");
+        let map = root.path().join(" Unsubmitted Map");
+        fs::create_dir(&map).unwrap();
+        let path = map.join("a.osu");
+        fs::write(
+            &path,
+            b"[General]\nAudioFilename: a.mp3\n[Metadata]\nBeatmapSetID:-1",
+        )
+        .unwrap();
+        let digests = crate::files::pack_local_osu_with_audio(&path)
+            .unwrap()
+            .original_osu_digests;
+        let edited = b"[Metadata]\nBeatmapSetID:-1\nTitle:Edited";
+        save_beatmap_zip_to_source(
+            &root.path().join("data"),
+            root.path(),
+            &map,
+            &digests,
+            "Unsubmitted Map",
+            &make_stored_zip(&[("a.osu", edited)]),
+        )
+        .unwrap();
+        assert_eq!(fs::read(path).unwrap(), edited);
+        assert!(!root.path().join("Unsubmitted Map").exists());
+    }
+
+    fn check_interrupted_save(name: &str) {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join(name);
         let transaction = root.path().join(".hsb-save-interrupted");
         let staged = transaction.join("files");
         let originals = transaction.join("originals");
         fs::create_dir_all(&target).unwrap();
         fs::create_dir_all(&staged).unwrap();
         fs::create_dir_all(&originals).unwrap();
+        fs::write(
+            target.join("identity.osu"),
+            b"[Metadata]\nBeatmapSetID:12345",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_target_folder(root.path(), None, "Suggested", Some(12345)).unwrap(),
+            (name.to_owned(), target.clone())
+        );
         fs::write(target.join("track.osu"), b"original").unwrap();
         fs::write(target.join("notes"), b"keep").unwrap();
         fs::write(staged.join("track.osu"), b"edited").unwrap();
@@ -1750,7 +1843,7 @@ mod tests {
             (0, PathBuf::from("track.osu")),
             (1, PathBuf::from("sample.wav")),
         ];
-        let journal = pending_save(&target, &staged, "Map", &entries).unwrap();
+        let journal = pending_save(&target, &staged, name, &entries).unwrap();
         fs::write(
             transaction.join(SAVE_JOURNAL),
             serde_json::to_vec(&journal).unwrap(),
@@ -2018,5 +2111,19 @@ mod tests {
 
         let bad_con = make_stored_zip(&[("CON .osu", b"osu")]);
         assert!(save_beatmap_zip_to_folder(&songs, None, "Map", &bad_con).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_target_folder_matches_bound_parent_case_insensitively_on_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let songs_root = root.path().join("Songs");
+        let existing = songs_root.join("My Beatmap");
+        fs::create_dir_all(&existing).unwrap();
+        let swapped = existing.to_string_lossy().to_uppercase();
+        let (folder_name, target) =
+            resolve_target_folder(&songs_root, Some(&swapped), "My Beatmap", None).unwrap();
+        assert_eq!(folder_name, "MY BEATMAP");
+        assert_eq!(normalize_dir_key(&target), normalize_dir_key(&existing));
     }
 }

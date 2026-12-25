@@ -128,13 +128,14 @@ describe('顶部菜单栏（ppy 编辑器：点击弹出下拉菜单，不整页
     expect(html).toMatch(/data-testid="menu-panel-feature"[^>]*><button[^>]*data-testid="menu-item-feature\.position-grid"/);
   });
 
-  it('功能菜单（2026-10-08）= 鼠标右键快速加音效开关、位置网格、纯本地 ppy 基础书签、协同直播', () => {
+  it('功能菜单（2026-10-08）= 鼠标右键快速加音效开关、位置网格、纯本地 ppy 基础书签、图集工具与自检、协同直播', () => {
     expect(menuItemIds(menu('feature'))).toEqual([
       'feature.quick-hitsound',
       'feature.position-grid',
       'feature.grid-spacing',
       'feature.distance-snap',
       'feature.bookmark-toggle',
+      'feature.mapset-tools',
       'feature.live-broadcast',
       'feature.live-join',
     ]);
@@ -348,5 +349,11 @@ describe('menuItemDisabledReason（2026-10-08：点了也没用的菜单项灰�
     const host: MenuState = { hasContent: true, liveActive: true, liveIsHost: true };
     expect(enabled('file.new-difficulty', host)).toBe(true);
     expect(enabled('file.song-setup', host)).toBe(true);
+  });
+
+  it('功能菜单包含「图集工具与自检…」，无谱面时禁用、有谱面时可点', () => {
+    expect(menuItemIds(menu('feature'))).toContain('feature.mapset-tools');
+    expect(menuItemDisabledReason('feature.mapset-tools', blank)).toContain('还没有谱面');
+    expect(enabled('feature.mapset-tools', loaded)).toBe(true);
   });
 });

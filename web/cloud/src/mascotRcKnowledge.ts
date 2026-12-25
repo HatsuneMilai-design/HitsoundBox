@@ -128,6 +128,7 @@ export function searchRcKnowledge(
   lastReviewed: string;
   totalRules: number;
   matchedCategory: RcCategory | null;
+  matched: boolean;
   rules: RcRule[];
 } {
   const activeRules = filterActiveRcRules(rules);
@@ -187,19 +188,15 @@ export function searchRcKnowledge(
   });
 
   const hits = scored.filter((item) => item.score > 0).slice(0, limit).map((item) => item.rule);
-  const fallback =
-    hits.length > 0
-      ? hits
-      : (explicitCategory
-          ? pool
-          : activeRules.filter((r) => r.category === 'MapsetVerifier' || r.severity === 'Problem')
-        ).slice(0, limit);
+  const matched = hits.length > 0 || (!queryRaw && Boolean(explicitCategory));
+  const finalRules = hits.length > 0 ? hits : (!queryRaw && explicitCategory ? pool.slice(0, limit) : []);
 
   return {
     mode: RC_MANIFEST.mode,
     lastReviewed: RC_MANIFEST.lastReviewed,
     totalRules: activeRules.length,
     matchedCategory: explicitCategory ?? inferredCategory,
-    rules: fallback,
+    matched,
+    rules: finalRules,
   };
 }

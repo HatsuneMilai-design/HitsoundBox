@@ -24,9 +24,9 @@ import {
 import {
   appendTranscriptEntry,
   computeDragSwayDeg,
+  findDirectConfirmableProposalEntry,
   getMascotQuickChips,
   isDirectConfirmEditCommand,
-  isExplicitSoundSearchMessage,
   MAX_MASCOT_TRANSCRIPT_ITEMS,
   nextPokeReaction,
   pickDragDropLine,
@@ -47,8 +47,9 @@ import {
 } from '@/lib/mascotEditorBridge';
 
 describe('看板娘「十云」前端逻辑与八帧无残影立绘', () => {
-  it('链接白名单只放行站内安全路由和 osu.ppy.sh', () => {
+  it('链接白名单放行站内安全路由（含 /download）和 osu.ppy.sh', () => {
     expect(classifyMascotHref('/workshop')).toEqual({ href: '/workshop', external: false });
+    expect(classifyMascotHref('/download')).toEqual({ href: '/download', external: false });
     expect(classifyMascotHref('/user/7562902')).toEqual({ href: '/user/7562902', external: false });
     expect(classifyMascotHref('/?q=kick%20hard')).toEqual({ href: '/?q=kick%20hard', external: false });
     expect(classifyMascotHref('https://osu.ppy.sh/users/7562902')).toEqual({
@@ -152,20 +153,37 @@ describe('看板娘「十云」前端逻辑与八帧无残影立绘', () => {
     for (const text of ['', '确认？', '确认一下长度', '不确认', '可以先预览吗', 'confirm when ready']) {
       expect(isDirectConfirmEditCommand(text)).toBe(false);
     }
+
+    const proposal = { id: 'p1', title: '修绿线', summary: ['a'], operations: [] };
+    const pendingEntry = {
+      id: 2,
+      role: 'assistant' as const,
+      text: '好了',
+      createdAt: 2,
+      editProposal: proposal,
+      editPreview: {
+        canApply: true,
+        requiresObjectEditing: false,
+        affectedDifficulties: [],
+        affectedObjectCount: 0,
+        warnings: [],
+        focusTimeMs: null,
+      },
+      editStatus: 'pending' as const,
+    };
+    expect(findDirectConfirmableProposalEntry([pendingEntry], 'editor')).toBe(pendingEntry);
+    expect(findDirectConfirmableProposalEntry([pendingEntry], 'library')).toBeNull();
+    expect(
+      findDirectConfirmableProposalEntry(
+        [pendingEntry, { id: 3, role: 'user', text: '聊点别的', createdAt: 3 }, { id: 4, role: 'assistant', text: '好呀', createdAt: 4 }],
+        'editor',
+      ),
+    ).toBeNull();
   });
 
-  it('只在显式找音效时允许前端补搜', () => {
-    for (const text of ['帮我找钢琴音效', '有没有太鼓？', '来点军鼓', '推荐一个打击音', '试听 hitsound']) {
-      expect(isExplicitSoundSearchMessage(text)).toBe(true);
-    }
-    for (const text of ['', '钢琴音效', '这首钢琴曲怎么排', '画一个滑条', '保存失败', '你来决定长度', '确认', '审图时怎么用军鼓音效']) {
-      expect(isExplicitSoundSearchMessage(text)).toBe(false);
-    }
-    expect(isExplicitSoundSearchMessage(`找音效${'鼓'.repeat(60)}`)).toBe(false);
-  });
-
-  it.each(['不要找军鼓音效', '请不要推荐军鼓音效', '给我讲讲什么是军鼓音效'])('否定或询问说明时不允许补搜：%s', (text) => {
-    expect(isExplicitSoundSearchMessage(text)).toBe(false);
+  it('编辑器快捷芯片包含图集工具与自检入口', () => {
+    expect(getMascotQuickChips('editor', 'web').some((c) => c.kind === 'open-mapset-tools')).toBe(true);
+    expect(getMascotQuickChips('beatmaps', 'web')[0]).toMatchObject({ kind: 'desktop-action', desktopAction: 'open-beatmaps' });
   });
 
   it('八帧立绘严格只有一帧可见，每句话只切一次稳定表情不来回跳动', () => {

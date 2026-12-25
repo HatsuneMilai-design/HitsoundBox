@@ -67,6 +67,29 @@ function collectScopeBindings(node, bindings) {
   }
 }
 
+function unwrapExpression(expr) {
+  let cur = expr;
+  while (
+    cur &&
+    (ts.isParenthesizedExpression(cur) ||
+      ts.isAsExpression(cur) ||
+      ts.isTypeAssertionExpression(cur) ||
+      ts.isSatisfiesExpression(cur) ||
+      ts.isNonNullExpression(cur))
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function getPropertyNameFromAccess(node) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+    return node.argumentExpression.text;
+  }
+  return '';
+}
+
 export function scanUiSourceViolations(file, sourceText) {
   const findings = [];
   const source = ts.createSourceFile(file, sourceText, ts.ScriptTarget.Latest, true);
@@ -99,7 +122,7 @@ export function scanUiSourceViolations(file, sourceText) {
     if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
       const tagName = node.tagName.getText(source);
       if (tagName === 'select') report(node, 'Use AppSelect');
-      if (tagName === 'input') {
+      if (tagName === 'input' || tagName === 'Input') {
         for (const attr of node.attributes.properties) {
           if (ts.isJsxAttribute(attr) && attr.name.getText(source) === 'type' && attr.initializer) {
             const value = ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : attr.initializer;
@@ -147,18 +170,52 @@ export function scanUiSourceViolations(file, sourceText) {
     }
 
     if (ts.isCallExpression(node)) {
-      const callee = node.expression;
+      const callee = unwrapExpression(node.expression);
       if (ts.isIdentifier(callee) && nativeDialogs.has(callee.text) && !isLocallyBound(callee.text)) {
         report(node, 'Use ' + callee.text + 'Dialog');
       } else if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) {
-        const receiver = callee.expression.getText(source);
-        if (globalReceivers.has(receiver) && !isLocallyBound(receiver)) {
-          const name = ts.isPropertyAccessExpression(callee)
-            ? callee.name.text
-            : ts.isStringLiteralLike(callee.argumentExpression)
-              ? callee.argumentExpression.text
-              : '';
+        const receiver = unwrapExpression(callee.expression);
+        if (ts.isIdentifier(receiver) && globalReceivers.has(receiver.text) && !isLocallyBound(receiver.text)) {
+          const name = getPropertyNameFromAccess(callee);
           if (nativeDialogs.has(name)) report(node, 'Use ' + name + 'Dialog');
+        }
+      }
+    }
+
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      const init = unwrapExpression(node.initializer);
+      if (ts.isObjectBindingPattern(node.name) && ts.isIdentifier(init) && globalReceivers.has(init.text) && !isLocallyBound(init.text)) {
+        for (const el of node.name.elements) {
+          if (!ts.isBindingElement(el)) continue;
+          const propName = el.propertyName
+            ? (ts.isIdentifier(el.propertyName) || ts.isStringLiteralLike(el.propertyName) ? el.propertyName.text : '')
+            : (ts.isIdentifier(el.name) ? el.name.text : '');
+          if (nativeDialogs.has(propName)) report(el, 'Use ' + propName + 'Dialog');
+        }
+      } else if (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) {
+        const receiver = unwrapExpression(init.expression);
+        if (ts.isIdentifier(receiver) && globalReceivers.has(receiver.text) && !isLocallyBound(receiver.text)) {
+          const name = getPropertyNameFromAccess(init);
+          if (nativeDialogs.has(name)) report(node, 'Use ' + name + 'Dialog');
+        }
+      }
+    }
+
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isObjectLiteralExpression(node.left)
+    ) {
+      const rhs = unwrapExpression(node.right);
+      if (ts.isIdentifier(rhs) && globalReceivers.has(rhs.text) && !isLocallyBound(rhs.text)) {
+        for (const prop of node.left.properties) {
+          const propName =
+            ts.isShorthandPropertyAssignment(prop)
+              ? prop.name.text
+              : ts.isPropertyAssignment(prop) && (ts.isIdentifier(prop.name) || ts.isStringLiteralLike(prop.name))
+                ? prop.name.text
+                : '';
+          if (nativeDialogs.has(propName)) report(prop, 'Use ' + propName + 'Dialog');
         }
       }
     }

@@ -1,5 +1,6 @@
 /* 公共页导航沿用首页视觉；仅新日志入口在极窄屏缩短文字，不改变原按钮。 */
 .site-topbar-changelog-short { display: none; }
+.site-topbar-mobile-more-item { display: none; }
 @media (max-width: 767px) { .site-topbar-workshop-full { display: none; } }
 /* 窄屏保留统一声波标识，字标让位给导航与账号入口。 */
 @media (max-width: 767px) {
@@ -72,3 +73,14 @@
 .site-topbar .site-topbar-account:hover [data-slot="avatar"],
 .site-topbar .site-topbar-account[data-state="open"] [data-slot="avatar"] { box-shadow: 0 0 0 2px #ff85bd, 0 0 14px rgb(255 102 171 / 85%); }
 .site-topbar-guest-avatar-img { object-fit: cover; }
+
+@media (max-width: 599px) {
+  .site-topbar nav { display: none; }
+  .site-topbar .site-topbar-inner { width: calc(100% - 24px); gap: 8px; }
+  .site-topbar .site-topbar-brand > [data-brand-wordmark],
+  .site-topbar .site-topbar-brand > span { display: inline-flex; }
+  .site-topbar .site-topbar-spacer { display: block; flex: 1 1 auto; }
+  .site-topbar .site-topbar-upload > button { min-height: 44px; padding-inline: 10px; }
+  .site-topbar .site-topbar-account { min-width: 44px; min-height: 44px; justify-content: center; }
+  .site-topbar-mobile-more-item { display: flex; }
+}

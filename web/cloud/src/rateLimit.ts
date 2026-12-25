@@ -14,12 +14,12 @@
 import type { Env } from './env';
 
 /** editor = 编辑器云端保存的文件上传（2026-10-08：一次保存可能有上百个音效文件，不占普通写操作配额）。 */
-export type LimitBucket = 'write' | 'content' | 'play' | 'editor' | 'multipart' | 'search' | 'download' | 'discussionRead' | 'discussionBlob' | 'discussionInit' | 'mascotGuest' | 'mascotUser';
+export type LimitBucket = 'write' | 'content' | 'play' | 'editor' | 'multipart' | 'search' | 'download' | 'discussionRead' | 'discussionBlob' | 'discussionInit' | 'mascotGuest' | 'mascotUser' | 'auth';
 
 // play：2026-10-09 前端改为攒批（30 秒一发、一次最多 30 条），正常使用 1 分钟 2 次；120 → 10 封住刷播放数的放大空间。
 // 最大可配置单包 2000MB 共 200 片；留出重试余量，避免快网络合法上传撞限流。
 const DEFAULT_PER_MINUTE: Record<LimitBucket, number> = { write: 60, content: 10, play: 10, editor: 600, multipart: 300, search: 60, download: 10,
-  discussionRead: 120, discussionBlob: 1200, discussionInit: 10, mascotGuest: 5, mascotUser: 15 };
+  discussionRead: 120, discussionBlob: 1200, discussionInit: 10, mascotGuest: 5, mascotUser: 15, auth: 20 };
 const ENV_KEY: Record<LimitBucket, keyof Env> = {
   write: 'RATE_LIMIT_WRITE',
   content: 'RATE_LIMIT_CONTENT',
@@ -33,6 +33,7 @@ const ENV_KEY: Record<LimitBucket, keyof Env> = {
   discussionInit: 'RATE_LIMIT_DISCUSSION_INIT',
   mascotGuest: 'RATE_LIMIT_MASCOT_GUEST',
   mascotUser: 'RATE_LIMIT_MASCOT_USER',
+  auth: 'RATE_LIMIT_AUTH',
 };
 const WINDOW_SEC = 60;
 const deniedWindows = new WeakMap<D1Database, { window: number; keys: Set<string> }>();
@@ -76,6 +77,7 @@ export async function hit(env: Env, bucket: LimitBucket, who: string, now = Date
     bucket === 'download' ||
     bucket === 'mascotGuest' ||
     bucket === 'mascotUser' ||
+    bucket === 'auth' ||
     bucket.startsWith('discussion');
   const w = Math.floor(now / 1000 / WINDOW_SEC);
   const cap = limitFor(env, bucket);

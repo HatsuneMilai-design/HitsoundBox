@@ -442,8 +442,11 @@ mod windows {
                 return None;
             }
             let wide: Vec<_> = data
-                .chunks_exact(2)
-                .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
                 .take_while(|&v| v != 0)
                 .collect();
             let text = String::from_utf16(&wide).ok()?;

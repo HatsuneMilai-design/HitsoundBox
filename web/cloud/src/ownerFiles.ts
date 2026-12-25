@@ -11,7 +11,7 @@ import { maintainLibraryFile } from './adminFileCow';
 import { readBoundedBody } from './bodyLimit';
 import { AUDIO_RE } from './zipGuard';
 import { audioFileProblem, probeAudioDuration } from './audioProbe';
-import { getSetting } from './settings';
+import { allowedFormats, getSetting } from './settings';
 import type { Env } from './env';
 
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -24,10 +24,12 @@ function safeRel(raw: unknown): string | null {
   return segments.join('/');
 }
 
-function safeFilename(raw: string): string | null {
+function safeFilename(raw: string, formats?: readonly string[]): string | null {
   const name = raw.replace(/[\\/]/g, '_').replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!name || name.length > 256) return null;
-  return AUDIO_RE.test(name) ? name : null;
+  if (!AUDIO_RE.test(name)) return null;
+  if (formats && !formats.includes(extOf(name))) return null;
+  return name;
 }
 
 const extOf = (path: string) => (path.split('.').pop() ?? '').toLowerCase();
@@ -67,12 +69,13 @@ async function ownerLibrary(request: Request, env: Env, id: string): Promise<Own
   return { user: a.user, library } as const;
 }
 
-async function readFile(form: FormData, path: string): Promise<Uint8Array> {
+async function readFile(form: FormData, path: string, formats?: readonly string[]): Promise<Uint8Array> {
   const file = form.get('file');
   if (!(file instanceof File) || file.size === 0) throw fail(422, '未收到文件');
   if (file.size > MAX_BYTES) throw fail(413, '单个文件不能超过 32MB');
   const ext = extOf(path);
   if (!AUDIO_RE.test(`x.${ext}`)) throw fail(422, '只支持 wav / ogg / mp3');
+  if (formats && !formats.includes(ext)) throw fail(422, `当前只允许上传 ${formats.join(' / ')} 格式`);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const problem = audioFileProblem(ext, bytes);
   if (problem) throw fail(422, problem);
@@ -189,12 +192,13 @@ export async function apiOwnerFileAdd(request: Request, env: Env, id: string): P
     const form = await readForm(request);
     const file = form.get('file');
     if (!(file instanceof File)) throw fail(422, '未收到文件');
-    const filename = safeFilename(file.name);
-    if (!filename) throw fail(422, '只支持 wav / ogg / mp3 文件名');
+    const formats = await allowedFormats(env.DB);
+    const filename = safeFilename(file.name, formats);
+    if (!filename) throw fail(422, `只支持 ${formats.join(' / ')} 文件名`);
     const folder = safeRel(form.get('folder') ?? '') ?? (form.get('folder') ? null : '');
     if (folder === null) throw fail(422, '目录不合法');
     const path = folder ? `${folder}/${filename}` : filename;
-    const bytes = await readFile(form, path);
+    const bytes = await readFile(form, path, formats);
     const format = extOf(path);
     await maintainLibraryFile(env, own.library, own.user.id, {
       kind: 'add', path, filename, category: folder, format, bytes,

@@ -359,8 +359,19 @@ export const searchOfficialBeatmapsApi = (q: string, cursor: string | null = nul
   return fetchJson<OfficialBeatmapSearchPage>(`/api/beatmaps/search?${params}`, options.signal ? { signal: options.signal } : undefined);
 };
 
-export const fetchPublicUserApi = (osuId: number) =>
-  fetchJson<PublicUserProfile>(`/api/users/${osuId}`);
+export const fetchPublicUserApi = (
+  osuId: number,
+  options?: { librariesOffset?: number; librariesLimit?: number; signal?: AbortSignal },
+) => {
+  const qs = new URLSearchParams();
+  if (options?.librariesOffset !== undefined) qs.set('libraries_offset', String(options.librariesOffset));
+  if (options?.librariesLimit !== undefined) qs.set('libraries_limit', String(options.librariesLimit));
+  const suffix = qs.toString();
+  return fetchJson<PublicUserProfile>(
+    `/api/users/${osuId}${suffix ? `?${suffix}` : ''}`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
+};
 
 // ── Phase H: social + stats ──────────────────────────────────────────────────
 
@@ -959,21 +970,37 @@ export async function mascotChatApi(
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (value) {
-      buffer += decoder.decode(value, { stream: true });
-      const blocks = buffer.split(/\r?\n\r?\n/);
-      buffer = blocks.pop() ?? '';
-      for (const b of blocks) {
-        if (b.trim()) processBlock(b);
+  let streamDone = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() ?? '';
+        for (const b of blocks) {
+          if (b.trim()) processBlock(b);
+        }
+      }
+      if (done) {
+        streamDone = true;
+        break;
       }
     }
-    if (done) break;
+    buffer += decoder.decode();
+    if (buffer.trim()) processBlock(buffer);
+    if (!finalResult) {
+      throw Object.assign(new Error('对话响应未正常结束。'), { status: 502 });
+    }
+    return finalResult;
+  } finally {
+    if (!streamDone) {
+      await reader.cancel().catch(() => {});
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
   }
-  if (buffer.trim()) processBlock(buffer);
-  if (!finalResult) {
-    throw Object.assign(new Error('对话响应未正常结束。'), { status: 502 });
-  }
-  return finalResult;
 }

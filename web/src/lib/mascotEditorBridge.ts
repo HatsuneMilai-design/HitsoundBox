@@ -25,6 +25,7 @@ interface EditorMascotControls {
   seekToTime: (ms: number, objectId?: string) => void;
   openHelp: () => void;
   openAddSample: (entryKey: string, entryName: string) => void;
+  openMapsetTools?: () => void;
   readMapsetSnapshot?: (query?: string) => Promise<MascotEditorMapsetContext | null>;
   getContextKey?: () => string;
   getProjectSaveKey?: () => string;
@@ -33,7 +34,7 @@ interface EditorMascotControls {
   previewEditProposal?: (proposal: MascotEditProposal) => Promise<MascotEditPreview>;
   applyEditProposal?: (proposal: MascotEditProposal) => Promise<MascotEditApplyResult>;
   rollbackEdit?: (token: MascotEditRollbackToken) => Promise<{ ok: boolean; message: string }>;
-  clearGeometryPreview?: () => void;
+  clearGeometryPreview?: (proposalId?: string) => void;
   switchToObjectsMode?: () => boolean;
   triggerSave?: (expectedProjectKey?: string) => Promise<boolean>;
 }
@@ -116,6 +117,12 @@ export function openEditorAddSampleFromMascot(entryKey: string, entryName: strin
   return true;
 }
 
+export function openEditorMapsetToolsFromMascot(): boolean {
+  if (!controls?.openMapsetTools) return false;
+  controls.openMapsetTools();
+  return true;
+}
+
 export async function readEditorMapsetSnapshotForMascot(query?: string): Promise<MascotEditorMapsetContext | null> {
   if (!controls?.readMapsetSnapshot) return null;
   try {
@@ -156,9 +163,9 @@ export async function rollbackEditorMascotEdit(token: MascotEditRollbackToken): 
   }
 }
 
-export function clearEditorMascotGeometryPreview(): void {
+export function clearEditorMascotGeometryPreview(proposalId?: string): void {
   try {
-    controls?.clearGeometryPreview?.();
+    controls?.clearGeometryPreview?.(proposalId);
   } catch {
     /* ignore */
   }

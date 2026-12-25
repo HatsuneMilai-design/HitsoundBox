@@ -8,6 +8,8 @@ import SoundCard from './SoundCard';
 import { Filter, AlertTriangle, Info, ArrowUpDown } from 'lucide-react';
 import { AppSelect } from '@/components/ui/app-select';
 
+const COMPACT_MEDIA_QUERY = '(max-width: 599px)';
+
 const PAGE = 80;
 
 interface SoundListProps {
@@ -40,7 +42,7 @@ export default function SoundList({ sounds, error }: SoundListProps) {
     return communityLibraries.find((library) => library.id === [...ids][0]) ?? null;
   }, [libraryScope, selectedCategory, sounds, communityLibraries]);
 
-  const [sort, setSort] = useState<'name' | 'duration' | 'size' | 'format'>('name');
+  const [sort, setSort] = useState<'name' | 'size' | 'format'>('name');
   const [pagination, setPagination] = useState({ category: selectedCategory, search, sort, count: PAGE });
   const visibleCount = pagination.category === selectedCategory && pagination.search === search && pagination.sort === sort
     ? pagination.count : PAGE;
@@ -74,7 +76,6 @@ export default function SoundList({ sounds, error }: SoundListProps) {
     });
     const byName = (a: SoundEntry, b: SoundEntry) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true });
     return [...list].sort((a, b) => {
-      if (sort === 'duration') return (b.duration ?? -1) - (a.duration ?? -1) || byName(a, b);
       if (sort === 'size') return b.size - a.size || byName(a, b);
       if (sort === 'format') return a.format.localeCompare(b.format) || byName(a, b);
       return byName(a, b);
@@ -88,19 +89,31 @@ export default function SoundList({ sounds, error }: SoundListProps) {
   useEffect(() => {
     const el = sentinelRef.current;
     if (!el) return;
-    const io = new IntersectionObserver(
-      (entries, observer) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisibleCount((c) => Math.min(c + PAGE, filtered.length));
-          // 重新连接让下一帧再次检测：若追加后哨兵仍在视口内，下次回调继续追加。
-          observer.unobserve(el);
-          observer.observe(el);
-        }
-      },
-      { root: scrollRootRef.current, rootMargin: '600px' },
-    );
-    io.observe(el);
-    return () => io.disconnect();
+    const mq = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(COMPACT_MEDIA_QUERY)
+      : null;
+    let io: IntersectionObserver | null = null;
+    const connect = () => {
+      io?.disconnect();
+      io = new IntersectionObserver(
+        (entries, observer) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            setVisibleCount((c) => Math.min(c + PAGE, filtered.length));
+            // 重新连接让下一帧再次检测：若追加后哨兵仍在视口内，下次回调继续追加。
+            observer.unobserve(el);
+            observer.observe(el);
+          }
+        },
+        { root: mq?.matches ? null : scrollRootRef.current, rootMargin: '600px' },
+      );
+      io.observe(el);
+    };
+    connect();
+    mq?.addEventListener('change', connect);
+    return () => {
+      mq?.removeEventListener('change', connect);
+      io?.disconnect();
+    };
   }, [filtered.length, setVisibleCount]);
 
   const shown = filtered.slice(0, visibleCount);
@@ -135,7 +148,6 @@ export default function SoundList({ sounds, error }: SoundListProps) {
             title="音效列表排序"
           >
             <option value="name">文件名</option>
-            <option value="duration">时长（长→短）</option>
             <option value="size">大小（大→小）</option>
             <option value="format">格式</option>
           </AppSelect>
@@ -154,7 +166,7 @@ export default function SoundList({ sounds, error }: SoundListProps) {
           </button>
         )}
       </div>
-      <div className="home-sound-columns" aria-hidden="true"><span>音效文件</span><span>格式</span><span>时长</span><span>大小</span><span /></div>
+      <div className="home-sound-columns" aria-hidden="true"><span>音效文件</span><span>格式</span><span>大小</span><span /></div>
 
       {/* body */}
       {error ? (

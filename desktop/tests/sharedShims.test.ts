@@ -93,6 +93,22 @@ describe('verifySharedShims', () => {
     expect(() => verifySharedShims(root)).toThrow(/web\/src\/ui\/panel\.css/);
   });
 
+  it('A29: checks shared CSS @import targets stay inside packages/shared/src and resolve to existing files', () => {
+    const badOutside = fixture("@import '../../../../web/src/styles/lazer.css';", 'ui/bad-out.css');
+    expect(() => verifySharedShims(badOutside)).toThrow(/imports outside shared source/);
+
+    const badMissing = fixture("@import './missing-tokens.css';", 'ui/bad-missing.css');
+    expect(() => verifySharedShims(badMissing)).toThrow(/unresolved CSS import/);
+
+    const valid = fixture("@import './tokens.css';\n.card { color: red; }", 'ui/card.css');
+    const tokensPath = path.join(valid, 'packages/shared/src/ui/tokens.css');
+    writeFileSync(tokensPath, ':root { --x: 1; }');
+    for (const app of ['desktop', 'web']) {
+      writeFileSync(path.join(valid, app, 'src/ui/tokens.css'), "@import '../../../packages/shared/src/ui/tokens.css';");
+    }
+    expect(verifySharedShims(valid)).toBe(2);
+  });
+
   it('allows the isolatedModules marker on side-effect worklet shims', () => {
     const rel = 'lib/audio/peakLimiterProcessor.ts';
     const root = fixture('void 0;', rel);

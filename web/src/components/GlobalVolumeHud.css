@@ -273,3 +273,9 @@
 .hsb-vol-pill.is-master .hsb-vol-fill { background: var(--hsb-grad, #ff66ab); }
 .hsb-vol-transport-btn.is-playing { background: var(--hsb-grad, #ff66ab); color: var(--hsb-on-accent, #2a0f1f); box-shadow: var(--hsb-glow, 0 0 12px rgb(255 102 171 / 42%)); }
 .hsb-vol-divider { background: var(--hsb-line-glass, rgb(255 255 255 / 12%)); }
+
+@media (max-width: 599px) {
+  .hsb-vol-hud:not(.is-editor) {
+    bottom: calc(var(--hsb-mobile-nav-height, 0px) + 16px);
+  }
+}

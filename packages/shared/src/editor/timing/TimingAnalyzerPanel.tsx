@@ -13,10 +13,12 @@ import {
   buildRedLineSyncPlan,
   buildTimingPointUpdate,
   clampBpm,
+  hasRedLineBoundaryConflict,
   type TimingLinkedObjectLike,
   type TimingObjectTimeChange,
   type TimingPointRowLike,
 } from './timingPanelModel';
+import { convertAudioResultToMapTime } from './timingAnalyzer';
 import { TimingAnalyzerClient } from './timingAnalyzerClient';
 import type {
   AnalyzerAudioBufferLike,
@@ -28,6 +30,7 @@ export interface TimingAnalyzerPanelProps {
   rows: readonly TimingPointRowLike[];
   hitObjects?: readonly TimingLinkedObjectLike[];
   selectedRedRow: TimingPointRowLike | null;
+  multiRedSelected?: boolean;
   getAudioBuffer?: () => AnalyzerAudioBufferLike | null;
   audioGeneration?: number;
   audioOffsetMs?: number;
@@ -48,11 +51,30 @@ function formatBpm3(bpm: number): string {
   return bpm.toFixed(3);
 }
 
+interface PlainApplyRecord {
+  before: TimingPointRowLike;
+  after: TimingPointRowLike;
+  origSliderEnds: Map<string, number>;
+}
+
+function matchesPlainApply(row: TimingPointRowLike, prev: PlainApplyRecord): boolean {
+  if (row.id !== undefined && prev.after.id !== undefined) {
+    return (
+      row.id === prev.after.id &&
+      row.time === prev.after.time &&
+      Math.abs(row.beatLength - prev.after.beatLength) <= 1e-6
+    );
+  }
+  if (row.id !== undefined || prev.after.id !== undefined) return false;
+  return row.time === prev.after.time && Math.abs(row.beatLength - prev.after.beatLength) <= 1e-6;
+}
+
 export function TimingAnalyzerPanel({
   visible,
   rows,
   hitObjects = [],
   selectedRedRow,
+  multiRedSelected = false,
   getAudioBuffer,
   audioGeneration = 0,
   audioOffsetMs = 0,
@@ -64,7 +86,11 @@ export function TimingAnalyzerPanel({
     () => rows.filter((r) => r.uninherited).sort((a, b) => a.time - b.time),
     [rows],
   );
-  const targetRedRow = selectedRedRow ?? redRows[0] ?? null;
+  const firstRedRow = redRows[0] ?? null;
+  const isNonFirstRedSelected =
+    selectedRedRow !== null && firstRedRow !== null && selectedRedRow !== firstRedRow;
+  const isBlockedByRedSelection = isNonFirstRedSelected || multiRedSelected;
+  const targetRedRow = isNonFirstRedSelected ? selectedRedRow : firstRedRow;
   const targetRowStillValid = targetRedRow !== null && rows.includes(targetRedRow);
 
   const [bpmInput, setBpmInput] = useState('');
@@ -81,6 +107,14 @@ export function TimingAnalyzerPanel({
   const clientRef = useRef<TimingAnalyzerClient | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const runSeqRef = useRef(0);
+  const audioOffsetRef = useRef(audioOffsetMs);
+  const resultAudioOffsetRef = useRef(audioOffsetMs);
+  const offsetManuallyEditedRef = useRef(false);
+  const lastPlainApplyRef = useRef<PlainApplyRecord | null>(null);
+
+  useEffect(() => {
+    audioOffsetRef.current = audioOffsetMs;
+  }, [audioOffsetMs]);
 
   useEffect(() => {
     return () => {
@@ -109,10 +143,39 @@ export function TimingAnalyzerPanel({
     abortRef.current?.abort();
     abortRef.current = null;
     clientRef.current?.cancel();
+    lastPlainApplyRef.current = null;
+    offsetManuallyEditedRef.current = false;
+    resultAudioOffsetRef.current = audioOffsetRef.current;
   }, [audioGeneration]);
+
+  // 全局 audioOffsetMs 变化时，同步换算已有测速结果与未手改的 Offset 输入框。
+  useEffect(() => {
+    if (!result || result.status === 'insufficient') return;
+    const delta = audioOffsetMs - resultAudioOffsetRef.current;
+    if (delta === 0) return;
+    const converted = convertAudioResultToMapTime(result, delta);
+    resultAudioOffsetRef.current = audioOffsetMs;
+    setResult(converted);
+    if (!offsetManuallyEditedRef.current && converted.suggestedOffsetMs !== null) {
+      setOffsetInput(String(Math.round(converted.suggestedOffsetMs)));
+      lastPlainApplyRef.current = null;
+    }
+  }, [audioOffsetMs, result]);
 
   const audioBuffer = getAudioBuffer?.() ?? null;
   const hasAudio = audioBuffer !== null && audioBuffer.duration > 0;
+
+  const warnings = useMemo(() => {
+    if (!result || result.status === 'insufficient') return [];
+    const list = [...result.warnings];
+    if (result.status === 'approximate' && list.length === 0) {
+      list.push('有效节拍较少或抖动较大，仅供粗估');
+    }
+    if (result.segments.some((s) => s.kind === 'section')) {
+      list.push('检测到音频可能存在变速或分段偏移，整曲测速仅供参考');
+    }
+    return list;
+  }, [result]);
 
   const runAnalysis = async () => {
     const buffer = getAudioBuffer?.() ?? null;
@@ -122,6 +185,7 @@ export function TimingAnalyzerPanel({
     }
 
     const seq = ++runSeqRef.current;
+    const startedAudioOffset = audioOffsetRef.current;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -138,7 +202,7 @@ export function TimingAnalyzerPanel({
     try {
       const res = await client.analyze(buffer, `gen-${audioGeneration}`, {
         mode: 'auto',
-        audioOffsetMs,
+        audioOffsetMs: startedAudioOffset,
         signal: controller.signal,
         onProgress: (p: number, stage: string) => {
           if (seq !== runSeqRef.current) return;
@@ -148,11 +212,19 @@ export function TimingAnalyzerPanel({
       });
 
       if (seq !== runSeqRef.current || controller.signal.aborted) return;
-      setResult(res);
+      offsetManuallyEditedRef.current = false;
+      lastPlainApplyRef.current = null;
+      const latestAudioOffset = audioOffsetRef.current;
+      const adjusted =
+        latestAudioOffset !== startedAudioOffset
+          ? convertAudioResultToMapTime(res, latestAudioOffset - startedAudioOffset)
+          : res;
+      resultAudioOffsetRef.current = latestAudioOffset;
+      setResult(adjusted);
       setProgress(1);
-      if (res.status !== 'insufficient') {
-        const detectedBpm = res.bpm ?? res.approximateBpm;
-        const detectedOffset = res.suggestedOffsetMs;
+      if (adjusted.status !== 'insufficient') {
+        const detectedBpm = adjusted.bpm ?? adjusted.approximateBpm;
+        const detectedOffset = adjusted.suggestedOffsetMs;
         setDetectedExactBpm(detectedBpm);
         setBpmInput(detectedBpm !== null ? formatBpm3(detectedBpm) : '');
         setOffsetInput(detectedOffset !== null ? String(Math.round(detectedOffset)) : '');
@@ -189,6 +261,14 @@ export function TimingAnalyzerPanel({
       setActionHint('当前处于只读状态，禁止写入时间点。');
       return;
     }
+    if (multiRedSelected) {
+      setActionHint('当前多选了包含红线的时间点，请取消多选或仅选中首条红线后再应用。');
+      return;
+    }
+    if (isNonFirstRedSelected) {
+      setActionHint('整曲测速仅建议用于首条红线，请先取消选中或切回首条红线后再应用。');
+      return;
+    }
     if (!hasValidInputs || effectiveBpm === null) {
       setActionHint('请输入有效的 BPM（1 – 10000）与 Offset。');
       return;
@@ -201,23 +281,68 @@ export function TimingAnalyzerPanel({
       time: roundedOffset,
       bpm: effectiveBpm,
     });
+    const prevPlain = lastPlainApplyRef.current;
+    const matchedPrevPlain = prevPlain !== null && matchesPlainApply(targetRedRow, prevPlain);
+    if (syncLinked) {
+      const baseRows = matchedPrevPlain ? rows.map((r) => (r === targetRedRow ? prevPlain.before : r)) : rows;
+      const baseBefore = matchedPrevPlain ? prevPlain.before : (upd?.before ?? targetRedRow);
+      const baseAfter = upd?.after ?? targetRedRow;
+      if (!upd && !matchedPrevPlain) {
+        setActionHint('当前红线与输入数值一致，无需修改。');
+        return;
+      }
+      const baseObjects = matchedPrevPlain
+        ? hitObjects.map((obj) =>
+            obj.kind === 'slider' && prevPlain.origSliderEnds.has(obj.id)
+              ? { ...obj, endTime: prevPlain.origSliderEnds.get(obj.id) }
+              : obj,
+          )
+        : hitObjects;
+      const plan = buildRedLineSyncPlan(baseRows, baseObjects, baseBefore, baseAfter);
+      if (plan.hasBoundaryCrossing) {
+        setActionHint(`同步会导致 ${plan.crossedCount} 项越界、负时间或红线重叠。请仅更新当前红线，或先调整相邻红线。`);
+        return;
+      }
+      lastPlainApplyRef.current = null;
+      const timingUpdates = upd ? [upd, ...plan.greenUpdates] : plan.greenUpdates;
+      if (timingUpdates.length === 0 && plan.objectChanges.length === 0) {
+        setActionHint('当前红线与输入数值一致，且没有需要同步的绿线或物件。');
+        return;
+      }
+      onUpdateRedTiming(
+        timingUpdates,
+        '应用测速结果',
+        plan.objectChanges.length > 0 ? plan.objectChanges : undefined,
+      );
+      setActionHint(
+        upd
+          ? `已应用到红线并对齐时间轴：${formatBpm3(effectiveBpm)} BPM @ ${roundedOffset}ms`
+          : `已对齐绿线和物件：${formatBpm3(effectiveBpm)} BPM @ ${roundedOffset}ms`,
+      );
+      return;
+    }
     if (!upd) {
       setActionHint('当前红线与输入数值一致，无需修改。');
       return;
     }
-    if (syncLinked) {
-      const plan = buildRedLineSyncPlan(rows, hitObjects, upd.before, upd.after);
-      if (plan.hasBoundaryCrossing) {
-        setActionHint(`同步会导致 ${plan.crossedCount} 项越界或红线重叠。请仅更新当前红线，或先调整相邻红线。`);
-        return;
-      }
-      onUpdateRedTiming(
-        [upd, ...plan.greenUpdates],
-        '应用测速结果',
-        plan.objectChanges.length > 0 ? plan.objectChanges : undefined,
-      );
-      setActionHint(`已应用到红线并对齐时间轴：${formatBpm3(effectiveBpm)} BPM @ ${roundedOffset}ms`);
+    if (hasRedLineBoundaryConflict(rows, targetRedRow, roundedOffset)) {
+      setActionHint('目标 Offset 会跨越或重叠相邻红线，请先调整相邻红线。');
       return;
+    }
+    if (matchedPrevPlain && prevPlain) {
+      lastPlainApplyRef.current = {
+        before: prevPlain.before,
+        after: upd.after,
+        origSliderEnds: prevPlain.origSliderEnds,
+      };
+    } else {
+      const origSliderEnds = new Map<string, number>();
+      for (const obj of hitObjects) {
+        if (obj.kind === 'slider' && typeof obj.endTime === 'number' && Number.isFinite(obj.endTime)) {
+          origSliderEnds.set(obj.id, obj.endTime);
+        }
+      }
+      lastPlainApplyRef.current = { before: upd.before, after: upd.after, origSliderEnds };
     }
     onUpdateRedTiming([upd], '应用测速结果');
     setActionHint(`已应用到当前红线：${formatBpm3(effectiveBpm)} BPM @ ${roundedOffset}ms`);
@@ -373,6 +498,7 @@ export function TimingAnalyzerPanel({
                   step="1"
                   value={offsetInput}
                   onChange={(e) => {
+                    offsetManuallyEditedRef.current = true;
                     setOffsetInput(e.target.value);
                     setActionHint(null);
                   }}
@@ -381,6 +507,26 @@ export function TimingAnalyzerPanel({
                 />
               </label>
             </div>
+
+            {warnings.length > 0 && (
+              <div
+                className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200"
+                data-testid="ta-warning"
+              >
+                {warnings.join('；')}
+              </div>
+            )}
+
+            {isBlockedByRedSelection && (
+              <ErrorBanner
+                message={
+                  multiRedSelected
+                    ? '当前多选了包含红线的时间点，请取消多选或仅选中首条红线后再应用。'
+                    : '整曲测速仅建议用于首条红线，当前选中了后续红线，请先取消选中或切回首条红线后再应用。'
+                }
+                data-testid="ta-non-first-red-notice"
+              />
+            )}
 
             {readOnly && (
               <ErrorBanner
@@ -395,7 +541,7 @@ export function TimingAnalyzerPanel({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={readOnly || !hasValidInputs}
+                  disabled={readOnly || !hasValidInputs || isBlockedByRedSelection}
                   onClick={() => handleApplyToCurrentRed(false)}
                   className="h-7 flex-1 border-[#2b2842] bg-[#1b192e] text-[11px]"
                   data-testid="ta-apply-update"
@@ -405,7 +551,7 @@ export function TimingAnalyzerPanel({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={readOnly || !hasValidInputs}
+                  disabled={readOnly || !hasValidInputs || isBlockedByRedSelection}
                   onClick={() => handleApplyToCurrentRed(true)}
                   className="h-7 flex-1 bg-[#ff66ab] text-[11px] font-medium text-white hover:bg-[#ff66ab]/90"
                   data-testid="ta-apply-update-sync"

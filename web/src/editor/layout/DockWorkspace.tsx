@@ -481,7 +481,8 @@ export function DockWorkspace(props: DockWorkspaceProps) {
         : session.rect
       : clampRect(layout.floatRects[id], box);
   const snap = session?.kind === 'move' ? session.snap : null;
-  const presentation = workspacePresentation(layout, box, { left: widthOf('left'), right: widthOf('right') }, layout.floating.map(floatRectOf), adaptDevice);
+  const mobileCompact = adaptDevice || (box.width > 0 && box.width < 600);
+  const presentation = workspacePresentation(layout, box, { left: widthOf('left'), right: widthOf('right') }, layout.floating.map(floatRectOf), mobileCompact);
   const compact = presentation.mode !== 'desktop';
   const selectedPanel = presentation.open.includes(activePanel) ? activePanel : presentation.open[0];
 
@@ -526,7 +527,7 @@ export function DockWorkspace(props: DockWorkspaceProps) {
   };
 
   return (
-    <div ref={rootRef} className={adaptDevice ? `editor-workspace relative flex min-h-0 min-w-0 flex-1 ${presentation.mode === 'stack' ? 'flex-col' : ''}` : 'relative flex min-h-0 flex-1'} data-testid="dock-workspace" data-layout={presentation.mode}>
+    <div ref={rootRef} className={mobileCompact ? `editor-workspace relative flex min-h-0 min-w-0 flex-1 ${presentation.mode === 'stack' ? 'flex-col' : ''}` : 'relative flex min-h-0 flex-1'} data-testid="dock-workspace" data-layout={presentation.mode}>
       {!compact && (
         <DockColumn
           side="left"
@@ -541,8 +542,8 @@ export function DockWorkspace(props: DockWorkspaceProps) {
           dispatch={dispatch}
         />
       )}
-      <div key="center" className={adaptDevice ? 'relative min-h-0 min-w-0 flex-1' : 'relative flex min-w-0 flex-1'} style={presentation.mode === 'stack' && selectedPanel && !panelsCollapsed ? { flex: `0 0 ${presentation.stageHeight}px` } : undefined} data-testid="editor-stage">
-        {adaptDevice ? <div className="absolute flex" style={compact ? { inset: 0 } : { left: presentation.safe.x, top: presentation.safe.y, width: presentation.safe.w, height: presentation.safe.h }}>
+      <div key="center" className={mobileCompact ? 'relative min-h-0 min-w-0 flex-1' : 'relative flex min-w-0 flex-1'} style={presentation.mode === 'stack' && selectedPanel && !panelsCollapsed ? { flex: `0 0 ${presentation.stageHeight}px` } : undefined} data-testid="editor-stage">
+        {mobileCompact ? <div className="absolute flex" style={compact ? { inset: 0 } : { left: presentation.safe.x, top: presentation.safe.y, width: presentation.safe.w, height: presentation.safe.h }}>
           {props.children}
         </div> : props.children}
       </div>

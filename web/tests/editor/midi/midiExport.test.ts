@@ -1076,3 +1076,46 @@ it('loads composite and default base samples in createMidiBaseSampleLoader', asy
   expect(pcm!.channels[0][0]).toBeCloseTo(0.95, 2);
   expect(pcm!.channels[0][1]).toBeCloseTo(-0.95, 2);
 });
+
+it('degrades single failing library companion sample with a skipped warning instead of aborting export', async () => {
+  const bm = makeBeatmap();
+  bm.timingPoints[0].sampleIndex = 2;
+  bm.hitObjects = [
+    createCircle({
+      x: 100,
+      y: 100,
+      time: 1000,
+      hitSound: { whistle: false, finish: false, clap: false },
+      hitSample: { normalSet: 'normal', additionSet: 'normal', customIndex: 2, volume: 0 },
+    }),
+  ];
+  bm.sampleFiles = {
+    'normal-hitnormal2': { kind: 'library', entryKey: '/community/9|missing/kick.wav' },
+    'normal-hitclap2': { kind: 'library', entryKey: '/community/9|ok/clap.wav' },
+  };
+  const okBytes = new Uint8Array([1, 2, 3, 4]);
+  const loadLibrarySample = vi.fn(async (entryKey: string) => {
+    if (entryKey.includes('missing')) throw new Error('HTTP 404');
+    return { bytes: okBytes, ext: '.wav' };
+  });
+
+  const res = await applyMidiTrackToExport({
+    beatmap: bm,
+    track: makeTrack({
+      exportMode: 'free-slot',
+      notes: [{ id: 'n1', time: 1000, length: 200, pitch: 60, velocity: 0.8 }],
+    }),
+    render: async () => fakePcm(),
+    loadBase: async () => null,
+    loadLibrarySample,
+  });
+
+  expect(res.report.anchorsApplied).toBe(1);
+  expect(res.beatmap.sampleFiles['normal-hitclap']).toEqual({
+    kind: 'embedded',
+    filename: 'normal-hitclap.wav',
+  });
+  expect(res.files.get('normal-hitclap.wav')).toEqual(okBytes);
+  expect(res.beatmap.sampleFiles['normal-hitnormal']).toBeUndefined();
+  expect(res.report.warnings.some((w) => w.includes('missing/kick.wav') || w.includes('normal-hitnormal'))).toBe(true);
+});

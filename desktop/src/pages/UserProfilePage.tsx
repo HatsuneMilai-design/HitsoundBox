@@ -250,7 +250,9 @@ export default function UserProfilePage({ userId }: { userId?: number | null } =
                             void startUserSoundDownload({
                               kind: 'user',
                               username: data.user.username,
+                              osuId: data.user.osu_id,
                               libraries: data.libraries,
+                              librariesTotal: data.libraries_total,
                             })
                           }
                         >
