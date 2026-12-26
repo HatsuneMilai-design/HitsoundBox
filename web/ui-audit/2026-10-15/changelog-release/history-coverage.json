@@ -2,9 +2,31 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 326,
+  "publicEntries": 327,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "event-dynamic-form-builder",
+      "sources": [
+        "packages/shared/src/lib/eventFormSchema.ts",
+        "packages/shared/src/components/events/EventFormBuilder.tsx",
+        "packages/shared/src/components/events/EventPostEditorModal.tsx",
+        "packages/shared/src/lib/eventPostsApi.ts",
+        "packages/shared/src/lib/newcomerEventApi.ts",
+        "web/src/components/events/EventBeatmapReviewModule.tsx",
+        "web/src/components/events/EventFeedSection.tsx",
+        "web/src/components/events/EventFeedSection.css",
+        "desktop/src/components/events/EventBeatmapReviewModule.tsx",
+        "desktop/src/components/events/EventFeedSection.tsx",
+        "desktop/src/components/events/EventFeedSection.css",
+        "web/cloud/src/eventPostSchema.ts",
+        "web/cloud/src/eventPosts.ts",
+        "web/cloud/src/eventReviews.ts"
+      ],
+      "basis": "Added Google Forms-style dynamic event form builder with beatmap-review and signup presets, display/input/special blocks, optional review/deadline/limit toggles, reviewer-only visibility, legacy event config conversion, and end-to-end submission/review rendering across web, desktop, and cloud.",
+      "evidence": "活动动态新增自定义表单搭建功能，支持报名收集与谱面投稿",
+      "sourceTimestamp": "2026-12-26T07:15:00.000Z"
+    },
     {
       "id": "event-review-qq-toggle-and-osz-public-access",
       "sources": [

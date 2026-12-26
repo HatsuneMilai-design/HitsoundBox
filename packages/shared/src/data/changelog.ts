@@ -3,6 +3,24 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "event-dynamic-form-builder",
+    "title": "活动动态新增自定义表单搭建功能，支持报名收集与谱面投稿",
+    "items": [
+      "活动发布与编辑新增可视化自定义表单搭建器，提供「谱面审核」与「活动报名」快捷模板，并支持自由增删排序说明文字、信息展示卡（可一键复制）、单行/多行文本、单选、多选、勾选确认与谱面投稿等组件。",
+      "支持按活动独立配置是否开启审核流程、截止时间与名额上限，表单字段可设置必填与仅审图相关人员可见，历史谱面审核活动也会自动平滑兼容。",
+      "活动卡片内现可直接填写自定义表单并查看提交记录与状态，桌面端与网页端同步支持。"
+    ],
+    "date": "2026-12-26",
+    "time": "15:15:00",
+    "timeSource": "record",
+    "kind": "feature",
+    "areas": [
+      "活动动态",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "event-review-qq-toggle-and-osz-public-access",
     "title": "活动审图支持按活动配置 QQ 必填、开放投稿 .osz 公开访问与封面预览，并修复音效库与 MIDI 多项细节",
     "items": [
