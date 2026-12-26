@@ -96,6 +96,21 @@ export async function ensureEventPostsSchema(db: D1Database) {
     if (!/duplicate column name: require_qq\b/i.test(String(error))) throw error;
     await ensureSchemaOnce(db, 'event_posts', 5, []);
   }
+  const addV6Column = async (col: string, sql: string) => {
+    try {
+      await db.prepare(sql).run();
+    } catch (error) {
+      if (!new RegExp(`duplicate column name: ${col}\\b`, 'i').test(String(error))) throw error;
+    }
+  };
+  const hasConfigs = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_review_configs'").first();
+  const hasSubs = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_review_submissions'").first();
+  if (hasConfigs && hasSubs && ((await readSchemaVersion(db, 'event_posts')) ?? 0) < 6) {
+    await addV6Column('form_schema_json', 'ALTER TABLE event_review_configs ADD COLUMN form_schema_json TEXT');
+    await addV6Column('submission_kind', "ALTER TABLE event_review_submissions ADD COLUMN submission_kind TEXT NOT NULL DEFAULT 'beatmap'");
+    await addV6Column('form_answers_json', 'ALTER TABLE event_review_submissions ADD COLUMN form_answers_json TEXT');
+    await ensureSchemaOnce(db, 'event_posts', 6, []);
+  }
   await ensureSchemaOnce(db, 'event_review_pagination', 1, [
     `CREATE INDEX IF NOT EXISTS idx_event_review_page ON event_review_submissions(post_id,withdrawing,created_at DESC,id DESC)`,
   ]);

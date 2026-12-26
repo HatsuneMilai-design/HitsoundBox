@@ -2,6 +2,8 @@
  * newcomerEventApi.ts — osu! 新人地图审核投稿活动前端 API 封装（双端共用）。
  */
 
+import type { EventFormAnswers, EventFormSchema } from './eventFormSchema';
+
 export interface NewcomerEventUser {
   osuId: number;
   username: string;
@@ -17,6 +19,7 @@ export interface NewcomerEventConfig {
   requireQq?: boolean;
   deadlineAt: number | null;
   maxPerUser: number;
+  formSchema?: EventFormSchema | null;
   updatedAt: number;
 }
 
@@ -43,7 +46,7 @@ export interface NewcomerEventReviewNote {
 
 export interface NewcomerEventSubmission {
   id: string;
-  sourceType: 'link' | 'osz';
+  sourceType: 'link' | 'osz' | 'form';
   osuUrl: string | null;
   beatmapsetId: number | null;
   beatmapId: number | null;
@@ -62,6 +65,7 @@ export interface NewcomerEventSubmission {
   oszExpired: boolean;
   canAccessOsz: boolean;
   note: string;
+  formAnswers?: EventFormAnswers | null;
   reviewNote: string;
   reviewNotes?: NewcomerEventReviewNote[];
   voteCounts?: { approve: number; reject: number };
@@ -109,6 +113,7 @@ export interface SaveNewcomerEventConfigInput {
   requireQq?: boolean;
   deadlineAt: number | null;
   maxPerUser: number;
+  formSchema?: EventFormSchema | null;
 }
 
 export const NEWCOMER_EVENT_OSZ_MAX_BYTES = 50 * 1024 * 1024;

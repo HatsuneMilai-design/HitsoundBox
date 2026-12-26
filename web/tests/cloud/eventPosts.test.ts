@@ -680,3 +680,134 @@ it('resumes after a later R2 chunk fails without re-deleting completed chunks', 
   await cleanupDeletingEventPosts(f.env);
   expect(del.mock.calls.map(([keys]) => keys.length)).toEqual([100,1,1]);
 });
+
+it('supports Google Forms-style pure form schemas, custom answers, and legacy compatibility', async () => {
+  const f = await setup();
+  const formSchema = {
+    version: 1,
+    enableReview: false,
+    hasDeadline: false,
+    hasLimit: true,
+    blocks: [
+      { id: 'notice', type: 'text_notice', title: '说明', description: '自由报名' },
+      { id: 'nick', type: 'short_text', title: '联系昵称', description: '', placeholder: '', required: true, maxLength: 64 },
+      { id: 'role', type: 'single_choice', title: '意向', description: '', options: ['参赛', '帮忙'], required: true },
+      { id: 'ok', type: 'checkbox_confirm', title: '确认', description: '', checkLabel: '已知悉', required: true },
+    ],
+  };
+  const p = await f.create({
+    featureType: 'beatmap_review',
+    reviewConfig: {
+      title: '自由报名表',
+      description: '活动报名说明',
+      qqGroup: '',
+      qqGroupNote: '',
+      isOpen: true,
+      requireQq: false,
+      deadlineAt: null,
+      maxPerUser: 2,
+      formSchema,
+    },
+  });
+  const base = '/posts/' + p.id;
+  const before = await (await f.call('GET', base)).json();
+  expect(before.post.reviewSummary).toMatchObject({ hasBeatmap: false, enableReview: false });
+  expect(before.review.config.formSchema).toEqual(formSchema);
+
+  // Missing required fields -> 422
+  expect((await f.call('POST', base + '/review/submissions', 'mapper', {
+    sourceType: 'form',
+    formAnswers: { nick: 'Alice' },
+  })).status).toBe(422);
+
+  // Valid pure form submission -> 201
+  const createdRes = await f.call('POST', base + '/review/submissions', 'mapper', {
+    sourceType: 'form',
+    formAnswers: { nick: 'Alice', role: '参赛', ok: true },
+  });
+  expect(createdRes.status).toBe(201);
+  const created = (await createdRes.json()).submission;
+  expect(created.sourceType).toBe('form');
+  expect(created.title).not.toContain('Alice');
+  expect(created.title).toContain('的提交');
+  expect(created.formAnswers).toEqual({ nick: 'Alice', role: '参赛', ok: true });
+
+  // Review endpoints are blocked while enableReview is false
+  expect((await f.call('PATCH', base + '/review/submissions/' + created.id, 'admin', { status: 'approved' })).status).toBe(409);
+
+  // Anonymous viewer cannot read private formAnswers
+  const anonDetail = await (await f.call('GET', base)).json();
+  expect(anonDetail.review.submissions[0].formAnswers).toBeNull();
+  // Admin can read formAnswers
+  const adminDetail = await (await f.call('GET', base, 'admin')).json();
+  expect(adminDetail.review.submissions[0].formAnswers).toEqual({ nick: 'Alice', role: '参赛', ok: true });
+
+  // Concurrent form_schema_json update between validation and INSERT returns 409
+  const origPrepare = f.db.prepare.bind(f.db);
+  let bumped = false;
+  const spy = vi.spyOn(f.db, 'prepare').mockImplementation((sql: string) => {
+    if (!bumped && sql.includes('INSERT INTO event_review_submissions')) {
+      bumped = true;
+      f.sqlite.prepare("UPDATE event_review_configs SET form_schema_json = json_set(form_schema_json, '$.hasDeadline', json('true')) WHERE post_id = ?").run(p.id);
+    }
+    return origPrepare(sql);
+  });
+  try {
+    expect((await f.call('POST', base + '/review/submissions', 'mapper', {
+      sourceType: 'form',
+      formAnswers: { nick: 'Bob', role: '参赛', ok: true },
+    })).status).toBe(409);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('validates custom answers alongside beatmap archive submissions and disables QQ requirement when formSchema is active', async () => {
+  const f = await setup();
+  const formSchema = {
+    version: 1,
+    enableReview: true,
+    hasDeadline: false,
+    hasLimit: true,
+    blocks: [
+      { id: 'bm', type: 'beatmap', title: '谱面', description: '', allowLink: false, allowOsz: true, required: true },
+      { id: 'tag', type: 'short_text', title: '标签', description: '', placeholder: '', required: true, maxLength: 50 },
+    ],
+  };
+  const p = await f.create({
+    featureType: 'beatmap_review',
+    reviewConfig: {
+      title: '自定义谱面审核',
+      description: '',
+      qqGroup: '',
+      qqGroupNote: '',
+      isOpen: true,
+      requireQq: true,
+      deadlineAt: null,
+      maxPerUser: 2,
+      formSchema,
+    },
+  });
+  const base = '/posts/' + p.id + '/review/submissions';
+  // Link disabled by block config
+  expect((await f.call('POST', base, 'mapper', {
+    sourceType: 'link',
+    osuUrl: 'https://osu.ppy.sh/beatmapsets/1',
+    formAnswers: { tag: 'tech' },
+  })).status).toBe(422);
+
+  // Missing required custom field -> 422
+  const badForm = archive();
+  badForm.delete('qqNumber');
+  expect((await f.call('POST', base, 'mapper', badForm)).status).toBe(422);
+
+  // Valid archive + custom answers with NO qqNumber
+  const okForm = archive();
+  okForm.delete('qqNumber');
+  okForm.set('formAnswers', JSON.stringify({ tag: 'stream' }));
+  const okRes = await f.call('POST', base, 'mapper', okForm);
+  expect(okRes.status).toBe(201);
+  const sub = (await okRes.json()).submission;
+  expect(sub.sourceType).toBe('osz');
+  expect(sub.formAnswers).toEqual({ tag: 'stream' });
+});

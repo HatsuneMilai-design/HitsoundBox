@@ -10,6 +10,12 @@ import { errorResponse, isAdmin, json, requireRole, requireWriter, sessionUser }
 import { ensureNewcomerEventSchema } from './newcomerEvent';
 import { ensureNotificationPrefsSchema } from './notificationPrefs';
 import { extractEventExcerpt, sanitizeEventImageUrl } from '../../src/lib/eventMarkdown';
+import {
+  EVENT_FORM_MAX_JSON_BYTES,
+  hasBeatmapBlock,
+  validateAndNormalizeFormSchema,
+  type EventFormSchema,
+} from '../../src/lib/eventFormSchema';
 
 export { ensureEventPostsSchema };
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -32,7 +38,7 @@ async function readInput(request: Request, limit: number): Promise<Input> {
 }
 
 const selectPost = `SELECT p.*, u.osu_id, u.username, u.avatar,
-  c.is_open, c.deadline_at, c.qq_group,
+  c.is_open, c.deadline_at, c.qq_group, c.form_schema_json,
   (SELECT COUNT(*) FROM event_post_comments WHERE post_id=p.id) AS comment_count,
   (SELECT COUNT(*) FROM event_review_submissions WHERE post_id=p.id AND withdrawing=0) AS submission_count
   FROM event_posts p JOIN users u ON u.id=p.author_id LEFT JOIN event_review_configs c ON c.post_id=p.id`;
@@ -40,7 +46,8 @@ type PostRow = {
   id: string; edit_token: string | null; author_id: number; title: string; body: string; category: string; feature_type: string;
   cover_image: string | null; pinned: number; pin_order: number; published_at: number; created_at: number;
   updated_at: number; osu_id: number; username: string; avatar: string | null;
-  is_open: number; deadline_at: number | null; qq_group: string; comment_count: number; submission_count: number;
+  is_open: number; deadline_at: number | null; qq_group: string; form_schema_json: string | null;
+  comment_count: number; submission_count: number;
 };
 function author(row: Pick<PostRow, 'osu_id' | 'username' | 'avatar'>) {
   return { osuId: row.osu_id, username: row.username ?? '', avatar: row.avatar ?? '' };
@@ -52,14 +59,28 @@ function firstImage(markdown: string) {
   }
   return null;
 }
+function parseStoredFormSchema(raw: string | null | undefined): EventFormSchema | null {
+  if (!raw) return null;
+  try {
+    return validateAndNormalizeFormSchema(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
 function summary(row: PostRow) {
+  const parsedSchema = row.feature_type === 'beatmap_review' ? parseStoredFormSchema(row.form_schema_json) : null;
   return {
     id: row.id, title: row.title, excerpt: extractEventExcerpt(row.body),
     category: row.category, featureType: row.feature_type, pinned: !!row.pinned, pinOrder: row.pin_order,
     coverImage: row.cover_image ?? firstImage(row.body), author: author(row),
     createdAt: row.created_at, publishedAt: row.published_at, updatedAt: row.updated_at, commentCount: row.comment_count,
     reviewSummary: row.feature_type === 'beatmap_review' ? {
-      isOpen: !!row.is_open, deadlineAt: row.deadline_at, qqGroup: row.qq_group, submissionCount: row.submission_count,
+      isOpen: !!row.is_open,
+      deadlineAt: row.deadline_at,
+      qqGroup: row.qq_group,
+      submissionCount: row.submission_count,
+      hasBeatmap: parsedSchema ? hasBeatmapBlock(parsedSchema) : true,
+      enableReview: parsedSchema ? parsedSchema.enableReview : true,
     } : null,
   };
 }
@@ -173,6 +194,21 @@ function configFields(input: unknown): Fields {
   if ('maxPerUser' in input) {
     if (!Number.isSafeInteger(input.maxPerUser)) invalid('maxPerUser');
     fields.max_per_user = Math.max(1, Math.min(10, Number(input.maxPerUser)));
+  }
+  if ('formSchema' in input) {
+    if (input.formSchema === null) {
+      fields.form_schema_json = null;
+    } else {
+      let normalized: EventFormSchema;
+      try {
+        normalized = validateAndNormalizeFormSchema(input.formSchema);
+      } catch (err) {
+        throw fail(422, err instanceof Error ? err.message : '表单配置无效');
+      }
+      const encoded = JSON.stringify(normalized);
+      if (encoded.length > EVENT_FORM_MAX_JSON_BYTES) throw fail(422, '表单配置体积过大');
+      fields.form_schema_json = encoded;
+    }
   }
   return fields;
 }

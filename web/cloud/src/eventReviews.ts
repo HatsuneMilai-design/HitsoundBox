@@ -11,6 +11,15 @@ import { withEventMediaReferences } from './eventMediaLifecycle';
 import { ensureSchemaOnce } from './schemaOnce';
 import { hit, rateLimitsEnabled } from './rateLimit';
 import { officialCover, oszBackground, readOszMetadata, serveOszCover, type CoverRow } from './oszCover';
+import {
+  EVENT_FORM_MAX_JSON_BYTES,
+  deriveFormSubmissionTitle,
+  getBeatmapBlock,
+  validateAndNormalizeFormAnswers,
+  validateAndNormalizeFormSchema,
+  type EventFormAnswers,
+  type EventFormSchema,
+} from '../../src/lib/eventFormSchema';
 
 const QQ_RE = /^[1-9]\d{4,14}$/;
 type Status = 'pending' | 'approved' | 'rejected';
@@ -18,7 +27,7 @@ const privateJson = (body: unknown, status = 200) => json(body, status, { 'Cache
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
-  const bytes = await readBoundedBody(request, 32 * 1024);
+  const bytes = await readBoundedBody(request, 128 * 1024);
   try {
     const data = JSON.parse(new TextDecoder().decode(bytes));
     if (data && typeof data === 'object' && !Array.isArray(data)) return data;
@@ -26,11 +35,39 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   throw fail(400, '需要 JSON 对象');
 }
 
+function parseFormSchemaJson(raw: unknown): EventFormSchema | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    return validateAndNormalizeFormSchema(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function parseFormAnswersJson(raw: unknown): EventFormAnswers | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as EventFormAnswers)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function config(db: D1Database, postId: string) {
   const row = await queryOne(db, `SELECT title, description, qq_group AS qqGroup, qq_group_note AS qqGroupNote,
-    is_open AS isOpen, COALESCE(require_qq, 1) AS requireQq, deadline_at AS deadlineAt, max_per_user AS maxPerUser, updated_at AS updatedAt
+    is_open AS isOpen, COALESCE(require_qq, 1) AS requireQq, deadline_at AS deadlineAt, max_per_user AS maxPerUser,
+    form_schema_json AS formSchemaJson, updated_at AS updatedAt
     FROM event_review_configs WHERE post_id=?`, [postId]);
-  return { ...row, isOpen: Boolean(row.isOpen), requireQq: Boolean(row.requireQq ?? 1) };
+  const { formSchemaJson, ...rest } = row;
+  return {
+    ...rest,
+    isOpen: Boolean(row.isOpen),
+    requireQq: Boolean(row.requireQq ?? 1),
+    formSchema: parseFormSchemaJson(formSchemaJson),
+  };
 }
 
 export type EventReviewReviewerRole = 'reviewer' | 'lead';
@@ -127,12 +164,14 @@ function serialize(s: Record<string, any>, viewerId: number | null, role: Awaite
   for (const { vote } of reviewNotes) {
     if (vote !== 'comment') voteCounts[vote]++;
   }
+  const isFormSubmission = s.submission_kind === 'form';
   return {
-    id: s.id, sourceType: s.source_type, osuUrl: s.osu_url, beatmapsetId: s.beatmapset_id, beatmapId: s.beatmap_id,
+    id: s.id, sourceType: isFormSubmission ? 'form' : s.source_type, osuUrl: s.osu_url, beatmapsetId: s.beatmapset_id, beatmapId: s.beatmap_id,
     title: s.title, artist: s.artist, mapper: s.mapper, difficulty: s.difficulty, difficultyCount: s.difficulty_count,
     stars: s.stars, bpm: s.bpm, background, previewUrl: s.preview_url, oszFilename: s.osz_filename,
     oszSize: s.osz_size, oszExpiresAt: s.osz_expires_at, oszExpired, canAccessOsz,
-    note: s.note, reviewNote: s.review_note, reviewNotes, status: s.status as Status, reviewedAt: s.reviewed_at, createdAt: s.created_at,
+    note: s.note, formAnswers: privileged ? parseFormAnswersJson(s.form_answers_json) : null,
+    reviewNote: s.review_note, reviewNotes, status: s.status as Status, reviewedAt: s.reviewed_at, createdAt: s.created_at,
     voteCounts, canFinalize: role.canFinalize, updatedAt: s.updated_at, qqNumber: privileged ? (s.qq_number || null) : null,
     submitter: { osuId: s.osu_id, username: s.username ?? '', avatar: s.avatar ?? '' },
     reviewer: s.reviewer_osu_id == null ? null : { osuId: s.reviewer_osu_id, username: s.reviewer_username ?? '', avatar: s.reviewer_avatar ?? '' },
@@ -223,17 +262,35 @@ export const apiEventReviewConfigPut = endpoint(async (request, env, postId) => 
   if ('res' in a) return a.res;
   if (!(await roles(env, postId, a.user)).canReview) throw fail(403, '需要审核权限');
   await ensureReviewPost(env, postId);
-  const { title, description, qqGroup, qqGroupNote, isOpen, requireQq, deadlineAt, maxPerUser } = await readJson(request);
+  const body = await readJson(request);
+  const { title, description, isOpen, requireQq, deadlineAt, maxPerUser } = body;
+  const hasFormSchemaField = 'formSchema' in body;
+  const qqGroup = hasFormSchemaField && body.qqGroup === undefined ? '' : body.qqGroup;
+  const qqGroupNote = hasFormSchemaField && body.qqGroupNote === undefined ? '' : body.qqGroupNote;
   if (typeof title !== 'string' || typeof description !== 'string' || typeof qqGroup !== 'string' ||
       typeof qqGroupNote !== 'string' || typeof isOpen !== 'boolean' ||
       (requireQq !== undefined && typeof requireQq !== 'boolean') || (deadlineAt !== null && !Number.isSafeInteger(deadlineAt)) ||
       typeof maxPerUser !== 'number' || !Number.isSafeInteger(maxPerUser)) throw fail(422, '配置字段无效');
   if (title.length > 120 || description.length > 4000 || qqGroup.length > 32 || qqGroupNote.length > 200) throw fail(422, '配置字段过长');
+  let formSchemaJsonParam: string | null = null;
+  if (hasFormSchemaField && body.formSchema !== null) {
+    let normalized: EventFormSchema;
+    try {
+      normalized = validateAndNormalizeFormSchema(body.formSchema);
+    } catch (err) {
+      throw fail(422, err instanceof Error ? err.message : '表单配置无效');
+    }
+    const encoded = JSON.stringify(normalized);
+    if (encoded.length > EVENT_FORM_MAX_JSON_BYTES) throw fail(422, '表单配置体积过大');
+    formSchemaJsonParam = encoded;
+  }
+  const updateFormSchema = hasFormSchemaField ? 1 : 0;
   const updated = await env.DB.prepare(`UPDATE event_review_configs SET title=?, description=?, qq_group=?, qq_group_note=?,
-    is_open=?, require_qq=COALESCE(?, require_qq), deadline_at=?, max_per_user=?, updated_at=?, updated_by=?
+    is_open=?, require_qq=COALESCE(?, require_qq), deadline_at=?, max_per_user=?,
+    form_schema_json=CASE WHEN ?=1 THEN ? ELSE form_schema_json END, updated_at=?, updated_by=?
     WHERE post_id=? AND (?=1 OR EXISTS (SELECT 1 FROM event_review_reviewers WHERE post_id=event_review_configs.post_id AND osu_id=?))`)
     .bind(title, description, qqGroup, qqGroupNote, Number(isOpen), requireQq === undefined ? null : Number(requireQq),
-      deadlineAt, Math.min(10, Math.max(1, maxPerUser)), Date.now(), a.user.id,
+      deadlineAt, Math.min(10, Math.max(1, maxPerUser)), updateFormSchema, formSchemaJsonParam, Date.now(), a.user.id,
       postId, Number(isAdmin(env, a.user)), a.user.osu_id).run();
   if (!updated.meta.changes && !(await roles(env, postId, a.user)).canReview) throw fail(403, '需要审核权限');
   return privateJson({ config: await config(env.DB, postId) });
@@ -386,24 +443,65 @@ export const apiEventReviewSubmit = endpoint(async (request, env, postId, fetchI
   const a = await requireWriter(request, env);
   if ('res' in a) return a.res;
   await ensureReviewPost(env, postId);
-  const denied = () => fail(409, '活动已关闭、已截止或投稿名额已满');
-  const admitted = await queryOne(env.DB, 'SELECT COALESCE(c.require_qq, 1) AS require_qq ' + admission,
+  const denied = () => fail(409, '活动已关闭、已截止或提交名额已满');
+  const admitted = await queryOne(env.DB, 'SELECT COALESCE(c.require_qq, 1) AS require_qq, c.form_schema_json ' + admission,
     [postId, Date.now(), a.user.id, a.user.id]);
   if (!admitted) throw denied();
   const requireQq = Boolean(admitted.require_qq);
+  const formSchema = parseFormSchemaJson(admitted.form_schema_json);
   const multipart = /^multipart\/form-data\b/i.test(request.headers.get('content-type') ?? '');
   const form = multipart ? await readForm(request) : null;
-  const data = form ? { qqNumber: form.get('qqNumber'), note: form.get('note') ?? '', file: form.get('file') } : await readJson(request);
-  const rawQq = data.qqNumber ?? '';
-  if (typeof rawQq !== 'string') throw fail(422, 'QQ 号码无效');
-  const qq = rawQq.trim();
-  if ((requireQq || qq !== '') && !QQ_RE.test(qq)) throw fail(422, 'QQ 号码无效');
+  const data = form
+    ? { qqNumber: form.get('qqNumber'), note: form.get('note') ?? '', file: form.get('file'), formAnswers: form.get('formAnswers') }
+    : await readJson(request);
   if (data.note !== undefined && (typeof data.note !== 'string' || data.note.length > 500)) throw fail(422, '备注无效');
+
+  let normalizedAnswers: EventFormAnswers | null = null;
+  let qq = '';
+  let submissionKind: 'beatmap' | 'form' = 'beatmap';
+
+  if (formSchema) {
+    let rawAnswers: unknown = data.formAnswers;
+    if (form && typeof rawAnswers === 'string') {
+      try {
+        rawAnswers = JSON.parse(rawAnswers);
+      } catch {
+        throw fail(422, '表单答案格式无效');
+      }
+    }
+    try {
+      normalizedAnswers = validateAndNormalizeFormAnswers(formSchema, rawAnswers);
+    } catch (err) {
+      throw fail(422, err instanceof Error ? err.message : '表单校验未通过');
+    }
+    const beatmapBlock = getBeatmapBlock(formSchema);
+    if (!beatmapBlock) {
+      submissionKind = 'form';
+    } else if (!beatmapBlock.required && !multipart && data.sourceType === 'form') {
+      submissionKind = 'form';
+    } else {
+      submissionKind = 'beatmap';
+      if (multipart && !beatmapBlock.allowOsz) throw fail(422, '当前活动未开启 .osz 文件上传');
+      if (!multipart && data.sourceType === 'link' && !beatmapBlock.allowLink) throw fail(422, '当前活动未开启 osu! 链接投稿');
+    }
+  } else {
+    const rawQq = data.qqNumber ?? '';
+    if (typeof rawQq !== 'string') throw fail(422, 'QQ 号码无效');
+    qq = rawQq.trim();
+    if ((requireQq || qq !== '') && !QQ_RE.test(qq)) throw fail(422, 'QQ 号码无效');
+  }
+
   const id = crypto.randomUUID();
   let key: string | null = null;
   try {
-    let metadata;
-    if (form) {
+    let metadata: Record<string, unknown>;
+    if (submissionKind === 'form') {
+      if (multipart) throw fail(422, '纯表单提交请使用 JSON 请求');
+      metadata = {
+        osu_url: null,
+        title: deriveFormSubmissionTitle(formSchema!, normalizedAnswers ?? {}, a.user.username || '表单提交'),
+      };
+    } else if (form) {
       const file = form.get('file');
       if (!(file instanceof File) || !/\.osz$/i.test(file.name) || !file.size) throw fail(422, '需要 .osz 文件');
       if (file.size > MOD_QUEUE_OSZ_MAX_BYTES) throw fail(413, '文件超过 50 MB');
@@ -415,23 +513,38 @@ export const apiEventReviewSubmit = endpoint(async (request, env, postId, fetchI
       metadata = await linkMetadata(data.osuUrl, env, fetchImpl);
     }
     const now = Date.now();
-    const values = { id, post_id: postId, submitter_id: a.user.id, source_type: multipart ? 'osz' : 'link',
-      qq_number: qq, note: data.note ?? '', created_at: now, updated_at: now, ...metadata };
+    const values = {
+      id,
+      post_id: postId,
+      submitter_id: a.user.id,
+      source_type: submissionKind === 'form' ? 'link' : multipart ? 'osz' : 'link',
+      submission_kind: submissionKind,
+      qq_number: qq,
+      note: data.note ?? '',
+      form_answers_json: normalizedAnswers ? JSON.stringify(normalizedAnswers) : null,
+      created_at: now,
+      updated_at: now,
+      ...metadata,
+    };
     // All column names come from the server-side metadata builders.
     const columns = Object.keys(values);
     const lease = key ? ' AND EXISTS (SELECT 1 FROM event_review_osz_uploads WHERE r2_key=? AND reclaiming=0)' : '';
-    const insert = env.DB.prepare(`INSERT INTO event_review_submissions (${columns.join(',')})
+      const insert = env.DB.prepare(`INSERT INTO event_review_submissions (${columns.join(',')})
       SELECT ${columns.map(() => '?').join(',')} ${admission}${lease}
-      AND (COALESCE(c.require_qq, 1) = 0 OR ? <> '')`)
-      .bind(...Object.values(values), postId, now, a.user.id, a.user.id, ...(key ? [key] : []), qq);
+      AND c.form_schema_json IS ?
+      AND (c.form_schema_json IS NOT NULL OR COALESCE(c.require_qq, 1) = 0 OR ? <> '')`)
+      .bind(...Object.values(values), postId, now, a.user.id, a.user.id, ...(key ? [key] : []), admitted.form_schema_json ?? null, qq);
     const inserted = key ? (await env.DB.batch([insert, env.DB.prepare(`DELETE FROM event_review_osz_uploads
       WHERE r2_key=? AND EXISTS (SELECT 1 FROM event_review_submissions WHERE id=? AND osz_r2_key=?)`).bind(key,id,key)]))[0] : await insert.run();
     if (!inserted.meta.changes) {
       const writer = await queryOne(env.DB,'SELECT status FROM users WHERE id=?',[a.user.id]);
       if (!writer || ['banned','suspended'].includes(String(writer.status))) throw fail(403,'账号已无投稿权限');
-      if (qq === '') {
-        const current = await queryOne(env.DB, 'SELECT COALESCE(require_qq, 1) AS require_qq FROM event_review_configs WHERE post_id=?', [postId]);
-        if (current?.require_qq) throw fail(422, 'QQ 号码无效');
+      const current = await queryOne(env.DB, 'SELECT COALESCE(require_qq, 1) AS require_qq, form_schema_json FROM event_review_configs WHERE post_id=?', [postId]);
+      if (current && (current.form_schema_json ?? null) !== (admitted.form_schema_json ?? null)) {
+        throw fail(409, '表单配置已更新，请刷新后重试');
+      }
+      if (!formSchema && qq === '' && current?.require_qq) {
+        throw fail(422, 'QQ 号码无效');
       }
       throw denied();
     }
@@ -465,6 +578,11 @@ async function patchSubmission(request: Request, env: Env, postId: string, id: s
   if (!role.canReview) throw fail(403, '需要审核权限');
   if (reviewNote !== undefined && (typeof reviewNote !== 'string' || reviewNote.length > 5000)) throw fail(422, '审核备注无效');
   await ensureReviewPost(env, postId);
+  const cfgRow = await queryOne<{ form_schema_json?: string | null }>(env.DB, 'SELECT form_schema_json FROM event_review_configs WHERE post_id=?', [postId]);
+  const parsedSchema = parseFormSchemaJson(cfgRow?.form_schema_json);
+  if (parsedSchema && !parsedSchema.enableReview) {
+    throw fail(409, '当前表单未开启审核功能');
+  }
 
   // Resolve omitted fields from the committed ballot inside the D1 batch. All writes
   // share the same post, submission and membership checks, including the note delete.

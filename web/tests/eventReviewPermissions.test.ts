@@ -96,8 +96,8 @@ function createMockDb(options: {
     },
     run: async () => {
       if (sql.startsWith('UPDATE event_review_configs')) {
-        const isAdminFlag = Number(bound[11]) === 1;
-        const osuId = Number(bound[12]);
+        const isAdminFlag = Number(bound[13]) === 1;
+        const osuId = Number(bound[14]);
         if (!isAdminFlag && !reviewerRows.some((r) => r.osuId === osuId)) {
           return { meta: { changes: 0 } };
         }
@@ -111,7 +111,7 @@ function createMockDb(options: {
           require_qq: bound[5] === null ? configRow.require_qq : Number(bound[5]),
           deadline_at: bound[6] as number | null,
           max_per_user: Number(bound[7]),
-          updated_at: Number(bound[8]),
+          updated_at: Number(bound[10]),
         };
         return { meta: { changes: 1 } };
       }

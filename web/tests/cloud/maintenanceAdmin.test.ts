@@ -223,7 +223,7 @@ describe('管理员维护请求缓存与读取备份', () => {
       if(!sql.startsWith('SELECT m.name')&&!sql.startsWith('WITH q AS'))return original(sql);
       let args:string[]=[]; const stmt={bind:(...a:string[])=>{args=a;return stmt;},all:async()=>({results:sqlite.prepare(sql).all(...args)})};return stmt;
     };
-    f.env.DB.batch=(ss:{all:()=>Promise<unknown>}[])=>Promise.all(ss.map(s=>s.all()));
+    f.env.DB.batch=(ss:{all?:()=>Promise<unknown>;run?:()=>Promise<unknown>}[])=>Promise.all(ss.map(s=>typeof s.all==='function'?s.all():s.run?.()));
     const [a, b] = await Promise.all([apiAdminBackup(request('backup', 'POST'), f.env), apiAdminBackup(request('backup', 'POST'), f.env)]);
     expect(a.status).toBe(200); expect(b.status).toBe(200);
     expect(f.bucket.put).toHaveBeenCalledTimes(2);

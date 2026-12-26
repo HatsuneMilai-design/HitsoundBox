@@ -801,7 +801,7 @@ export default function EventFeedSection({
                   {post.featureType === 'beatmap_review' && (
                     <span className="ef-feature-badge">
                       <Music2 size={12} />
-                      谱面审核活动
+                      {post.reviewSummary?.hasBeatmap === false ? '活动表单' : '谱面审核活动'}
                     </span>
                   )}
                 </div>
@@ -916,7 +916,9 @@ export default function EventFeedSection({
               {post.featureType === 'beatmap_review' && (
                 <span className={`ef-feature-badge${reviewOpen ? ' is-open' : ''}`}>
                   {reviewOpen ? <CheckCircle2 size={11} /> : <Music2 size={11} />}
-                  {reviewOpen ? '谱面审核 · 征稿中' : '谱面审核活动'}
+                  {post.reviewSummary?.hasBeatmap === false
+                    ? (reviewOpen ? '活动表单 · 收集进行中' : '活动表单')
+                    : (reviewOpen ? '谱面审核 · 征稿中' : '谱面审核活动')}
                 </span>
               )}
             </div>

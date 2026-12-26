@@ -1,4 +1,4 @@
-import { confirmDialog, HsbCheckbox, HsbSwitch } from '../ui';
+import { confirmDialog, HsbSwitch } from '../ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
@@ -12,19 +12,25 @@ import {
   Link2,
   List,
   Loader2,
-  Music2,
   PenLine,
   Pin,
   Quote,
   Save,
-  Sparkles,
   Trash2,
   Video,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import EventFormBuilder from './EventFormBuilder';
 import EventMarkdownBody from './EventMarkdownBody';
 import { parseVideoEmbedUrl } from '../../lib/eventMarkdown';
+import {
+  createEmptyFormSchema,
+  formSchemasEqual,
+  legacyConfigToFormSchema,
+  validateAndNormalizeFormSchema,
+  type EventFormSchema,
+} from '../../lib/eventFormSchema';
 import {
   EVENT_MEDIA_MAX_BYTES,
   EVENT_POST_CATEGORIES,
@@ -70,19 +76,27 @@ function EventPostEditorModalInner({
   const [title, setTitle] = useState(() => editingPost?.title ?? '');
   const [body, setBody] = useState(() => editingPost?.body ?? '');
   const [category, setCategory] = useState<EventPostCategory>(() => editingPost?.category ?? 'news');
-  const [featureType, setFeatureType] = useState<EventPostFeatureType>(() => editingPost?.featureType ?? 'none');
+  const [moduleEnabled, setModuleEnabled] = useState<boolean>(
+    () => editingPost?.featureType === 'beatmap_review',
+  );
+  const featureType: EventPostFeatureType = moduleEnabled ? 'beatmap_review' : 'none';
   const [pinned, setPinned] = useState(() => editingPost?.pinned ?? false);
   const [coverImage, setCoverImage] = useState<string | null>(() => editingPost?.coverImage ?? null);
   const [notifyUsers, setNotifyUsers] = useState(false);
 
-  // Beatmap review module fields (shown when featureType === 'beatmap_review')
-  const [qqGroup, setQqGroup] = useState(() => editingReviewConfig?.qqGroup ?? '');
-  const [qqGroupNote, setQqGroupNote] = useState(() => editingReviewConfig?.qqGroupNote ?? '');
+  // Modular Google Forms-style builder state
+  const [reviewTitle, setReviewTitle] = useState(() => editingReviewConfig?.title ?? '');
   const [reviewDesc, setReviewDesc] = useState(() => editingReviewConfig?.description ?? '');
   const [deadlineStr, setDeadlineStr] = useState(() => toDatetimeLocalValue(editingReviewConfig?.deadlineAt));
   const [maxPerUser, setMaxPerUser] = useState(() => editingReviewConfig?.maxPerUser ?? 1);
-  const [requireQq, setRequireQq] = useState(() => editingReviewConfig?.requireQq ?? true);
   const [isOpen, setIsOpen] = useState(() => editingReviewConfig?.isOpen ?? true);
+  const [formSchema, setFormSchema] = useState<EventFormSchema>(() => {
+    if (editingReviewConfig?.formSchema) return editingReviewConfig.formSchema;
+    if (editingPost?.featureType === 'beatmap_review') {
+      return legacyConfigToFormSchema(editingReviewConfig);
+    }
+    return createEmptyFormSchema();
+  });
 
   const [editorTab, setEditorTab] = useState<'write' | 'preview'>('write');
   const [videoPopoverOpen, setVideoPopoverOpen] = useState(false);
@@ -104,15 +118,34 @@ function EventPostEditorModalInner({
 
   const busy = saving || uploadingImage || uploadingCover;
   const [initial] = useState(() => ({
-    title, body, category, featureType, pinned, coverImage, notifyUsers,
-    qqGroup, qqGroupNote, reviewDesc, deadlineStr, maxPerUser, isOpen, requireQq,
+    title,
+    body,
+    category,
+    moduleEnabled,
+    pinned,
+    coverImage,
+    notifyUsers,
+    reviewTitle,
+    reviewDesc,
+    deadlineStr,
+    maxPerUser,
+    isOpen,
+    formSchema,
   }));
   const isDirty =
-    title !== initial.title || body !== initial.body || category !== initial.category ||
-    featureType !== initial.featureType || pinned !== initial.pinned || coverImage !== initial.coverImage ||
-    notifyUsers !== initial.notifyUsers || qqGroup !== initial.qqGroup || qqGroupNote !== initial.qqGroupNote ||
-    reviewDesc !== initial.reviewDesc || deadlineStr !== initial.deadlineStr ||
-    maxPerUser !== initial.maxPerUser || isOpen !== initial.isOpen || requireQq !== initial.requireQq;
+    title !== initial.title ||
+    body !== initial.body ||
+    category !== initial.category ||
+    moduleEnabled !== initial.moduleEnabled ||
+    pinned !== initial.pinned ||
+    coverImage !== initial.coverImage ||
+    notifyUsers !== initial.notifyUsers ||
+    reviewTitle !== initial.reviewTitle ||
+    reviewDesc !== initial.reviewDesc ||
+    deadlineStr !== initial.deadlineStr ||
+    maxPerUser !== initial.maxPerUser ||
+    isOpen !== initial.isOpen ||
+    !formSchemasEqual(formSchema, initial.formSchema);
   const confirmingClose = useRef(false);
   const requestClose = useCallback(async () => {
     if (busy || confirmingClose.current) return;
@@ -260,38 +293,48 @@ function EventPostEditorModalInner({
       return;
     }
 
-    const deadlineAt = deadlineStr ? new Date(deadlineStr).getTime() : null;
+    const deadlineAt = formSchema.hasDeadline && deadlineStr ? new Date(deadlineStr).getTime() : null;
     const normalizedDeadlineAt = deadlineAt && Number.isFinite(deadlineAt) ? deadlineAt : null;
-    const initialDeadlineAt = initial.deadlineStr ? new Date(initial.deadlineStr).getTime() : null;
+    const initialDeadlineAt =
+      initial.formSchema.hasDeadline && initial.deadlineStr ? new Date(initial.deadlineStr).getTime() : null;
     const normalizedInitialDeadlineAt =
       initialDeadlineAt && Number.isFinite(initialDeadlineAt) ? initialDeadlineAt : null;
-    const normalizedMaxPerUser = Math.max(1, Math.min(10, Math.round(maxPerUser) || 1));
-    const normalizedInitialMaxPerUser = Math.max(1, Math.min(10, Math.round(initial.maxPerUser) || 1));
+    const effectiveMaxPerUser = formSchema.hasLimit ? Math.max(1, Math.min(10, Math.round(maxPerUser) || 1)) : 10;
+    const initialEffectiveMaxPerUser = initial.formSchema.hasLimit
+      ? Math.max(1, Math.min(10, Math.round(initial.maxPerUser) || 1))
+      : 10;
+    const trimmedReviewTitle = reviewTitle.trim();
     const trimmedReviewDesc = reviewDesc.trim();
-    const trimmedQqGroup = qqGroup.trim();
-    const trimmedQqGroupNote = qqGroupNote.trim();
     let reviewConfigPayload: Partial<SaveEventReviewConfigInput> | undefined;
-    if (featureType === 'beatmap_review') {
+
+    if (moduleEnabled) {
+      let normalizedSchema: EventFormSchema;
+      try {
+        normalizedSchema = validateAndNormalizeFormSchema(formSchema);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '表单配置无效');
+        return;
+      }
       if (isEdit && editingReviewConfig) {
         const diff: Partial<SaveEventReviewConfigInput> = {};
+        if (trimmedReviewTitle !== initial.reviewTitle.trim()) diff.title = trimmedReviewTitle || cleanTitle;
         if (trimmedReviewDesc !== initial.reviewDesc.trim()) diff.description = trimmedReviewDesc;
-        if (trimmedQqGroup !== initial.qqGroup.trim()) diff.qqGroup = trimmedQqGroup;
-        if (trimmedQqGroupNote !== initial.qqGroupNote.trim()) diff.qqGroupNote = trimmedQqGroupNote;
         if (isOpen !== initial.isOpen) diff.isOpen = isOpen;
-        if (requireQq !== initial.requireQq) diff.requireQq = requireQq;
         if (normalizedDeadlineAt !== normalizedInitialDeadlineAt) diff.deadlineAt = normalizedDeadlineAt;
-        if (normalizedMaxPerUser !== normalizedInitialMaxPerUser) diff.maxPerUser = normalizedMaxPerUser;
+        if (effectiveMaxPerUser !== initialEffectiveMaxPerUser) diff.maxPerUser = effectiveMaxPerUser;
+        if (!formSchemasEqual(formSchema, initial.formSchema)) diff.formSchema = normalizedSchema;
         reviewConfigPayload = Object.keys(diff).length > 0 ? diff : undefined;
       } else {
         reviewConfigPayload = {
-          title: cleanTitle,
+          title: trimmedReviewTitle || cleanTitle,
           description: trimmedReviewDesc,
-          qqGroup: trimmedQqGroup,
-          qqGroupNote: trimmedQqGroupNote,
+          qqGroup: '',
+          qqGroupNote: '',
           isOpen,
-          requireQq,
+          requireQq: false,
           deadlineAt: normalizedDeadlineAt,
-          maxPerUser: normalizedMaxPerUser,
+          maxPerUser: effectiveMaxPerUser,
+          formSchema: normalizedSchema,
         };
       }
     }
@@ -413,112 +456,28 @@ function EventPostEditorModalInner({
             </div>
           </div>
 
-          {/* 挂载功能选择 */}
+          {/* Google Forms 风格可自由加减模块构建器 */}
           <div className="ef-feature-picker">
-            <span className="ef-option-label">文章挂载功能</span>
-            <div className="ef-feature-cards" role="radiogroup" aria-label="文章功能模块">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={featureType === 'none'}
-                className={`ef-feature-card${featureType === 'none' ? ' is-active' : ''}`}
-                onClick={() => setFeatureType('none')}
-              >
-                <Sparkles size={16} />
-                <div>
-                  <strong>普通新闻 / 公告文章</strong>
-                  <span>纯图文视频内容与论坛评论区，不影响置顶活动</span>
-                </div>
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={featureType === 'beatmap_review'}
-                className={`ef-feature-card${featureType === 'beatmap_review' ? ' is-active' : ''}`}
-                onClick={() => {
-                  setFeatureType('beatmap_review');
-                  if (!isEdit && category === 'news') setCategory('event');
-                }}
-              >
-                <Music2 size={16} />
-                <div>
-                  <strong>谱面审核投稿活动</strong>
-                  <span>独立挂载 QQ 群、谱面链接/.osz 投稿、三态审核与审核员面板</span>
-                </div>
-              </button>
-            </div>
-
-            {featureType === 'beatmap_review' && (
-              <div className="ef-feature-config">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="mq-field">
-                    <span>活动 QQ 群号（选填）</span>
-                    <input
-                      className="mq-input"
-                      maxLength={40}
-                      placeholder="例如：876886164"
-                      value={qqGroup}
-                      onChange={(e) => setQqGroup(e.target.value)}
-                    />
-                  </label>
-                  <label className="mq-field">
-                    <span>群内说明（选填）</span>
-                    <input
-                      className="mq-input"
-                      maxLength={200}
-                      placeholder="例如：仅限已加入活动群的成员投稿，请填写群内 QQ 号以便核对"
-                      value={qqGroupNote}
-                      onChange={(e) => setQqGroupNote(e.target.value)}
-                    />
-                  </label>
-                  <label className="mq-field">
-                    <span>截止时间（留空为长期开放）</span>
-                    <input
-                      type="datetime-local"
-                      className="mq-input"
-                      value={deadlineStr}
-                      onChange={(e) => setDeadlineStr(e.target.value)}
-                    />
-                  </label>
-                  <label className="mq-field">
-                    <span>每人有效投稿上限（1~10）</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={10}
-                      className="mq-input"
-                      value={maxPerUser}
-                      onChange={(e) => setMaxPerUser(Number(e.target.value))}
-                    />
-                  </label>
-                </div>
-                <label className="mq-field">
-                  <span>审核面板补充规则（选填，显示在投稿面板顶部）</span>
-                  <textarea
-                    className="mq-textarea"
-                    rows={2}
-                    maxLength={2000}
-                    placeholder="可简述投稿要求或留空（详细说明可写在下方文章正文里）"
-                    value={reviewDesc}
-                    onChange={(e) => setReviewDesc(e.target.value)}
-                  />
-                </label>
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200 select-none">
-                  <HsbCheckbox
-                    checked={isOpen}
-                    onCheckedChange={(checked) => setIsOpen(checked)}
-                  />
-                  <span>立即开放谱面投稿</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200 select-none">
-                  <HsbCheckbox
-                    checked={requireQq}
-                    onCheckedChange={(checked) => setRequireQq(checked)}
-                  />
-                  <span>投稿时要求填写 QQ 号并确认已加群（关闭后不强制要求 QQ 号）</span>
-                </label>
-              </div>
-            )}
+            <EventFormBuilder
+              mode="post-editor"
+              enabled={moduleEnabled}
+              onEnabledChange={(next) => {
+                setModuleEnabled(next);
+                if (next && !isEdit && category === 'news') setCategory('event');
+              }}
+              title={reviewTitle}
+              onTitleChange={setReviewTitle}
+              description={reviewDesc}
+              onDescriptionChange={setReviewDesc}
+              isOpen={isOpen}
+              onIsOpenChange={setIsOpen}
+              deadlineStr={deadlineStr}
+              onDeadlineStrChange={setDeadlineStr}
+              maxPerUser={maxPerUser}
+              onMaxPerUserChange={setMaxPerUser}
+              schema={formSchema}
+              onSchemaChange={setFormSchema}
+            />
           </div>
 
           {/* 可选封面图 */}

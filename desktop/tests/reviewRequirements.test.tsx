@@ -10,7 +10,7 @@ const dom = await vi.hoisted(async () => {
   const { createRequire } = await import('node:module');
   const { JSDOM } = createRequire(new URL('../../web/package.json', import.meta.url))('jsdom');
   const { window } = new JSDOM('', { pretendToBeVisual: true, url: 'https://local.test' });
-  for (const key of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+  for (const key of ['window', 'document', 'DocumentFragment', 'HTMLElement', 'HTMLFormElement', 'Element', 'Node', 'Event', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
     vi.stubGlobal(key, window[key]);
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -146,19 +146,16 @@ it('submits an archive without optional QQ', async () => {
   expect(api.osz).toHaveBeenCalledWith('event', { file, qqNumber: '', note: '' });
 });
 
-function requirement() {
-  const label = [...document.querySelectorAll('label')].find(l => l.textContent.includes('投稿时要求填写 QQ 号'));
-  expect(label).toBeDefined();
-  return label!.querySelector('input')!;
-}
-
-it('saves the updated requirement from review settings', async () => {
+it('saves the updated form schema from module settings', async () => {
   await renderReview(false);
   await click('审核配置');
-  expect(requirement().checked).toBe(false);
-  await act(async () => requirement().click());
   await click('保存配置');
-  expect(api.save).toHaveBeenCalledWith('event', expect.objectContaining({ requireQq: true }));
+  expect(api.save).toHaveBeenCalledWith(
+    'event',
+    expect.objectContaining({
+      formSchema: expect.objectContaining({ version: 1, enableReview: true }),
+    }),
+  );
 });
 
 it('clears group confirmation when requirement or group changes while open', async () => {
@@ -195,22 +192,23 @@ it('omits unchanged reviewConfig fields when editing only post metadata or norma
   await act(async () => root.render(<Editor open editingPost={post} editingReviewConfig={{ ...config, requireQq: false }}
     onSaved={vi.fn()} onClose={vi.fn()} />));
   await input('input[maxlength="120"]', 'Updated Event');
-  await input('input[maxlength="40"]', '123 ');
-  await input('input[type="number"]', '0');
   await click('保存更改');
   expect(api.edit).toHaveBeenCalledTimes(1);
   expect(api.edit.mock.calls[0][1].reviewConfig).toBeUndefined();
 });
 
-it('defaults the post editor to required for legacy events and saves an opt-out', async () => {
+it('converts legacy review configs into editable Google Forms blocks and saves formSchema on edit', async () => {
   const post = { id: 'event', title: 'Event', featureType: 'beatmap_review' } as ComponentProps<typeof Editor>['editingPost'];
   await act(async () => root.render(<Editor open editingPost={post} editingReviewConfig={config}
     onSaved={vi.fn()} onClose={vi.fn()} />));
-  expect(requirement().checked).toBe(true);
-  await act(async () => requirement().click());
+  const deleteButtons = document.querySelectorAll<HTMLButtonElement>('button[aria-label="删除此项"]');
+  expect(deleteButtons.length).toBeGreaterThan(0);
+  await act(async () => deleteButtons[0].click());
   await click('保存更改');
   expect(api.edit).toHaveBeenCalledWith('event', expect.objectContaining({
-    reviewConfig: { requireQq: false },
+    reviewConfig: expect.objectContaining({
+      formSchema: expect.objectContaining({ version: 1 }),
+    }),
   }));
 });
 

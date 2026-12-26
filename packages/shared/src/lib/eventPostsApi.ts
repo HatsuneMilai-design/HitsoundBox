@@ -3,6 +3,7 @@
  * 双端（web / desktop）保持一致。
  */
 
+import type { EventFormAnswers } from './eventFormSchema';
 import type {
   NewcomerEventConfig,
   NewcomerEventDetailResponse,
@@ -51,6 +52,8 @@ export interface EventPostReviewSummary {
   deadlineAt: number | null;
   qqGroup: string;
   submissionCount: number;
+  hasBeatmap?: boolean;
+  enableReview?: boolean;
 }
 
 export interface EventPostSummary {
@@ -348,7 +351,7 @@ export async function removeEventReviewReviewerApi(
 
 export async function submitEventReviewLinkApi(
   postId: string,
-  input: { osuUrl: string; qqNumber?: string; note?: string },
+  input: { osuUrl: string; qqNumber?: string; note?: string; formAnswers?: EventFormAnswers },
 ): Promise<EventReviewSubmission> {
   const res = await fetch(`/api/events/posts/${encodeURIComponent(postId)}/review/submissions`, {
     method: 'POST',
@@ -362,16 +365,35 @@ export async function submitEventReviewLinkApi(
 
 export async function submitEventReviewOszApi(
   postId: string,
-  input: { file: File; qqNumber?: string; note?: string },
+  input: { file: File; qqNumber?: string; note?: string; formAnswers?: EventFormAnswers },
 ): Promise<EventReviewSubmission> {
   const form = new FormData();
   form.append('file', input.file);
   form.append('qqNumber', input.qqNumber ?? '');
   if (input.note) form.append('note', input.note);
+  if (input.formAnswers) form.append('formAnswers', JSON.stringify(input.formAnswers));
   const res = await fetch(`/api/events/posts/${encodeURIComponent(postId)}/review/submissions`, {
     method: 'POST',
     credentials: 'include',
     body: form,
+  });
+  const data = await parseJsonOrThrow<{ submission: EventReviewSubmission }>(res);
+  return data.submission;
+}
+
+export async function submitEventFormApi(
+  postId: string,
+  input: { formAnswers: EventFormAnswers; note?: string },
+): Promise<EventReviewSubmission> {
+  const res = await fetch(`/api/events/posts/${encodeURIComponent(postId)}/review/submissions`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: 'form',
+      formAnswers: input.formAnswers,
+      ...(input.note ? { note: input.note } : {}),
+    }),
   });
   const data = await parseJsonOrThrow<{ submission: EventReviewSubmission }>(res);
   return data.submission;

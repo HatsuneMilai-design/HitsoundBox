@@ -86,7 +86,7 @@ it.each([2, 4])('allows a lead or administrator to finalize after a cold upgrade
   const response = await f.patch(user, { status: 'approved' });
   expect(response.status).toBe(200);
   expect((await response.json()).submission).toMatchObject({ canFinalize: true, status: 'approved' });
-  expect(f.sqlite.prepare("SELECT v FROM schema_meta WHERE key='event_posts'").get()).toEqual({ v: 5 });
+  expect(f.sqlite.prepare("SELECT v FROM schema_meta WHERE key='event_posts'").get()).toEqual({ v: 6 });
 });
 
 it.each([

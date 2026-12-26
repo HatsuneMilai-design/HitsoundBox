@@ -67,7 +67,7 @@ describe('新人地图投稿活动', () => {
     const f = await setup();
     expect(await f.get()).toEqual({
       config: { title: 'osu! 新人地图审核投稿活动', description: '', qqGroup: '', qqGroupNote: '', isOpen: true, requireQq: true,
-        deadlineAt: null, maxPerUser: 1, updatedAt: expect.any(Number) },
+        deadlineAt: null, maxPerUser: 1, formSchema: null, updatedAt: expect.any(Number) },
       viewer: {
         canReview: false,
         canFinalize: false,

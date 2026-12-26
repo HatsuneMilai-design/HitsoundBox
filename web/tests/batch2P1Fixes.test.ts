@@ -381,13 +381,12 @@ it('lets the lightbox receive Esc without closing the editor', async () => {
   expect(h.confirm).not.toHaveBeenCalled();
 });
 
-it('protects review configuration changes even after switching the feature back', async () => {
+it('protects review configuration changes even after removing the form module', async () => {
   const onClose = vi.fn();
   await act(async () => root.render(el(Editor, { open: true, onClose, onSaved: vi.fn() })));
-  const feature = (i: number) => act(async () => document.querySelectorAll<HTMLElement>('.ef-feature-card')[i].click());
-  await feature(1);
-  await input('.ef-feature-config textarea', 'edited rules');
-  await feature(0);
+  await click('谱面审核投稿模板');
+  await input('.ef-fb-header-card textarea', 'edited rules');
+  await click('移除表单模块');
   await act(async () => document.querySelector<HTMLElement>('.ef-cat-pick.is-news')!.click());
   await click('取消');
   expect(h.confirm).toHaveBeenCalledOnce();
