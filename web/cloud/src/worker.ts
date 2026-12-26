@@ -229,6 +229,7 @@ import {
   apiModQueueSubmit,
   apiModQueueSubmissionPatch,
   apiModQueueSubmissionDelete,
+  apiModQueueSubmissionCoverGet,
   apiModQueueSubmissionOszGet,
   cleanupExpiredModQueueOsz,
 } from './modQueues';
@@ -1085,6 +1086,9 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (path === '/api/mod-queues') return apiModQueuesList(request, env);
     if (path === '/api/mod-queues/me') return apiModQueueMeGet(request, env);
     if ((m = /^\/api\/mod-queues\/by-user\/([^/]+)$/.exec(path))) return apiModQueueByUser(request, env, m[1]);
+    if ((m = /^\/api\/mod-queues\/submissions\/([^/]+)\/cover$/.exec(path))) {
+      return apiModQueueSubmissionCoverGet(request, env, m[1]);
+    }
     if ((m = /^\/api\/mod-queues\/submissions\/([^/]+)\/osz$/.exec(path))) {
       return apiModQueueSubmissionOszGet(request, env, m[1]);
     }

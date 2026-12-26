@@ -3,7 +3,7 @@
  * 任何 osu! 账号都能持续往 R2 灌数据）。
  *
  * - 库数：maxLibrariesPerUser（默认 20），建库时检查。
- * - 存储：maxStorageMBPerUser（默认 2048），按 R2 实际占用计——live 文件 + 全部版本快照
+ * - 存储：maxStorageMBPerUser（默认 50，见 settings.ts），按 R2 实际占用计——live 文件 + 全部版本快照
  *   （community/<id>/ 前缀，旧 Lasse 库另计 sounds/），加上未清理分片任务的声明预留。
  *   扫描 / 分片开始 / 建库 / 发版本时检查；userStorageBytes 保持持久库实际用量语义。
  * - 管理员（admin / superadmin）不受限。两项都可在后台「系统」页调整（settings 表）。

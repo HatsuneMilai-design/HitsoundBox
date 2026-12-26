@@ -97,7 +97,7 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
     intro: '站点管理入口（仅管理员可见）。',
     groups: ['内容管理', '用户与系统'],
     sections: [
-      { heading: '音效库管理', text: '审核转载库、处理违规音效库。' },
+      { heading: '音效库管理', text: '审核待审音效库、处理违规音效库。' },
       { heading: '文件与内容', text: '点击文件名试听，按路径或库 ID 检索文件。仅超级管理员可修改官方覆盖文件，官方基础文件只读。举报和评论可在各自分页处理。' },
       { heading: '用户与系统', text: '管理账号状态、查看日志。超级管理员可在运维中心查看维护记录和抽检音频。' },
     ],
@@ -108,7 +108,7 @@ const HELP_CONTENT: Record<Exclude<View, 'editor'>, { title: string; intro: stri
     groups: ['浏览与投稿', '队列主管理'],
     sections: [
       { heading: '浏览与投稿', text: '支持按开启状态筛选与搜索队列；登录用户可投稿 osu! 谱面链接或 .osz 压缩包（≤50MB，不支持单独 .osu）。' },
-      { heading: '隐私与展示', text: '队列主可自由开关是否在大厅展示（隐藏后直达链接仍可访问）以及是否公开排队列表；.osz 原文件仅队列主、投稿人及站务管理员可打开。' },
+      { heading: '隐私与展示', text: '队列主可自由开关是否在大厅展示（隐藏后直达链接仍可访问）以及是否公开排队列表。未过期的 .osz 文件可凭链接公开下载。' },
       { heading: '在编辑器打开', text: '队列主点击「在编辑器打开」后会自动标记为已读并移入「已阅」选项卡，同时支持留下备注与通知投稿人。' },
     ],
   },

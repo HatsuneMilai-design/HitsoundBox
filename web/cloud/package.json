@@ -12,7 +12,7 @@
     "smoke": "node scripts/smoke.mjs",
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
-    "test:all": "npm run smoke && node scripts/workshop-save-smoke.mjs && node scripts/workshop-projects-smoke.mjs && node scripts/editor-skins-smoke.mjs && node scripts/shared-sounds-smoke.mjs && node scripts/test-archive-budgets.mjs"
+    "test:all": "npm run smoke && node scripts/osz-cover-smoke.mjs && node scripts/workshop-save-smoke.mjs && node scripts/workshop-projects-smoke.mjs && node scripts/editor-skins-smoke.mjs && node scripts/shared-sounds-smoke.mjs && node scripts/test-archive-budgets.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260929.1",

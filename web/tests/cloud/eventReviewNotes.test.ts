@@ -86,7 +86,7 @@ it.each([2, 4])('allows a lead or administrator to finalize after a cold upgrade
   const response = await f.patch(user, { status: 'approved' });
   expect(response.status).toBe(200);
   expect((await response.json()).submission).toMatchObject({ canFinalize: true, status: 'approved' });
-  expect(f.sqlite.prepare("SELECT v FROM schema_meta WHERE key='event_posts'").get()).toEqual({ v: 4 });
+  expect(f.sqlite.prepare("SELECT v FROM schema_meta WHERE key='event_posts'").get()).toEqual({ v: 5 });
 });
 
 it.each([
@@ -213,6 +213,7 @@ it('upgrades a v2 notes table concurrently and preserves the historical comment 
   f.sqlite.exec(`
     CREATE TABLE schema_meta(key TEXT PRIMARY KEY,v INTEGER NOT NULL);
     INSERT INTO schema_meta VALUES('event_posts',2);
+    CREATE TABLE event_review_configs(post_id TEXT PRIMARY KEY);
     CREATE TABLE event_review_reviewers(post_id TEXT NOT NULL, osu_id INTEGER NOT NULL, added_by INTEGER,
       created_at INTEGER NOT NULL, PRIMARY KEY(post_id, osu_id));
     INSERT INTO event_review_reviewers VALUES('post',102,NULL,1);

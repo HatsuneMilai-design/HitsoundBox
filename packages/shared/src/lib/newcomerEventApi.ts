@@ -14,6 +14,7 @@ export interface NewcomerEventConfig {
   qqGroup: string;
   qqGroupNote: string;
   isOpen: boolean;
+  requireQq?: boolean;
   deadlineAt: number | null;
   maxPerUser: number;
   updatedAt: number;
@@ -105,6 +106,7 @@ export interface SaveNewcomerEventConfigInput {
   qqGroup: string;
   qqGroupNote: string;
   isOpen: boolean;
+  requireQq?: boolean;
   deadlineAt: number | null;
   maxPerUser: number;
 }
@@ -177,14 +179,14 @@ export async function removeNewcomerEventReviewerApi(osuId: number): Promise<New
 
 export async function submitNewcomerEventLinkApi(input: {
   osuUrl: string;
-  qqNumber: string;
+  qqNumber?: string;
   note?: string;
 }): Promise<NewcomerEventSubmission> {
   const res = await fetch('/api/events/newcomer/submissions', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sourceType: 'link', ...input }),
+    body: JSON.stringify({ sourceType: 'link', ...input, qqNumber: input.qqNumber ?? '' }),
   });
   const data = await parseJsonOrThrow<{ submission: NewcomerEventSubmission }>(res);
   return data.submission;
@@ -192,12 +194,12 @@ export async function submitNewcomerEventLinkApi(input: {
 
 export async function submitNewcomerEventOszApi(input: {
   file: File;
-  qqNumber: string;
+  qqNumber?: string;
   note?: string;
 }): Promise<NewcomerEventSubmission> {
   const form = new FormData();
   form.append('file', input.file);
-  form.append('qqNumber', input.qqNumber);
+  form.append('qqNumber', input.qqNumber ?? '');
   if (input.note) form.append('note', input.note);
   const res = await fetch('/api/events/newcomer/submissions', {
     method: 'POST',

@@ -481,7 +481,7 @@ export function EditorQueuePanel({
       let result: BeatmapLinkImportResult;
       if (sub.sourceType === 'osz') {
         if (!sub.canAccessOsz) {
-          toast.error(sub.oszExpired ? '.osz 文件已过期' : '无权下载该 .osz 文件');
+          toast.error(sub.oszExpired ? '.osz 文件已过期' : '.osz 文件不可用');
           return;
         }
         result = await onLoadOsz(
@@ -511,7 +511,7 @@ export function EditorQueuePanel({
       let result: BeatmapLinkImportResult;
       if (sub.sourceType === 'osz') {
         if (!sub.canAccessOsz) {
-          toast.error(sub.oszExpired ? '.osz 文件已过期' : '无权下载该 .osz 文件');
+          toast.error(sub.oszExpired ? '.osz 文件已过期' : '.osz 文件不可用');
           return;
         }
         result = await onLoadOsz(

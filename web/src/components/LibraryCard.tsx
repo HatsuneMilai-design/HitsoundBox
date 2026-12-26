@@ -23,19 +23,19 @@ export function LibraryCard({
   const openLibraryDetail = useStore((s) => s.openLibraryDetail);
   const srcBadge = (() => {
     if (lib.is_system) return null;
+    if (lib.verification_status === 'pending')
+      return (
+        <span className={adaptDevice ? "shrink-0 whitespace-nowrap rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300" : "rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"}>
+          {lib.source_type === 'reupload' ? '转载·待审核' : '原创·待审核'}
+        </span>
+      );
+    if (lib.verification_status === 'rejected')
+      return ownerView ? (
+        <span className={adaptDevice ? "shrink-0 whitespace-nowrap rounded-full bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-400" : "rounded-full bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-400"}>
+          已驳回
+        </span>
+      ) : null;
     if (lib.source_type === 'reupload') {
-      if (lib.verification_status === 'pending')
-        return (
-          <span className={adaptDevice ? "shrink-0 whitespace-nowrap rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300" : "rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"}>
-            转载·待审核
-          </span>
-        );
-      if (lib.verification_status === 'rejected')
-        return ownerView ? (
-          <span className={adaptDevice ? "shrink-0 whitespace-nowrap rounded-full bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-400" : "rounded-full bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-400"}>
-            已驳回
-          </span>
-        ) : null;
       return (
         <span className={adaptDevice ? "shrink-0 whitespace-nowrap rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300" : "rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300"}>
           转载·已通过

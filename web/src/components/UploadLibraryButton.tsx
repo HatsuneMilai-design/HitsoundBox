@@ -205,7 +205,7 @@ export function UploadLibraryButton({
         }
       }
       if (lib.verification_status === 'pending') {
-        toast.success('转载库已提交，等待审核', {
+        toast.success(lib.source_type === 'reupload' ? '转载库已提交，等待审核' : '音效库已提交，等待审核', {
           description: `「${lib.library_name}」通过审核前仅自己可见`,
         });
       } else {

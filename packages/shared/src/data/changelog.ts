@@ -3,6 +3,25 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "event-review-qq-toggle-and-osz-public-access",
+    "title": "活动审图支持按活动配置 QQ 必填、开放投稿 .osz 公开访问与封面预览，并修复音效库与 MIDI 多项细节",
+    "items": [
+      "活动审图与个人审图队列中未过期的 .osz 谱面附件现已支持公开下载及在编辑器中直接打开，并自动提取压缩包内的谱面背景图作为卡片封面。",
+      "活动审图新增「投稿时要求填写 QQ 号并确认已加群」活动级开关，关闭后投稿人无需填写 QQ 号或确认加群即可投稿，选填的 QQ 号仍仅对本人与审核员可见。",
+      "修复开启全量审核时原创音效库的待审核与已驳回状态徽章及上传提示文案显示不准确的问题，并修复社区音效库内特定目录路径的 MIDI 采样加载偏差。"
+    ],
+    "date": "2026-12-26",
+    "time": "09:50:00",
+    "timeSource": "record",
+    "kind": "improvement",
+    "areas": [
+      "活动动态",
+      "审图队列",
+      "音效库",
+      "编辑器"
+    ]
+  },
+  {
     "id": "dual-end-full-audit-stability-and-mobile-fixes",
     "title": "全站双端稳定性、安全防护与移动端体验专项修复",
     "items": [

@@ -1205,6 +1205,13 @@ describe('十云音效与改图契约边界', () => {
     }
   }
 
+  it('licenses 视图在系统提示词中显示开源许可与第三方致谢', async () => {
+    const result = await chat([{ content: '这里是许可页面。' }], {
+      message: '我在哪个页面？', currentView: 'licenses',
+    });
+    expect(result.requests[0].messages[0].content).toContain('用户当前位于：开源许可与第三方致谢。');
+  });
+
   it('无搜索意图时，模型提到不存在的文件名会被拦截且不自动补搜', async () => {
     const result = await chat([{ content: '[mood:normal] 可以用 fake-piano.wav。' }], { message: '这首钢琴曲怎么排' });
     expect(result.status).toBe(200);

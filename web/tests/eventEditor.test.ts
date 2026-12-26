@@ -64,5 +64,7 @@ it('submits the opened article token and keeps the independent review title', as
     body:expect.stringContaining('"editToken":"opened-token"'),
   }));
   const args = vi.mocked(globalThis.fetch).mock.calls[0];
-  expect(JSON.parse(String(args[1]?.body))).toMatchObject({title:'Article',reviewConfig:{title:'Review title'}});
+  const body = JSON.parse(String(args[1]?.body));
+  expect(body).toMatchObject({title:'Article'});
+  expect(body).not.toHaveProperty('reviewConfig');
 });

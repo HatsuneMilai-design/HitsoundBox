@@ -66,6 +66,7 @@ const ALLOWED_VIEWS = new Set([
   'workshop',
   'modqueue',
   'download',
+  'licenses',
   'beatmaps',
   'settings',
 ]);
@@ -78,6 +79,7 @@ const VIEW_LABELS: Record<string, string> = {
   modqueue: 'Mod Queue（审图与 Hitsound 投稿队列）',
   changelog: '更新日志',
   download: '桌面客户端下载页',
+  licenses: '开源许可与第三方致谢',
   editor: '编辑器',
   admin: '管理后台',
   beatmaps: '本地谱面库（检索电脑本地 osu! Songs 谱面并一键打开进编辑器）',

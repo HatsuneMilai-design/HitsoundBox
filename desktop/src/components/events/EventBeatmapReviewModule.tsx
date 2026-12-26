@@ -157,10 +157,14 @@ export default function EventBeatmapReviewModule({
   const [osuUrl, setOsuUrl] = useState('');
   const [oszFile, setOszFile] = useState<File | null>(null);
   const [qqNumber, setQqNumber] = useState('');
-  const [confirmedInGroup, setConfirmedInGroup] = useState(false);
+  const [confirmedForContext, setConfirmedForContext] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [withdrawingIds, setWithdrawingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [failedCovers, setFailedCovers] = useState<{ scope: unknown; urls: ReadonlySet<string> }>(() => ({
+    scope: null,
+    urls: new Set(),
+  }));
 
   function closeSubmit() {
     setSubmitOpen(false);
@@ -173,6 +177,7 @@ export default function EventBeatmapReviewModule({
   const [cfgDesc, setCfgDesc] = useState('');
   const [cfgQqGroup, setCfgQqGroup] = useState('');
   const [cfgQqNote, setCfgQqNote] = useState('');
+  const [cfgRequireQq, setCfgRequireQq] = useState(true);
   const [cfgIsOpen, setCfgIsOpen] = useState(true);
   const [cfgDeadline, setCfgDeadline] = useState('');
   const [cfgMaxPerUser, setCfgMaxPerUser] = useState(1);
@@ -239,6 +244,12 @@ export default function EventBeatmapReviewModule({
   }, [data.submissions, filter]);
 
   const { config, viewer } = data;
+  const requireQq = config.requireQq !== false;
+  const confirmContext = `${requireQq ? '1' : '0'}:${config.qqGroup}`;
+  if (confirmedForContext !== null && confirmedForContext !== confirmContext) {
+    setConfirmedForContext(null);
+  }
+  const confirmedInGroup = confirmedForContext === confirmContext;
   const canManageReviewers = Boolean(viewer.canManageReviewers ?? (viewer.isAdmin || viewer.isLead));
   const canFinalizeAny = Boolean(viewer.canFinalize ?? (viewer.isAdmin || viewer.isLead));
   useEffect(() => {
@@ -264,6 +275,7 @@ export default function EventBeatmapReviewModule({
     setCfgQqGroup(config.qqGroup);
     setCfgQqNote(config.qqGroupNote);
     setCfgIsOpen(config.isOpen);
+    setCfgRequireQq(requireQq);
     setCfgDeadline(toDatetimeLocalValue(config.deadlineAt));
     setCfgMaxPerUser(config.maxPerUser);
     setConfigOpen(true);
@@ -284,6 +296,7 @@ export default function EventBeatmapReviewModule({
         qqGroup: cfgQqGroup.trim(),
         qqGroupNote: cfgQqNote.trim(),
         isOpen: cfgIsOpen,
+        requireQq: cfgRequireQq,
         deadlineAt: deadlineAt && Number.isFinite(deadlineAt) ? deadlineAt : null,
         maxPerUser: Math.max(1, Math.min(10, Math.round(cfgMaxPerUser) || 1)),
       });
@@ -357,12 +370,12 @@ export default function EventBeatmapReviewModule({
 
   const handleSubmit = async () => {
     if (!acceptsSubmission()) { toast.error('活动已关闭或已截止'); return; }
-    if (!confirmedInGroup) {
+    if (requireQq && !confirmedInGroup) {
       toast.error('仅限已加入活动 QQ 群的成员投稿，请先勾选确认已加群');
       return;
     }
     const qq = qqNumber.trim();
-    if (!/^[1-9]\d{4,14}$/.test(qq)) {
+    if ((requireQq || qq !== '') && !/^[1-9]\d{4,14}$/.test(qq)) {
       toast.error('请填写有效的 5~15 位 QQ 号');
       return;
     }
@@ -384,7 +397,7 @@ export default function EventBeatmapReviewModule({
       toast.success('投稿成功，请等待审核员审核');
       closeSubmit();
       setOsuUrl('');
-      setConfirmedInGroup(false);
+      setConfirmedForContext(null);
       setNote('');
       await onRefresh();
     } catch (e) {
@@ -507,7 +520,7 @@ export default function EventBeatmapReviewModule({
                 className="mq-btn mq-btn-primary"
                 disabled={!canSubmitNow || viewer.myActiveCount >= config.maxPerUser}
                 onClick={() => {
-                  setConfirmedInGroup(false);
+                  setConfirmedForContext(null);
                   if (!acceptsSubmission()) { toast.error('活动已关闭或已截止'); return; }
                   setSubmitOpen(true);
                 }}
@@ -653,8 +666,22 @@ export default function EventBeatmapReviewModule({
               >
                 <div className="ne-card-main">
                   <div className="ne-cover">
-                    {sub.background ? (
-                      <img src={sub.background} alt={sub.title || '谱面封面'} />
+                    {sub.background && !(failedCovers.scope === data && failedCovers.urls.has(sub.background)) ? (
+                      <img
+                        src={sub.background}
+                        alt={sub.title || '谱面封面'}
+                        onError={() => {
+                          const url = sub.background;
+                          if (!url) return;
+                          setFailedCovers((prev) => {
+                            const base = prev.scope === data ? prev.urls : new Set<string>();
+                            if (base.has(url)) return prev;
+                            const next = new Set(base);
+                            next.add(url);
+                            return { scope: data, urls: next };
+                          });
+                        }}
+                      />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-zinc-500">
                         <Music2 className="h-5 w-5" />
@@ -995,17 +1022,19 @@ export default function EventBeatmapReviewModule({
               </button>
             </div>
             <div className="mq-modal-body">
-              <div className="ef-submit-group-notice">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#FF66AB]" />
-                <div>
-                  <strong>仅限已加入活动 QQ 群的成员投稿</strong>
-                  <p>
-                    {config.qqGroup
-                      ? `本活动仅面向已加入 QQ 群（${config.qqGroup}）的群成员开放，请填写你在群内使用的 QQ 号供审核员核对成员身份。`
-                      : '本活动仅面向已加入活动 QQ 群的成员开放，请填写你在群内使用的 QQ 号供审核员核对成员身份。'}
-                  </p>
+              {requireQq && (
+                <div className="ef-submit-group-notice">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#FF66AB]" />
+                  <div>
+                    <strong>仅限已加入活动 QQ 群的成员投稿</strong>
+                    <p>
+                      {config.qqGroup
+                        ? `本活动仅面向已加入 QQ 群（${config.qqGroup}）的群成员开放，请填写你在群内使用的 QQ 号供审核员核对成员身份。`
+                        : '本活动仅面向已加入活动 QQ 群的成员开放，请填写你在群内使用的 QQ 号供审核员核对成员身份。'}
+                    </p>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="mq-mode-switch">
                 <button
@@ -1062,27 +1091,29 @@ export default function EventBeatmapReviewModule({
               )}
 
               <label className="mq-field">
-                <span>群内 QQ 号（必填，仅管理员、审核员与你本人可见）</span>
+                <span>{requireQq ? '群内 QQ 号（必填，仅管理员、审核员与你本人可见）' : '联系 QQ 号（选填，仅管理员、审核员与你本人可见）'}</span>
                 <input
                   className="mq-input"
                   inputMode="numeric"
-                  placeholder="请输入你已在群内使用的 5~15 位 QQ 号，供核对群成员身份"
+                  placeholder={requireQq ? '请输入你已在群内使用的 5~15 位 QQ 号，供核对群成员身份' : '选填，5~15 位 QQ 号，便于审核员联系'}
                   value={qqNumber}
-                  onChange={(e) => setQqNumber(e.target.value.replace(/\D/g, '').slice(0, 15))}
+                  onChange={(e) => setQqNumber(requireQq ? e.target.value.replace(/\D/g, '').slice(0, 15) : e.target.value)}
                 />
               </label>
 
-              <label className="ef-submit-group-check">
-                <HsbCheckbox
-                  checked={confirmedInGroup}
-                  onCheckedChange={(checked) => setConfirmedInGroup(checked)}
-                />
-                <span>
-                  {config.qqGroup
-                    ? `我确认已加入活动 QQ 群（${config.qqGroup}），并填写了本人在群内的 QQ 号`
-                    : '我确认已加入活动 QQ 群，并填写了本人在群内的 QQ 号'}
-                </span>
-              </label>
+              {requireQq && (
+                <label className="ef-submit-group-check">
+                  <HsbCheckbox
+                    checked={confirmedInGroup}
+                    onCheckedChange={(checked) => setConfirmedForContext(checked ? confirmContext : null)}
+                  />
+                  <span>
+                    {config.qqGroup
+                      ? `我确认已加入活动 QQ 群（${config.qqGroup}），并填写了本人在群内的 QQ 号`
+                      : '我确认已加入活动 QQ 群，并填写了本人在群内的 QQ 号'}
+                  </span>
+                </label>
+              )}
 
               <label className="mq-field">
                 <span>投稿备注（选填）</span>
@@ -1209,6 +1240,13 @@ export default function EventBeatmapReviewModule({
                   onCheckedChange={(checked) => setCfgIsOpen(checked)}
                 />
                 <span>开放投稿（关闭后停止接受新投稿）</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-zinc-200 select-none">
+                <HsbCheckbox
+                  checked={cfgRequireQq}
+                  onCheckedChange={(checked) => setCfgRequireQq(checked)}
+                />
+                <span>投稿时要求填写 QQ 号并确认已加群（关闭后不强制要求 QQ 号）</span>
               </label>
             </div>
             <div className="mq-modal-foot">

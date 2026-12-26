@@ -23,7 +23,7 @@ function entryKeyToFetchUrl(key: string): string | null {
   if (!path || dotSegment(baseUrl) || baseUrl.includes('://') || (baseUrl && !localBase.test(baseUrl))) return null;
   // eslint-disable-next-line no-control-regex
   if (dotSegment(path) || /[\u0000-\u001f\u007f]/.test(path)) return null;
-  if (path.startsWith('__extra__/')) {
+  if ((!baseUrl || baseUrl === '/sounds') && path.startsWith('__extra__/')) {
     return '/sounds-extra/' + path.slice('__extra__/'.length).split('/').map(encodeURIComponent).join('/');
   }
   if (baseUrl) return baseUrl + '/' + path.split('/').map(encodeURIComponent).join('/');

@@ -166,6 +166,10 @@ function configFields(input: unknown): Fields {
     if (typeof input.isOpen !== 'boolean') invalid('isOpen');
     fields.is_open = Number(input.isOpen);
   }
+  if ('requireQq' in input) {
+    if (typeof input.requireQq !== 'boolean') invalid('requireQq');
+    fields.require_qq = Number(input.requireQq);
+  }
   if ('maxPerUser' in input) {
     if (!Number.isSafeInteger(input.maxPerUser)) invalid('maxPerUser');
     fields.max_per_user = Math.max(1, Math.min(10, Number(input.maxPerUser)));
@@ -484,8 +488,9 @@ export async function eventPostsRoute(request: Request, env: Env, path: string):
           if (item && method === 'DELETE') return await review.apiEventReviewSubmissionDelete(request, env, id, item);
         }
       }
-      if (action === 'review' && target === 'submissions' && item && suffix === 'osz' && (method === 'GET' || method === 'HEAD')) {
-        return await review.apiEventReviewSubmissionOszGet(request, env, id, item);
+      if (action === 'review' && target === 'submissions' && item && (method === 'GET' || method === 'HEAD')) {
+        if (suffix === 'cover') return await review.apiEventReviewSubmissionCoverGet(request, env, id, item);
+        if (suffix === 'osz') return await review.apiEventReviewSubmissionOszGet(request, env, id, item);
       }
     }
     throw fail(404, '接口不存在');

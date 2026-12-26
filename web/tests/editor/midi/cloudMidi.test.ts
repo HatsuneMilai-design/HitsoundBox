@@ -22,12 +22,18 @@ describe('packCloudMidi library custom sample entryKey fallback', () => {
     clearMidiMemoryStore();
   });
 
-  it('falls back to fetching library custom sample bytes by entryKey when absent from local IDB', async () => {
+  it.each([
+    ['/community/7|synths/bell.wav', '/community/7/synths/bell.wav'],
+    ['/community/42|__extra__/kick.wav', '/community/42/__extra__/kick.wav'],
+    ['/samples/kit|__extra__/kick 1.wav', '/samples/kit/__extra__/kick%201.wav'],
+    ['|__extra__/kick.wav', '/sounds-extra/kick.wav'],
+    ['/sounds|__extra__/kick.wav', '/sounds-extra/kick.wav'],
+  ])('fetches missing library sample %s from %s', async (entryKey, expectedUrl) => {
     const track = addCustomSynthChannel(DEFAULT_MIDI_TRACK, {
       id: 'cs_lib_1',
       name: 'Bell',
       source: 'library',
-      entryKey: '/community/7|synths/bell.wav',
+      entryKey,
       rootNote: 60,
       mime: 'audio/wav',
     });
@@ -51,7 +57,7 @@ describe('packCloudMidi library custom sample entryKey fallback', () => {
     );
 
     expect(cacheMock.getAudioBlob).toHaveBeenCalledWith(
-      '/community/7/synths/bell.wav',
+      expectedUrl,
       expect.objectContaining({ maxBytes: expect.any(Number) }),
     );
     expect(refs?.samples).toHaveLength(1);

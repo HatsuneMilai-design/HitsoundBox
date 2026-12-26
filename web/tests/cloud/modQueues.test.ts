@@ -27,6 +27,7 @@ function makeFixture() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   while (fixtures.length) fixtures.pop()!.sqlite.close();
 });
 
@@ -187,6 +188,49 @@ describe('Mod Queue 云端 API', () => {
     expect(safeNextPath('/mod-queue/abc')).toBe('/');
   });
 
+  it('匿名 GET 和 HEAD 按 IP 共用配额，限流时不访问 R2', async () => {
+    const f = await openArchiveQueue();
+    const { submission } = await (await f.post()).json();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    Object.assign(f.env, { RATE_LIMITS: 'on', RATE_LIMIT_DOWNLOAD: '1' });
+    const download = (method: string, ip: string) => apiModQueueSubmissionOszGet(
+      new Request('https://local.test', { method, headers: { 'CF-Connecting-IP': ip } }), f.env, submission.id,
+    );
+    const head = await download('HEAD', '192.0.2.1');
+    expect(head.status).toBe(200);
+    expect(head.body).toBeNull();
+    expect(head.headers.get('Content-Length')).toBe(String(submission.oszSize));
+    expect(head.headers.get('Cache-Control')).toBe('private, no-store');
+    const get = vi.spyOn(f.r2.bucket, 'get');
+    const stat = vi.spyOn(f.r2.bucket, 'head');
+    for (const method of ['GET', 'HEAD']) {
+      const limited = await download(method, '192.0.2.1');
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get('Retry-After')).toBe('60');
+      expect(limited.headers.get('Cache-Control')).toBe('private, no-store');
+    }
+    expect(get).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+    const res = await download('GET', '192.0.2.2');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    expect((await res.arrayBuffer()).byteLength).toBe(submission.oszSize);
+    expect((await download('HEAD', '192.0.2.2')).status).toBe(429);
+  });
+
+  it.each(['GET', 'HEAD'])('匿名 %s 遇到 R2 缺失时标记过期，不公开隐藏列表', async method => {
+    const f = await openArchiveQueue();
+    const { submission } = await (await f.post()).json();
+    f.sqlite.exec('UPDATE mod_queues SET submissions_public=0');
+    const detail = await apiModQueueByUser(new Request('https://local.test'), f.env, '101');
+    expect(await detail.json()).toMatchObject({ listHidden: true, submissions: [] });
+    f.r2.store.clear();
+    const res = await apiModQueueSubmissionOszGet(new Request('https://local.test', { method }), f.env, submission.id);
+    expect(res.status).toBe(410);
+    expect(f.sqlite.prepare('SELECT osz_r2_key, osz_expired FROM mod_queue_submissions WHERE id=?').get(submission.id))
+      .toEqual({ osz_r2_key: null, osz_expired: 1 });
+  });
+
   it('完整流程：配置队列、隐藏大厅但直达可访、链接与 .osz 投稿、已阅流转、权限与过期清理', async () => {
     const f = makeFixture();
     const r2 = makeMemoryR2();
@@ -320,7 +364,11 @@ describe('Mod Queue 云端 API', () => {
     const ownerNotifs = await listNotifications(f.db, 1);
     expect(ownerNotifs.items.some((n: { type: string }) => n.type === 'mod_queue_submission')).toBe(true);
 
-    // 6. .osz 访问权限：队列主与投稿人可下（含 HEAD），第三人 403
+    // 6. 有效附件公开，访客没有管理或撤回权限
+    const guest = await apiModQueueByUser(new Request('https://x.test/api/mod-queues/by-user/10001'), env, '10001');
+    expect(await guest.json()).toMatchObject({
+      submissions: [{ id: oszSub.id, canAccessOsz: true, canManage: false, canWithdraw: false }],
+    });
     const headOwner = await apiModQueueSubmissionOszGet(
       new Request(`https://x.test/api/mod-queues/submissions/${oszSub.id}/osz`, {
         method: 'HEAD',
@@ -343,7 +391,11 @@ describe('Mod Queue 云端 API', () => {
       env,
       oszSub.id,
     );
-    expect(dlOther.status).toBe(403);
+    expect(dlOther.status).toBe(200);
+    for (const method of ['PATCH', 'DELETE']) {
+      const write = method === 'PATCH' ? apiModQueueSubmissionPatch : apiModQueueSubmissionDelete;
+      expect((await write(new Request('https://x.test', { method, headers: cookie(otherTok) }), env, oszSub.id)).status).toBe(403);
+    }
 
     // 7. 队列主在编辑器打开 → 标为已阅 + 留备注，缩短 .osz TTL 至 14 天，通知 Bob
     const patchRes = await apiModQueueSubmissionPatch(

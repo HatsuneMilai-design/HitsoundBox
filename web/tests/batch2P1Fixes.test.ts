@@ -224,11 +224,13 @@ it.each([true, false])('confirms queue deletion before sending it (owner=%s)', a
   expect(h.remove).toHaveBeenCalledWith('A');
 });
 
-it.each(['desktop', 'web'])('documents admin file access in %s', client => {
+it.each(['desktop', 'web'])('documents public access to unexpired archives in %s', client => {
   const read = (path: string) => readFileSync('../' + client + '/src/' + path, 'utf8');
   const page = read('pages/ModQueuePage.tsx');
-  expect(page.match(/仅队列主、投稿人及站务管理员可/g)).toHaveLength(3);
-  expect(read(client === 'desktop' ? 'lib/pageHelp.ts' : 'components/HelpButton.tsx')).toContain('仅队列主、投稿人及站务管理员可');
+  expect(page).toContain('该 .osz 文件不可用');
+  expect(page).toContain('未过期的 .osz 文件可凭链接公开下载');
+  expect(page).toContain('所有人均可下载和在编辑器打开');
+  expect(read(client === 'desktop' ? 'lib/pageHelp.ts' : 'components/HelpButton.tsx')).toContain('未过期的 .osz 文件可凭链接公开下载');
 });
 
 const showReview = (ids = ['A']) => act(async () => root.render(el(Review, {

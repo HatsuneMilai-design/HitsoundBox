@@ -238,6 +238,10 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
   const [activeTab, setActiveTab] = useState<'unread' | 'read'>('unread');
   const [subQuery, setSubQuery] = useState('');
   const [selectedSubId, setSelectedSubId] = useState<string | null>(null);
+  const [failedCovers, setFailedCovers] = useState<{ scope: unknown; urls: ReadonlySet<string> }>(() => ({
+    scope: null,
+    urls: new Set(),
+  }));
   const [savingNote, setSavingNote] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
 
@@ -601,7 +605,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
         return;
       }
       if (!sub.canAccessOsz) {
-        toast.error('该 .osz 文件仅队列主、投稿人及站务管理员可打开');
+        toast.error('该 .osz 文件不可用');
         return;
       }
     } else if (!sub.osuUrl) {
@@ -1267,8 +1271,22 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
                             }}
                           >
                             <div className="hsb-mq-thumb">
-                              {sub.background ? (
-                                <img src={sub.background} alt="" />
+                              {sub.background && !(failedCovers.scope === detail && failedCovers.urls.has(sub.background)) ? (
+                                <img
+                                  src={sub.background}
+                                  alt=""
+                                  onError={() => {
+                                    const url = sub.background;
+                                    if (!url) return;
+                                    setFailedCovers((prev) => {
+                                      const base = prev.scope === detail ? prev.urls : new Set<string>();
+                                      if (base.has(url)) return prev;
+                                      const next = new Set(base);
+                                      next.add(url);
+                                      return { scope: detail, urls: next };
+                                    });
+                                  }}
+                                />
                               ) : sub.sourceType === 'osz' ? (
                                 <FileArchive size={24} />
                               ) : (
@@ -1340,8 +1358,22 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
                   <aside className="hsb-mq-detail" aria-label="投稿详情">
                     <div className="hsb-mq-detail-body">
                       <div className="hsb-mq-detail-cover">
-                        {selectedSub.background ? (
-                          <img src={selectedSub.background} alt="" />
+                        {selectedSub.background && !(failedCovers.scope === detail && failedCovers.urls.has(selectedSub.background)) ? (
+                          <img
+                            src={selectedSub.background}
+                            alt=""
+                            onError={() => {
+                              const url = selectedSub.background;
+                              if (!url) return;
+                              setFailedCovers((prev) => {
+                                const base = prev.scope === detail ? prev.urls : new Set<string>();
+                                if (base.has(url)) return prev;
+                                const next = new Set(base);
+                                next.add(url);
+                                return { scope: detail, urls: next };
+                              });
+                            }}
+                          />
                         ) : selectedSub.sourceType === 'osz' ? (
                           <div className="flex flex-col items-center gap-1.5">
                             <FileArchive size={28} />
@@ -1644,7 +1676,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
               <div className="hsb-mq-toggle-info">
                 <span className="hsb-mq-toggle-title">公开队列中的投稿列表</span>
                 <span className="hsb-mq-toggle-desc">
-                  开启时其他人可看到排队曲目与进度（.osz 原文件仍仅队列主、投稿人及站务管理员可打开）；关闭后仅队列主及站务管理员可见完整列表。
+                  开启时其他人可看到排队曲目与进度，关闭后仅队列主及站务管理员可见完整列表。无论是否开启，未过期的 .osz 文件可凭链接公开下载。
                 </span>
               </div>
               <HsbSwitch checked={formPublic} onCheckedChange={setFormPublic} aria-label="公开队列中的投稿列表" />
@@ -1805,7 +1837,7 @@ function ModQueueForViewer({ osuId }: { osuId?: number | null }) {
                     <>
                       <span>点击选择或拖入 .osz 文件</span>
                       <span className="text-[11px] text-[#837ea9]">
-                        单文件 ≤ 50 MB · 仅队列主、投稿人及站务管理员可下载/在编辑器打开 · 未阅保留 30 天 / 已阅保留 14 天
+                        单文件 ≤ 50 MB · 所有人均可下载和在编辑器打开 · 未阅保留 30 天 / 已阅保留 14 天
                       </span>
                     </>
                   )}

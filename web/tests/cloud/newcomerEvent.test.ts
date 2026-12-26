@@ -66,7 +66,7 @@ describe('新人地图投稿活动', () => {
   it('默认配置、空计数与登录跳转', async () => {
     const f = await setup();
     expect(await f.get()).toEqual({
-      config: { title: 'osu! 新人地图审核投稿活动', description: '', qqGroup: '', qqGroupNote: '', isOpen: true,
+      config: { title: 'osu! 新人地图审核投稿活动', description: '', qqGroup: '', qqGroupNote: '', isOpen: true, requireQq: true,
         deadlineAt: null, maxPerUser: 1, updatedAt: expect.any(Number) },
       viewer: {
         canReview: false,
@@ -112,8 +112,36 @@ describe('新人地图投稿活动', () => {
     expect((await f.get('reviewer')).viewer.canReview).toBe(false);
   });
 
-  it.each(['01234', '1234', '1234567890123456', 12345])('拒绝非法 QQ %s', async qqNumber => {
+  it.each([undefined, null, '', '   ', '01234', '1234', '1234567890123456', 12345])('拒绝非法 QQ %s', async qqNumber => {
     expect((await (await setup()).submit({ ...link, qqNumber })).status).toBe(422);
+  });
+
+  it('关闭 QQ 必填后接受不带 QQ 的链接和附件，空串只留在库内', async () => {
+    const f = await setup();
+    const config = { ...(await f.get()).config, requireQq: false, maxPerUser: 3 };
+    expect((await f.call('PUT', '/config', 'admin', config)).status).toBe(200);
+    const osz = archive();
+    osz.delete('qqNumber');
+    for (const input of [{ ...link, qqNumber: undefined }, { ...link, qqNumber: null }, osz]) {
+      const res = await f.submit(input);
+      expect(res.status).toBe(201);
+      expect(await res.json()).toMatchObject({ submission: { qqNumber: null } });
+    }
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM event_review_submissions WHERE qq_number=''").get()).toEqual({ n: 3 });
+  });
+
+  it('选填 QQ 也校验格式与类型，合法号码仅本人、审核员和管理员可见', async () => {
+    const f = await setup();
+    await f.reviewer();
+    const config = { ...(await f.get()).config, requireQq: false };
+    expect((await f.call('PUT', '/config', 'admin', config)).status).toBe(200);
+    for (const qqNumber of ['01234', '1234', 'abc', 12345, {}]) {
+      expect((await f.submit({ ...link, qqNumber })).status).toBe(422);
+    }
+    expect((await f.submit({ ...link, qqNumber: ' 12345 ' })).status).toBe(201);
+    for (const who of ['mapper', 'reviewer', 'admin', 'other', '']) {
+      expect((await f.get(who)).submissions[0].qqNumber).toBe(['other', ''].includes(who) ? null : '12345');
+    }
   });
 
   it('匿名不能投稿，QQ 仅本人、审核员和管理员可读', async () => {
@@ -195,20 +223,26 @@ describe('新人地图投稿活动', () => {
     await f.reviewer();
     const [s] = (await f.get('mapper')).submissions;
     const path = '/submissions/' + s.id;
-    for (const who of ['reviewer', 'mapper', 'admin']) {
+    for (const who of ['reviewer', 'mapper', 'admin', 'other', '']) {
       const res = await f.call('GET', path + '/osz', who);
       expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('private, no-store');
       expect((await res.arrayBuffer()).byteLength).toBe(s.oszSize);
     }
-    expect((await f.call('GET', path + '/osz', 'other')).status).toBe(403);
+    expect((await f.get()).submissions[0]).toMatchObject({
+      id: s.id, canAccessOsz: true, qqNumber: null, canReview: false, canWithdraw: false,
+    });
+    expect((await f.call('DELETE', path)).status).toBe(401);
     expect((await f.call('DELETE', path, 'other')).status).toBe(403);
     f.sqlite.prepare('UPDATE event_review_submissions SET osz_expires_at=0 WHERE id=?').run(s.id);
     expect((await f.get('mapper')).submissions[0]).toMatchObject({ canAccessOsz: false, oszExpired: true });
     expect((await f.call('GET', path + '/osz', 'mapper')).status).toBe(410);
+    expect((await f.call('GET', path + '/osz')).status).toBe(410);
     const { cleanupExpiredNewcomerEventOsz } = await import('../../cloud/src/newcomerEvent');
     expect(await cleanupExpiredNewcomerEventOsz(f.env)).toBe(1);
     expect(f.store.size).toBe(0);
     expect((await f.call('DELETE', path, 'mapper')).ok).toBe(true);
     expect((await f.get()).counts.all).toBe(0);
+    expect((await f.call('GET', path + '/osz')).status).toBe(404);
   });
 });

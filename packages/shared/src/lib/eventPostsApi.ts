@@ -348,13 +348,13 @@ export async function removeEventReviewReviewerApi(
 
 export async function submitEventReviewLinkApi(
   postId: string,
-  input: { osuUrl: string; qqNumber: string; note?: string },
+  input: { osuUrl: string; qqNumber?: string; note?: string },
 ): Promise<EventReviewSubmission> {
   const res = await fetch(`/api/events/posts/${encodeURIComponent(postId)}/review/submissions`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sourceType: 'link', ...input }),
+    body: JSON.stringify({ sourceType: 'link', ...input, qqNumber: input.qqNumber ?? '' }),
   });
   const data = await parseJsonOrThrow<{ submission: EventReviewSubmission }>(res);
   return data.submission;
@@ -362,11 +362,11 @@ export async function submitEventReviewLinkApi(
 
 export async function submitEventReviewOszApi(
   postId: string,
-  input: { file: File; qqNumber: string; note?: string },
+  input: { file: File; qqNumber?: string; note?: string },
 ): Promise<EventReviewSubmission> {
   const form = new FormData();
   form.append('file', input.file);
-  form.append('qqNumber', input.qqNumber);
+  form.append('qqNumber', input.qqNumber ?? '');
   if (input.note) form.append('note', input.note);
   const res = await fetch(`/api/events/posts/${encodeURIComponent(postId)}/review/submissions`, {
     method: 'POST',

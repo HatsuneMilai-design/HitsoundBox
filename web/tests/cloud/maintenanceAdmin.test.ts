@@ -58,7 +58,7 @@ function fixture() {
         run: async () => ({}),
         first: async () => ({ v: version }),
         bind(key: string) {
-          version = key === 'event_posts' ? 4 : 3;
+          version = key === 'event_posts' ? 5 : 3;
           return statement;
         },
       };

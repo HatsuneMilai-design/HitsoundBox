@@ -3,14 +3,14 @@ import { fetchBeatmapInfo, parseBeatmapUrl } from './beatmapInfo';
 import { readBoundedBody } from './bodyLimit';
 import { queryAll, queryOne } from './db';
 import { getOsuOAuthConfig, type Env } from './env';
-import { errorResponse, isAdmin, json, requireAuth, requireRole, requireWriter, sessionUser } from './guards';
+import { errorResponse, isAdmin, json, requireRole, requireWriter, sessionUser } from './guards';
 import { MOD_QUEUE_GLOBAL_ACTIVE_OSZ_MAX_BYTES, MOD_QUEUE_GLOBAL_ACTIVE_OSZ_MAX_COUNT,
-  MOD_QUEUE_SUBMITTER_ACTIVE_OSZ_MAX_BYTES, MOD_QUEUE_SUBMITTER_ACTIVE_OSZ_MAX_COUNT, MOD_QUEUE_OSZ_MAX_BYTES, MOD_QUEUE_OSZ_UNREAD_TTL_MS, parseOsuTextMetadata, sanitizeFilename } from './modQueues';
+  MOD_QUEUE_SUBMITTER_ACTIVE_OSZ_MAX_BYTES, MOD_QUEUE_SUBMITTER_ACTIVE_OSZ_MAX_COUNT, MOD_QUEUE_OSZ_MAX_BYTES, MOD_QUEUE_OSZ_UNREAD_TTL_MS, sanitizeFilename } from './modQueues';
 import { ensureEventPostsSchema } from './eventPostSchema';
 import { withEventMediaReferences } from './eventMediaLifecycle';
 import { ensureSchemaOnce } from './schemaOnce';
 import { hit, rateLimitsEnabled } from './rateLimit';
-import { extractZipEntry, readZipEntries } from './zipReader';
+import { officialCover, oszBackground, readOszMetadata, serveOszCover, type CoverRow } from './oszCover';
 
 const QQ_RE = /^[1-9]\d{4,14}$/;
 type Status = 'pending' | 'approved' | 'rejected';
@@ -28,9 +28,9 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
 
 async function config(db: D1Database, postId: string) {
   const row = await queryOne(db, `SELECT title, description, qq_group AS qqGroup, qq_group_note AS qqGroupNote,
-    is_open AS isOpen, deadline_at AS deadlineAt, max_per_user AS maxPerUser, updated_at AS updatedAt
+    is_open AS isOpen, COALESCE(require_qq, 1) AS requireQq, deadline_at AS deadlineAt, max_per_user AS maxPerUser, updated_at AS updatedAt
     FROM event_review_configs WHERE post_id=?`, [postId]);
-  return { ...row, isOpen: Boolean(row.isOpen) };
+  return { ...row, isOpen: Boolean(row.isOpen), requireQq: Boolean(row.requireQq ?? 1) };
 }
 
 export type EventReviewReviewerRole = 'reviewer' | 'lead';
@@ -110,11 +110,19 @@ async function fetchNotesMap(db: D1Database, whereSql: string, ...params: string
   return map;
 }
 
+function submissionCoverUrl(postId: string, id: string) {
+  return `/api/events/posts/${encodeURIComponent(postId)}/review/submissions/${encodeURIComponent(id)}/cover`;
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function serialize(s: Record<string, any>, viewerId: number | null, role: Awaited<ReturnType<typeof roles>>, reviewNotes: NewcomerEventReviewNote[] = []) {
   const isMine = viewerId === s.submitter_id;
   const privileged = isMine || role.canReview;
   const oszExpired = !!s.osz_expired || (s.osz_expires_at !== null && s.osz_expires_at <= Date.now());
+  const canAccessOsz = !!s.osz_r2_key && !oszExpired;
+  const background = s.source_type === 'osz'
+    ? oszBackground(s.background, submissionCoverUrl(s.post_id, s.id), canAccessOsz, s.beatmapset_id)
+    : s.background;
   const voteCounts = { approve: 0, reject: 0 };
   for (const { vote } of reviewNotes) {
     if (vote !== 'comment') voteCounts[vote]++;
@@ -122,10 +130,10 @@ function serialize(s: Record<string, any>, viewerId: number | null, role: Awaite
   return {
     id: s.id, sourceType: s.source_type, osuUrl: s.osu_url, beatmapsetId: s.beatmapset_id, beatmapId: s.beatmap_id,
     title: s.title, artist: s.artist, mapper: s.mapper, difficulty: s.difficulty, difficultyCount: s.difficulty_count,
-    stars: s.stars, bpm: s.bpm, background: s.background, previewUrl: s.preview_url, oszFilename: s.osz_filename,
-    oszSize: s.osz_size, oszExpiresAt: s.osz_expires_at, oszExpired, canAccessOsz: privileged && !!s.osz_r2_key && !oszExpired,
+    stars: s.stars, bpm: s.bpm, background, previewUrl: s.preview_url, oszFilename: s.osz_filename,
+    oszSize: s.osz_size, oszExpiresAt: s.osz_expires_at, oszExpired, canAccessOsz,
     note: s.note, reviewNote: s.review_note, reviewNotes, status: s.status as Status, reviewedAt: s.reviewed_at, createdAt: s.created_at,
-    voteCounts, canFinalize: role.canFinalize, updatedAt: s.updated_at, qqNumber: privileged ? s.qq_number : null,
+    voteCounts, canFinalize: role.canFinalize, updatedAt: s.updated_at, qqNumber: privileged ? (s.qq_number || null) : null,
     submitter: { osuId: s.osu_id, username: s.username ?? '', avatar: s.avatar ?? '' },
     reviewer: s.reviewer_osu_id == null ? null : { osuId: s.reviewer_osu_id, username: s.reviewer_username ?? '', avatar: s.reviewer_avatar ?? '' },
     isMine, canWithdraw: role.canReview || (isMine && s.status === 'pending'), canReview: role.canReview,
@@ -215,15 +223,17 @@ export const apiEventReviewConfigPut = endpoint(async (request, env, postId) => 
   if ('res' in a) return a.res;
   if (!(await roles(env, postId, a.user)).canReview) throw fail(403, '需要审核权限');
   await ensureReviewPost(env, postId);
-  const { title, description, qqGroup, qqGroupNote, isOpen, deadlineAt, maxPerUser } = await readJson(request);
+  const { title, description, qqGroup, qqGroupNote, isOpen, requireQq, deadlineAt, maxPerUser } = await readJson(request);
   if (typeof title !== 'string' || typeof description !== 'string' || typeof qqGroup !== 'string' ||
-      typeof qqGroupNote !== 'string' || typeof isOpen !== 'boolean' || (deadlineAt !== null && !Number.isSafeInteger(deadlineAt)) ||
+      typeof qqGroupNote !== 'string' || typeof isOpen !== 'boolean' ||
+      (requireQq !== undefined && typeof requireQq !== 'boolean') || (deadlineAt !== null && !Number.isSafeInteger(deadlineAt)) ||
       typeof maxPerUser !== 'number' || !Number.isSafeInteger(maxPerUser)) throw fail(422, '配置字段无效');
   if (title.length > 120 || description.length > 4000 || qqGroup.length > 32 || qqGroupNote.length > 200) throw fail(422, '配置字段过长');
   const updated = await env.DB.prepare(`UPDATE event_review_configs SET title=?, description=?, qq_group=?, qq_group_note=?,
-    is_open=?, deadline_at=?, max_per_user=?, updated_at=?, updated_by=?
+    is_open=?, require_qq=COALESCE(?, require_qq), deadline_at=?, max_per_user=?, updated_at=?, updated_by=?
     WHERE post_id=? AND (?=1 OR EXISTS (SELECT 1 FROM event_review_reviewers WHERE post_id=event_review_configs.post_id AND osu_id=?))`)
-    .bind(title, description, qqGroup, qqGroupNote, Number(isOpen), deadlineAt, Math.min(10, Math.max(1, maxPerUser)), Date.now(), a.user.id,
+    .bind(title, description, qqGroup, qqGroupNote, Number(isOpen), requireQq === undefined ? null : Number(requireQq),
+      deadlineAt, Math.min(10, Math.max(1, maxPerUser)), Date.now(), a.user.id,
       postId, Number(isAdmin(env, a.user)), a.user.osu_id).run();
   if (!updated.meta.changes && !(await roles(env, postId, a.user)).canReview) throw fail(403, '需要审核权限');
   return privateJson({ config: await config(env.DB, postId) });
@@ -354,18 +364,16 @@ async function reclaimReviewArchive(env: Env, key: string, cutoff?: number) {
   return (await env.DB.prepare('DELETE FROM event_review_osz_uploads WHERE r2_key=? AND reclaiming=1').bind(key).run()).meta.changes;
 }
 
-async function archiveMetadata(env: Env, key: string, file: File) {
+async function archiveMetadata(env: Env, key: string, file: File, postId: string, id: string) {
   const filename = sanitizeFilename(file.name);
   await env.SOUNDS.put(key, file, { httpMetadata: { contentType: 'application/x-osu-beatmap-archive' } });
-  const entries = (await readZipEntries(env.SOUNDS, key)).filter(e => !e.dir && /\.osu$/i.test(e.name));
-  if (!entries.length) throw fail(422, '归档内缺少 .osu 文件');
-  const first = entries[0];
-  const metadata = first.size <= 2 * 1024 * 1024
-    ? parseOsuTextMetadata(new TextDecoder().decode(await extractZipEntry(env.SOUNDS, key, first))) : null;
+  const { metadata, difficultyCount, cover } = await readOszMetadata(env.SOUNDS, key);
+  if (!difficultyCount) throw fail(422, '归档内缺少 .osu 文件');
   return {
+    background: cover ? submissionCoverUrl(postId, id) : officialCover(metadata?.beatmapsetId),
     osz_r2_key: key, osz_filename: filename, osz_size: file.size, osz_expires_at: Date.now() + MOD_QUEUE_OSZ_UNREAD_TTL_MS,
     title: metadata?.title ?? filename.slice(0, -4), artist: metadata?.artist ?? null, mapper: metadata?.mapper ?? null,
-    difficulty: metadata?.difficulty ?? null, difficulty_count: entries.length, beatmap_id: metadata?.beatmapId ?? null,
+    difficulty: metadata?.difficulty ?? null, difficulty_count: difficultyCount, beatmap_id: metadata?.beatmapId ?? null,
     beatmapset_id: metadata?.beatmapsetId ?? null, bpm: metadata?.bpm ?? null,
   };
 }
@@ -379,11 +387,17 @@ export const apiEventReviewSubmit = endpoint(async (request, env, postId, fetchI
   if ('res' in a) return a.res;
   await ensureReviewPost(env, postId);
   const denied = () => fail(409, '活动已关闭、已截止或投稿名额已满');
-  if (!await queryOne(env.DB, 'SELECT 1 ' + admission, [postId, Date.now(), a.user.id, a.user.id])) throw denied();
+  const admitted = await queryOne(env.DB, 'SELECT COALESCE(c.require_qq, 1) AS require_qq ' + admission,
+    [postId, Date.now(), a.user.id, a.user.id]);
+  if (!admitted) throw denied();
+  const requireQq = Boolean(admitted.require_qq);
   const multipart = /^multipart\/form-data\b/i.test(request.headers.get('content-type') ?? '');
   const form = multipart ? await readForm(request) : null;
   const data = form ? { qqNumber: form.get('qqNumber'), note: form.get('note') ?? '', file: form.get('file') } : await readJson(request);
-  if (typeof data.qqNumber !== 'string' || !QQ_RE.test(data.qqNumber)) throw fail(422, 'QQ 号码无效');
+  const rawQq = data.qqNumber ?? '';
+  if (typeof rawQq !== 'string') throw fail(422, 'QQ 号码无效');
+  const qq = rawQq.trim();
+  if ((requireQq || qq !== '') && !QQ_RE.test(qq)) throw fail(422, 'QQ 号码无效');
   if (data.note !== undefined && (typeof data.note !== 'string' || data.note.length > 500)) throw fail(422, '备注无效');
   const id = crypto.randomUUID();
   let key: string | null = null;
@@ -395,24 +409,30 @@ export const apiEventReviewSubmit = endpoint(async (request, env, postId, fetchI
       if (file.size > MOD_QUEUE_OSZ_MAX_BYTES) throw fail(413, '文件超过 50 MB');
       key = 'event-posts/osz/' + postId + '/' + id + '.osz';
       await reserveReviewArchive(env, key, a.user.id, file.size);
-      metadata = await archiveMetadata(env, key, file);
+      metadata = await archiveMetadata(env, key, file, postId, id);
     } else {
       if (data.sourceType !== 'link' || typeof data.osuUrl !== 'string') throw fail(422, '需要 osu! 谱面链接');
       metadata = await linkMetadata(data.osuUrl, env, fetchImpl);
     }
     const now = Date.now();
     const values = { id, post_id: postId, submitter_id: a.user.id, source_type: multipart ? 'osz' : 'link',
-      qq_number: data.qqNumber, note: data.note ?? '', created_at: now, updated_at: now, ...metadata };
+      qq_number: qq, note: data.note ?? '', created_at: now, updated_at: now, ...metadata };
     // All column names come from the server-side metadata builders.
     const columns = Object.keys(values);
     const lease = key ? ' AND EXISTS (SELECT 1 FROM event_review_osz_uploads WHERE r2_key=? AND reclaiming=0)' : '';
     const insert = env.DB.prepare(`INSERT INTO event_review_submissions (${columns.join(',')})
-      SELECT ${columns.map(() => '?').join(',')} ${admission}${lease}`).bind(...Object.values(values), postId, now, a.user.id, a.user.id, ...(key ? [key] : []));
+      SELECT ${columns.map(() => '?').join(',')} ${admission}${lease}
+      AND (COALESCE(c.require_qq, 1) = 0 OR ? <> '')`)
+      .bind(...Object.values(values), postId, now, a.user.id, a.user.id, ...(key ? [key] : []), qq);
     const inserted = key ? (await env.DB.batch([insert, env.DB.prepare(`DELETE FROM event_review_osz_uploads
       WHERE r2_key=? AND EXISTS (SELECT 1 FROM event_review_submissions WHERE id=? AND osz_r2_key=?)`).bind(key,id,key)]))[0] : await insert.run();
     if (!inserted.meta.changes) {
       const writer = await queryOne(env.DB,'SELECT status FROM users WHERE id=?',[a.user.id]);
       if (!writer || ['banned','suspended'].includes(String(writer.status))) throw fail(403,'账号已无投稿权限');
+      if (qq === '') {
+        const current = await queryOne(env.DB, 'SELECT COALESCE(require_qq, 1) AS require_qq FROM event_review_configs WHERE post_id=?', [postId]);
+        if (current?.require_qq) throw fail(422, 'QQ 号码无效');
+      }
       throw denied();
     }
   } catch (error) {
@@ -547,15 +567,23 @@ export const apiEventReviewSubmissionDelete = endpoint(async (request, env, post
   return privateJson({ ok: true });
 });
 
+export const apiEventReviewSubmissionCoverGet = endpoint(async (request, env, postId, id: string) => {
+  await ensureEventPostsSchema(env.DB);
+  const row = await queryOne<CoverRow>(env.DB, `SELECT s.beatmapset_id, s.osz_r2_key, s.osz_expired, s.osz_expires_at
+    FROM event_review_submissions s JOIN event_posts p ON p.id=s.post_id
+    WHERE s.post_id=? AND s.id=? AND s.withdrawing=0 AND s.source_type='osz'
+      AND p.deleting=0 AND p.feature_type='beatmap_review'`, [postId, id]);
+  return serveOszCover(request, env.SOUNDS, row);
+});
+
 export const apiEventReviewSubmissionOszGet = endpoint(async (request, env, postId, id: string) => {
-  const a = await requireAuth(request, env);
-  if ('res' in a) return a.res;
+  const viewer = await sessionUser(request, env);
   await ensureReviewPost(env, postId);
   const s = await queryOne(env.DB, "SELECT * FROM event_review_submissions WHERE post_id=? AND id=? AND withdrawing=0 AND source_type='osz'", [postId, id]);
   if (!s) throw fail(404, '附件不存在');
-  if (s.submitter_id !== a.user.id && !(await roles(env, postId, a.user)).canReview) throw fail(403, '无权下载');
   if (!s.osz_r2_key || s.osz_expired || (s.osz_expires_at !== null && s.osz_expires_at <= Date.now())) throw fail(410, '附件已过期');
-  if (rateLimitsEnabled(env) && !(await hit(env, 'download', `u:${a.user.id}`))) {
+  const who = viewer ? `u:${viewer.id}` : `ip:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`;
+  if (rateLimitsEnabled(env) && !(await hit(env, 'download', who))) {
     return json({ error: '下载太频繁，请稍后再试' }, 429, { 'Retry-After': '60', 'Cache-Control': 'private, no-store' });
   }
   const obj = request.method === 'HEAD' ? await env.SOUNDS.head(s.osz_r2_key) : await env.SOUNDS.get(s.osz_r2_key);

@@ -159,10 +159,28 @@ it.each(['unmount', 'leave', 'account', 'pagehide'])('aborts the queue attachmen
 });
 
 it.each([
+  { url: modQueueSubmissionOszUrl('sub'), source: { kind: 'mod_queue' as const, accountId: null, ownerOsuId: 8, submissionId: 'sub' } },
+  { url: eventSubmissionOszUrl('post', 'sub'), source: { ...queueSource, accountId: null } },
+])('imports a queue attachment as a guest ($url)', async ({ url, source }) => {
+  const intent = queueBeatmapOszEditorIntent(url, 'map.osz', { accountId: null, source });
+  const fetcher = vi.fn().mockResolvedValue(new Response('zip'));
+  vi.stubGlobal('fetch', fetcher);
+  const onImport = vi.fn(async () => 'loaded' as const);
+  const onStart = vi.fn();
+  const cleanup = effect(true, onImport, onStart)() as () => void;
+  try {
+    await tick();
+    expect(fetcher).toHaveBeenCalledWith(url, expect.anything());
+    expect(onImport).toHaveBeenCalledWith(expect.objectContaining({ name: 'map.osz', size: 3 }), expect.anything());
+    expect(onStart).toHaveBeenCalledWith(intent);
+  } finally { cleanup(); }
+});
+
+it.each([
   { url: modQueueSubmissionOszUrl('sub'), source: { kind: 'mod_queue' as const, accountId: owner.osu_id, ownerOsuId: 8, submissionId: 'sub' } },
   { url: newcomerEventSubmissionOszUrl('sub'), source: undefined },
   { url: eventSubmissionOszUrl('post', 'sub'), source: queueSource },
-])('delivers the generated private attachment URL and cancels its body before import on account change ($url)', async ({ url, source }) => {
+])('delivers the generated attachment URL and cancels its body before import on account change ($url)', async ({ url, source }) => {
   useStore.setState({ user: owner });
   queueBeatmapOszEditorIntent(url, 'map.osz', { accountId: owner.osu_id, source });
   const started = deferred<AbortSignal>(), closed = vi.fn();

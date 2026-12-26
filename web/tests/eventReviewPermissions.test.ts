@@ -34,6 +34,7 @@ function createMockDb(options: {
     qq_group: '123456',
     qq_group_note: '加群',
     is_open: 1,
+    require_qq: 1,
     deadline_at: null as number | null,
     max_per_user: 1,
     updated_at: 1000,
@@ -95,8 +96,8 @@ function createMockDb(options: {
     },
     run: async () => {
       if (sql.startsWith('UPDATE event_review_configs')) {
-        const isAdminFlag = Number(bound[10]) === 1;
-        const osuId = Number(bound[11]);
+        const isAdminFlag = Number(bound[11]) === 1;
+        const osuId = Number(bound[12]);
         if (!isAdminFlag && !reviewerRows.some((r) => r.osuId === osuId)) {
           return { meta: { changes: 0 } };
         }
@@ -107,9 +108,10 @@ function createMockDb(options: {
           qq_group: String(bound[2]),
           qq_group_note: String(bound[3]),
           is_open: Number(bound[4]),
-          deadline_at: bound[5] as number | null,
-          max_per_user: Number(bound[6]),
-          updated_at: Number(bound[7]),
+          require_qq: bound[5] === null ? configRow.require_qq : Number(bound[5]),
+          deadline_at: bound[6] as number | null,
+          max_per_user: Number(bound[7]),
+          updated_at: Number(bound[8]),
         };
         return { meta: { changes: 1 } };
       }

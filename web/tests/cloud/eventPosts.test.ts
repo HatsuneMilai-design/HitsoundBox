@@ -65,6 +65,60 @@ function archive(filename = 'map.osz', contents = zipSync({ 'map.osu': strToU8('
   return form;
 }
 
+it('upgrades existing v4 review configs once with QQ required by default', async () => {
+  const f = await setup();
+  const { ensureEventPostsSchema } = await import('../../cloud/src/eventPostSchema');
+  f.sqlite.exec(`
+    CREATE TABLE schema_meta (key TEXT PRIMARY KEY, v INTEGER NOT NULL);
+    INSERT INTO schema_meta VALUES ('event_posts', 4), ('event_review_pagination', 1), ('event_posts_legacy_migrated', 1);
+    CREATE TABLE event_review_configs (post_id TEXT PRIMARY KEY);
+    INSERT INTO event_review_configs VALUES ('existing');
+  `);
+  await ensureEventPostsSchema(f.db);
+  await ensureEventPostsSchema(f.db);
+  expect(f.sqlite.prepare("SELECT v FROM schema_meta WHERE key='event_posts'").get()).toEqual({ v: 5 });
+  expect(f.sqlite.prepare('SELECT require_qq FROM event_review_configs').get()).toEqual({ require_qq: 1 });
+});
+
+it('persists the QQ requirement per post through creation, edits and legacy config PUT', async () => {
+  const f = await setup();
+  const post = await f.create({ featureType: 'beatmap_review', reviewConfig: { requireQq: false } });
+  const path = '/posts/' + post.id;
+  const config = async () => (await (await f.call('GET', path)).json()).review.config;
+  expect((await config()).requireQq).toBe(false);
+  const legacy = await config();
+  delete legacy.requireQq;
+  const put = (body: object) => f.call('PUT', path + '/review/config', 'admin', body);
+  expect((await put({ ...legacy, maxPerUser: 2 })).status).toBe(200);
+  expect(await config()).toMatchObject({ requireQq: false, maxPerUser: 2 });
+  for (const requireQq of [null, 0, 'false']) {
+    expect((await put({ ...legacy, requireQq })).status).toBe(422);
+    expect((await f.call('PATCH', path, 'admin', { reviewConfig: { requireQq } })).status).toBe(422);
+  }
+  expect((await f.call('PATCH', path, 'admin', { reviewConfig: { requireQq: true } })).status).toBe(200);
+  expect((await config()).requireQq).toBe(true);
+});
+
+it('rechecks QQ at archive commit and cleans up when it becomes mandatory', async () => {
+  const f = await setup();
+  const post = await f.create({ featureType: 'beatmap_review', reviewConfig: { requireQq: false } });
+  const put = f.env.SOUNDS.put.bind(f.env.SOUNDS);
+  vi.spyOn(f.env.SOUNDS, 'put').mockImplementationOnce(async (key, body, opts) => {
+    const obj = await put(key, body, opts);
+    f.sqlite.prepare('UPDATE event_review_configs SET require_qq=1 WHERE post_id=?').run(post.id);
+    return obj;
+  });
+  const osz = archive();
+  osz.set('qqNumber', '  ');
+  const res = await f.call('POST', '/posts/' + post.id + '/review/submissions', 'mapper', osz);
+  expect(f.env.SOUNDS.put).toHaveBeenCalled();
+  expect(res.status).toBe(422);
+  expect(await res.json()).toMatchObject({ error: 'QQ 号码无效' });
+  expect(f.sqlite.prepare('SELECT id FROM event_review_submissions').all()).toEqual([]);
+  expect(f.sqlite.prepare('SELECT r2_key FROM event_review_osz_uploads').all()).toEqual([]);
+  expect(f.store.size).toBe(0);
+});
+
 it('rejects an activity submission when the writer was banned during the upload', async () => {
   const f = await setup();
   const post = await f.create({featureType:'beatmap_review'});
@@ -166,11 +220,19 @@ it('评审附件 GET 与 HEAD 在访问 R2 之前共用下载配额', async () =
   const p = await f.create({ featureType: 'beatmap_review' });
   const path = '/posts/' + p.id + '/review/submissions';
   const sub = (await (await f.call('POST', path, 'mapper', archive())).json()).submission;
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now());
   Object.assign(f.env, { RATE_LIMITS: 'on', RATE_LIMIT_DOWNLOAD: '1' });
   const url = path + '/' + sub.id + '/osz';
   expect((await f.call('GET', url, 'mapper')).status).toBe(200);
+  const guest = await f.call('HEAD', url);
+  expect(guest.status).toBe(200);
+  expect(guest.body).toBeNull();
+  expect(guest.headers.get('Content-Length')).toBe(String(sub.oszSize));
+  expect(guest.headers.get('Cache-Control')).toBe('private, no-store');
   const head = vi.spyOn(f.env.SOUNDS, 'head'), get = vi.spyOn(f.env.SOUNDS, 'get');
-  for (const method of ['HEAD', 'GET']) expect((await f.call(method, url, 'mapper')).status).toBe(429);
+  for (const who of ['mapper', '']) {
+    for (const method of ['HEAD', 'GET']) expect((await f.call(method, url, who)).status).toBe(429);
+  }
   expect(head).not.toHaveBeenCalled();
   expect(get).not.toHaveBeenCalled();
 });
@@ -186,7 +248,9 @@ it('isolates reviewers and quotas per post and cleans attachments and child reco
   expect(f.store.size).toBe(2);
   const detail = await (await f.call('GET', b, 'reviewer')).json();
   expect(detail.review.submissions[0].qqNumber).toBeNull();
-  expect((await f.call('GET', b + '/review/submissions/' + sub.id + '/osz', 'reviewer')).status).toBe(403);
+  expect(detail.review.submissions[0].canAccessOsz).toBe(true);
+  expect((await f.call('GET', b + '/review/submissions/' + sub.id + '/osz', 'reviewer')).status).toBe(200);
+  expect((await f.call('GET', a + '/review/submissions/' + sub.id + '/osz')).status).toBe(404);
   expect((await f.call('PATCH', a + '/review/submissions/' + sub.id, 'reviewer', { vote: 'approve', reviewNote: 'other post' })).status).toBe(404);
   expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM event_review_submission_notes').get()?.n).toBe(0);
   await f.call('POST', a + '/comments', 'mapper', { body: 'hi' });

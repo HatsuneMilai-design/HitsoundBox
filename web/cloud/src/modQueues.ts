@@ -7,7 +7,7 @@
  * - 投稿需登录；支持 osu! 谱面链接与 .osz 压缩包（≤50MB，不支持单独 .osu 文件）。
  * - 防刷：同一玩家在单个队列同时最多 3 张待阅，单队列待阅总数受 max_pending（1..50）限制。
  * - .osz 文件存 R2（不占个人音效库配额），移入已阅后保留 14 天、未阅最长保留 30 天，到期定时清理。
- * - 权限：.osz 原文件仅队列主、投稿人本人与管理员可下载/在编辑器打开。
+ * - 未过期的 .osz 文件允许访客下载和在编辑器打开，投稿列表仍按队列设置展示。
  */
 import { detailPage, DETAIL_PAGE_SIZE, readDetailCursor } from './pageCursor';
 import { notifyUsers, queryAll, queryOne } from './db';
@@ -18,7 +18,8 @@ import { readBoundedBody } from './bodyLimit';
 import { withEventMediaReferences } from './eventMediaLifecycle';
 import { hit, rateLimitsEnabled } from './rateLimit';
 import { ensureSchemaOnce } from './schemaOnce';
-import { extractZipEntry, readZipEntries } from './zipReader';
+import { officialCover, oszBackground, readOszMetadata, serveOszCover, type CoverRow } from './oszCover';
+export { parseOsuTextMetadata } from './oszCover';
 
 export const MOD_QUEUE_OSZ_MAX_BYTES = 50 * 1024 * 1024; // 50 MB
 export const MOD_QUEUE_MAX_PENDING_CAP = 50;
@@ -33,7 +34,6 @@ const MAX_NAME_LEN = 80;
 const MAX_DESC_LEN = 1000;
 const MAX_NOTE_LEN = 500;
 const MAX_OWNER_NOTE_LEN = 5000;
-const MAX_OSU_PARSE_BYTES = 2 * 1024 * 1024;
 const OSZ_UPLOAD_LEASE_MS = 24 * 60 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -190,11 +190,14 @@ function serializeQueue(r: QueueRow) {
   };
 }
 
+function submissionCoverUrl(id: string) {
+  return `/api/mod-queues/submissions/${encodeURIComponent(id)}/cover`;
+}
+
 function serializeSubmission(
   r: SubmissionRow,
   viewerId: number | null,
   viewerIsOwner: boolean,
-  viewerIsAdmin: boolean,
   now: number,
 ) {
   const isSubmitter = viewerId !== null && viewerId === r.submitter_id;
@@ -202,7 +205,7 @@ function serializeSubmission(
     r.source_type === 'osz' &&
       (r.osz_expired || !r.osz_r2_key || (r.osz_expires_at !== null && r.osz_expires_at <= now)),
   );
-  const canAccessOsz = r.source_type === 'osz' && !expired && (viewerIsOwner || isSubmitter || viewerIsAdmin);
+  const canAccessOsz = r.source_type === 'osz' && !expired;
   return {
     id: r.id,
     queueUserId: r.queue_user_id,
@@ -217,7 +220,9 @@ function serializeSubmission(
     difficultyCount: Number(r.difficulty_count ?? 1),
     stars: r.stars,
     bpm: r.bpm,
-    background: r.background,
+    background: r.source_type === 'osz'
+      ? oszBackground(r.background, submissionCoverUrl(r.id), canAccessOsz, r.beatmapset_id)
+      : r.background,
     previewUrl: r.preview_url,
     oszFilename: r.osz_filename,
     oszSize: r.osz_size,
@@ -245,74 +250,6 @@ function cleanText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   // eslint-disable-next-line no-control-regex
   return raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, maxLen);
-}
-
-export function parseOsuTextMetadata(text: string): {
-  title: string | null;
-  artist: string | null;
-  mapper: string | null;
-  difficulty: string | null;
-  beatmapsetId: number | null;
-  beatmapId: number | null;
-  bpm: number | null;
-} {
-  let section = '';
-  let title = '';
-  let titleUnicode = '';
-  let artist = '';
-  let artistUnicode = '';
-  let mapper = '';
-  let difficulty = '';
-  let beatmapsetId: number | null = null;
-  let beatmapId: number | null = null;
-  let bpm: number | null = null;
-
-  const lines = text.split(/\r?\n/);
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('//')) continue;
-    if (line.startsWith('[') && line.endsWith(']')) {
-      section = line.slice(1, -1).trim();
-      continue;
-    }
-    if (section === 'Metadata') {
-      const colon = line.indexOf(':');
-      if (colon <= 0) continue;
-      const key = line.slice(0, colon).trim();
-      const val = line.slice(colon + 1).trim();
-      if (key === 'Title') title = val;
-      else if (key === 'TitleUnicode') titleUnicode = val;
-      else if (key === 'Artist') artist = val;
-      else if (key === 'ArtistUnicode') artistUnicode = val;
-      else if (key === 'Creator') mapper = val;
-      else if (key === 'Version') difficulty = val;
-      else if (key === 'BeatmapSetID') {
-        const n = Number(val);
-        if (Number.isSafeInteger(n) && n > 0) beatmapsetId = n;
-      } else if (key === 'BeatmapID') {
-        const n = Number(val);
-        if (Number.isSafeInteger(n) && n > 0) beatmapId = n;
-      }
-    } else if (section === 'TimingPoints' && bpm === null) {
-      const parts = line.split(',');
-      if (parts.length >= 2) {
-        const beatLength = Number(parts[1]);
-        const uninherited = parts.length >= 7 ? Number(parts[6]) !== 0 : beatLength > 0;
-        if (uninherited && Number.isFinite(beatLength) && beatLength > 0) {
-          bpm = Math.round((60000 / beatLength) * 10) / 10;
-        }
-      }
-    }
-  }
-  return {
-    title: (titleUnicode || title) || null,
-    artist: (artistUnicode || artist) || null,
-    mapper: mapper || null,
-    difficulty: difficulty || null,
-    beatmapsetId,
-    beatmapId,
-    bpm,
-  };
 }
 
 export function sanitizeFilename(name: string): string {
@@ -526,7 +463,7 @@ export async function apiModQueueByUser(request: Request, env: Env, osuIdSeg: st
     return privateJson({
       queue: serializeQueue(row),
       nextCursor: page.nextCursor,
-      submissions: page.items.map((s) => serializeSubmission(s, viewerId, viewerIsOwner, viewerIsAdmin, now)),
+      submissions: page.items.map((s) => serializeSubmission(s, viewerId, viewerIsOwner, now)),
       viewerRole: viewerIsOwner ? 'owner' : viewerId !== null ? 'user' : 'guest',
       listHidden: !canSeeAll,
       myPendingCount,
@@ -780,16 +717,13 @@ export async function apiModQueueSubmit(
       // for the scheduled job rather than racing a potentially unfinished write.
       uploadedKey = oszR2Key;
       {
-        const entries = await readZipEntries(env.SOUNDS, oszR2Key);
-        const osuEntries = entries.filter((e) => !e.dir && e.name.toLowerCase().endsWith('.osu'));
-        if (osuEntries.length === 0) {
+        const { metadata: parsed, cover, difficultyCount: count } = await readOszMetadata(env.SOUNDS, oszR2Key);
+        if (!count) {
           throw fail(422, '压缩包内未找到 .osu 谱面文件，请确认上传的是有效的 .osz');
         }
-        difficultyCount = osuEntries.length;
-        const firstOsu = osuEntries[0];
-        if (firstOsu.size > 0 && firstOsu.size <= MAX_OSU_PARSE_BYTES) {
-          const osuBytes = await extractZipEntry(env.SOUNDS, oszR2Key, firstOsu);
-          const parsed = parseOsuTextMetadata(new TextDecoder('utf-8').decode(osuBytes));
+        difficultyCount = count;
+        background = cover ? submissionCoverUrl(id) : officialCover(parsed?.beatmapsetId);
+        if (parsed) {
           title = parsed.title;
           artist = parsed.artist;
           mapper = parsed.mapper;
@@ -798,7 +732,6 @@ export async function apiModQueueSubmit(
           beatmapId = parsed.beatmapId;
           bpm = parsed.bpm;
           if (beatmapsetId) {
-            background = `https://assets.ppy.sh/beatmaps/${beatmapsetId}/covers/card.jpg`;
             previewUrl = `https://b.ppy.sh/preview/${beatmapsetId}.mp3`;
             osuUrl = `https://osu.ppy.sh/beatmapsets/${beatmapsetId}`;
           }
@@ -952,7 +885,6 @@ export async function apiModQueueSubmit(
           inserted!,
           a.user.id,
           a.user.id === queue.user_id,
-          isAdmin(env, a.user),
           now,
         ),
       },
@@ -1090,7 +1022,7 @@ export async function apiModQueueSubmissionPatch(
     );
     if (!updated) return json({ error: '投稿不存在' }, 404);
     return privateJson({
-      submission: serializeSubmission(updated, a.user.id, true, isAdmin(env, a.user), now),
+      submission: serializeSubmission(updated, a.user.id, true, now),
     });
   } catch (err) {
     return errorResponse(err, 'modQueues.submission.patch');
@@ -1151,24 +1083,33 @@ export async function apiModQueueSubmissionDelete(
   }
 }
 
-/** GET /api/mod-queues/submissions/:id/osz — 仅队列主、投稿人本人与管理员可下载 */
+export async function apiModQueueSubmissionCoverGet(request: Request, env: Env, id: string) {
+  try {
+    if (!UUID_RE.test(id)) return serveOszCover(request, env.SOUNDS, null);
+    await ensureModQueueSchema(env.DB);
+    const row = await queryOne<CoverRow>(env.DB, `SELECT beatmapset_id, osz_r2_key, osz_expired, osz_expires_at
+      FROM mod_queue_submissions WHERE id=? AND source_type='osz'`, [id]);
+    return await serveOszCover(request, env.SOUNDS, row);
+  } catch (err) {
+    return errorResponse(err, 'modQueues.submission.cover');
+  }
+}
+
+/** GET/HEAD /api/mod-queues/submissions/:id/osz — 公开下载未过期附件，按账号或访客 IP 限流 */
 export async function apiModQueueSubmissionOszGet(
   request: Request,
   env: Env,
   id: string,
 ): Promise<Response> {
-  const a = await requireAuth(request, env);
-  if ('res' in a) return a.res;
   try {
     if (!UUID_RE.test(id)) return json({ error: '投稿不存在' }, 404);
-    if (rateLimitsEnabled(env) && !(await hit(env, 'download', `u:${a.user.id}`))) {
-      return json({ error: '下载太频繁，请稍后再试' }, 429, { 'Retry-After': '60' });
+    const viewer = await sessionUser(request, env);
+    const who = viewer ? `u:${viewer.id}` : `ip:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`;
+    if (rateLimitsEnabled(env) && !(await hit(env, 'download', who))) {
+      return json({ error: '下载太频繁，请稍后再试' }, 429, { 'Retry-After': '60', 'Cache-Control': 'private, no-store' });
     }
     await ensureModQueueSchema(env.DB);
     const row = await queryOne<{
-      id: string;
-      queue_user_id: number;
-      submitter_id: number;
       source_type: string;
       osz_r2_key: string | null;
       osz_filename: string | null;
@@ -1176,14 +1117,11 @@ export async function apiModQueueSubmissionOszGet(
       osz_expired: number;
     }>(
       env.DB,
-      `SELECT id, queue_user_id, submitter_id, source_type, osz_r2_key, osz_filename, osz_expires_at, osz_expired
+      `SELECT source_type, osz_r2_key, osz_filename, osz_expires_at, osz_expired
          FROM mod_queue_submissions WHERE id = ?`,
       [id],
     );
     if (!row || row.source_type !== 'osz') return json({ error: '该投稿没有 .osz 文件' }, 404);
-    if (row.queue_user_id !== a.user.id && row.submitter_id !== a.user.id && !isAdmin(env, a.user)) {
-      return json({ error: '无权访问该 .osz 文件（仅队列主与投稿人可见）' }, 403);
-    }
     const now = Date.now();
     if (row.osz_expired || !row.osz_r2_key || (row.osz_expires_at !== null && row.osz_expires_at <= now)) {
       return json({ error: '该 .osz 文件已过期清理' }, 410);

@@ -17,7 +17,7 @@ const schema = [
   `CREATE TABLE IF NOT EXISTS event_review_configs (
       post_id TEXT PRIMARY KEY REFERENCES event_posts(id), title TEXT NOT NULL DEFAULT 'osu! 新人地图审核投稿活动',
       description TEXT NOT NULL DEFAULT '', qq_group TEXT NOT NULL DEFAULT '', qq_group_note TEXT NOT NULL DEFAULT '',
-      is_open INTEGER NOT NULL DEFAULT 1, deadline_at INTEGER, max_per_user INTEGER NOT NULL DEFAULT 1,
+      is_open INTEGER NOT NULL DEFAULT 1, require_qq INTEGER NOT NULL DEFAULT 1, deadline_at INTEGER, max_per_user INTEGER NOT NULL DEFAULT 1,
       updated_at INTEGER NOT NULL, updated_by INTEGER)`,
   `CREATE TABLE IF NOT EXISTS event_review_reviewers (
       post_id TEXT NOT NULL REFERENCES event_posts(id), osu_id INTEGER NOT NULL, added_by INTEGER, created_at INTEGER NOT NULL, PRIMARY KEY(post_id, osu_id))`,
@@ -87,6 +87,14 @@ export async function ensureEventPostsSchema(db: D1Database) {
   } catch (error) {
     if (!/duplicate column name: role\b/i.test(String(error))) throw error;
     await ensureSchemaOnce(db, 'event_posts', 4, []);
+  }
+  try {
+    await ensureSchemaOnce(db, 'event_posts', 5, [
+      'ALTER TABLE event_review_configs ADD COLUMN require_qq INTEGER NOT NULL DEFAULT 1',
+    ]);
+  } catch (error) {
+    if (!/duplicate column name: require_qq\b/i.test(String(error))) throw error;
+    await ensureSchemaOnce(db, 'event_posts', 5, []);
   }
   await ensureSchemaOnce(db, 'event_review_pagination', 1, [
     `CREATE INDEX IF NOT EXISTS idx_event_review_page ON event_review_submissions(post_id,withdrawing,created_at DESC,id DESC)`,

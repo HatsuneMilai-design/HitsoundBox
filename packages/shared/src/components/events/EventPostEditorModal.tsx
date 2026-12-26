@@ -35,6 +35,7 @@ import {
   type EventPostDetail,
   type EventPostFeatureType,
   type EventReviewConfig,
+  type SaveEventReviewConfigInput,
 } from '../../lib/eventPostsApi';
 
 interface EventPostEditorModalProps {
@@ -80,6 +81,7 @@ function EventPostEditorModalInner({
   const [reviewDesc, setReviewDesc] = useState(() => editingReviewConfig?.description ?? '');
   const [deadlineStr, setDeadlineStr] = useState(() => toDatetimeLocalValue(editingReviewConfig?.deadlineAt));
   const [maxPerUser, setMaxPerUser] = useState(() => editingReviewConfig?.maxPerUser ?? 1);
+  const [requireQq, setRequireQq] = useState(() => editingReviewConfig?.requireQq ?? true);
   const [isOpen, setIsOpen] = useState(() => editingReviewConfig?.isOpen ?? true);
 
   const [editorTab, setEditorTab] = useState<'write' | 'preview'>('write');
@@ -103,14 +105,14 @@ function EventPostEditorModalInner({
   const busy = saving || uploadingImage || uploadingCover;
   const [initial] = useState(() => ({
     title, body, category, featureType, pinned, coverImage, notifyUsers,
-    qqGroup, qqGroupNote, reviewDesc, deadlineStr, maxPerUser, isOpen,
+    qqGroup, qqGroupNote, reviewDesc, deadlineStr, maxPerUser, isOpen, requireQq,
   }));
   const isDirty =
     title !== initial.title || body !== initial.body || category !== initial.category ||
     featureType !== initial.featureType || pinned !== initial.pinned || coverImage !== initial.coverImage ||
     notifyUsers !== initial.notifyUsers || qqGroup !== initial.qqGroup || qqGroupNote !== initial.qqGroupNote ||
     reviewDesc !== initial.reviewDesc || deadlineStr !== initial.deadlineStr ||
-    maxPerUser !== initial.maxPerUser || isOpen !== initial.isOpen;
+    maxPerUser !== initial.maxPerUser || isOpen !== initial.isOpen || requireQq !== initial.requireQq;
   const confirmingClose = useRef(false);
   const requestClose = useCallback(async () => {
     if (busy || confirmingClose.current) return;
@@ -259,18 +261,40 @@ function EventPostEditorModalInner({
     }
 
     const deadlineAt = deadlineStr ? new Date(deadlineStr).getTime() : null;
-    const reviewConfigPayload =
-      featureType === 'beatmap_review'
-        ? {
-            title: isEdit && editingReviewConfig ? editingReviewConfig.title : cleanTitle,
-            description: reviewDesc.trim(),
-            qqGroup: qqGroup.trim(),
-            qqGroupNote: qqGroupNote.trim(),
-            isOpen,
-            deadlineAt: deadlineAt && Number.isFinite(deadlineAt) ? deadlineAt : null,
-            maxPerUser: Math.max(1, Math.min(10, Math.round(maxPerUser) || 1)),
-          }
-        : undefined;
+    const normalizedDeadlineAt = deadlineAt && Number.isFinite(deadlineAt) ? deadlineAt : null;
+    const initialDeadlineAt = initial.deadlineStr ? new Date(initial.deadlineStr).getTime() : null;
+    const normalizedInitialDeadlineAt =
+      initialDeadlineAt && Number.isFinite(initialDeadlineAt) ? initialDeadlineAt : null;
+    const normalizedMaxPerUser = Math.max(1, Math.min(10, Math.round(maxPerUser) || 1));
+    const normalizedInitialMaxPerUser = Math.max(1, Math.min(10, Math.round(initial.maxPerUser) || 1));
+    const trimmedReviewDesc = reviewDesc.trim();
+    const trimmedQqGroup = qqGroup.trim();
+    const trimmedQqGroupNote = qqGroupNote.trim();
+    let reviewConfigPayload: Partial<SaveEventReviewConfigInput> | undefined;
+    if (featureType === 'beatmap_review') {
+      if (isEdit && editingReviewConfig) {
+        const diff: Partial<SaveEventReviewConfigInput> = {};
+        if (trimmedReviewDesc !== initial.reviewDesc.trim()) diff.description = trimmedReviewDesc;
+        if (trimmedQqGroup !== initial.qqGroup.trim()) diff.qqGroup = trimmedQqGroup;
+        if (trimmedQqGroupNote !== initial.qqGroupNote.trim()) diff.qqGroupNote = trimmedQqGroupNote;
+        if (isOpen !== initial.isOpen) diff.isOpen = isOpen;
+        if (requireQq !== initial.requireQq) diff.requireQq = requireQq;
+        if (normalizedDeadlineAt !== normalizedInitialDeadlineAt) diff.deadlineAt = normalizedDeadlineAt;
+        if (normalizedMaxPerUser !== normalizedInitialMaxPerUser) diff.maxPerUser = normalizedMaxPerUser;
+        reviewConfigPayload = Object.keys(diff).length > 0 ? diff : undefined;
+      } else {
+        reviewConfigPayload = {
+          title: cleanTitle,
+          description: trimmedReviewDesc,
+          qqGroup: trimmedQqGroup,
+          qqGroupNote: trimmedQqGroupNote,
+          isOpen,
+          requireQq,
+          deadlineAt: normalizedDeadlineAt,
+          maxPerUser: normalizedMaxPerUser,
+        };
+      }
+    }
 
     setSaving(true);
     try {
@@ -485,6 +509,13 @@ function EventPostEditorModalInner({
                     onCheckedChange={(checked) => setIsOpen(checked)}
                   />
                   <span>立即开放谱面投稿</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200 select-none">
+                  <HsbCheckbox
+                    checked={requireQq}
+                    onCheckedChange={(checked) => setRequireQq(checked)}
+                  />
+                  <span>投稿时要求填写 QQ 号并确认已加群（关闭后不强制要求 QQ 号）</span>
                 </label>
               </div>
             )}

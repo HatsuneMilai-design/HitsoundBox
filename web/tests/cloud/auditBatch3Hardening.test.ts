@@ -97,7 +97,7 @@ describe('A21: OAuth callback IP 限流与服务端签名 state 绑定', () => {
   const oauthEnv = (f: ReturnType<typeof securityDbFixture>, extra: Partial<Env> = {}): Env => ({
     ...f.env,
     OSU_CLIENT_ID: 'client-123',
-    OSU_CLIENT_SECRET: 'super-secret-oauth-key',
+    OSU_CLIENT_SECRET: 'stub-oauth-secret-key',
     OSU_REDIRECT_URI: 'https://hitsoundbox.com/api/auth/osu/callback',
     RATE_LIMITS: 'on',
     RATE_LIMIT_AUTH: '2',
