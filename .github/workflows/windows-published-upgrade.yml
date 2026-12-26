@@ -23,6 +23,8 @@ jobs:
             next: '1.1.6'
           - previous: '1.1.6'
             next: '1.1.7'
+          - previous: '1.1.7'
+            next: '2026.12.21'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,15 +37,17 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $releases = [ordered]@{
-            '1.1.4' = '3573578913d8e142bbd2662dc5cf420669df02ad5390c47cdfa3a597f2bc2122'
-            '1.1.5' = '9fdb85c11ffbcadab687e674f6f853682b2f4da9e0169ccf70b9796c3918f535'
-            '1.1.6' = 'ef71f4aed1de88a1f124ca8a40543c12d7e3325f26cbaa1899700f194be50523'
-            '1.1.7' = 'fd0010bf311c8f89b716cff71425bfd8a7881edd431bed932d7a086f910c83cb'
+            '1.1.4' = @{ file = 'HitsoundBox_1.1.4_x64-setup.exe'; sha256 = '3573578913d8e142bbd2662dc5cf420669df02ad5390c47cdfa3a597f2bc2122' }
+            '1.1.5' = @{ file = 'HitsoundBox_1.1.5_x64-setup.exe'; sha256 = '9fdb85c11ffbcadab687e674f6f853682b2f4da9e0169ccf70b9796c3918f535' }
+            '1.1.6' = @{ file = 'HitsoundBox_1.1.6_x64-setup.exe'; sha256 = 'ef71f4aed1de88a1f124ca8a40543c12d7e3325f26cbaa1899700f194be50523' }
+            '1.1.7' = @{ file = 'HitsoundBox_1.1.7_x64-setup.exe'; sha256 = 'fd0010bf311c8f89b716cff71425bfd8a7881edd431bed932d7a086f910c83cb' }
+            '2026.12.21' = @{ file = 'HitsoundBox_2026.12.21_58542d9f9956_x64-setup.exe'; sha256 = '58542d9f99563ca12913090e83e08166419df898ca7099ff1d6e7dcfaa01ad86' }
           }
           foreach ($version in $env:PREVIOUS_VERSION, $env:NEXT_VERSION) {
+            $meta = $releases[$version]
             $file = Join-Path $env:RUNNER_TEMP "$version.exe"
-            Invoke-WebRequest -Uri "https://hitsoundbox.com/api/desktop/download/v$version/HitsoundBox_${version}_x64-setup.exe" -OutFile $file -TimeoutSec 90
-            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $releases[$version]) { throw "Unexpected installer for $version." }
+            Invoke-WebRequest -Uri "https://hitsoundbox.com/api/desktop/download/v$version/$($meta.file)" -OutFile $file -TimeoutSec 90
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $meta.sha256) { throw "Unexpected installer for $version." }
           }
           $result = Join-Path $env:RUNNER_TEMP 'upgrade-result.json'
           try {

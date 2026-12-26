@@ -46,6 +46,12 @@ function makeMockCanvasElement() {
     {
       get(target, prop) {
         if (prop in target) return target[prop as string];
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+          return () => ({ addColorStop: () => {} });
+        }
+        if (prop === 'measureText') {
+          return () => ({ width: 20 });
+        }
         return () => {};
       },
     },
@@ -161,6 +167,22 @@ describe('editor performance optimizations', () => {
     let nextRafId = 1;
     vi.stubGlobal('document', mockDocument);
     vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('ImageData', class {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(data: Uint8ClampedArray | number, width: number, height?: number) {
+        if (typeof data === 'number') {
+          this.width = data;
+          this.height = width;
+          this.data = new Uint8ClampedArray(this.width * this.height * 4);
+        } else {
+          this.data = data;
+          this.width = width;
+          this.height = height ?? Math.floor(data.length / (width * 4));
+        }
+      }
+    });
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
       disconnect() {}
@@ -297,6 +319,22 @@ describe('editor performance optimizations', () => {
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     });
+    vi.stubGlobal('ImageData', class {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(data: Uint8ClampedArray | number, width: number, height?: number) {
+        if (typeof data === 'number') {
+          this.width = data;
+          this.height = width;
+          this.data = new Uint8ClampedArray(this.width * this.height * 4);
+        } else {
+          this.data = data;
+          this.width = width;
+          this.height = height ?? Math.floor(data.length / (width * 4));
+        }
+      }
+    });
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
       disconnect() {}
@@ -385,6 +423,187 @@ describe('editor performance optimizations', () => {
     nowMs = 1048;
     flushFrame();
     expect(clearSpy).toHaveBeenCalledTimes(3);
+
+    timeline.dispose();
+    selection.dispose();
+    derived.dispose();
+  });
+
+  it('TimelineCanvas handles 120 drag frames across a 60s dense beatmap within budget and stops when idle', () => {
+    const canvases: ReturnType<typeof makeMockCanvasElement>[] = [];
+    const mockDocument = {
+      hidden: false,
+      createElement: vi.fn((tag: string) => {
+        if (tag === 'canvas') {
+          const el = makeMockCanvasElement();
+          el.width = 1280;
+          el.height = 120;
+          el.clientWidth = 1280;
+          canvases.push(el);
+          return el;
+        }
+        return {
+          className: '',
+          dataset: {} as Record<string, string>,
+          style: {} as Record<string, string>,
+          setAttribute: vi.fn(),
+          appendChild: vi.fn(),
+          remove: vi.fn(),
+        };
+      }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    vi.stubGlobal('document', mockDocument);
+    vi.stubGlobal('window', {
+      devicePixelRatio: 1,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal('ImageData', class {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(data: Uint8ClampedArray | number, width: number, height?: number) {
+        if (typeof data === 'number') {
+          this.width = data;
+          this.height = width;
+          this.data = new Uint8ClampedArray(this.width * this.height * 4);
+        } else {
+          this.data = data;
+          this.width = width;
+          this.height = height ?? Math.floor(data.length / (width * 4));
+        }
+      }
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      rafQueue.delete(id);
+    });
+
+    const realNow = performance.now.bind(performance);
+    let nowMs = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+
+    const data = createEmptyBeatmapData();
+    data.difficulty.ar = 9;
+    data.difficulty.sliderMultiplier = 1.6;
+    for (let t = 0; t <= 60_000; t += 2500) {
+      data.timingPoints.push({
+        time: t,
+        beatLength: t % 5000 === 0 ? 400 : -50,
+        meter: 4,
+        sampleSet: 'normal',
+        sampleIndex: 1,
+        volume: 80,
+        uninherited: t % 5000 === 0,
+        effects: 0,
+      });
+    }
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let sampleSlider: ReturnType<typeof createSlider> | null = null;
+    // ~1,200 objects spanning 0..60s (circles, multi-span sliders, periodic spinners)
+    for (let i = 0; i < 1200; i += 1) {
+      const time = i * 50;
+      if (i % 60 === 30) {
+        data.hitObjects.push(createSpinner({ time, endTime: time + 400 }));
+      } else if (i % 6 === 0) {
+        const slider = createSlider({
+          x: 100 + (i % 5) * 40,
+          y: 120,
+          time,
+          curvePoints: [{ x: 100, y: 120 }, { x: 260, y: 120, type: 'L' }],
+          spanCount: 2,
+          pixelLength: 160,
+        });
+        if (!sampleSlider) sampleSlider = slider;
+        data.hitObjects.push(slider);
+      } else {
+        data.hitObjects.push(createCircle({ x: 80 + (i % 8) * 48, y: 160, time }));
+      }
+    }
+    expect(sampleSlider).not.toBeNull();
+
+    const beatmap = new EditorBeatmap(data);
+    const derived = new EditorDerivedState(beatmap, { formatVersion: 14 });
+    const clock = new EditorClock();
+    const viewport = new TimelineViewport();
+    viewport.setWidth(1280);
+    viewport.setContentRange(0, 60_000);
+    viewport.setCenterTime(0);
+    const selection = new EditorSelection(beatmap);
+
+    let currentPreview: GeometryPreview | null = null;
+    const host = {
+      clientWidth: 1280,
+      clientHeight: 120,
+      appendChild: vi.fn(),
+    } as unknown as HTMLElement;
+
+    const timeline = new TimelineCanvas(host, {
+      derived,
+      clock,
+      viewport,
+      selection,
+      getGeometryPreview: () => currentPreview,
+      isActive: () => true,
+    });
+    const ctx = canvases[0].getContext() as unknown as {
+      clearRect: ReturnType<typeof vi.fn>;
+      measureText: (text: string) => { width: number };
+    };
+    const clearSpy = vi.fn();
+    ctx.clearRect = clearSpy;
+    ctx.measureText = () => ({ width: 20 });
+
+    const flushFrame = () => {
+      const next = rafQueue.entries().next();
+      if (next.done) return;
+      const [id, cb] = next.value;
+      rafQueue.delete(id);
+      cb(nowMs);
+    };
+
+    // Initial draw
+    flushFrame();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+
+    const wallStart = realNow();
+    for (let frame = 1; frame <= 120; frame += 1) {
+      nowMs += 16;
+      const center = (frame / 120) * 60_000;
+      viewport.setCenterTime(center);
+      clock.seek(center);
+      const previewObj = structuredClone(sampleSlider!);
+      previewObj.time = center;
+      currentPreview = { objects: [previewObj] };
+      flushFrame();
+    }
+    const wallElapsedMs = realNow() - wallStart;
+
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(clearSpy).toHaveBeenCalledTimes(121);
+    expect(wallElapsedMs).toBeLessThan(2000);
+
+    // After drag ends, idle frame within 2500ms gate is skipped
+    currentPreview = null;
+    nowMs += 16;
+    flushFrame();
+    expect(clearSpy).toHaveBeenCalledTimes(122);
+
+    nowMs += 16;
+    flushFrame();
+    expect(clearSpy).toHaveBeenCalledTimes(122);
 
     timeline.dispose();
     selection.dispose();
