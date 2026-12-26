@@ -1714,7 +1714,7 @@ status-badge.tsx[EU4T]: F:Renders tone-mapped StatusBadge capsule with optional 
 playPauseMorph.ts[KU4T]: F:Interpolates two quadrilateral SVG paths and opacity for play and pause states | R:code:packages/shared/src/components/ui/motion.tsx | A:MORPH_DURATION_MS,playPauseMorphFrame | S:Use matching vertices rather than CSS path animation.
 
 ===/<repository>/packages/shared/src/data/===
-changelog.ts[CD6L]: F:Publishes user-facing desktop/web history covering 2026-12-26 event QQ toggle, public .osz access/covers, full-audit fixes, Shiyun, live collab, and MIDI | R:code:packages/shared/src/lib/changelog.ts | A:CHANGELOG | S:Uses Beijing timestamps backed by history-coverage.json (publicEntries matches CHANGELOG.length); keeps internal paths and jargon out of public entries.
+changelog.ts[CD6L]: F:Publishes user-facing desktop/web history covering 2026-12-26 dynamic event form builder, QQ toggle, public .osz/covers, audit fixes, Shiyun, live, and MIDI | R:code:packages/shared/src/lib/changelog.ts | A:CHANGELOG | S:Uses Beijing timestamps backed by history-coverage.json (publicEntries matches CHANGELOG.length); keeps internal paths and jargon out of public entries.
 
 ===/<repository>/packages/shared/src/editor/===
 BottomTimeLabel.tsx[CU3T]: F:Renders shared editor bottom-bar current/total time label | R:code:packages/shared/src/editor/core/formatTime.ts,code:packages/shared/src/editor/core/valueStore.ts | A:BottomTimeLabel | S:-
