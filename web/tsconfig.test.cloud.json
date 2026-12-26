@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.cloud.tsbuildinfo",
+    "types": ["vite/client", "node", "./cloud/node_modules/@cloudflare/workers-types"]
+  },
+  "include": [
+    "tests/cloud/**/*.ts",
+    "tests/cloud/**/*.tsx",
+    "tests/adminChangelog.test.ts",
+    "tests/audioProbe.test.ts",
+    "tests/desktopReleases.test.ts",
+    "tests/eventReviewPermissions.test.ts"
+  ]
+}

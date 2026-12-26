@@ -40,6 +40,9 @@ export default defineConfig([
       ecmaVersion: 2022,
       globals: globals.node,
     },
+    rules: {
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
+    },
   },
   { files: shimPaths, rules: { 'react-refresh/only-export-components': 'off' } },
 ])

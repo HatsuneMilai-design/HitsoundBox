@@ -6,6 +6,7 @@ on:
       - 'packages/shared/**'
       - 'web/**'
       - 'scripts/**'
+      - 'tests/**'
       - 'package.json'
       - 'desktop/.node-version'
       - '.github/workflows/web.yml'
@@ -14,6 +15,7 @@ on:
       - 'packages/shared/**'
       - 'web/**'
       - 'scripts/**'
+      - 'tests/**'
       - 'package.json'
       - 'desktop/.node-version'
       - '.github/workflows/web.yml'
@@ -45,9 +47,11 @@ jobs:
       - run: npm run verify:shared
       - run: npm run verify:ui
       - run: npm run verify:boundaries
+      - run: npm run lint:scripts
       - run: npm run verify:web
       - run: npm run verify:cloud
       - run: node --test web/cloud/scripts/test-audit-production-cache.mjs
       - run: python -B web/cloud/scripts/test-audit-legacy-snapshots.py
+      - run: python -B web/cloud/scripts/test_ops_archive.py
       - shell: pwsh
         run: ./web/cloud/relay/test-relay-service.ps1

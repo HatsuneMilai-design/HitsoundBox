@@ -31,16 +31,109 @@ function hasDefaultExport(statement) {
     statement.exportClause.elements.some(element => element.name.text === 'default');
 }
 
+function unwrapExpr(expr) {
+  let cur = expr;
+  while (
+    cur &&
+    (ts.isParenthesizedExpression(cur) ||
+      ts.isAsExpression(cur) ||
+      ts.isTypeAssertionExpression(cur) ||
+      ts.isSatisfiesExpression(cur) ||
+      ts.isNonNullExpression(cur))
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function hasBindingInPattern(name, target) {
+  if (!name) return false;
+  if (ts.isIdentifier(name)) return name.text === target;
+  if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    return name.elements.some(el => ts.isBindingElement(el) && hasBindingInPattern(el.name, target));
+  }
+  return false;
+}
+
+function nodeShadowsRequire(node) {
+  const isAmbient = stmt => stmt.modifiers?.some(mod => mod.kind === ts.SyntaxKind.DeclareKeyword);
+  if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
+    return node.statements.some(stmt => {
+      if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && !isAmbient(stmt) && stmt.name?.text === 'require') return true;
+      if (ts.isVariableStatement(stmt) && !isAmbient(stmt)) {
+        return stmt.declarationList.declarations.some(decl => hasBindingInPattern(decl.name, 'require'));
+      }
+      if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+        if (stmt.importClause.name?.text === 'require') return true;
+        const named = stmt.importClause.namedBindings;
+        if (named && ts.isNamespaceImport(named) && named.name.text === 'require') return true;
+        if (named && ts.isNamedImports(named)) return named.elements.some(el => el.name.text === 'require');
+      }
+      return false;
+    });
+  }
+  if (ts.isFunctionLike(node)) {
+    if (ts.isFunctionExpression(node) && node.name?.text === 'require') return true;
+    return node.parameters.some(p => hasBindingInPattern(p.name, 'require'));
+  }
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    return hasBindingInPattern(node.variableDeclaration.name, 'require');
+  }
+  return false;
+}
+
+function collectModuleSpecifiers(source) {
+  const specifiers = [];
+  const visit = (node, requireShadowed) => {
+    const nextShadowed = requireShadowed || nodeShadowsRequire(node);
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      specifiers.push(node.moduleSpecifier.text);
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length >= 1
+    ) {
+      const arg = unwrapExpr(node.arguments[0]);
+      if (arg && ts.isStringLiteralLike(arg)) specifiers.push(arg.text);
+    } else if (
+      !nextShadowed &&
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'require' &&
+      node.arguments.length >= 1
+    ) {
+      const arg = unwrapExpr(node.arguments[0]);
+      if (arg && ts.isStringLiteralLike(arg)) specifiers.push(arg.text);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+    ) {
+      specifiers.push(node.moduleReference.expression.text);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      specifiers.push(node.argument.literal.text);
+    }
+    ts.forEachChild(node, child => visit(child, nextShadowed));
+  };
+  visit(source, false);
+  return specifiers;
+}
+
 function checkImports(source, file, sharedRoot) {
-  const { importedFiles } = ts.preProcessFile(source.text, true, true);
-  for (const { fileName } of importedFiles) {
+  for (const fileName of collectModuleSpecifiers(source)) {
     if (isBarePackageImport(fileName)) continue;
     const target = path.resolve(path.dirname(file), fileName.split('?')[0]);
     if (!/^\.\.?\//.test(fileName) || !target.startsWith(sharedRoot + path.sep)) {
       throw new Error(`${file} imports outside shared source: ${fileName}`);
     }
-    if (path.relative(sharedRoot, file).split(path.sep).join('/') === 'components/events/EventMarkdownEditor.tsx' &&
-        fileName === '../NewcomerEventSection.css') continue;
     const candidates = [target, ...['.ts', '.tsx', '/index.ts', '/index.tsx'].map(suffix => target + suffix)];
     if (!candidates.some(candidate => statSync(candidate, { throwIfNoEntry: false })?.isFile())) {
       throw new Error(`${file} has unresolved import: ${fileName}`);

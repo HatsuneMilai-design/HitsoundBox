@@ -11,9 +11,6 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-import boto3
-from botocore.config import Config
-
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "osl-sounds"
 VAULT = "osl-private-backups"
@@ -22,6 +19,8 @@ HEADERS = ("ContentType", "ContentEncoding", "ContentDisposition", "ContentLangu
 
 
 def client(role):
+    import boto3
+    from botocore.config import Config
     return boto3.client("s3", region_name="auto",
         endpoint_url=f"https://{os.environ['CLOUDFLARE_ACCOUNT_ID']}.r2.cloudflarestorage.com",
         aws_access_key_id=os.environ[role + "_KEY_ID"], aws_secret_access_key=os.environ[role + "_SECRET"],

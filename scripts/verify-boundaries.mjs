@@ -11,20 +11,147 @@ if (!compiler) throw new Error('TypeScript is missing. Run npm ci --prefix web o
 const ts = createRequire(import.meta.url)(compiler);
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-out', 'dist-dev', '.smoke', '.fixtures', 'target', 'gen']);
+const BROWSER_ONLY_SHARED_DIRS = ['components', 'pages', 'styles', 'platform'];
 
-/** Monotonic ratchet: pre-existing web/cloud/src -> web/src imports (zeroed; must stay empty). */
 export const LEGACY_CLOUD_WEB_IMPORTS = {};
 
-/** Monotonic ratchet: exact-duplicate non-shared desktop/src <-> web/src files (path-paired). */
-export const EXACT_DUPLICATE_BASELINE = 222;
+export const DUPLICATE_BASELINE_PATHS = JSON.parse(
+  readFileSync(path.join(repoRoot, 'scripts/duplicate-baseline.json'), 'utf8'),
+);
 
-/** Monotonic ratchet: inline lint / TS suppression directive counts per source root (comment tokens only). */
+export const EXACT_DUPLICATE_BASELINE = DUPLICATE_BASELINE_PATHS.length;
+
 export const LEGACY_SUPPRESSION_BUDGET = {
   'packages/shared/src': 6,
   'desktop/src': 22,
   'web/src': 25,
   'web/cloud/src': 9,
 };
+
+export const LEGACY_TEST_SUPPRESSION_BUDGET = {
+  'desktop/tests': 2,
+  'web/tests': 32,
+  'scripts': 0,
+  'desktop/scripts': 0,
+  'web/scripts': 0,
+  'web/cloud/scripts': 0,
+};
+
+export const LEGACY_RUST_ALLOW_BUDGET = {
+  'desktop/src-tauri/src': 12,
+};
+
+function matchRustRawStringPrefix(text, index) {
+  let i = index;
+  if (text[i] === 'b' && text[i + 1] === 'r') i += 2;
+  else if (text[i] === 'c' && text[i + 1] === 'r') i += 2;
+  else if (text[i] === 'r') i += 1;
+  else return null;
+  let hashes = 0;
+  while (text[i + hashes] === '#') hashes += 1;
+  if (text[i + hashes] !== '"') return null;
+  return { contentStart: i + hashes + 1, hashes };
+}
+
+function consumeRustCharLiteral(text, start) {
+  if (text[start + 1] === '\\') {
+    let i = start + 2;
+    if (i >= text.length) return start + 1;
+    if (text[i] === 'x') {
+      i += 3;
+    } else if (text[i] === 'u' && text[i + 1] === '{') {
+      const closeBrace = text.indexOf('}', i + 2);
+      if (closeBrace === -1) return start + 1;
+      i = closeBrace + 1;
+    } else {
+      i += 1;
+    }
+    return text[i] === "'" ? i + 1 : start + 1;
+  }
+  if (start + 2 < text.length && text[start + 1] !== "'" && text[start + 1] !== '\n' && text[start + 2] === "'") {
+    return start + 3;
+  }
+  return start + 1;
+}
+
+export function countRustAllowAttributes(text) {
+  let stripped = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (ch === '/' && next === '/') {
+      const end = text.indexOf('\n', i + 2);
+      i = end === -1 ? text.length : end;
+      stripped += ' ';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < text.length && depth > 0) {
+        if (text[i] === '/' && text[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (text[i] === '*' && text[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      stripped += ' ';
+      continue;
+    }
+    const rawPrefix = matchRustRawStringPrefix(text, i);
+    if (rawPrefix) {
+      const prev = i > 0 ? text[i - 1] : '';
+      if (!/[A-Za-z0-9_]/.test(prev)) {
+        const closing = '"' + '#'.repeat(rawPrefix.hashes);
+        const end = text.indexOf(closing, rawPrefix.contentStart);
+        i = end === -1 ? text.length : end + closing.length;
+        stripped += ' ';
+        continue;
+      }
+    }
+    if ((ch === 'b' || ch === 'c') && next === '"') {
+      i += 2;
+      while (i < text.length) {
+        if (text[i] === '\\') i += 2;
+        else if (text[i] === '"') {
+          i += 1;
+          break;
+        } else i += 1;
+      }
+      stripped += ' ';
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < text.length) {
+        if (text[i] === '\\') i += 2;
+        else if (text[i] === '"') {
+          i += 1;
+          break;
+        } else i += 1;
+      }
+      stripped += ' ';
+      continue;
+    }
+    if (ch === "'") {
+      const nextIdx = consumeRustCharLiteral(text, i);
+      if (nextIdx > i + 1) {
+        i = nextIdx;
+        stripped += ' ';
+        continue;
+      }
+    }
+    stripped += ch;
+    i += 1;
+  }
+  const matches = stripped.match(/#\s*!?\s*\[\s*(?:allow\s*\(|cfg_attr\s*\([^)]*\ballow\s*\()/g);
+  return matches ? matches.length : 0;
+}
 
 function walk(dir, exts, out = []) {
   if (!existsSync(dir)) return out;
@@ -37,7 +164,19 @@ function walk(dir, exts, out = []) {
   return out;
 }
 
-const SUPPRESSION_RE = /eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck/g;
+const SUPPRESSION_BODY_RE = /^\s*(?:\*\s*)*(?:eslint-disable(?:-next-line|-line)?\b|eslint\s+[^*]*:\s*(?:["']?off["']?|0)\b|@ts-ignore\b|@ts-expect-error\b|@ts-nocheck\b)/i;
+
+function countCommentSuppressions(commentText) {
+  const isBlock = commentText.startsWith('/*');
+  const inner = isBlock
+    ? commentText.slice(2, commentText.endsWith('*/') ? -2 : undefined)
+    : commentText.slice(2);
+  let count = 0;
+  for (const line of inner.split(/\r?\n/)) {
+    if (SUPPRESSION_BODY_RE.test(line)) count += 1;
+  }
+  return count;
+}
 
 function unwrapExpr(expr) {
   let cur = expr;
@@ -54,37 +193,130 @@ function unwrapExpr(expr) {
   return cur;
 }
 
+function resolveTarget(root, fromFile, spec) {
+  const clean = spec.split(/[?#]/)[0];
+  if (clean.startsWith('@shared/')) {
+    const rest = clean.slice('@shared/'.length).replace(/^\/+/, '');
+    return path.resolve(root, 'packages/shared/src', rest);
+  }
+  if (!clean.startsWith('.')) return null;
+  return path.resolve(path.dirname(fromFile), clean);
+}
+
+function isInsideDir(target, dir) {
+  if (!target) return false;
+  const resolvedDir = path.resolve(dir);
+  return target === resolvedDir || target.startsWith(resolvedDir + path.sep);
+}
+
+function hasBindingInPattern(name, target) {
+  if (!name) return false;
+  if (ts.isIdentifier(name)) return name.text === target;
+  if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    return name.elements.some((el) => ts.isBindingElement(el) && hasBindingInPattern(el.name, target));
+  }
+  return false;
+}
+
+function nodeShadowsRequire(node) {
+  const isAmbient = (stmt) => stmt.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.DeclareKeyword);
+  if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
+    return node.statements.some((stmt) => {
+      if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && !isAmbient(stmt) && stmt.name?.text === 'require') return true;
+      if (ts.isVariableStatement(stmt) && !isAmbient(stmt)) {
+        return stmt.declarationList.declarations.some((decl) => hasBindingInPattern(decl.name, 'require'));
+      }
+      if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+        if (stmt.importClause.name?.text === 'require') return true;
+        const named = stmt.importClause.namedBindings;
+        if (named && ts.isNamespaceImport(named) && named.name.text === 'require') return true;
+        if (named && ts.isNamedImports(named)) {
+          return named.elements.some((el) => el.name.text === 'require');
+        }
+      }
+      return false;
+    });
+  }
+  if (ts.isFunctionLike(node)) {
+    if (ts.isFunctionExpression(node) && node.name?.text === 'require') return true;
+    return node.parameters.some((p) => hasBindingInPattern(p.name, 'require'));
+  }
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    return hasBindingInPattern(node.variableDeclaration.name, 'require');
+  }
+  return false;
+}
+
 function analyzeFile(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const specifiers = [];
+  const imports = [];
   const commentRanges = new Map();
   const jsxTextRanges = [];
   const addComments = (list) => {
     if (!list) return;
     for (const r of list) commentRanges.set(`${r.pos}:${r.end}`, r);
   };
-  const visitAst = (node) => {
+  const visitAst = (node, requireShadowed) => {
+    const nextShadowed = requireShadowed || nodeShadowsRequire(node);
     if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      ts.isImportDeclaration(node) &&
       node.moduleSpecifier &&
       ts.isStringLiteralLike(node.moduleSpecifier)
     ) {
-      specifiers.push(node.moduleSpecifier.text);
+      const clause = node.importClause;
+      const isTypeOnly = Boolean(
+        clause?.isTypeOnly ||
+          (clause &&
+            !clause.name &&
+            clause.namedBindings &&
+            ts.isNamedImports(clause.namedBindings) &&
+            clause.namedBindings.elements.length > 0 &&
+            clause.namedBindings.elements.every((el) => el.isTypeOnly)),
+      );
+      imports.push({ spec: node.moduleSpecifier.text, isTypeOnly });
+    } else if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      const isTypeOnly = Boolean(
+        node.isTypeOnly ||
+          (node.exportClause &&
+            ts.isNamedExports(node.exportClause) &&
+            node.exportClause.elements.length > 0 &&
+            node.exportClause.elements.every((el) => el.isTypeOnly)),
+      );
+      imports.push({ spec: node.moduleSpecifier.text, isTypeOnly });
     } else if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
       node.arguments.length >= 1
     ) {
       const arg = unwrapExpr(node.arguments[0]);
-      if (arg && ts.isStringLiteralLike(arg)) specifiers.push(arg.text);
+      if (arg && ts.isStringLiteralLike(arg)) imports.push({ spec: arg.text, isTypeOnly: false });
+    } else if (
+      !nextShadowed &&
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'require' &&
+      node.arguments.length >= 1
+    ) {
+      const arg = unwrapExpr(node.arguments[0]);
+      if (arg && ts.isStringLiteralLike(arg)) imports.push({ spec: arg.text, isTypeOnly: false });
     } else if (
       ts.isImportEqualsDeclaration(node) &&
       ts.isExternalModuleReference(node.moduleReference) &&
       ts.isStringLiteralLike(node.moduleReference.expression)
     ) {
-      specifiers.push(node.moduleReference.expression.text);
+      imports.push({ spec: node.moduleReference.expression.text, isTypeOnly: Boolean(node.isTypeOnly) });
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      imports.push({ spec: node.argument.literal.text, isTypeOnly: true });
     }
-    ts.forEachChild(node, visitAst);
+    ts.forEachChild(node, (child) => visitAst(child, nextShadowed));
   };
   const visitTokens = (node) => {
     if (node.kind === ts.SyntaxKind.JsxText || node.kind === ts.SyntaxKind.JsxTextAllWhiteSpaces) {
@@ -95,51 +327,93 @@ function analyzeFile(file, text) {
     }
     for (const child of node.getChildren(source)) visitTokens(child);
   };
-  visitAst(source);
+  visitAst(source, false);
   visitTokens(source);
   let suppressionCount = 0;
   for (const r of commentRanges.values()) {
     const insideJsxText = jsxTextRanges.some(([s, e]) => r.pos >= s && r.pos < e);
     if (insideJsxText) continue;
-    const matches = text.slice(r.pos, r.end).match(SUPPRESSION_RE);
-    if (matches) suppressionCount += matches.length;
+    suppressionCount += countCommentSuppressions(text.slice(r.pos, r.end));
   }
-  return { specifiers, suppressionCount };
+  return { imports, specifiers: imports.map((item) => item.spec), suppressionCount };
 }
 
-export function runVerifyBoundaries(root = repoRoot) {
+export function runVerifyBoundaries(root = repoRoot, options = {}) {
   const errors = [];
+  const sharedSrcRoot = path.resolve(root, 'packages/shared/src');
+  const deskSrcRoot = path.resolve(root, 'desktop/src');
+  const webSrcRoot = path.resolve(root, 'web/src');
+  const cloudSrcRoot = path.resolve(root, 'web/cloud/src');
 
-  // Invariant A: zero @tauri-apps / desktop-only leakage in packages/shared/src or web/src (AST/lexer)
-  for (const relRoot of ['packages/shared/src', 'web/src']) {
+  const checkDirection = (relRoot, exts, forbiddenDirs, forbiddenRe, forbidTauri, label) => {
     const absRoot = path.join(root, relRoot);
-    for (const file of walk(absRoot, ['.ts', '.tsx'])) {
+    for (const file of walk(absRoot, exts)) {
       const text = readFileSync(file, 'utf8');
       const rel = path.relative(root, file).replace(/\\/g, '/');
-      for (const spec of analyzeFile(file, text).specifiers) {
-        if (spec.startsWith('@tauri-apps/') || /(?:^|\/)desktop\/src\//.test(spec)) {
-          errors.push(`${rel}: forbidden desktop-only import "${spec}"`);
+      for (const { spec } of analyzeFile(file, text).imports) {
+        const resolved = resolveTarget(root, file, spec);
+        if (forbidTauri && spec.startsWith('@tauri-apps/')) {
+          errors.push(`${rel}: forbidden ${label} import "${spec}"`);
+          continue;
+        }
+        if (forbiddenDirs.some((dir) => isInsideDir(resolved, dir)) || forbiddenRe.test(spec.replace(/\\/g, '/'))) {
+          errors.push(`${rel}: forbidden ${label} import "${spec}"`);
         }
       }
     }
-  }
+  };
 
-  // Invariant B: web/cloud/src -> web/src resolved import monotonic ratchet (AST/lexer)
+  checkDirection(
+    'packages/shared/src',
+    ['.ts', '.tsx'],
+    [deskSrcRoot, webSrcRoot, cloudSrcRoot],
+    /(?:^|\/)(?:desktop|web|web\/cloud)\/src\//,
+    true,
+    'cross-boundary',
+  );
+  checkDirection(
+    'web/src',
+    ['.ts', '.tsx'],
+    [deskSrcRoot, cloudSrcRoot],
+    /(?:^|\/)(?:desktop|web\/cloud)\/src\//,
+    true,
+    'desktop/cloud-only',
+  );
+  checkDirection(
+    'desktop/src',
+    ['.ts', '.tsx'],
+    [webSrcRoot, cloudSrcRoot],
+    /(?:^|\/)web\/(?:cloud\/)?src\//,
+    false,
+    'web/cloud-only',
+  );
+
   const cloudRoot = path.join(root, 'web/cloud');
-  const webSrcRoot = path.resolve(root, 'web/src');
-  const webSrcPrefix = webSrcRoot + path.sep;
   const seenCloud = new Set();
-  const cloudFiles = walk(path.join(cloudRoot, 'src'), ['.ts']);
+  const cloudFiles = walk(cloudSrcRoot, ['.ts']);
   let cloudTotal = 0;
   for (const file of cloudFiles) {
     const rel = path.relative(cloudRoot, file).replace(/\\/g, '/');
     seenCloud.add(rel);
     const text = readFileSync(file, 'utf8');
     let count = 0;
-    for (const spec of analyzeFile(file, text).specifiers) {
-      if (!spec.startsWith('.')) continue;
-      const resolved = path.resolve(path.dirname(file), spec.split('?')[0]);
-      if (resolved === webSrcRoot || resolved.startsWith(webSrcPrefix)) count += 1;
+    for (const { spec, isTypeOnly } of analyzeFile(file, text).imports) {
+      const resolved = resolveTarget(root, file, spec);
+      const normalizedSpec = spec.replace(/\\/g, '/');
+      if (
+        spec.startsWith('@tauri-apps/') ||
+        isInsideDir(resolved, deskSrcRoot) ||
+        /(?:^|\/)desktop\/src\//.test(normalizedSpec)
+      ) {
+        errors.push(`web/cloud/${rel}: forbidden desktop-only import "${spec}"`);
+      }
+      if (isInsideDir(resolved, webSrcRoot)) count += 1;
+      if (
+        !isTypeOnly &&
+        BROWSER_ONLY_SHARED_DIRS.some((sub) => isInsideDir(resolved, path.join(sharedSrcRoot, sub)))
+      ) {
+        errors.push(`web/cloud/${rel}: forbidden runtime browser-only @shared import "${spec}" (use import type or move policy out of UI/platform)`);
+      }
     }
     cloudTotal += count;
     const budget = LEGACY_CLOUD_WEB_IMPORTS[rel] ?? 0;
@@ -154,69 +428,130 @@ export function runVerifyBoundaries(root = repoRoot) {
     }
   }
   for (const rel of Object.keys(LEGACY_CLOUD_WEB_IMPORTS)) {
-    if (!seenCloud.has(rel) && existsSync(path.join(cloudRoot, 'src'))) {
+    if (!seenCloud.has(rel) && existsSync(cloudSrcRoot)) {
       errors.push(`web/cloud/${rel}: stale entry in LEGACY_CLOUD_WEB_IMPORTS`);
     }
   }
 
-  // Invariant C: desktop/src <-> web/src non-shared exact-duplicate monotonic ratchet (path-paired)
-  const sharedRoot = path.join(root, 'packages/shared/src');
-  const deskRoot = path.join(root, 'desktop/src');
-  const webRoot = path.join(root, 'web/src');
+  const baselinePaths = options.duplicateBaselinePaths ?? DUPLICATE_BASELINE_PATHS;
+  const baselineSet = new Set();
+  let prevPath = null;
+  for (const entry of baselinePaths) {
+    if (baselineSet.has(entry)) {
+      errors.push(`scripts/duplicate-baseline.json: duplicate entry "${entry}"`);
+    }
+    if (prevPath !== null && prevPath > entry) {
+      errors.push(`scripts/duplicate-baseline.json: entries are not sorted ("${prevPath}" before "${entry}")`);
+    }
+    baselineSet.add(entry);
+    prevPath = entry;
+  }
+
   let exactDupCount = 0;
-  if (existsSync(deskRoot) && existsSync(webRoot)) {
+  if (existsSync(deskSrcRoot) && existsSync(webSrcRoot)) {
     const sharedSet = new Set(
-      walk(sharedRoot, ['.ts', '.tsx', '.css']).map((f) =>
-        path.relative(sharedRoot, f).replace(/\\/g, '/'),
+      walk(sharedSrcRoot, ['.ts', '.tsx', '.css']).map((f) =>
+        path.relative(sharedSrcRoot, f).replace(/\\/g, '/'),
       ),
     );
     const deskMap = new Map(
-      walk(deskRoot, ['.ts', '.tsx', '.css']).map((f) => [
-        path.relative(deskRoot, f).replace(/\\/g, '/'),
+      walk(deskSrcRoot, ['.ts', '.tsx', '.css']).map((f) => [
+        path.relative(deskSrcRoot, f).replace(/\\/g, '/'),
         f,
       ]),
     );
-    for (const file of walk(webRoot, ['.ts', '.tsx', '.css'])) {
-      const rel = path.relative(webRoot, file).replace(/\\/g, '/');
+    const webMap = new Map(
+      walk(webSrcRoot, ['.ts', '.tsx', '.css']).map((f) => [
+        path.relative(webSrcRoot, f).replace(/\\/g, '/'),
+        f,
+      ]),
+    );
+    const currentExactDups = new Set();
+    for (const [rel, webFile] of webMap) {
       if (sharedSet.has(rel) || !deskMap.has(rel)) continue;
-      const wTxt = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+      const wTxt = readFileSync(webFile, 'utf8').replace(/\r\n/g, '\n');
       const dTxt = readFileSync(deskMap.get(rel), 'utf8').replace(/\r\n/g, '\n');
-      if (wTxt === dTxt) exactDupCount += 1;
+      if (wTxt === dTxt) currentExactDups.add(rel);
     }
-    if (exactDupCount > EXACT_DUPLICATE_BASELINE) {
-      errors.push(
-        `desktop/src <-> web/src exact duplicates (${exactDupCount}) exceed baseline (${EXACT_DUPLICATE_BASELINE}); move shared code to packages/shared/src`,
-      );
-    } else if (exactDupCount < EXACT_DUPLICATE_BASELINE) {
-      errors.push(
-        `desktop/src <-> web/src exact duplicates dropped (${exactDupCount} < ${EXACT_DUPLICATE_BASELINE}); tighten EXACT_DUPLICATE_BASELINE to ${exactDupCount}`,
-      );
+    exactDupCount = currentExactDups.size;
+    for (const rel of [...currentExactDups].sort()) {
+      if (!baselineSet.has(rel)) {
+        errors.push(`new desktop/src <-> web/src exact duplicate "${rel}"; move shared code to packages/shared/src instead of copying`);
+      }
+    }
+    for (const rel of [...baselineSet].sort()) {
+      if (currentExactDups.has(rel)) continue;
+      if (sharedSet.has(rel)) {
+        errors.push(`migrated to packages/shared/src: remove "${rel}" from scripts/duplicate-baseline.json`);
+      } else if (!deskMap.has(rel) || !webMap.has(rel)) {
+        errors.push(`removed from desktop/src or web/src: remove "${rel}" from scripts/duplicate-baseline.json`);
+      } else {
+        errors.push(
+          `DRIFT DETECTED on "${rel}": desktop/src and web/src diverged; sync both ends or migrate to packages/shared/src (or explicitly remove from scripts/duplicate-baseline.json if intentional platform divergence)`,
+        );
+      }
     }
   }
 
-  // Invariant D: inline lint / TS suppression monotonic ratchet (real AST comment tokens only)
-  let suppressionTotal = 0;
-  for (const [relRoot, budget] of Object.entries(LEGACY_SUPPRESSION_BUDGET)) {
+  const suppressionBudget = options.suppressionBudget ?? LEGACY_SUPPRESSION_BUDGET;
+  const checkSuppressions = (budgetMap, exts, label, budgetVarName) => {
+    let total = 0;
+    for (const [relRoot, budget] of Object.entries(budgetMap)) {
+      const absRoot = path.join(root, relRoot);
+      if (!existsSync(absRoot)) continue;
+      let count = 0;
+      for (const file of walk(absRoot, exts)) {
+        const text = readFileSync(file, 'utf8');
+        count += analyzeFile(file, text).suppressionCount;
+      }
+      total += count;
+      if (count > budget) {
+        errors.push(
+          `${relRoot}: ${label} (${count}) exceed legacy budget (${budget}); fix root cause instead of adding suppressions`,
+        );
+      } else if (count < budget) {
+        errors.push(
+          `${relRoot}: ${label} dropped (${count} < ${budget}); tighten ${budgetVarName}['${relRoot}'] to ${count}`,
+        );
+      }
+    }
+    return total;
+  };
+
+  const suppressionTotal = checkSuppressions(
+    suppressionBudget,
+    ['.ts', '.tsx'],
+    'lint/TS suppressions',
+    'LEGACY_SUPPRESSION_BUDGET',
+  );
+  const testSuppressionTotal = checkSuppressions(
+    options.testSuppressionBudget ?? LEGACY_TEST_SUPPRESSION_BUDGET,
+    ['.ts', '.tsx', '.mts', '.js', '.mjs', '.cjs'],
+    'test/script lint/TS suppressions',
+    'LEGACY_TEST_SUPPRESSION_BUDGET',
+  );
+
+  let rustAllowTotal = 0;
+  for (const [relRoot, budget] of Object.entries(options.rustAllowBudget ?? LEGACY_RUST_ALLOW_BUDGET)) {
     const absRoot = path.join(root, relRoot);
     if (!existsSync(absRoot)) continue;
     let count = 0;
-    for (const file of walk(absRoot, ['.ts', '.tsx'])) {
-      const text = readFileSync(file, 'utf8');
-      count += analyzeFile(file, text).suppressionCount;
+    for (const file of walk(absRoot, ['.rs'])) {
+      count += countRustAllowAttributes(readFileSync(file, 'utf8'));
     }
-    suppressionTotal += count;
+    rustAllowTotal += count;
     if (count > budget) {
       errors.push(
-        `${relRoot}: lint/TS suppressions (${count}) exceed legacy budget (${budget}); fix root cause instead of adding suppressions`,
+        `${relRoot}: Rust #[allow] attributes (${count}) exceed legacy budget (${budget}); fix lint instead of allowing`,
       );
     } else if (count < budget) {
       errors.push(
-        `${relRoot}: lint/TS suppressions dropped (${count} < ${budget}); tighten LEGACY_SUPPRESSION_BUDGET['${relRoot}'] to ${count}`,
+        `${relRoot}: Rust #[allow] attributes dropped (${count} < ${budget}); tighten LEGACY_RUST_ALLOW_BUDGET['${relRoot}'] to ${count}`,
       );
     }
   }
 
-  return { errors, cloudTotal, exactDupCount, suppressionTotal };
+  return { errors, cloudTotal, exactDupCount, suppressionTotal, testSuppressionTotal, rustAllowTotal };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
@@ -227,8 +562,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   } else {
     const cloudBudget = Object.values(LEGACY_CLOUD_WEB_IMPORTS).reduce((a, b) => a + b, 0);
     const suppressionBudget = Object.values(LEGACY_SUPPRESSION_BUDGET).reduce((a, b) => a + b, 0);
+    const testSuppressionBudget = Object.values(LEGACY_TEST_SUPPRESSION_BUDGET).reduce((a, b) => a + b, 0);
+    const rustAllowBudget = Object.values(LEGACY_RUST_ALLOW_BUDGET).reduce((a, b) => a + b, 0);
     console.log(
-      `Verified boundaries (cloud-web-imports ${result.cloudTotal}/${cloudBudget}, exact-dups ${result.exactDupCount}/${EXACT_DUPLICATE_BASELINE}, suppressions ${result.suppressionTotal}/${suppressionBudget}).`,
+      `Verified boundaries (cloud-web-imports ${result.cloudTotal}/${cloudBudget}, exact-dups ${result.exactDupCount}/${EXACT_DUPLICATE_BASELINE}, suppressions ${result.suppressionTotal}/${suppressionBudget}, test-suppressions ${result.testSuppressionTotal}/${testSuppressionBudget}, rust-allows ${result.rustAllowTotal}/${rustAllowBudget}).`,
     );
   }
 }

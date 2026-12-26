@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
+    "types": ["vite/client", "node"]
+  },
+  "include": ["src", "tests", "vitest.config.ts"],
+  "exclude": [
+    "tests/cloud/**",
+    "tests/adminChangelog.test.ts",
+    "tests/audioProbe.test.ts",
+    "tests/desktopReleases.test.ts",
+    "tests/eventReviewPermissions.test.ts"
+  ]
+}

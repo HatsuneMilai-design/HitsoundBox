@@ -12,11 +12,12 @@ description: "HitsoundBox 代码改动后的分层自验证闭环、回归测试
 
 | 改动范围 | 必跑命令（根目录执行，PowerShell 用 `npm.cmd`） |
 | :--- | :--- |
-| `packages/shared/**` | `npm.cmd run verify:shared`、`npm.cmd run verify:ui`，以及受影响端 `verify:web` / `verify:desktop` |
-| `desktop/src/**` | `npm.cmd run verify:shared`、`npm.cmd run verify:ui`，以及 `desktop/` 下 `typecheck` / `lint` / `test` / `build` |
-| `desktop/src-tauri/**` | `npm.cmd run verify:desktop`（含 `cargo fmt --check` 与 `test:rust --release`） |
-| `web/src/**` | `npm.cmd run verify:shared`、`npm.cmd run verify:ui`、`npm.cmd run verify:web` |
-| `web/cloud/**` | `npm.cmd run verify:cloud` |
+| `packages/shared/**` | `npm.cmd run verify:shared`、`npm.cmd run verify:ui`、`npm.cmd run verify:boundaries`，以及受影响端 `verify:web` / `verify:desktop` |
+| `desktop/src/**` | `npm.cmd run verify:shared`、`npm.cmd run verify:ui`、`npm.cmd run verify:boundaries`，以及 `desktop/` 下 `typecheck` / `lint` / `test` / `build` |
+| `desktop/src-tauri/**` | `npm.cmd run verify:desktop`（含 `cargo fmt --check`、`clippy --all-targets` 与 `test:rust --release`） |
+| `web/src/**` | `npm.cmd run verify:shared`、`npm.cmd run verify:ui`、`npm.cmd run verify:boundaries`、`npm.cmd run verify:web` |
+| `web/cloud/**` | `npm.cmd run verify:boundaries`、`npm.cmd run verify:cloud` |
+| `scripts/**` | `npm.cmd run lint:scripts`、`npm.cmd run verify:shared`、`npm.cmd run verify:ui`、`npm.cmd run verify:boundaries`、`npm.cmd run verify:comments` |
 | 跨端 / 协作协议 / 大型重构 / 发版前 | `npm.cmd run test:all` |
 
 ## 2. 回归测试与失败自愈
@@ -35,5 +36,5 @@ description: "HitsoundBox 代码改动后的分层自验证闭环、回归测试
 ## 5. 交付前收尾核对
 
 - 涉及页面布局、弹窗、动效或实时协作交互的实质性改动，必要时做本地运行态 / 控制台抽检（确认无运行时报错与明显视觉回归）。
-- 执行 `git status` / `git diff` 复核：未误覆盖平台差异入口文件（`DesktopShell`、`desktopBridge`、Web `EditorView.tsx`、`public/sw.js`、`changelog.ts`），无临时调试残留。
+- 执行 `git status` / `git diff` 复核：未误覆盖平台差异入口文件（`DesktopShell`、`desktopBridge`、Web `EditorView.tsx`、`public/sw.js`），无临时调试残留。
 - 若改动了 AOCI 受管对象，在最终稳定态按 `AGENTS.md` 决定并执行收尾 `aoci_maintain`。

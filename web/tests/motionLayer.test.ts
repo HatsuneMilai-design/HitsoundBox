@@ -16,11 +16,19 @@ describe('全站统一动效层 motion.css 双端一致与护栏', () => {
   const webVite = readFileSync(new URL('web/vite.config.ts', repoRoot), 'utf8');
   const desktopVite = readFileSync(new URL('desktop/vite.config.ts', repoRoot), 'utf8');
 
-  it('双端 motion.css 保持完全一致并由 lazer.css 引入', () => {
+  it('双端 motion.css 保持完全一致并由 lazer.css 引入', async () => {
+    const { hasActiveMotionImport } = await import('../../scripts/verify-ui-library.mjs');
     expect(desktopMotion).toBe(webMotion);
     expect(webMotion).toContain("@import '../../../packages/shared/src/styles/motion.css';");
-    expect(desktopLazer).toContain("@import './motion.css';");
-    expect(webLazer).toContain("@import './motion.css';");
+    expect(hasActiveMotionImport(desktopLazer)).toBe(true);
+    expect(hasActiveMotionImport(webLazer)).toBe(true);
+    expect(hasActiveMotionImport("/* @import './motion.css'; */")).toBe(false);
+    expect(hasActiveMotionImport(`a{content:"@import './motion.css';"}`)).toBe(false);
+    expect(hasActiveMotionImport(`body{} @import './motion.css';`)).toBe(false);
+    expect(hasActiveMotionImport(`@import url('./motion.css');`)).toBe(true);
+    expect(hasActiveMotionImport(`@import url(./motion.css);`)).toBe(true);
+    expect(hasActiveMotionImport(`@import "foo;bar.css"; @import './motion.css';`)).toBe(true);
+    expect(hasActiveMotionImport(`@import "foo;@import './motion.css';bar.css";`)).toBe(false);
   });
 
   it('入场关键帧终点恢复 transform: none，避免永久包含块劫持页面内 position: fixed 遮罩', () => {
@@ -156,6 +164,42 @@ describe('全站统一动效层 motion.css 双端一致与护栏', () => {
     expect(scanUiSourceViolations('web/src/Foo.tsx', `React.createElement('div', { role: 'button' });`)).toHaveLength(0);
     expect(scanUiSourceViolations('web/src/Foo.tsx', `const t = 'range'; { let t = 'text'; console.log(<input type={t} />); }`)).toHaveLength(0);
     expect(scanUiSourceViolations('web/src/Foo.tsx', `const createElement = (s: string) => s; createElement('select');`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const w = window; w.confirm('x');`)).toMatchObject([
+      { message: 'Use confirmDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const t = 'confirm'; window[t]('x');`)).toMatchObject([
+      { message: 'Use confirmDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const props = { type: 'range' }; export const X = () => <input {...{ ...props }} />;`)).toMatchObject([
+      { message: 'Use HsbSlider or HsbSliderField' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `export const X = () => <input type="RANGE" />;`)).toMatchObject([
+      { message: 'Use HsbSlider or HsbSliderField' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const obj = { createElement: (x: string) => x }; obj.createElement('select');`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `import * as R from 'react'; R.createElement('select');`)).toMatchObject([
+      { message: 'Use AppSelect' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `import React from 'react'; const R = React; R.createElement('select');`)).toMatchObject([
+      { message: 'Use AppSelect' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `import { default as R } from 'react'; R.createElement('select');`)).toMatchObject([
+      { message: 'Use AppSelect' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const p = { type: 'range' }; export const X = () => <input {...{ ...p, type: 'text' }} />;`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const k = 'confirm'; const { [k]: c } = window; c('hi');`)).toMatchObject([
+      { message: 'Use confirmDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `window.window.alert('hi');`)).toMatchObject([
+      { message: 'Use alertDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const w = window.window; w.alert('hi');`)).toMatchObject([
+      { message: 'Use alertDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const p = { type: 'range' }; export const X = () => <input {...p} type="text" />;`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const k = 'confirm'; let c: typeof window.confirm; ({ [k]: c } = window); c('hi');`)).toMatchObject([
+      { message: 'Use confirmDialog' },
+    ]);
   });
 
   it('PlayPauseMorphIcon 使用全浏览器通用顶点插值而非 CSS d: path(...)，支持平滑播放↔暂停变形', () => {

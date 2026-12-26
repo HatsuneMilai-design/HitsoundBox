@@ -18,7 +18,8 @@
 - **Always**：共享前端逻辑、样式与测试两端保持同步。
 - **Never**：跨端盲目整文件覆盖存在平台差异的入口文件：
   - 桌面端：`DesktopShell`、`desktopBridge`、本地皮肤与本地谱面库桥接；
-  - 网页端：纯 Web `EditorView.tsx`、`public/sw.js`（PWA 版本）、`src/data/changelog.ts`（审计测试约束）。
+  - 网页端：纯 Web `EditorView.tsx`、`public/sw.js`（PWA 版本）。
+  - 公开更新日志唯一源为 `packages/shared/src/data/changelog.ts`（双端 `src/data/changelog.ts` 为 `verify:shared` 校验的转发 shim，审计覆盖见 `web/ui-audit/2026-10-15/changelog-release/history-coverage.json`）。
 - **Always**：涉及实时协作协议、接口字段或房间权限等云端能力时，同步检查并更新 `web/cloud/src/` 下的 Worker / `LiveRoomDO` 实现与云端测试。
 
 ## 命令与验证门禁
@@ -29,14 +30,17 @@
 | :--- | :--- |
 | 共享 shim 同步校验 | `npm.cmd run verify:shared` |
 | UI 组件库合规门禁 | `npm.cmd run verify:ui` |
-| 桌面端（含 Rust `fmt` 与 `--release` 测试） | `npm.cmd run verify:desktop` |
-| 网页端（`lint` + `test` + `build`） | `npm.cmd run verify:web` |
-| 云端 Worker（`typecheck` + `build` + `test:all`） | `npm.cmd run verify:cloud` |
+| 跨端边界与抑制预算校验 | `npm.cmd run verify:boundaries` |
+| 根工程脚本 ESLint | `npm.cmd run lint:scripts` |
+| 增量非 URL 注释校验 | `npm.cmd run verify:comments`（阻断：`verify:comments:strict`） |
+| 桌面端（含 Rust `fmt`、`clippy --all-targets` 与 `--release` 测试） | `npm.cmd run verify:desktop` |
+| 网页端（`lint` + `test` + `build` + `typecheck:tests`） | `npm.cmd run verify:web` |
+| 云端 Worker（`typecheck` + `lint` + `build` + `test:all`） | `npm.cmd run verify:cloud` |
 | 全量验收 | `npm.cmd run test:all` |
 
 ## 发布红线速览
 
-- **桌面端**：纯前端改完跑 `npm.cmd run verify:desktop`（或 `typecheck`/`lint`/`test`/`build`）；仅改原生层（`desktop/src-tauri/**` / 权限 / CSP / 离线资源）或明确要求时才跑 `npm.cmd run tauri:build`（先确认 `hitsoundbox-desktop.exe` 未占用）。
-- **网页端**：**未获用户明确发布指令禁止部署**。
+- **桌面端**：纯前端改完跑 `verify:desktop` 即可；仅改原生层或明确要求打包时才跑 `tauri:build`。
+- **网页端**：**未获用户明确发布指令禁止部署**（分流与更新日志细则见 `.agents/rules/release-and-changelog.md`）。
 
 > 模块规则：UI 组件库与动效见 `.agents/rules/ui-and-motion.md`；打包分流、发版与公开更新日志见 `.agents/rules/release-and-changelog.md`；自验证闭环见 `.agents/rules/self-verification.md`；全量问题扫描见 `.agents/skills/full-audit/SKILL.md`。

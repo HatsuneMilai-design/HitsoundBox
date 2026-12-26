@@ -58,11 +58,22 @@ describe('verifySharedShims', () => {
     expect(() => verifySharedShims(root)).toThrow(/web\/src\/lib\/value\.ts/);
   });
 
-  it.each(["export * from '@/private';", "void import('@/private');"])(
-    'rejects a shared module with a client alias in %s', (source) => {
-      expect(() => verifySharedShims(fixture(source))).toThrow(/@\/private/);
+  it.each([
+    "export * from '@/private';",
+    "void import('@/private');",
+    "void import(('../../../../web/src/App'));",
+    "void import(('../../outside') as const);",
+    "export type Bad = import('@/private').T;",
+    "const a = require('@/private'); export { a };",
+  ])(
+    'rejects a shared module with a client alias or escaped dynamic/type/require import in %s', (source) => {
+      expect(() => verifySharedShims(fixture(source))).toThrow(/imports outside shared source/);
     },
   );
+  it('rejects unresolved require() relative imports and allows shadowed require parameters', () => {
+    expect(() => verifySharedShims(fixture("require('./missing');"))).toThrow(/unresolved import: \.\/missing/);
+    expect(verifySharedShims(fixture("export function f(require: (s: string) => void) { require('@/private'); }"))).toBe(1);
+  });
 
   it('requires both clients to forward a default export', () => {
     const root = fixture('export default 1;');

@@ -12,7 +12,7 @@
     "typecheck": "tsc -b --noEmit",
     "lint": "npm run lint:shared && eslint src tests scripts",
     "lint:shared": "cd .. && node desktop/node_modules/eslint/bin/eslint.js --config desktop/eslint.config.js packages/shared/src",
-    "lint:rust": "node scripts/run-tauri.mjs cargo-clippy --locked --lib --bins -- -D warnings",
+    "lint:rust": "node scripts/run-tauri.mjs cargo-clippy --locked --all-targets -- -D warnings",
     "test": "vitest run",
     "test:rust": "node scripts/run-tauri.mjs cargo-test --locked",
     "tauri": "node scripts/run-tauri.mjs",

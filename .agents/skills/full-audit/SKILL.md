@@ -49,15 +49,12 @@ description: >-
     npm.cmd --prefix web audit --omit=dev
     npm.cmd --prefix web/cloud audit --omit=dev
     ```
-  - Rust 静态体检（先检查本机是否安装 `clippy` 组件；已装则跑，未装跳过并记录）：
-    ```powershell
-    cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets --locked
-    ```
+  - Rust 静态体检已包含在 `verify:desktop` 的 `lint:rust`（`--all-targets --locked -- -D warnings`）中，无需额外重复执行。
   - 仓库卫生速查（使用 `batch_search` 或轻量正则只读检索）：
     - 硬编码凭据 / Token / 私钥 / 真实环境变量残留；
     - 新增或异常的 `@ts-ignore`、`@ts-expect-error`、`eslint-disable`、`.skip` / `.only`；
     - 遗留高危 `TODO` / `FIXME` / `HACK` 及生产路径残留调试开关；
-    - 平台差异入口文件（`DesktopShell`、`desktopBridge`、Web `EditorView.tsx`、`web/public/sw.js`、`web/src/data/changelog.ts`）是否存在明显失同步或异常改动。
+    - 平台差异入口文件（`DesktopShell`、`desktopBridge`、Web `EditorView.tsx`、`web/public/sw.js`）以及共享更新日志 `packages/shared/src/data/changelog.ts` 是否存在明显失同步或异常改动。
 
 ### 1.2 可选外部静态工具（自动探测，缺省跳过）
 
@@ -81,7 +78,7 @@ description: >-
 | **S2 共享 UI、页面与平台抽象** | `packages/shared/src/{components,pages,platform,data,styles}` | Store/状态机一致性、高频重渲染与事件/定时器泄漏、平台抽象接口契约、UI 组件库与样式红线 |
 | **S3 桌面壳与桥接层** | `desktop/src/{desktop,editor,lib,pages,components,workshop}` | `DesktopShell` / `desktopBridge` / 本地皮肤与谱面库桥接、Tauri IPC 错误传播与取消、OTA 更新链路、与 `packages/shared` 分叉风险 |
 | **S4 Rust 原生层与安全边界** | `desktop/src-tauri/src/`（含 `beatmap_index/`、`net_proxy/`） | 路径穿越与 FS 边界、压缩包解压预算、Tauri capabilities/CSP 最小权限、`net_proxy` 超时/SSRF/错误处理、锁/panic/跨线程安全 |
-| **S5 网页端与 PWA 约束** | `web/src/`、`web/public/sw.js` | 纯 Web `EditorView.tsx` 与桌面端行为漂移、SW 缓存策略与版本失效、`src/data/changelog.ts` 审计约束、IndexedDB/Blob 生命周期 |
+| **S5 网页端与 PWA 约束** | `web/src/`、`web/public/sw.js` | 纯 Web `EditorView.tsx` 与桌面端行为漂移、SW 缓存策略与版本失效、`packages/shared/src/data/changelog.ts` 审计覆盖约束、IndexedDB/Blob 生命周期 |
 | **S6 云端 Worker / DO / 存储** | `web/cloud/src/`（含 `knowledge/`） | 鉴权与权限守卫（`requireWriter`、`canSeeLibrary`、状态守卫）、限流、R2/D1 容量预留账本与原子性、`LiveRoomDO` 实时协作协议与断线重连、多格式解压预算、安全响应头与错误脱敏 |
 
 ### 2.2 子 Agent 统一输出契约

@@ -29,11 +29,6 @@ async function bundleEditor(dev: boolean): Promise<{ code: string; demoTrackByte
     packages: 'external',
     // 此检查只扫描入口的开发代码隔离；URL 资源由正式 Vite 构建及产物扫描验证。
     external: ['*?worker&url'],
-    plugins: [{ name: 'app-owned-editor-style', setup(plugin) {
-      plugin.onResolve({ filter: /^\.\.\/NewcomerEventSection\.css$/ }, args =>
-        args.importer.replaceAll('\\', '/').endsWith('/packages/shared/src/components/events/EventMarkdownEditor.tsx')
-          ? { path: path.join(ROOT, 'src/components/NewcomerEventSection.css') } : undefined);
-    } }],
     alias: { '@': path.join(ROOT, 'src') },
     loader: { '.css': 'empty', '.webp': 'empty' },
     define: { 'import.meta.env.DEV': String(dev) },

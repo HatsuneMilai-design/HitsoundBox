@@ -30,6 +30,6 @@ description: "HitsoundBox 桌面端打包、OTA 前端热更新与 CalVer 整壳
 
 - **写入时机**：仅在面向用户的功能新增、重要 Bug 修复或**特别大幅度的美术/视觉改版**时写入；常规样式微调、单页排版优化等非大幅美术改动**不需要**写入公开更新日志。
 - **同步范围**：
-  - 双端 `src/data/changelog.ts`（桌面端与网页端条目保持一致）；
+  - 唯一日志源 `packages/shared/src/data/changelog.ts`（桌面端与网页端 `src/data/changelog.ts` 为转发 shim，由 `verify:shared` 校验）；
   - 网页端 `web/ui-audit/2026-10-15/changelog-release/history-coverage.json`（更新 `publicEntries` 与对应 UTC `sourceTimestamp`）。
 - **文案与验证**：采用公开大众口径，不含内部实现术语；须通过 `tests/changelog.test.ts` 验证。

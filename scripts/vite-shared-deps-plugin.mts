@@ -19,11 +19,6 @@ export function resolveSharedBareDeps(appRoot: string) {
       if (!importer) return null;
       const file = path.normalize(importer.split('?')[0]);
       if (!file.startsWith(sharedRoot)) return null;
-      // The editor is shared, but each app still owns this stylesheet.
-      if (source === '../NewcomerEventSection.css' &&
-          file === path.join(sharedRoot, 'components/events/EventMarkdownEditor.tsx')) {
-        return this.resolve('./components/NewcomerEventSection.css', anchor, { ...options, skipSelf: true });
-      }
       if (!isBarePackageImport(source)) return null;
       return this.resolve(source, anchor, { ...options, skipSelf: true });
     },
