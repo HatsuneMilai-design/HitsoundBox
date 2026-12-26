@@ -1,5 +1,5 @@
 /** Bounded live-library migration. Historical snapshots keep their existing read paths. */
-import { OFFICIAL_STABLE_SOUNDS, STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '../../src/lib/officialStable';
+import { OFFICIAL_STABLE_SOUNDS, STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '@shared/lib/officialStable';
 import { libraryFileKey, registeredLibraryLiveEntries } from './libraryStorage';
 import { ensureSchemaOnce } from './schemaOnce';
 import { migrateSharedSoundObject, readSharedSoundRefMetadata, sha256 } from './sharedSoundStorage';

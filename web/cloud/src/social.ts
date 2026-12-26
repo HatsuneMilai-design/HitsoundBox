@@ -51,7 +51,7 @@ import { listFavoriteBeatmaps, type FavoriteBeatmapSource } from './favoriteBeat
 import { fetchBeatmapInfo } from './beatmapInfo';
 import { readBoundedBody } from './bodyLimit';
 import { syncChangelogNotifications } from './changelogNotifications';
-import { STABLE_INDEX_PREFIX } from '../../src/lib/officialStable';
+import { STABLE_INDEX_PREFIX } from '@shared/lib/officialStable';
 import {
   SITE_LIBRARY_NAME,
   lookupBuiltinFavorite,

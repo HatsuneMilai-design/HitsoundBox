@@ -2,7 +2,7 @@
 import { ensureSchemaOnce } from './schemaOnce';
 import { canSeeLibrary } from './guards';
 import { libraryFileKey, type LibraryStorage } from './libraryStorage';
-import { STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '../../src/lib/officialStable';
+import { STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '@shared/lib/officialStable';
 import type { Env } from './env';
 import { readSharedSoundRefMetadata } from './sharedSoundStorage';
 import { verifySoundReferences } from './libraryZipParts';

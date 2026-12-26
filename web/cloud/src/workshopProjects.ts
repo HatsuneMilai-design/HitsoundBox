@@ -4,7 +4,7 @@ import { ensureEditorSchema, collectEditorGarbage, apiEditorBlobGet } from './ed
 import { reserveEditorBlob, putReservedEditorBlob, withEditorAccountLock, editorBlobObjectKey, cleanupExpiredEditorBlobs, editorBlobDeletionStatement } from './editorBlobReservations';
 import { registeredEditorBlobSizes } from './editorManifestValidation';
 import { maxEditorStorageBytesPerUser } from './settings';
-import { PROJECT_ID, PROJECT_SHA, PROJECT_AUDIO_MAX, PROJECT_MANIFEST_MAX, parseProjectJson } from '../../src/workshop/projectPolicy';
+import { PROJECT_ID, PROJECT_SHA, PROJECT_AUDIO_MAX, PROJECT_MANIFEST_MAX, parseProjectJson } from '@shared/workshop/projectPolicy';
 
 import { readBoundedBody } from './bodyLimit';
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });

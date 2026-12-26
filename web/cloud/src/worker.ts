@@ -41,7 +41,7 @@ import {
 import { ensureFileCounts } from './fileCounts';
 import { ensureLibraryClassification } from './libraryClassification';
 import { LEGACY_EXTRA_PREFIX, libraryFileKey, libraryLivePrefix } from './libraryStorage';
-import { OFFICIAL_STABLE_SOUNDS, STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '../../src/lib/officialStable';
+import { OFFICIAL_STABLE_SOUNDS, STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '@shared/lib/officialStable';
 import { searchAll } from './search';
 import { apiUserBeatmaps, apiUserBeatmapCounts } from './profileBeatmaps';
 import { backfillBeatmapMetadata } from './beatmapMetadata';

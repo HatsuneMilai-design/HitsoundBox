@@ -18,8 +18,8 @@
  * 表由 Worker 首次访问编辑器接口时自建（本机令牌没有远端迁移权限，同 rate_limits / fileCounts）；migrations/0005 留档。
  */
 import type { Env } from './env';
-import type { CloudSaveMeta } from '../../src/editor/cloud/cloudApi';
-import { extractCloudSaveMeta, validateCloudManifest } from '../../src/editor/cloud/cloudManifestPolicy';
+import type { CloudSaveMeta } from '@shared/editor/cloud/cloudApi';
+import { extractCloudSaveMeta, validateCloudManifest } from '@shared/editor/cloud/cloudManifestPolicy';
 import { isAdmin, json, requireAuth, requireWriter, errorResponse } from './guards';
 import { SQL_EDITOR_BLOB_EXISTS, SQL_EDITOR_SAVE_FILES, SQL_EDITOR_SAVE_HISTORY, SQL_EDITOR_SAVE_LATEST,
   SQL_EDITOR_SAVE_META, SQL_EDITOR_SAVES_LIST, SQL_EDITOR_SAVES_PAGE } from './hotQueries';

@@ -12,33 +12,17 @@ const ts = createRequire(import.meta.url)(compiler);
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-out', 'dist-dev', '.smoke', '.fixtures', 'target', 'gen']);
 
-/** Monotonic ratchet: pre-existing web/cloud/src -> web/src imports (must only decrease). */
-export const LEGACY_CLOUD_WEB_IMPORTS = {
-  'src/auth.ts': 1,
-  'src/db.ts': 1,
-  'src/editorManifestValidation.ts': 2,
-  'src/editorSaves.ts': 2,
-  'src/eventPosts.ts': 2,
-  'src/eventReviews.ts': 1,
-  'src/libraryClassification.ts': 1,
-  'src/liveApi.ts': 1,
-  'src/liveBlobs.ts': 1,
-  'src/liveRoom.ts': 3,
-  'src/social.ts': 1,
-  'src/soundContentBackfill.ts': 1,
-  'src/soundContents.ts': 1,
-  'src/worker.ts': 1,
-  'src/workshopProjects.ts': 1,
-};
+/** Monotonic ratchet: pre-existing web/cloud/src -> web/src imports (zeroed; must stay empty). */
+export const LEGACY_CLOUD_WEB_IMPORTS = {};
 
 /** Monotonic ratchet: exact-duplicate non-shared desktop/src <-> web/src files (path-paired). */
-export const EXACT_DUPLICATE_BASELINE = 234;
+export const EXACT_DUPLICATE_BASELINE = 222;
 
 /** Monotonic ratchet: inline lint / TS suppression directive counts per source root (comment tokens only). */
 export const LEGACY_SUPPRESSION_BUDGET = {
-  'packages/shared/src': 5,
-  'desktop/src': 23,
-  'web/src': 26,
+  'packages/shared/src': 6,
+  'desktop/src': 22,
+  'web/src': 25,
   'web/cloud/src': 9,
 };
 
@@ -241,8 +225,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     console.error(result.errors.join('\n'));
     process.exitCode = 1;
   } else {
+    const cloudBudget = Object.values(LEGACY_CLOUD_WEB_IMPORTS).reduce((a, b) => a + b, 0);
+    const suppressionBudget = Object.values(LEGACY_SUPPRESSION_BUDGET).reduce((a, b) => a + b, 0);
     console.log(
-      `Verified boundaries (cloud-web-imports ${result.cloudTotal}/20, exact-dups ${result.exactDupCount}/${EXACT_DUPLICATE_BASELINE}, suppressions ${result.suppressionTotal}/63).`,
+      `Verified boundaries (cloud-web-imports ${result.cloudTotal}/${cloudBudget}, exact-dups ${result.exactDupCount}/${EXACT_DUPLICATE_BASELINE}, suppressions ${result.suppressionTotal}/${suppressionBudget}).`,
     );
   }
 }

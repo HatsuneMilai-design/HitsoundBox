@@ -1,4 +1,4 @@
-import { assignTimingPointIds, compareTimingPoints } from '../../src/editor/beatmap/controlPoints';
+import { assignTimingPointIds, compareTimingPoints } from '@shared/editor/beatmap/controlPoints';
 import { normalizeBookmarks } from '@shared/editor/beatmap/bookmarks';
 import { DEFAULT_DIFFICULTY_FIELDS, normalizeDifficultyPatch } from '@shared/editor/core/difficulty';
 /**
@@ -56,8 +56,8 @@ import {
   type LiveParticipant,
   type LiveRoomSettings,
   type LiveServerToClientMessage,
-} from '../../src/editor/live/protocol';
-import type { EditorBeatmapData } from '../../src/editor/beatmap/types';
+} from '@shared/editor/live/protocol';
+import type { EditorBeatmapData } from '@shared/editor/beatmap/types';
 
 import { liveRoomAccess, liveRoomAccesses, type LiveWriter } from './liveAuthorization';
 

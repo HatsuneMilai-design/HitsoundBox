@@ -20,7 +20,7 @@ import { ensureSchemaOnce } from './schemaOnce';
 import { SQL_SESSION_LOOKUP } from './hotQueries';
 import { publicLibrarySql } from './publicLibraryPolicy';
 import { normalizeBoardMapping } from './boardMapping';
-import { STABLE_INDEX_PREFIX } from '../../src/lib/officialStable';
+import { STABLE_INDEX_PREFIX } from '@shared/lib/officialStable';
 import { ensureFavoriteBeatmaps, favoriteBeatmapSnapshotStatement, favoriteBeatmapSourceStatement, type FavoriteBeatmapSource } from './favoriteBeatmaps';
 
 // ── 底层小帮手：统一 prepare/bind/first/all/run 写法 ─────────────────────────

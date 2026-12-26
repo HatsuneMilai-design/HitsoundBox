@@ -1,6 +1,6 @@
 import { LIVE_WRITER_SQL, liveSessionStatus, writerBindings, type LiveWriter } from './liveAuthorization';
 import type { Env } from './env';
-import { LIVE_MAX_ROOM_BLOBS, LIVE_MAX_ROOM_BYTES, LIVE_ROOM_TTL_MS } from '../../src/editor/live/protocol';
+import { LIVE_MAX_ROOM_BLOBS, LIVE_MAX_ROOM_BYTES, LIVE_ROOM_TTL_MS } from '@shared/editor/live/protocol';
 
 export const LIVE_BLOB_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS live_blob_writes (

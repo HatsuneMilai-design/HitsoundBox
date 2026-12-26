@@ -19,7 +19,7 @@ import {
   validateAndNormalizeFormSchema,
   type EventFormAnswers,
   type EventFormSchema,
-} from '../../src/lib/eventFormSchema';
+} from '@shared/lib/eventFormSchema';
 
 const QQ_RE = /^[1-9]\d{4,14}$/;
 type Status = 'pending' | 'approved' | 'rejected';

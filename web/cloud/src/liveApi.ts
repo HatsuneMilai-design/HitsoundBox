@@ -38,7 +38,7 @@ import {
   type LiveCreateRoomResponse,
   type LiveJoinTicketResponse,
   type LiveParticipant,
-} from '../../src/editor/live/protocol';
+} from '@shared/editor/live/protocol';
 
 const MAX_ACTIVE_ROOMS_PER_HOST = 2;
 const LIVE_NOTIFY_COOLDOWN_MS = 10 * 60 * 1000;

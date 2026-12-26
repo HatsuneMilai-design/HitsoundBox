@@ -9,13 +9,13 @@ import * as review from './eventReviews';
 import { errorResponse, isAdmin, json, requireRole, requireWriter, sessionUser } from './guards';
 import { ensureNewcomerEventSchema } from './newcomerEvent';
 import { ensureNotificationPrefsSchema } from './notificationPrefs';
-import { extractEventExcerpt, sanitizeEventImageUrl } from '../../src/lib/eventMarkdown';
+import { extractEventExcerpt, sanitizeEventImageUrl } from '@shared/lib/eventMarkdown';
 import {
   EVENT_FORM_MAX_JSON_BYTES,
   hasBeatmapBlock,
   validateAndNormalizeFormSchema,
   type EventFormSchema,
-} from '../../src/lib/eventFormSchema';
+} from '@shared/lib/eventFormSchema';
 
 export { ensureEventPostsSchema };
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });

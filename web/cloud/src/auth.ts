@@ -31,7 +31,7 @@ import { normalizeLibraryQuery } from '@shared/lib/libraryUrl';
 import { revokeSiteEventsForUser } from './siteEvents';
 import { buildChangelogUrl, parseChangelogEntryFromSearch } from '@shared/lib/changelog';
 
-import type { User } from '../../src/types';
+import type { User } from '@shared/types';
 
 type OsuProfile = Pick<User, 'osu_id' | 'username'> &
   Partial<Pick<User, 'avatar' | 'profile_url' | 'country' | 'pp' | 'accuracy' | 'rank'>>;

@@ -1,5 +1,5 @@
 /** Lasse 是普通库主；stable 静态默认皮肤才是官方库。旧 R2 音频不搬迁。 */
-import { OFFICIAL_STABLE_SOUNDS, STABLE_INDEX_PREFIX, STABLE_LIBRARY_NAME } from '../../src/lib/officialStable';
+import { OFFICIAL_STABLE_SOUNDS, STABLE_INDEX_PREFIX, STABLE_LIBRARY_NAME } from '@shared/lib/officialStable';
 import { ensureSchemaOnce, readSchemaVersion } from './schemaOnce';
 import { LIBRARY_ID_SCHEMA } from './db';
 

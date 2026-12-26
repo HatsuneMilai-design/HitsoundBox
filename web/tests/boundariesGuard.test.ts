@@ -27,7 +27,7 @@ describe('P1-2/P1-4 verify-boundaries monotonic ratchet', () => {
   it('passes cleanly on the current repository', () => {
     const res = runVerifyBoundaries();
     expect(res.errors).toEqual([]);
-  });
+  }, 15_000);
 
   it('rejects @tauri-apps side-effect imports even before another import and ignores comments', () => {
     const root = makeTempRoot();

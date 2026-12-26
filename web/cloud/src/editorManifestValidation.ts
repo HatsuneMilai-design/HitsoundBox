@@ -1,8 +1,8 @@
 /** 云端保存及发送共用入口：只信账号内已登记的不可变对象，按引用次数计算展开成本。 */
 import type { Env } from './env';
 import { editorBlobObjectKey } from './editorBlobReservations';
-import type { CloudSaveMeta } from '../../src/editor/cloud/cloudApi';
-import { CLOUD_MAX_MANIFEST_BYTES, extractCloudSaveMeta, parseCloudJson, validateCloudManifest, validateCloudManifestForSave, validateCloudBudget } from '../../src/editor/cloud/cloudManifestPolicy';
+import type { CloudSaveMeta } from '@shared/editor/cloud/cloudApi';
+import { CLOUD_MAX_MANIFEST_BYTES, extractCloudSaveMeta, parseCloudJson, validateCloudManifest, validateCloudManifestForSave, validateCloudBudget } from '@shared/editor/cloud/cloudManifestPolicy';
 
 const invalid = (message: string, status = 400) => Object.assign(new Error(message), { status });
 
