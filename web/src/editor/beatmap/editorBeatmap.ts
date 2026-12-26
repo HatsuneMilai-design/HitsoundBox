@@ -2,11 +2,7 @@ import { compareObjects } from './types';
 // 可变谱面模型：物件按 time 稳定有序插入；增/删/改后重算 combo；
 // 控制点走 ControlPoints 统一模型；对外发订阅事件供未来 UI 层使用。
 
-import {
-  clampDifficultyValue,
-  clampSliderMultiplier,
-  clampSliderTickRate,
-} from '../core/difficulty';
+import { DIFFICULTY_CLAMPS } from '../core/difficulty';
 import { compareTimingPoints, ControlPoints } from './controlPoints';
 import { comboColourOf as resolveComboColour, computeCombo, DEFAULT_COMBO_COLOURS } from './combo';
 import { reserveObjectIds } from '../objects/hitObject';
@@ -45,14 +41,7 @@ export type EditorBeatmapEvent =
 
 export type EditorBeatmapListener = (event: EditorBeatmapEvent) => void;
 
-export const DIFFICULTY_CLAMPS: Record<keyof DifficultySettings, (v: number) => number> = {
-  hp: clampDifficultyValue,
-  cs: clampDifficultyValue,
-  od: clampDifficultyValue,
-  ar: clampDifficultyValue,
-  sliderMultiplier: clampSliderMultiplier,
-  sliderTickRate: clampSliderTickRate,
-};
+export { DIFFICULTY_CLAMPS };
 
 /** 批处理事件合并：同类型一条（首次出现顺序）；带物件列表的类型拼接并按身份去重。 */
 function mergeEvents(events: readonly EditorBeatmapEvent[]): EditorBeatmapEvent[] {
@@ -764,6 +753,7 @@ export class EditorBeatmap {
   }
 
   setDifficultyField(key: keyof DifficultySettings, value: number): void {
+    if (!Number.isFinite(value)) return;
     this.data.difficulty[key] = DIFFICULTY_CLAMPS[key](value);
     this.emit({ type: 'difficulty-changed' });
   }

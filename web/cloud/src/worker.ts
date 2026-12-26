@@ -117,7 +117,7 @@ import {
   apiUploadCancel,
 } from './uploads';
 import { readBoundedBody } from './bodyLimit';
-import { ensureRevisionSchema, getLibraryRevision, revisionFiles, pendingRevision } from './libraryRevisions';
+import { ensureRevisionSchema, getLibraryRevision, revisionFiles } from './libraryRevisions';
 import { apiRevisionCancel } from './revisionCancellation';
 import { cleanupExpiredScanSessions, cleanupExpiredPersistentWrites } from './scanUploadSessions';
 import { cleanupExpiredEditorBlobs, sweepEditorOrphans } from './editorBlobReservations';
@@ -825,7 +825,7 @@ async function serveSoundsExtra(request: Request, env: Env, url: URL) {
 }
 
 /** GET /community/:id/* → R2 community/<id>/（社区库音频流，index.mjs:101） */
-async function serveCommunity(request: Request, env: Env, url: URL, m: RegExpExecArray) {
+async function serveCommunity(request: Request, env: Env, _url: URL, m: RegExpExecArray) {
   const id = m[1];
   if (!/^\d+$/.test(id)) return json({ error: 'library not found' }, 404);
   const lib = await getLibrary(env.DB, Number(id));

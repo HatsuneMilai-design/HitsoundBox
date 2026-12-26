@@ -2969,6 +2969,169 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     expect(viewer.sent.filter((m) => m.type === 'rtc-signal')).toHaveLength(18);
   });
 
+  it('P0-2/P0-3: batch/嵌套 batch 内的 set-metadata 均同步 meta.mapSummary（opLog 与全量保存双路径），且 difficulty 统一钳制', async () => {
+    const readColdStatus = async (state: DurableObjectState, env: Env) => {
+      const cold = new LiveRoomDO(state, env);
+      const status = (await (await cold.fetch(new Request('https://example.test/internal/status'))).json()) as {
+        beatmap?: { title: string; artist: string; version: string; creator: string } | null;
+        title?: string;
+      };
+      const saved = await (cold as unknown as { loadMap(): Promise<LiveMapSnapshot> }).loadMap();
+      return { status, saved };
+    };
+
+    const f = await openRoom();
+    const host = await f.connect(f.hostUrl);
+    const snap = f.snapshot('batch-meta-map');
+    snap.snapshot.beatmap.difficulty.sliderMultiplier = 9;
+    (snap.snapshot.beatmap.difficulty as unknown as Record<string, unknown>).hp = null;
+    (snap.snapshot.beatmap.difficulty as unknown as Record<string, unknown>).cs = '99';
+    delete (snap.snapshot.beatmap.difficulty as unknown as Record<string, unknown>).od;
+    await f.message(host, snap);
+    const afterSnap = await readColdStatus(f.fake.state, f.env);
+    expect(afterSnap.saved.beatmap.difficulty).toEqual({
+      hp: 5,
+      cs: 5,
+      od: 5,
+      ar: 5,
+      sliderMultiplier: 3.6,
+      sliderTickRate: 1,
+    });
+
+    // 1) 单层 batch（opLog 路径）：同时改 metadata 与越界 difficulty
+    await f.message(host, {
+      type: 'op',
+      mapId: 'batch-meta-map',
+      opId: 'batch-1',
+      op: {
+        kind: 'batch',
+        ops: [
+          {
+            kind: 'set-metadata',
+            metadata: {
+              ...createEmptyBeatmapData().metadata,
+              artist: 'Batch Artist',
+              title: 'Batch Title',
+              version: 'Insane',
+              creator: 'MapperA',
+            },
+          },
+          {
+            kind: 'set-difficulty',
+            difficulty: { ...createEmptyBeatmapData().difficulty, sliderMultiplier: 4 },
+          },
+        ],
+      },
+    });
+    const afterBatch = await readColdStatus(f.fake.state, f.env);
+    expect(afterBatch.status.beatmap).toEqual({
+      artist: 'Batch Artist',
+      title: 'Batch Title',
+      version: 'Insane',
+      creator: 'MapperA',
+    });
+    expect(afterBatch.status.title).toBe('Batch Artist - Batch Title');
+    expect(afterBatch.saved.beatmap.metadata.title).toBe('Batch Title');
+    expect(afterBatch.saved.beatmap.difficulty.sliderMultiplier).toBe(3.6);
+
+    // 2) 嵌套 batch（opLog 路径）
+    await f.message(host, {
+      type: 'op',
+      mapId: 'batch-meta-map',
+      opId: 'batch-nested',
+      op: {
+        kind: 'batch',
+        ops: [
+          {
+            kind: 'batch',
+            ops: [
+              {
+                kind: 'set-metadata',
+                metadata: {
+                  ...createEmptyBeatmapData().metadata,
+                  artist: 'Nested Artist',
+                  title: 'Nested Title',
+                  version: 'Extra',
+                  creator: 'MapperB',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const afterNested = await readColdStatus(f.fake.state, f.env);
+    expect(afterNested.status.beatmap).toEqual({
+      artist: 'Nested Artist',
+      title: 'Nested Title',
+      version: 'Extra',
+      creator: 'MapperB',
+    });
+    expect(afterNested.status.title).toBe('Nested Artist - Nested Title');
+
+    // 2.5) 空 artist/title 不应把房间标题覆盖成 "-"
+    await f.message(host, {
+      type: 'op',
+      mapId: 'batch-meta-map',
+      opId: 'batch-empty-title',
+      op: {
+        kind: 'batch',
+        ops: [
+          {
+            kind: 'set-metadata',
+            metadata: { ...createEmptyBeatmapData().metadata, artist: '', title: '' },
+          },
+        ],
+      },
+    });
+    const afterEmpty = await readColdStatus(f.fake.state, f.env);
+    expect(afterEmpty.status.title).toBe('Nested Artist - Nested Title');
+
+    // 3) 全量快照 saveMap 路径（精确填到 MAX_OP_LOG_ENTRIES - 1 = 31，确保下一步触发 saveMap 并清空 oplog）
+    const existingLog = (await f.fake.state.storage.get<unknown[]>('oplog')) ?? [];
+    const padCount = 31 - existingLog.length;
+    expect(padCount).toBeGreaterThan(0);
+    for (let i = 0; i < padCount; i += 1) {
+      await f.message(host, f.op('batch-meta-map', 100 + i));
+    }
+    expect((await f.fake.state.storage.get<unknown[]>('oplog'))?.length).toBe(31);
+    await f.message(host, {
+      type: 'op',
+      mapId: 'batch-meta-map',
+      opId: 'batch-savemap',
+      op: {
+        kind: 'batch',
+        ops: [
+          {
+            kind: 'set-metadata',
+            metadata: {
+              ...createEmptyBeatmapData().metadata,
+              artist: 'Saved Artist',
+              title: 'Saved Title',
+              version: 'Final',
+              creator: 'MapperC',
+            },
+          },
+          {
+            kind: 'set-difficulty',
+            difficulty: { ...createEmptyBeatmapData().difficulty, sliderMultiplier: -2 },
+          },
+        ],
+      },
+    });
+    expect((await f.fake.state.storage.get<unknown[]>('oplog'))?.length ?? 0).toBe(0);
+    const afterSave = await readColdStatus(f.fake.state, f.env);
+    expect(afterSave.status.beatmap).toEqual({
+      artist: 'Saved Artist',
+      title: 'Saved Title',
+      version: 'Final',
+      creator: 'MapperC',
+    });
+    expect(afterSave.status.title).toBe('Saved Artist - Saved Title');
+    expect(afterSave.saved.beatmap.metadata.title).toBe('Saved Title');
+    expect(afterSave.saved.beatmap.difficulty.sliderMultiplier).toBe(0.4);
+  });
+
   it('A09: 无编辑权限与受限只读成员的 op 拒绝只返回轻量错误帧（不含 authoritativeMap），且合法版本漂移仍保留 resync', async () => {
     const f = await openRoom();
     const host = await f.connect(f.hostUrl);

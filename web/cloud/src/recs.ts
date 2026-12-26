@@ -25,7 +25,7 @@ import { readBoundedBody } from './bodyLimit';
 import { storeOfficialBeatmapMetadata } from './beatmapMetadata';
 
 /** GET /api/recommendations?user_id= */
-export async function apiRecommendationsList(request: Request, env: Env, url: URL) {
+export async function apiRecommendationsList(_request: Request, env: Env, url: URL) {
   const raw = url.searchParams.get('user_id');
   const userId = raw === null ? null : Number(raw);
   if (raw !== null && !Number.isInteger(userId)) {

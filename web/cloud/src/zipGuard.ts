@@ -62,6 +62,7 @@ export function formatsRegex(formats: string[] | string | null | undefined): Reg
 export function unsafeNameReason(rawName: string): string | null {
   const name = String(rawName);
   if (name.includes('\u0000')) return `路径包含非法字符（NUL）：${JSON.stringify(name)}`;
+  // eslint-disable-next-line no-control-regex -- intentionally rejects ASCII control characters in archive entry paths
   if (/[\u0000-\u001f\u007f]/.test(name)) return `路径包含控制字符：${JSON.stringify(name)}`;
   // 百分号解码以捕捉 %2e%2e / %5c 之类的伎俩
   let decoded = name;

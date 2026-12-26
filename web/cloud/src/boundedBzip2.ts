@@ -126,7 +126,7 @@ import { archiveFailure } from './archiveBudget';
     }
     const links = [];
     for (let i = 0; i < src.length; i += 1) {
-      links.push(start[unsorted[i]]++); // eslint-disable-line no-plusplus
+      links.push(start[unsorted[i]]++);
     }
     let i;
     const first = src[i = primary];
@@ -152,7 +152,7 @@ export function decodeBzip2(bytes: Uint8Array, limit: number): Uint8Array {
   }
 }
 
-function decodeBzip2Unsafe(bytes: Uint8Array, limit: number, checkCRC = false): Uint8Array {
+function decodeBzip2Unsafe(bytes: Uint8Array, limit: number, checkCRC = true): Uint8Array {
     if (!Number.isSafeInteger(limit) || limit < 0) throw archiveFailure('bzip2 资源预算非法');
     let index = 0;
     let bitfield = 0;
@@ -195,6 +195,7 @@ function decodeBzip2Unsafe(bytes: Uint8Array, limit: number, checkCRC = false): 
     let out = new Uint8Array(Math.min(limit, Math.max(1, Math.ceil(bytes.length * 1.5))));
     let outIndex = 0;
     let newCRC = -1;
+    let combinedCRC = 0;
     while (true) {
       const blocktype = read(48);
       const crc = read(32) | 0;
@@ -210,7 +211,7 @@ function decodeBzip2Unsafe(bytes: Uint8Array, limit: number, checkCRC = false): 
             for (let j = 0; j < 16; j += 1) {
               used.push(false);
             }
-            continue; // eslint-disable-line no-continue
+            continue;
           }
           const usedChars = read(16);
           for (let j = 1 << 15; j > 0; j >>= 1) {
@@ -234,7 +235,7 @@ function decodeBzip2Unsafe(bytes: Uint8Array, limit: number, checkCRC = false): 
             }
           }
           const v = mtf[c];
-          for (let j = c; j > 0; mtf[j] = mtf[--j]) { // eslint-disable-line no-plusplus
+          for (let j = c; j > 0; mtf[j] = mtf[--j]) {
           // nothing
           }
           selectors.push(v);
@@ -281,7 +282,7 @@ function decodeBzip2Unsafe(bytes: Uint8Array, limit: number, checkCRC = false): 
           }
           for (const b in t.fastAccess) {
             if (!Object.prototype.hasOwnProperty.call(t.fastAccess, b)) {
-              continue; // eslint-disable-line no-continue
+              continue;
             }
             if (bits < b) {
               if (index >= bytes.length) throw archiveFailure('bzip2 数据截断');
@@ -305,7 +306,7 @@ function decodeBzip2Unsafe(bytes: Uint8Array, limit: number, checkCRC = false): 
             if (repeat > blockLimit - buffer.length || repeatPower > blockLimit * 2) {
               throw archiveFailure('bzip2 块超过格式资源上限');
             }
-            continue; // eslint-disable-line no-continue
+            continue;
           } else {
             const v = favourites[0];
             if (v === undefined && repeat) throw archiveFailure('bzip2 重复符号非法');
@@ -318,7 +319,6 @@ function decodeBzip2Unsafe(bytes: Uint8Array, limit: number, checkCRC = false): 
           } else {
             const v = favourites[r - 1];
             if (v === undefined || buffer.length >= blockLimit) throw archiveFailure('bzip2 块超过格式资源上限');
-            // eslint-disable-next-line no-plusplus
             for (let j = r - 1; j > 0; favourites[j] = favourites[--j]) {
             // nothing
             }
@@ -359,9 +359,13 @@ function decodeBzip2Unsafe(bytes: Uint8Array, limit: number, checkCRC = false): 
           if (calculatedCRC !== crc) {
             throw new Error(`CRC mismatch: ${calculatedCRC} !== ${crc}`);
           }
+          combinedCRC = (((combinedCRC << 1) | (combinedCRC >>> 31)) ^ calculatedCRC) | 0;
           newCRC = -1;
         }
       } else if (blocktype === 0x177245385090) {
+        if (checkCRC && combinedCRC !== crc) {
+          throw new Error(`Combined CRC mismatch: ${combinedCRC} !== ${crc}`);
+        }
         read(bits & 0x07); // pad align
         break;
       } else {

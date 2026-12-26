@@ -9,7 +9,7 @@
  * 4. 事务内双重 NOT EXISTS 保证多 Worker 实例并发冷启动绝对幂等、不重复推送，也支持中途失败重试。
  * 5. 后台增删改查走 D1 `changelog_overrides`（软删内置条目、修改内置条目、增删自定义条目）并记录管理员日志。
  */
-import { CHANGELOG } from '../../src/data/changelog';
+import { CHANGELOG } from '@shared/data/changelog';
 import {
   ADMIN_CHANGELOG_AREA_RE,
   isAdminOnlyChangelogEntry,
@@ -18,7 +18,7 @@ import {
   type ChangelogEntry,
   type ChangelogKind,
   type ChangelogVisibility,
-} from '../../src/lib/changelog';
+} from '@shared/lib/changelog';
 import { readBoundedBody } from './bodyLimit';
 import { parseIdList, type Env } from './env';
 import { isAdmin, json, privateJson, requireRole, sessionUser, statusGuard } from './guards';

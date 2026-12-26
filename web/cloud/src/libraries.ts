@@ -12,13 +12,8 @@
 import {
   getLibrary,
   updateLibraryMeta,
-  insertVersion,
-  setLibraryVersion,
   listVersions,
   insertAdminAction,
-  queryAll,
-  deleteFilesOfLibrary,
-  insertFiles,
 } from './db';
 import { json, requireWriter, isAdmin, isSuperAdmin, canSeeLibrary, sessionUser, errorResponse } from './guards';
 import { reviewMode } from './settings';
@@ -34,7 +29,6 @@ import type { Env } from './env';
 
 const VERSION_RE = /^\d+\.\d+(\.\d+)?$/;
 const COVER_RE = LIBRARY_COVER_RE;
-const AUDIO_RE = /\.(wav|ogg|mp3)$/i;
 const HTTP_URL_RE = /^https?:\/\/\S+$/i;
 const COVER_MAX_BYTES = 5 * 1024 * 1024;
 

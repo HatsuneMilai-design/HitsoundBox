@@ -33,7 +33,6 @@ import {
   LIVE_MAX_ROOM_BYTES,
   LIVE_ROOM_ALPHABET,
   LIVE_ROOM_CODE_LEN,
-  LIVE_ROOM_TTL_MS,
   LIVE_SHA256_RE,
   sanitizeLiveGuestId,
   type LiveCreateRoomResponse,

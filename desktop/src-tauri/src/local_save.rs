@@ -663,7 +663,9 @@ fn register_source_save(
 ) -> io::Result<PathBuf> {
     let root = fs::canonicalize(root)?;
     let record = source_record_path(data_root, &root)?;
-    let directory = record.parent().unwrap();
+    let directory = record
+        .parent()
+        .ok_or_else(|| io::Error::other("保存记录路径缺少父目录"))?;
     fs::create_dir_all(directory)?;
     let target = root.join(&journal.folder);
     for file in &mut journal.files {

@@ -27,9 +27,9 @@ import {
 import { getOsuOAuthConfig, parseIdList, type Env } from './env';
 import { errorResponse, json, parseCookies, privateJson, sessionSubjectForStatus, statusGuard, SESSION_COOKIE } from './guards';
 import { readBoundedBody } from './bodyLimit';
-import { normalizeLibraryQuery } from '../../src/lib/libraryUrl';
+import { normalizeLibraryQuery } from '@shared/lib/libraryUrl';
 import { revokeSiteEventsForUser } from './siteEvents';
-import { buildChangelogUrl, parseChangelogEntryFromSearch } from '../../src/lib/changelog';
+import { buildChangelogUrl, parseChangelogEntryFromSearch } from '@shared/lib/changelog';
 
 import type { User } from '../../src/types';
 
@@ -267,7 +267,7 @@ function escapeHtml(s: unknown) {
 
 /** Phase I1: shared post-login steps — role seeding + ban gate. 返回 token 或 403 页面。 */
 async function finishLogin(
-  request: Request,
+  _request: Request,
   env: Env,
   user: User,
 ): Promise<{ token: string } | { res: Response }> {

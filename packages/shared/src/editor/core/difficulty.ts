@@ -96,3 +96,57 @@ export function clampSliderMultiplier(v: number): number {
 export function clampSliderTickRate(v: number): number {
   return clamp(v, 0.5, 8);
 }
+
+export interface DifficultyFields {
+  hp: number;
+  cs: number;
+  od: number;
+  ar: number;
+  sliderMultiplier: number;
+  sliderTickRate: number;
+}
+
+export const DIFFICULTY_FIELD_KEYS = [
+  'hp',
+  'cs',
+  'od',
+  'ar',
+  'sliderMultiplier',
+  'sliderTickRate',
+] as const;
+
+export const DEFAULT_DIFFICULTY_FIELDS: DifficultyFields = {
+  hp: 5,
+  cs: 5,
+  od: 5,
+  ar: 5,
+  sliderMultiplier: 1.4,
+  sliderTickRate: 1,
+};
+
+export const DIFFICULTY_CLAMPS: Record<keyof DifficultyFields, (v: number) => number> = {
+  hp: clampDifficultyValue,
+  cs: clampDifficultyValue,
+  od: clampDifficultyValue,
+  ar: clampDifficultyValue,
+  sliderMultiplier: clampSliderMultiplier,
+  sliderTickRate: clampSliderTickRate,
+};
+
+export function clampDifficultyField<K extends keyof DifficultyFields>(key: K, value: number): number {
+  return DIFFICULTY_CLAMPS[key](value);
+}
+
+export function normalizeDifficultyPatch<T extends DifficultyFields>(
+  base: T,
+  patch: Partial<Record<keyof DifficultyFields, unknown>>,
+): T {
+  const next = { ...base };
+  for (const key of DIFFICULTY_FIELD_KEYS) {
+    const val = patch[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      next[key] = DIFFICULTY_CLAMPS[key](val);
+    }
+  }
+  return next;
+}

@@ -1,3 +1,7 @@
+> [!WARNING] 历史快照文档（已过时，请勿作为现行开发事实）
+> 本文档记录的是早期 **Express 5 + `node:sqlite`** 单进程架构，现已由 `web/cloud/`（Cloudflare Workers + D1 + R2 + Durable Objects）与 `desktop/`（Tauri v2 + Rust）替代。
+> 现行目录结构、约束与命令请以根目录 [GEMINI.md](../../GEMINI.md) 和 [web/cloud/DESIGN.md](../../web/cloud/DESIGN.md) 为准。
+
 # ARCHITECTURE.md — osu! Sound Library + 在线 Hitsound 编辑器
 
 > 架构文档。文中 **[扩展]** / **[新增]** 为规划期（E/F/G/H/I 各阶段）标记，**截至 I2 已全部落地**；

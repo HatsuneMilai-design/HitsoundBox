@@ -248,7 +248,7 @@ async function openRar(bytes: Uint8Array, limits: ArchiveLimits): Promise<Archiv
 
 // ── 7z（7z-wasm callMain 模式；list → guard → 只解批准文件）─────────────────
 
-interface SevenEntry extends ZipEntryLike {}
+type SevenEntry = ZipEntryLike;
 
 /** 解析 `7z l -ba` 输出：date time attr size compressed name。 */
 export function parse7zListing(stdout: string, maxEntries = 5000): SevenEntry[] {

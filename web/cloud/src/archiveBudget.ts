@@ -84,8 +84,9 @@ export async function readBoundedStream(
 export async function decodeGzip(stream: ReadableStream<Uint8Array>, limit: number): Promise<Uint8Array> {
   try {
     return await readBoundedStream(stream.pipeThrough(new DecompressionStream('gzip')), limit);
-  } catch (e: any) {
-    if (e.status) throw e;
-    throw archiveFailure(`gzip 解压失败：${e?.message ?? e}`);
+  } catch (e: unknown) {
+    if (typeof e === 'object' && e !== null && 'status' in e && (e as { status?: unknown }).status) throw e;
+    const message = e instanceof Error ? e.message : String(e);
+    throw archiveFailure(`gzip 解压失败：${message}`);
   }
 }

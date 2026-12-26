@@ -10,7 +10,7 @@ const fail = (status: number, message: string) => {
   return err;
 };
 
-export interface RarEntry extends ZipEntryLike {}
+export type RarEntry = ZipEntryLike;
 
 export interface RarRuntimeDeps {
   getUnrar: (options?: any) => Promise<any>;

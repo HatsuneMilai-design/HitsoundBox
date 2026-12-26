@@ -613,14 +613,15 @@ pub fn run() {
 
             #[cfg(debug_assertions)]
             let start_url = {
-                let dev_url = Url::parse(&format!("http://127.0.0.1:1420{initial_route}")).unwrap();
+                let dev_url = Url::parse(&format!("http://127.0.0.1:1420{initial_route}"))
+                    .map_err(|e| format!("启动地址无效：{e}"))?;
                 WebviewUrl::External(dev_url)
             };
 
             #[cfg(not(debug_assertions))]
             let start_url = {
                 let boot = server.bootstrap_url(initial_route);
-                WebviewUrl::External(Url::parse(&boot).unwrap())
+                WebviewUrl::External(Url::parse(&boot).map_err(|e| format!("启动地址无效：{e}"))?)
             };
 
             let allowed_port = server.port;

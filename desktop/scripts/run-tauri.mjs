@@ -14,7 +14,7 @@ if (hasNonAscii && !env.CARGO_TARGET_DIR) {
 }
 const args = process.argv.slice(2);
 if (args.length === 0) {
-  console.error('Usage: node scripts/run-tauri.mjs <cargo-test | tauri-args...>');
+  console.error('Usage: node scripts/run-tauri.mjs <cargo-test | cargo-clippy | tauri-args...>');
   process.exit(1);
 }
 const isSignedBuildCmd = args[0] === 'build' || args[0] === 'release-windows';
@@ -51,6 +51,12 @@ if (args[0] === 'dev') {
 let res;
 if (args[0] === 'cargo-test') {
   res = spawnSync('cargo', ['test', '--lib', ...args.slice(1)], {
+    cwd: path.join(repoRoot, 'src-tauri'),
+    env,
+    stdio: 'inherit',
+  });
+} else if (args[0] === 'cargo-clippy') {
+  res = spawnSync('cargo', ['clippy', ...args.slice(1)], {
     cwd: path.join(repoRoot, 'src-tauri'),
     env,
     stdio: 'inherit',

@@ -25,6 +25,7 @@ function safeRel(raw: unknown): string | null {
 }
 
 function safeFilename(raw: string, formats?: readonly string[]): string | null {
+  // eslint-disable-next-line no-control-regex -- intentionally strips ASCII control characters from uploaded filenames
   const name = raw.replace(/[\\/]/g, '_').replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (!name || name.length > 256) return null;
   if (!AUDIO_RE.test(name)) return null;

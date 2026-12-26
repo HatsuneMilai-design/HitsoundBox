@@ -244,11 +244,17 @@ fn analyze_command(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("启动分析器失败：{e}"))?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
     let (tx, rx) = mpsc::channel();
     let (err_tx, err_rx) = mpsc::channel();
     let run = (|| {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法获取分析器标准输出管道".to_owned())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "无法获取分析器标准错误管道".to_owned())?;
         thread::Builder::new()
             .spawn(move || {
                 let _ = tx.send(read_first_pair(BufReader::new(stdout)));
@@ -259,7 +265,10 @@ fn analyze_command(
                 let _ = err_tx.send(read_diagnostics(stderr));
             })
             .map_err(|e| e.to_string())?;
-        let mut stdin = child.stdin.take().unwrap();
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "无法获取分析器标准输入管道".to_owned())?;
         stdin
             .write_all(input.as_bytes())
             .and_then(|_| stdin.flush())

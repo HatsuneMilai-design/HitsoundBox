@@ -920,7 +920,7 @@ fn entry_url_for(source: BeatmapDownloadSource, set_id: u64) -> Url {
             format!("https://osu.direct/api/d/{set_id}?noVideo=1")
         }
     };
-    Url::parse(&raw).unwrap()
+    Url::parse(&raw).expect("static mirror URL template with numeric set_id is always valid")
 }
 
 async fn send_following_redirects(

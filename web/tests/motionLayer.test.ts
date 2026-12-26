@@ -111,6 +111,53 @@ describe('全站统一动效层 motion.css 双端一致与护栏', () => {
     ]);
   });
 
+  it('P0-4: verify-ui-library 拦截常量间接属性/spread、裸全局弹窗别名与 createElement 绕过，并放行安全用法', async () => {
+    const { scanUiSourceViolations } = await import('../../scripts/verify-ui-library.mjs');
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const t = 'range'; export const A = () => <input type={t} />;`)).toMatchObject([
+      { message: 'Use HsbSlider or HsbSliderField' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const props = { type: 'checkbox' }; export const B = () => <input {...props} />;`)).toMatchObject([
+      { message: 'Use HsbCheckbox' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const props = { role: 'switch' }; export const C = () => <button {...props} />;`)).toMatchObject([
+      { message: 'Use HsbSwitch' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const ask = confirm; ask('ok?');`)).toMatchObject([
+      { message: 'Use confirmDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `let f: typeof alert; f = alert; f('hi');`)).toMatchObject([
+      { message: 'Use alertDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `React.createElement('select');`)).toMatchObject([
+      { message: 'Use AppSelect' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `createElement('input', { type: 'range' });`)).toMatchObject([
+      { message: 'Use HsbSlider or HsbSliderField' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `React.createElement('button', { role: 'switch' });`)).toMatchObject([
+      { message: 'Use HsbSwitch' },
+    ]);
+    // 交叉验证补齐的 5 项边界（简写 spread / React 别名 / 成员赋值别名 / 非 React 同名函数 / 词法作用域链）
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const type = 'range'; export const A = () => <input {...{ type }} />;`)).toMatchObject([
+      { message: 'Use HsbSlider or HsbSliderField' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `import { createElement as h } from 'react'; h('select');`)).toMatchObject([
+      { message: 'Use AppSelect' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `let ask: typeof window.confirm; ask = window.confirm; ask('ok');`)).toMatchObject([
+      { message: 'Use confirmDialog' },
+    ]);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const t = 'range', a = t; { const t = 'text'; console.log(<input type={a} />); }`)).toMatchObject([
+      { message: 'Use HsbSlider or HsbSliderField' },
+    ]);
+    // 安全用法放行（含局部变量遮蔽与非 React 同名 createElement）
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const t = 'text'; export const A = () => <input type={t} />;`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const confirm = () => true; const ask = confirm; ask();`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `React.createElement('div', { role: 'button' });`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const t = 'range'; { let t = 'text'; console.log(<input type={t} />); }`)).toHaveLength(0);
+    expect(scanUiSourceViolations('web/src/Foo.tsx', `const createElement = (s: string) => s; createElement('select');`)).toHaveLength(0);
+  });
+
   it('PlayPauseMorphIcon 使用全浏览器通用顶点插值而非 CSS d: path(...)，支持平滑播放↔暂停变形', () => {
     const playFrame = playPauseMorphFrame(0);
     const midFrame = playPauseMorphFrame(0.5);

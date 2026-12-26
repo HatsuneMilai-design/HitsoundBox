@@ -1,6 +1,27 @@
 name: Web and Worker
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    paths:
+      - 'packages/shared/**'
+      - 'web/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'desktop/.node-version'
+      - '.github/workflows/web.yml'
+  pull_request:
+    paths:
+      - 'packages/shared/**'
+      - 'web/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'desktop/.node-version'
+      - '.github/workflows/web.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: web-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -22,6 +43,8 @@ jobs:
       - run: npm ci --prefix web
       - run: npm ci --prefix web/cloud
       - run: npm run verify:shared
+      - run: npm run verify:ui
+      - run: npm run verify:boundaries
       - run: npm run verify:web
       - run: npm run verify:cloud
       - run: node --test web/cloud/scripts/test-audit-production-cache.mjs

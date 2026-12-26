@@ -462,7 +462,7 @@ export function dispatchMutationSiteEvents(
 
     const libraryIds = [...new Set(events.map((ev) => ev.libraryId).filter((id): id is string => Boolean(id)))];
     if (libraryIds.length > 0 && env.DB) {
-      const libById = new Map<string, any | null>();
+      const libById = new Map<string, Awaited<ReturnType<typeof getLibrary>>>();
       for (const rawId of libraryIds) {
         const numId = Number(rawId);
         const lib =

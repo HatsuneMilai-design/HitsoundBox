@@ -1,6 +1,25 @@
 name: Windows desktop
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    paths:
+      - 'packages/shared/**'
+      - 'desktop/**'
+      - 'scripts/**'
+      - 'package.json'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths:
+      - 'packages/shared/**'
+      - 'desktop/**'
+      - 'scripts/**'
+      - 'package.json'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: windows-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -21,10 +40,20 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
+      - name: Verify shared shims
+        working-directory: .
+        run: npm run verify:shared
+      - name: Verify UI library
+        working-directory: .
+        run: npm run verify:ui
+      - name: Verify boundaries
+        working-directory: .
+        run: npm run verify:boundaries
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: npm run lint:rust
       - run: npm run build
       - run: npm run test:rust -- --release
       # This job exercises installation on a disposable runner. Release signing stays on the publishing host.

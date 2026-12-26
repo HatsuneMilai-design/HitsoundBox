@@ -8,7 +8,7 @@ import {
   releaseDownloadPath,
   releaseInstallerKey,
   separateDesktopReleaseNotes,
-} from '../../src/lib/releaseNotes';
+} from '@shared/lib/releaseNotes';
 import type { Env } from './env';
 import { json, requireRole } from './guards';
 
@@ -21,7 +21,7 @@ export {
   parseDesktopReleaseManifest,
   releaseDownloadPath,
   releaseInstallerKey,
-} from '../../src/lib/releaseNotes';
+} from '@shared/lib/releaseNotes';
 
 export interface DesktopPublicReleaseInfo {
   version: string;

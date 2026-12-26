@@ -3348,6 +3348,8 @@ export default function EditorView() {
   // 2026-10-08 谱面音效组：文件表 / 红绿线 / 物件变化 → 面板重算；文件表变化另立即重建事件表
   // （新查找结果即刻预取，避免首次发声晚到）。
   const [beatmapRev, setBeatmapRev] = useState(0);
+  const [difficultyRev, setDifficultyRev] = useState(0);
+  const lastSliderMultiplierRef = useRef(beatmap.data.difficulty.sliderMultiplier);
   const [timingRows, setTimingRows] = useState(() => [...beatmap.controlPoints.rows]);
   const [armedSampleIndex, setArmedSampleIndex] = useState<number | null>(null);
   const armedSampleIndexRef = useRef<number | null>(null);
@@ -3369,13 +3371,22 @@ export default function EditorView() {
   }, []);
   const lastPointerRef = useRef({ x: typeof window !== 'undefined' ? window.innerWidth / 2 : 400, y: typeof window !== 'undefined' ? window.innerHeight / 2 : 300 });
   useEffect(
-    () =>
-      beatmap.subscribe((e) => {
-        if (e.type === 'combo-recalculated' || e.type === 'difficulty-changed' || e.type === 'metadata-changed') return;
+    () => {
+      lastSliderMultiplierRef.current = beatmap.data.difficulty.sliderMultiplier;
+      return beatmap.subscribe((e) => {
+        if (e.type === 'difficulty-changed') {
+          if (beatmap.data.difficulty.sliderMultiplier !== lastSliderMultiplierRef.current) {
+            lastSliderMultiplierRef.current = beatmap.data.difficulty.sliderMultiplier;
+            setDifficultyRev((n) => n + 1);
+          }
+          return;
+        }
+        if (e.type === 'combo-recalculated' || e.type === 'metadata-changed') return;
         if (e.type === 'control-points-changed') setTimingRows([...beatmap.controlPoints.rows]);
         setBeatmapRev((n) => n + 1);
         if (e.type === 'sample-files-changed') eventTable.flush();
-      }),
+      });
+    },
     [beatmap, eventTable],
   );
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3397,7 +3408,7 @@ export default function EditorView() {
         endTime: d.endTime,
       })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [beatmapRev, derived],
+    [beatmapRev, difficultyRev, derived],
   );
   // 红 / 绿线浮窗对应的线已不在谱面里（撤销删线 / 换难度）→ 关闭；只是数值变了（含撤销 / 重做）→ 浮窗显示新值。
   const timingPopoverRow = timingPopover

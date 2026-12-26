@@ -31,8 +31,8 @@ export interface ZipEntry {
   localOffset: number;
 }
 
-const fail = (status: number, message: string) => {
-  const err: any = new Error(message);
+const fail = (status: number, message: string): Error & { status: number } => {
+  const err = new Error(message) as Error & { status: number };
   err.status = status;
   return err;
 };
@@ -179,8 +179,8 @@ export async function extractZipEntry(
   try {
     const stream = entry.method === 0 ? obj.body : obj.body.pipeThrough(new DecompressionStream('deflate-raw'));
     return verified(await readBoundedStream(stream, limit, entry.size), entry);
-  } catch (e: any) {
-    if (e.status) throw e;
+  } catch (e: unknown) {
+    if (typeof e === 'object' && e !== null && 'status' in e && (e as { status?: unknown }).status) throw e;
     throw fail(422, `解压失败：${entry.name}`);
   }
 }

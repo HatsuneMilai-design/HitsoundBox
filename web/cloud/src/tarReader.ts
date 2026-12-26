@@ -8,8 +8,8 @@ export interface TarEntry extends ZipEntryLike {
   offset: number; // 数据段起点
 }
 
-const fail = (status: number, message: string) => {
-  const err: any = new Error(message);
+const fail = (status: number, message: string): Error & { status: number } => {
+  const err = new Error(message) as Error & { status: number };
   err.status = status;
   return err;
 };

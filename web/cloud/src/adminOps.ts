@@ -622,53 +622,106 @@ export async function apiAdminReports(request: Request, env: Env, url: URL) {
   return privateJson({ reports });
 }
 
+interface ReportRow {
+  id: number;
+  target_type: string;
+  target_id: string | number;
+  kind: string;
+  status: string;
+}
+
+interface ReportLibraryRow {
+  id: number;
+  library_name: string;
+  is_system?: number | boolean | null;
+}
+
+interface ReportCommentRow {
+  id: number;
+}
+
 /** resolve | dismiss | hide（hide 同时下架目标）。 */
 export async function apiAdminReportAction(request: Request, env: Env, seg: string) {
   const a = await requireRole(request, env, 'admin');
   if ('res' in a) return a.res;
   const id = Number(seg);
   const report = Number.isInteger(id)
-    ? await queryOne(env.DB, 'SELECT * FROM reports WHERE id = ?', [id])
+    ? await queryOne<ReportRow>(env.DB, 'SELECT * FROM reports WHERE id = ?', [id])
     : null;
   if (!report) return json({ error: '举报不存在' }, 404);
   const action = String((await bodyJson(request))?.action ?? '');
   if (!['resolve', 'dismiss', 'hide'].includes(action)) {
     return json({ error: 'action 只能是 resolve / dismiss / hide' }, 422);
   }
-  if ((report as any).status !== 'open') {
-    return json({ error: `该举报已处理（${(report as any).status}）` }, 422);
+  if (report.status !== 'open') {
+    return json({ error: `该举报已处理（${report.status}）` }, 422);
   }
+  const stmts: D1PreparedStatement[] = [];
   let detail = '';
+  let libGuardId: number | null = null;
+  const allowSystemLib = isSuperAdmin(a.user) ? 1 : 0;
   if (action === 'hide') {
-    if ((report as any).target_type === 'library') {
-      const lib = await getLibrary(env.DB, Number((report as any).target_id));
+    if (report.target_type === 'library') {
+      const lib = await getLibrary(env.DB, Number(report.target_id)) as ReportLibraryRow | null;
       if (lib) {
         if (!canChangeLibraryStatus(lib, a.user)) {
           return json({ error: '官方库仅超级管理员可修改' }, 403);
         }
-        await runSql(env.DB, `UPDATE libraries SET status = 'hidden' WHERE id = ?`, [(lib as any).id]);
-        detail = `库「${(lib as any).library_name}」已隐藏`;
+        libGuardId = lib.id;
+        stmts.push(
+          env.DB.prepare(
+            `UPDATE libraries SET status = 'hidden'
+             WHERE id = ? AND (? = 1 OR COALESCE(is_system, 0) = 0)
+               AND EXISTS (SELECT 1 FROM reports WHERE id = ? AND status = 'open')`,
+          ).bind(lib.id, allowSystemLib, id),
+        );
+        detail = `库「${lib.library_name}」已隐藏`;
       }
-    } else if ((report as any).target_type === 'comment') {
-      const c = await getComment(env.DB, Number((report as any).target_id));
+    } else if (report.target_type === 'comment') {
+      const c = await getComment(env.DB, Number(report.target_id)) as ReportCommentRow | null;
       if (c) {
-        await runSql(env.DB, `UPDATE comments SET status = 'hidden' WHERE id = ?`, [(c as any).id]);
-        detail = `评论 #${(c as any).id} 已隐藏`;
+        stmts.push(
+          env.DB.prepare(
+            `UPDATE comments SET status = 'hidden'
+             WHERE id = ?
+               AND EXISTS (SELECT 1 FROM reports WHERE id = ? AND status = 'open')`,
+          ).bind(c.id, id),
+        );
+        detail = `评论 #${c.id} 已隐藏`;
       }
     }
   }
-  await runSql(env.DB, 'UPDATE reports SET status = ? WHERE id = ?', [
-    action === 'dismiss' ? 'dismissed' : 'resolved',
-    id,
-  ]);
-  await logAdminAction(
-    env,
-    a.user,
-    `report.${action}`,
-    `${(report as any).target_type}:${(report as any).target_id}`,
-    detail || `举报 #${id}（${(report as any).kind}）`,
+  const libPermClause = libGuardId !== null
+    ? ' AND EXISTS (SELECT 1 FROM libraries WHERE id = ? AND (? = 1 OR COALESCE(is_system, 0) = 0))'
+    : '';
+  const libPermArgs = libGuardId !== null ? [libGuardId, allowSystemLib] : [];
+  stmts.push(
+    env.DB.prepare(
+      `INSERT INTO admin_actions (actor_id, actor_name, action, target, detail)
+       SELECT ?, ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM reports WHERE id = ? AND status = 'open')${libPermClause}`,
+    ).bind(
+      a.user?.id ?? null,
+      String(a.user?.username ?? 'system'),
+      `report.${action}`,
+      `${report.target_type}:${report.target_id}`,
+      detail || `举报 #${id}（${report.kind}）`,
+      id,
+      ...libPermArgs,
+    ),
+    env.DB.prepare(
+      `UPDATE reports SET status = ? WHERE id = ? AND status = 'open'${libPermClause}`,
+    ).bind(action === 'dismiss' ? 'dismissed' : 'resolved', id, ...libPermArgs),
   );
-  return json({ report: await queryOne(env.DB, 'SELECT * FROM reports WHERE id = ?', [id]) });
+  const results = await env.DB.batch(stmts);
+  if (Number(results[results.length - 1]?.meta?.changes ?? 0) !== 1) {
+    const latest = await queryOne<{ status: string }>(env.DB, 'SELECT status FROM reports WHERE id = ?', [id]);
+    if (latest?.status === 'open' && libGuardId !== null) {
+      return json({ error: '官方库仅超级管理员可修改' }, 403);
+    }
+    return json({ error: `该举报已处理（${latest?.status ?? 'closed'}）` }, 409);
+  }
+  return json({ report: await queryOne<ReportRow>(env.DB, 'SELECT * FROM reports WHERE id = ?', [id]) });
 }
 
 // ── comments moderation ──────────────────────────────────────────────────────

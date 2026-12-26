@@ -1,5 +1,6 @@
 import { assignTimingPointIds, compareTimingPoints } from '../../src/editor/beatmap/controlPoints';
-import { normalizeBookmarks } from '../../src/editor/beatmap/bookmarks';
+import { normalizeBookmarks } from '@shared/editor/beatmap/bookmarks';
+import { DEFAULT_DIFFICULTY_FIELDS, normalizeDifficultyPatch } from '@shared/editor/core/difficulty';
 /**
  * liveRoom.ts — 协同直播房间 SQLite Durable Object（WebSocket Hibernation API）。
  *
@@ -170,6 +171,31 @@ function resolveIdentityKey(att: Pick<ClientAttachment, 'identityKey' | 'userId'
   if (typeof att.identityKey === 'string' && att.identityKey.length > 0) return att.identityKey;
   if (att.userId !== null) return `u:${att.userId}`;
   return `g_tmp:${att.clientId}`;
+}
+
+function opContainsMetadataChange(op: LiveAtomicOp, depth = 0): boolean {
+  if (depth > 8) return false;
+  if (op.kind === 'set-metadata') return true;
+  if (op.kind === 'batch') return op.ops.some((child) => opContainsMetadataChange(child, depth + 1));
+  return false;
+}
+
+function buildRoomMetaFromBeatmap(
+  meta: RoomMeta,
+  bmMeta: EditorBeatmapData['metadata'] | undefined,
+): RoomMeta {
+  const mapSummary = bmMeta
+    ? {
+        artist: String(bmMeta.artist || ''),
+        title: String(bmMeta.title || ''),
+        version: String(bmMeta.version || ''),
+        creator: String(bmMeta.creator || ''),
+      }
+    : null;
+  const artist = String(bmMeta?.artist ?? '').trim();
+  const songTitle = String(bmMeta?.title ?? '').trim();
+  const nextTitle = [artist, songTitle].filter(Boolean).join(' - ');
+  return { ...meta, title: nextTitle ? nextTitle.slice(0, 140) : meta.title, mapSummary };
 }
 
 function doJson(data: unknown, status = 200): Response {
@@ -1634,6 +1660,10 @@ export class LiveRoomDO {
         }
         normalizeLiveTimingPointsInPlace(snap.beatmap.timingPoints);
         assignTimingPointIds(snap.beatmap.timingPoints);
+        snap.beatmap.difficulty = normalizeDifficultyPatch(
+          { ...DEFAULT_DIFFICULTY_FIELDS },
+          snap.beatmap.difficulty,
+        );
         const normalized: LiveMapSnapshot = {
           mapId: snap.mapId.slice(0, 80),
           ...(setId ? { setId } : {}),
@@ -1649,20 +1679,14 @@ export class LiveRoomDO {
           this.send(ws, { type: 'error', snapshotMapId, message: '谱面快照超过 1.75 MB 限制' });
           return;
         }
-        const title = `${normalized.beatmap.metadata?.artist ?? ''} - ${normalized.beatmap.metadata?.title ?? ''}`.trim();
-        const bmMeta = normalized.beatmap.metadata;
-        const mapSummary = bmMeta
-          ? {
-              artist: String(bmMeta.artist || ''),
-              title: String(bmMeta.title || ''),
-              version: String(bmMeta.version || ''),
-              creator: String(bmMeta.creator || ''),
-            }
-          : null;
+        const snapshotMeta = buildRoomMetaFromBeatmap(
+          { ...meta, protocolVersion: LIVE_PROTOCOL_VERSION },
+          normalized.beatmap.metadata,
+        );
         if (!(await this.syncLease(meta,true))) { await this.closeRoom('expired'); return; }
         // An already-connected host may be the first event after hibernation.
         await this.loadMap();
-        await this.saveMap(normalized, bytes, { ...meta, protocolVersion: LIVE_PROTOCOL_VERSION, title: title ? title.slice(0, 140) : meta.title, mapSummary });
+        await this.saveMap(normalized, bytes, snapshotMeta);
         this.broadcast({ type: 'map-snapshot', snapshot: normalized }, att.clientId);
         this.send(ws, { type: 'map-snapshot-ack', mapId: normalized.mapId, rev: normalized.rev });
         return;
@@ -1774,22 +1798,9 @@ export class LiveRoomDO {
           bytes = snapshotBytes(projected);
           if (bytes > LIVE_MAX_SNAPSHOT_BYTES) return reject('谱面快照超过 1.75 MB 限制');
         }
-        const nextMeta =
-          msg.op.kind === 'set-metadata'
-            ? (() => {
-                const bmMeta = projected.beatmap.metadata;
-                const mapSummary = bmMeta
-                  ? {
-                      artist: String(bmMeta.artist || ''),
-                      title: String(bmMeta.title || ''),
-                      version: String(bmMeta.version || ''),
-                      creator: String(bmMeta.creator || ''),
-                    }
-                  : null;
-                const nextTitle = `${bmMeta?.artist ?? ''} - ${bmMeta?.title ?? ''}`.trim();
-                return { ...meta, title: nextTitle ? nextTitle.slice(0, 140) : meta.title, mapSummary };
-              })()
-            : undefined;
+        const nextMeta = opContainsMetadataChange(msg.op)
+          ? buildRoomMetaFromBeatmap(meta, projected.beatmap.metadata)
+          : undefined;
         try {
           if (useLog) {
             const next = [...opLog, { mapId: map.mapId, rev, op: msg.op }];

@@ -26,7 +26,6 @@ import {
   filesOfLibrary,
   getLibrary,
   insertFiles,
-  deleteFilesOfLibrary,
   insertVersion,
   setLibraryVersion,
   followerIdsOf,
@@ -45,14 +44,14 @@ import {
   errorResponse,
   isAdmin,
 } from './guards';
-import { validateSourceFields, logAdminAction } from './libraries';
+import { validateSourceFields } from './libraries';
 import { captureLegacyVersion, stageLibraryRevision, needsContentReview, ensureRevisionSchema, type RevisionFile } from './libraryRevisions';
 import { finishLibraryDeletion } from './revisionCleanup';
 import { assertWorkshopAppendPaths, nextWorkshopVersion, workshopSourceMatches, type WorkshopSourceFields } from './workshopAppend';
 import { uploadMaxBytes, allowedFormats, reviewMode, maxStorageBytesPerUser, maxLibrariesPerUser } from './settings';
 import { withUserStorageInvalidation, libraryCountExceeded, storageQuotaExceeded, storageAdmissionSnapshot } from './quota';
 import { MULTIPART_PART_BYTES, createMultipartSession, storeMultipartPart, completeMultipartSession, abortMultipartSession } from './multipartUploadSessions';
-import { cleanTmp, TMP_TTL_MS } from './tmpCleanup';
+import { cleanTmp } from './tmpCleanup';
 export { cleanTmp } from './tmpCleanup';
 import { readBoundedBody } from './bodyLimit';
 import { guardZipEntries, buildTree, MAX_FILE_SIZE, MAX_TOTAL_UNCOMPRESSED, MAX_ENTRIES, BEATMAP_ARCHIVE_REASON, isBeatmapArchiveName } from './zipGuard';
@@ -60,7 +59,6 @@ import { openArchive } from './archiveReader';
 import { audioFileProblem, probeAudioDuration } from './audioProbe';
 import { sha256 } from './sharedSoundStorage';
 import { knownVisibleSoundHashes } from './soundContents';
-import { listAllKeys, deleteKeys } from './r2';
 import { libraryFileKey, LEGACY_EXTRA_PREFIX, isLibraryInternalPath, type LibraryStorage } from './libraryStorage';
 import type { Env } from './env';
 import { createScanSession, reserveScanBytes, assertScanLease, finishScan, abortScanLease, readOwnedScan,
@@ -72,12 +70,10 @@ export const DIRECT_UPLOAD_MAX = 16 * 1024 * 1024;
 export const MULTIPART_PART_SIZE = MULTIPART_PART_BYTES;
 
 const TMP_ZIP = 'tmp-zip/';
-const TMP_MP = 'tmp-mp/';
 const TMP_DIR = 'tmp/';
 const TMP_META = 'tmp-meta/';
 const UPLOAD_ID_RE = /^[0-9a-f-]{36}$/i;
 const MP_KEY_RE = /^tmp-mp\/[0-9a-f-]{36}\.zip$/i;
-const COVER_RE = /^cover\.(jpe?g|png)$/i;
 const VERSION_RE = /^\d+\.\d+(\.\d+)?$/;
 
 const fail = (status: number, message: string, extra: any = {}) => {

@@ -129,4 +129,117 @@ describe('actual archive output budgets', () => {
     budget.consume(3);
     expect(budget.used).toBe(7);
   });
+
+  it('P1-5: rejects bzip2 bit flips via CRC, enforces exact output boundary, and stops RLE bombs', async () => {
+    const { decodeBzip2 } = await import('../../cloud/src/boundedBzip2');
+    const packBytes = new Uint8Array(readFileSync('cloud/.fixtures/pack.tar.bz2'));
+    const packTar = new Uint8Array(readFileSync('cloud/.fixtures/pack.tar'));
+
+    // Exact budget boundary
+    expect(decodeBzip2(packBytes, packTar.length)).toEqual(packTar);
+    expect(() => decodeBzip2(packBytes, packTar.length - 1)).toThrow(/预算|上限/);
+
+    // Single-bit corruption must fail CRC verification with HTTP 422
+    const corrupted = packBytes.slice();
+    corrupted[10] ^= 1;
+    let crcErr: unknown;
+    try {
+      decodeBzip2(corrupted, packTar.length);
+    } catch (e) {
+      crcErr = e;
+    }
+    expect(crcErr).toMatchObject({ status: 422 });
+    expect(String((crcErr as Error)?.message)).toMatch(/CRC mismatch/);
+
+    // High-ratio RLE bomb: Python bz2.compress(b'\x00' * 131072) (60B -> 128KiB)
+    const zeroBomb = new Uint8Array(
+      Buffer.from('QlpoOTFBWSZTWbOzF34AAQHAAMAAAAggADCAKmlWALGAcXckU4UJCzsxd+A=', 'base64'),
+    );
+    expect(() => decodeBzip2(zeroBomb, 4096)).toThrow(/预算|上限/);
+    const decoded = decodeBzip2(zeroBomb, 131072);
+    expect(decoded.length).toBe(131072);
+    expect(decoded.every((b) => b === 0)).toBe(true);
+
+    // Corrupt ONLY the combined stream CRC in the EOS trailer; must fail with 422
+    const badCombined = zeroBomb.slice();
+    badCombined[40] ^= 1;
+    let combinedErr: unknown;
+    try {
+      decodeBzip2(badCombined, 131072);
+    } catch (e) {
+      combinedErr = e;
+    }
+    expect(combinedErr).toMatchObject({ status: 422 });
+    expect(String((combinedErr as Error)?.message)).toMatch(/Combined CRC mismatch/);
+  });
+
+  it('P1-5: seeded fuzzing (200 cases) on decodeBzip2 never escapes budget or throws non-422', async () => {
+    const { decodeBzip2 } = await import('../../cloud/src/boundedBzip2');
+    const packBytes = new Uint8Array(readFileSync('cloud/.fixtures/pack.tar.bz2'));
+    let state = 0x51a7f00d;
+    const next = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    for (let i = 0; i < 200; i += 1) {
+      const limit = 1 + Math.floor(next() * 4096);
+      let input: Uint8Array;
+      const mode = i % 4;
+      if (mode === 0) {
+        // Random garbage bytes
+        const len = Math.floor(next() * 64);
+        input = Uint8Array.from({ length: len }, () => Math.floor(next() * 256));
+      } else if (mode === 1) {
+        // Truncated valid archive
+        const len = Math.floor(next() * packBytes.length);
+        input = packBytes.subarray(0, len);
+      } else if (mode === 2) {
+        // Bit-flipped valid archive
+        input = packBytes.slice();
+        const flips = 1 + Math.floor(next() * 3);
+        for (let f = 0; f < flips; f += 1) {
+          const pos = Math.floor(next() * input.length);
+          input[pos] ^= 1 << Math.floor(next() * 8);
+        }
+      } else {
+        // Valid magic/method with invalid or extreme blocksize byte
+        input = packBytes.slice();
+        input[3] = Math.floor(next() * 256);
+      }
+
+      try {
+        const out = decodeBzip2(input, limit);
+        expect(out).toBeInstanceOf(Uint8Array);
+        expect(out.length).toBeLessThanOrEqual(limit);
+      } catch (e) {
+        expect(e).toMatchObject({ status: 422 });
+      }
+    }
+  });
+
+  it('P1-5: guardZipEntries and ArchiveOutputBudget reject unsafe entries and compression bombs', async () => {
+    const { guardZipEntries } = await import('../../cloud/src/zipGuard');
+    const badCases = [
+      [{ name: 'a.wav', dir: false, size: 10, compressed: 5 }, { name: 'a.wav', dir: false, size: 10, compressed: 5 }],
+      [{ name: '../evil.wav', dir: false, size: 10, compressed: 5 }],
+      [{ name: 'dir/..\\evil.wav', dir: false, size: 10, compressed: 5 }],
+      [{ name: 'run.exe', dir: false, size: 10, compressed: 5 }],
+      [{ name: 'bad\u0007name.wav', dir: false, size: 10, compressed: 5 }],
+      [{ name: 'C:/Windows/a.wav', dir: false, size: 10, compressed: 5 }],
+    ];
+    for (const entries of badCases) {
+      const verdict = guardZipEntries(entries);
+      expect(verdict.ok).toBe(false);
+      expect(verdict.reasons.length).toBeGreaterThan(0);
+    }
+    expect(guardZipEntries([{ name: 'ok.wav', dir: false, size: 10, compressed: 5 }]).ok).toBe(true);
+
+    // Ratio bomb enforcement: > 50 MiB actual output with ratio > 100
+    const bombBudget = new ArchiveOutputBudget(100 * 1024 * 1024, 1024);
+    expect(() => bombBudget.consume(51 * 1024 * 1024)).toThrow(/压缩炸弹/);
+    expect(bombBudget.used).toBe(0);
+  });
 });

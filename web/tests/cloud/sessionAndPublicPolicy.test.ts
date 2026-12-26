@@ -161,4 +161,81 @@ describe('官方库下架的两个服务端入口具有同一 superadmin 门禁'
     expect((await apiAdminReportAction(await requestAs(3, '/api/admin/reports/1', { action: 'resolve' }), f.env, '1')).status).toBe(200);
     expect(f.sqlite.prepare('SELECT status FROM libraries WHERE id=1').get()).toEqual({ status: 'visible' });
   });
+  it('100 并发举报竞争（hide/dismiss/resolve 混合）仅成功一次且零部分提交', async () => {
+    f.sqlite.exec(`INSERT INTO comments(id,library_id,user_id,content,status) VALUES(10,2,2,'hello','visible');
+      INSERT INTO reports(id,target_type,target_id,reporter_id,kind,status) VALUES(3,'comment','10',2,'spam','open');`);
+    const actions = ['hide', 'dismiss', 'resolve'] as const;
+    const requests = await Promise.all(
+      Array.from({ length: 100 }, (_, i) => requestAs(i % 2 === 0 ? 3 : 4, '/api/admin/reports/3', { action: actions[i % actions.length] })),
+    );
+    const responses = await Promise.all(requests.map((req) => apiAdminReportAction(req, f.env, '3')));
+    const statuses = responses.map((r) => r.status);
+    expect(statuses.filter((s) => s === 200)).toHaveLength(1);
+    expect(statuses.every((s) => s === 200 || s === 409 || s === 422)).toBe(true);
+
+    const audits = f.sqlite.prepare('SELECT action, target FROM admin_actions WHERE target = ?').all('comment:10') as { action: string; target: string }[];
+    expect(audits).toHaveLength(1);
+    const reportRow = f.sqlite.prepare('SELECT status FROM reports WHERE id = 3').get() as { status: string };
+    const commentRow = f.sqlite.prepare('SELECT status FROM comments WHERE id = 10').get() as { status: string };
+    if (audits[0].action === 'report.hide') {
+      expect(reportRow.status).toBe('resolved');
+      expect(commentRow.status).toBe('hidden');
+    } else if (audits[0].action === 'report.dismiss') {
+      expect(reportRow.status).toBe('dismissed');
+      expect(commentRow.status).toBe('visible');
+    } else {
+      expect(audits[0].action).toBe('report.resolve');
+      expect(reportRow.status).toBe('resolved');
+      expect(commentRow.status).toBe('visible');
+    }
+  });
+  it('显式交错竞态：dismiss 与 hide 同时通过 open 检查后，dismiss 先提交则 hide 返回 409 且不隐藏目标', async () => {
+    f.sqlite.exec(`INSERT INTO comments(id,library_id,user_id,content,status) VALUES(11,2,2,'race','visible');
+      INSERT INTO reports(id,target_type,target_id,reporter_id,kind,status) VALUES(4,'comment','11',2,'spam','open');`);
+    const hideReq = await requestAs(3, '/api/admin/reports/4', { action: 'hide' });
+    const dismissReq = await requestAs(4, '/api/admin/reports/4', { action: 'dismiss' });
+
+    const origBatch = f.db.batch.bind(f.db);
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let batchCount = 0;
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { firstEntered = resolve; });
+    vi.spyOn(f.db, 'batch').mockImplementation(async (stmts) => {
+      batchCount += 1;
+      if (batchCount === 1) {
+        firstEntered();
+        await gate;
+      }
+      return origBatch(stmts);
+    });
+
+    const hidePromise = apiAdminReportAction(hideReq, f.env, '4');
+    await entered;
+    const dismissRes = await apiAdminReportAction(dismissReq, f.env, '4');
+    releaseFirst();
+    const hideRes = await hidePromise;
+    vi.restoreAllMocks();
+
+    expect(dismissRes.status).toBe(200);
+    expect(hideRes.status).toBe(409);
+    expect(f.sqlite.prepare('SELECT status FROM reports WHERE id = 4').get()).toEqual({ status: 'dismissed' });
+    expect(f.sqlite.prepare('SELECT status FROM comments WHERE id = 11').get()).toEqual({ status: 'visible' });
+    expect(f.sqlite.prepare('SELECT action FROM admin_actions WHERE target = ?').all('comment:11')).toEqual([
+      { action: 'report.dismiss' },
+    ]);
+  });
+  it('普通管理员 hide 普通库时若库在 batch 前被升为官方库，返回 403 且不写虚假审计也不关闭举报', async () => {
+    const req = await requestAs(3, '/api/admin/reports/2', { action: 'hide' });
+    const origBatch = f.db.batch.bind(f.db);
+    vi.spyOn(f.db, 'batch').mockImplementationOnce(async (stmts) => {
+      f.sqlite.exec('UPDATE libraries SET is_system = 1 WHERE id = 2');
+      return origBatch(stmts);
+    });
+    const res = await apiAdminReportAction(req, f.env, '2');
+    expect(res.status).toBe(403);
+    expect(f.sqlite.prepare('SELECT status FROM libraries WHERE id = 2').get()).toEqual({ status: 'visible' });
+    expect(f.sqlite.prepare('SELECT status FROM reports WHERE id = 2').get()).toEqual({ status: 'open' });
+    expect(f.sqlite.prepare('SELECT * FROM admin_actions WHERE target = ?').all('library:2')).toEqual([]);
+  });
 });

@@ -5,8 +5,8 @@ import { ensureEditorSchema, collectEditorGarbage, apiEditorBlobsCheck, apiEdito
 import { withEditorAccountLock, editorBlobObjectKey, editorBlobDeletionStatement } from './editorBlobReservations';
 import { registeredEditorBlobSizes } from './editorManifestValidation';
 import { readBoundedBody } from './bodyLimit';
-import { parseSkinManifest, SKIN_ID, SKIN_SHA, SKIN_MANIFEST_MAX } from '../../src/editor/skin/skinCloudPolicy';
-import { SKIN_LIMITS } from '../../src/editor/skin/types';
+import { parseSkinManifest, SKIN_ID, SKIN_SHA, SKIN_MANIFEST_MAX } from '@shared/editor/skin/skinCloudPolicy';
+import { SKIN_LIMITS } from '@shared/editor/skin/types';
 
 interface SkinRow { id: string; user_id: number; name: string; author: string; file_count: number; manifest: string; blobs: string; size: number; created_at: number }
 const headers = { 'Cache-Control': 'private, no-store' };

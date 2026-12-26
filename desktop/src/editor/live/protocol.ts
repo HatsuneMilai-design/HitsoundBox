@@ -15,6 +15,7 @@ import { compareTimingPoints, timingSlotKey } from '../beatmap/controlPoints';
 import { rawEdgeSetsIntact, rawEdgeSoundsIntact } from '../export/osuWriter';
 import { normalizeBookmarks } from '../beatmap/bookmarks';
 import { parseSampleFileKey } from '../hitsound/beatmapSamples';
+import { normalizeDifficultyPatch } from '../core/difficulty';
 
 export const LIVE_ROOM_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz';
 export const LIVE_ROOM_CODE_LEN = 6;
@@ -693,12 +694,7 @@ export function applyLiveOpToData(
     case 'set-background': data.events.background = op.background ?? undefined; break;
     case 'set-difficulty': {
       if (isPlainRecord(op.difficulty)) {
-        const next = { ...data.difficulty };
-        for (const key of ['hp', 'cs', 'od', 'ar', 'sliderMultiplier', 'sliderTickRate'] as const) {
-          const val = op.difficulty[key];
-          if (typeof val === 'number' && Number.isFinite(val)) next[key] = val;
-        }
-        data.difficulty = next;
+        data.difficulty = normalizeDifficultyPatch(data.difficulty, op.difficulty);
       }
       break;
     }
