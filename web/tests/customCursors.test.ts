@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   acquireActiveDragCursor,
@@ -39,6 +40,11 @@ describe('customCursors', () => {
       ) {
         expect(value).toMatch(/\) 4 4, (default|pointer)$/);
         expect(svg).toContain('stroke-width="1.55"');
+      } else if (name === '--hsb-cursor-rotate' || name === '--hsb-cursor-rotate-active') {
+        const active = name === '--hsb-cursor-rotate-active';
+        expect(value.endsWith(active ? ') 16 16, grabbing' : ') 16 16, grab')).toBe(true);
+        expect(svg).toContain('stroke-width="1.45"');
+        expect(svg.includes('scale(0.92)')).toBe(active);
       } else {
         expect(value).toMatch(/\) 16 16, (text|ew-resize|ns-resize|nwse-resize|nesw-resize)$/);
         expect(svg).toContain('stroke-width="1.45"');
@@ -83,6 +89,7 @@ describe('customCursors', () => {
     expect(normalizeDragCursorKind('ns-resize')).toBe('ns-resize');
     expect(normalizeDragCursorKind('nwse-resize')).toBe('nwse-resize');
     expect(normalizeDragCursorKind('nesw-resize')).toBe('nesw-resize');
+    expect(normalizeDragCursorKind('rotate')).toBe('rotate');
     expect(normalizeDragCursorKind('grab')).toBe('grab');
     expect(normalizeDragCursorKind('grabbing')).toBe('grabbing');
     expect(normalizeDragCursorKind('pointer')).toBeNull();
@@ -110,5 +117,17 @@ describe('customCursors', () => {
     expect(root.dataset.hsbDragCursor).toBeUndefined();
     noop();
     expect(root.dataset.hsbDragCursor).toBeUndefined();
+  });
+
+  it('guards native resize fallbacks so custom drag cursors work independently of the main cursor toggle', () => {
+    const css = readFileSync(new URL('../src/styles/customCursors.css', import.meta.url), 'utf8');
+    for (const kind of ['ew-resize', 'ns-resize', 'nwse-resize', 'nesw-resize']) {
+      expect(css).toContain(
+        `html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"]) [data-hsb-cursor="${kind}"]`,
+      );
+      expect(css).toContain(
+        `html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="${kind}"]`,
+      );
+    }
   });
 });

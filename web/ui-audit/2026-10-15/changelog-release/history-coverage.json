@@ -2,9 +2,62 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 327,
+  "publicEntries": 330,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-canvas-free-transform-box",
+      "sources": [
+        "packages/shared/src/editor/playfield/transformBox.ts",
+        "web/src/editor/playfield/selectionBounds.ts",
+        "desktop/src/editor/playfield/selectionBounds.ts",
+        "web/src/editor/playfield/PlayfieldCanvas.ts",
+        "desktop/src/editor/playfield/PlayfieldCanvas.ts",
+        "web/src/editor/playfield/interaction.ts",
+        "desktop/src/editor/playfield/interaction.ts",
+        "web/src/editor/EditorView.tsx",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/helpContent.ts",
+        "desktop/src/editor/helpContent.ts"
+      ],
+      "basis": "Replaced floating TransformPopover and Ctrl+Shift+R/S shortcuts with a shared neutral-white Figma-style canvas transform box with 8 handles, adaptive blue-ring clearance, edge/corner scaling, mirror flip, beat-snapped slider scaling, and Alt 5-degree rotation stepping across web and desktop.",
+      "evidence": "编辑器上线画布自由变换框，支持直接拖拽缩放、镜像翻转与 Alt 5° 步进旋转",
+      "sourceTimestamp": "2026-12-27T07:55:00.000Z"
+    },
+    {
+      "id": "editor-disappeared-selection-and-perfect-arc-fix",
+      "sources": [
+        "desktop/src/editor/playfield/derivedState.ts",
+        "desktop/src/editor/playfield/sliderParts.ts",
+        "desktop/src/editor/playfield/geometryEditing.ts",
+        "desktop/src/editor/playfield/interaction.ts",
+        "web/src/editor/playfield/derivedState.ts",
+        "web/src/editor/playfield/sliderParts.ts",
+        "web/src/editor/playfield/geometryEditing.ts",
+        "web/src/editor/playfield/interaction.ts"
+      ],
+      "basis": "Aligned playfield visibility and hit-testing cutoffs with strict visual fade-out boundaries (240ms gameplay and spinners/slider body, 700ms editor circles/nodes), removed vanished-ring selection hijacking while keeping selection state and visual rings persistent, blocked anchor editing on vanished sliders, and promoted any 2-point slider adding a 3rd non-red anchor to perfect arc (P) while keeping collinear overshoot points linear (L) for v128/v14 export parity.",
+      "evidence": "修复编辑器已消失物件误选问题，直滑条新增锚点默认转为完美圆弧",
+      "sourceTimestamp": "2026-12-27T03:10:00.000Z"
+    },
+    {
+      "id": "timing-analyzer-grid-snap-and-event-notice-fix",
+      "sources": [
+        "packages/shared/src/editor/timing/timingPanelModel.ts",
+        "packages/shared/src/editor/timing/TimingAnalyzerPanel.tsx",
+        "packages/shared/src/editor/TimingPointsPanel.tsx",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx",
+        "packages/shared/src/lib/eventFormSchema.ts",
+        "packages/shared/src/components/events/EventPostEditorModal.tsx",
+        "desktop/src/components/events/EventBeatmapReviewModule.tsx",
+        "web/src/components/events/EventBeatmapReviewModule.tsx",
+        "web/cloud/src/eventPosts.ts"
+      ],
+      "basis": "Replaced BPM ratio scaling in TimingAnalyzerPanel sync with fixed-point whole-segment snap-shift alignment using the active beatDivisor and minimal whole-beat pullback of the first red line before the earliest green across plain, sync, and create actions (skipping step<=1, normalizing -0, and keeping repeated/alternating clicks idempotent), and stripped duplicate legacy event notice blocks across save and rendering paths.",
+      "evidence": "重构测速分析「应用并对齐绿线和物件」逻辑并修复活动说明重复展示",
+      "sourceTimestamp": "2026-12-26T11:45:00.000Z"
+    },
     {
       "id": "event-dynamic-form-builder",
       "sources": [

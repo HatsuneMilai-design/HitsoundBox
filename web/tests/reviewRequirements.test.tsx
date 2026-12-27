@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { UploadLibraryButton } from '@/components/UploadLibraryButton';
 import Review from '@/components/events/EventBeatmapReviewModule';
 import Editor from '@/components/events/EventPostEditorModal';
+import { createBlock, type EventFormSchema } from '@/lib/eventFormSchema';
 
 // Both clients use the web workspace's jsdom. Install it before React DOM detects input support.
 const dom = await vi.hoisted(async () => {
@@ -65,7 +66,8 @@ const click = (label: string) => act(async () => {
 });
 const input = (selector: string, value: string) => act(async () => {
   const field = document.querySelector(selector)!;
-  Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+  const prototype = field instanceof dom.HTMLTextAreaElement ? dom.HTMLTextAreaElement.prototype : dom.HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(field, value);
   field.dispatchEvent(new Event('input', { bubbles: true }));
 });
 
@@ -82,9 +84,9 @@ it.each([
 
 const config = { title: 'Event', description: '', qqGroup: '123', qqGroupNote: '', isOpen: true,
   maxPerUser: 1, deadlineAt: null, updatedAt: 1 };
-const renderReview = (requireQq?: boolean) => act(async () => {
+const renderReview = (requireQq?: boolean, overrides: Partial<ComponentProps<typeof Review>['data']['config']> = {}) => act(async () => {
   const data = {
-    config: { ...config, requireQq }, viewer: { canReview: true, myActiveCount: 0 },
+    config: { ...config, requireQq, ...overrides }, viewer: { canReview: true, myActiveCount: 0 },
     submissions: [], reviewers: [], counts: {},
   } as unknown as ComponentProps<typeof Review>['data'];
   root.render(<Review postId="event" data={data} onRefresh={vi.fn()} />);
@@ -156,6 +158,93 @@ it('saves the updated form schema from module settings', async () => {
       formSchema: expect.objectContaining({ version: 1, enableReview: true }),
     }),
   );
+});
+
+const description = '本群定期举办谱面质量控制活动';
+const moduleDescription = 'textarea[placeholder^="自由填写参与说明"]';
+const noticeBody = 'textarea[placeholder^="输入展示给用户的多行说明"]';
+const beatmap = createBlock('beatmap', 'legacy_beatmap');
+const withNotice = (id = 'legacy_notice', text = description, title = '活动说明'): EventFormSchema => ({
+  version: 1, enableReview: true, hasDeadline: false, hasLimit: true,
+  blocks: [{ id, type: 'text_notice', title, description: text }, beatmap],
+});
+
+it('keeps a legacy description only in module settings and saves it without a notice', async () => {
+  await renderReview(false, { description });
+  await click('审核配置');
+  expect(document.querySelector<HTMLTextAreaElement>(moduleDescription)?.value).toBe(description);
+  expect.soft(document.querySelector(noticeBody)).toBeNull();
+  await click('保存配置');
+  expect(api.save).toHaveBeenCalledTimes(1);
+  const saved = api.save.mock.calls[0][1];
+  expect(saved.description).toBe(description);
+  expect(saved.formSchema.blocks).not.toContainEqual(expect.objectContaining({ id: 'legacy_notice' }));
+});
+
+it('removes a persisted duplicate from the hero, module editor and saved schema', async () => {
+  await renderReview(false, { description, formSchema: withNotice() });
+  const hero = document.querySelector('.ne-hero')!;
+  expect.soft(hero.textContent.split(description)).toHaveLength(2);
+  expect.soft(hero.querySelector('.ef-notice-box')).toBeNull();
+  await click('审核配置');
+  expect(document.querySelector<HTMLTextAreaElement>(moduleDescription)?.value).toBe(description);
+  expect.soft(document.querySelector(noticeBody)).toBeNull();
+  await click('保存配置');
+  expect(api.save.mock.calls[0][1].formSchema.blocks).toEqual([beatmap]);
+});
+
+it('omits the persisted duplicate from the submission dialog', async () => {
+  await renderReview(false, { description, formSchema: withNotice() });
+  await click('投稿谱面');
+  expect(document.querySelector('.mq-modal-body')!.textContent).not.toContain(description);
+});
+
+it.each([
+  ['legacy_notice', '独立投稿说明', '活动说明'],
+  ['user_notice', description, '活动说明'],
+  ['legacy_notice', description, '截止前请备份谱面'],
+])('renders and preserves the distinct notice %s with body %s and title %s', async (id, text, title) => {
+  const formSchema = withNotice(id, text, title);
+  await renderReview(false, { description, formSchema });
+  expect(document.querySelector('.ne-hero .ef-notice-box strong')?.textContent).toBe(title);
+  expect(document.querySelector('.ne-hero .ef-notice-box p')?.textContent).toBe(text);
+  await click('审核配置');
+  expect(document.querySelector<HTMLTextAreaElement>(noticeBody)?.value).toBe(text);
+  await click('保存配置');
+  expect(api.save.mock.calls[0][1].formSchema.blocks).toEqual(formSchema.blocks);
+});
+
+const renderEditorWithDuplicate = () => {
+  const post = { id: 'event', title: 'Event', featureType: 'beatmap_review' } as ComponentProps<typeof Editor>['editingPost'];
+  const editingReviewConfig = { ...config, description, formSchema: withNotice() };
+  return act(async () => root.render(<Editor open editingPost={post} editingReviewConfig={editingReviewConfig}
+    onSaved={vi.fn()} onClose={vi.fn()} />));
+};
+
+it('leaves a persisted duplicate untouched when only the article title changes', async () => {
+  await renderEditorWithDuplicate();
+  await input('input[maxlength="120"]', 'Updated Event');
+  await click('保存更改');
+  expect(api.edit.mock.calls[0][1].title).toBe('Updated Event');
+  expect(api.edit.mock.calls[0][1].reviewConfig).toBeUndefined();
+});
+
+it.each(['新说明', ''])('sends only the module description when changing it to %j', async next => {
+  await renderEditorWithDuplicate();
+  expect.soft(document.querySelector(noticeBody)).toBeNull();
+  await input(moduleDescription, next);
+  await click('保存更改');
+  expect(api.edit.mock.calls[0][1].reviewConfig).toStrictEqual({ description: next });
+});
+
+it('sends a cleaned schema when editing an actual block', async () => {
+  await renderEditorWithDuplicate();
+  expect(document.querySelector(noticeBody)).toBeNull();
+  await input('.ef-fb-card input[placeholder="谱面投稿"]', '更新后的投稿标题');
+  await click('保存更改');
+  expect(api.edit.mock.calls[0][1].reviewConfig).toEqual({
+    formSchema: { ...withNotice(), blocks: [{ ...beatmap, title: '更新后的投稿标题' }] },
+  });
 });
 
 it('clears group confirmation when requirement or group changes while open', async () => {

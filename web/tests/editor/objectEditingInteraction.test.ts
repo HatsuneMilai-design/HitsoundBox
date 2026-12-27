@@ -5,13 +5,14 @@ import { EditorClock } from '@/editor/core/editorClock';
 import { EditorSelection } from '@/editor/core/selection';
 import { EditorHistory } from '@/editor/history/history';
 import { PlacementController } from '@/editor/input/tools';
-import { createCircle, createSlider } from '@/editor/objects/hitObject';
+import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
+import { computeSliderPath, positionAt } from '@/editor/objects/sliderPath';
 import { EditorDerivedState } from '@/editor/playfield/derivedState';
 import { attachPlayfieldInteraction } from '@/editor/playfield/interaction';
 import { applyGeometryPreview, editedSliderGeometry, insertSliderAnchor, moveSliderAnchorGeometry, resizeSliderSpanArrays, SetSliderSpanStateCommand, snapshotSliderSpans, type GeometryPreview } from '@/editor/playfield/geometryEditing';
 import { decodeSliderAnchors } from '@/editor/input/sliderConstruction';
 
-function setup(gridEnabled = false) {
+function setup(gridEnabled = false, mode: 'gameplay' | 'editor' = 'editor') {
   const data = createEmptyBeatmapData();
   data.timingPoints = [{ time: 0, beatLength: 500, meter: 4, sampleSet: 'normal', sampleIndex: 0, volume: 100, uninherited: true, effects: 0 }];
   const beatmap = new EditorBeatmap(data);
@@ -49,7 +50,7 @@ function setup(gridEnabled = false) {
   } as unknown as HTMLCanvasElement;
   const interaction = attachPlayfieldInteraction(canvas, {
     derived, selection, clock, placement, history,
-    getRenderMode: () => 'editor',
+    getRenderMode: () => mode,
     getPositionGrid: () => ({ enabled: gridEnabled, spacing: 16 }),
     onGeometryPreview: (value) => { preview = value; },
     isQuickHitsoundEnabled: () => quick,
@@ -73,67 +74,125 @@ function setup(gridEnabled = false) {
 }
 
 describe('消失后的蓝虚线选中环', () => {
-  it('拖动圆圈实时预览，优先于重叠的可见未选物件，松手一步撤销', () => {
+  it('滚出可见窗保留选区，单击消失的圆圈按空白清空选区', () => {
     const s = setup();
-    const visible = createCircle({ x: 70, y: 260, time: 5000 });
-    s.beatmap.addObject(visible);
-    s.selection.select(s.circle.id);
+    s.selection.setRange([s.circle.id, s.slider.id]);
     s.clock.seek(5000);
-    expect(s.derived.visibleAt(5000).map(d => d.object.id)).toEqual([visible.id]);
+    expect(s.derived.visibleAt(5000, 'editor')).toHaveLength(0);
+    expect(s.selection.ids).toEqual(new Set([s.circle.id, s.slider.id]));
     s.fire('pointerdown', 96, 260);
-    s.fire('pointermove', 136, 290);
-    expect([...s.selection.ids]).toEqual([s.circle.id]);
-    expect(s.preview?.objects).toMatchObject([{ id: s.circle.id, x: 110, y: 290 }]);
-    expect(s.circle).toMatchObject({ x: 70, y: 260 });
-    s.fire('pointerup', 136, 290);
-    expect(s.circle).toMatchObject({ x: 110, y: 290 });
-    expect(visible).toMatchObject({ x: 70, y: 260 });
-    expect(s.preview).toBeNull();
-    s.history.undo();
-    expect(s.circle).toMatchObject({ x: 70, y: 260 });
-    expect(s.history.canUndo).toBe(false);
-  });
-
-  it.each([100, 280])('从消失滑条节点 x=%i 平移整条，保留长度和所有控制点的相对位置', x => {
-    const s = setup();
-    const points = [{ x: 100, y: 100, type: 'L' as const }, { x: 280, y: 100 }];
-    s.beatmap.setSliderGeometry(s.slider.id, points, 180);
-    s.selection.select(s.slider.id);
-    s.clock.seek(5000);
-    const moved = points.map(p => ({ ...p, x: p.x + 40, y: p.y + 30 }));
-    s.fire('pointerdown', x, 100);
-    s.fire('pointermove', x + 40, 130);
-    expect(s.preview?.objects).toMatchObject([{ id: s.slider.id, x: 140, y: 130, curvePoints: moved, pixelLength: 180 }]);
-    expect(s.slider.curvePoints).toEqual(points);
-    s.fire('pointerup', x + 40, 130);
-    expect(s.slider.curvePoints).toEqual(moved);
-    s.history.undo();
-    expect(s.slider).toMatchObject({ x: 100, y: 100, curvePoints: points, pixelLength: 180 });
-    expect(s.history.canUndo).toBe(false);
-  });
-
-  it('消失的滑条身子落入空白框选，即使抓取点与中间控制点重合', () => {
-    const s = setup();
-    s.beatmap.setSliderGeometry(s.slider.id, [{ x: 100, y: 100, type: 'L' }, { x: 190, y: 100 }, { x: 280, y: 100 }], 180);
-    s.selection.select(s.slider.id);
-    s.clock.seek(5000);
-    s.fire('pointerdown', 190, 100);
-    s.fire('pointermove', 220, 120);
-    expect(s.preview).toBeNull();
-    s.fire('pointerup', 220, 120);
-    expect(s.selection.size).toBe(0);
-    expect(s.history.canUndo).toBe(false);
-  });
-
-  it.each([false, true])('单击消失圆圈，松手时仅保留该物件（多选=%s）', multi => {
-    const s = setup();
-    s.selection.setRange(multi ? [s.circle.id, s.slider.id] : [s.circle.id]);
-    s.clock.seek(5000);
-    s.fire('pointerdown', 96, 260);
-    expect(s.selection.size).toBe(multi ? 2 : 1);
     s.fire('pointerup', 96, 260);
-    expect([...s.selection.ids]).toEqual([s.circle.id]);
+    expect(s.selection.size).toBe(0);
+    expect(s.partHit).not.toHaveBeenCalled();
     expect(s.history.canUndo).toBe(false);
+  });
+
+  it.each([[70, 260], [100, 100]])('消失的选中环 (%i, %i) 让位给重叠的可见物件', (x, y) => {
+    const s = setup();
+    const visible = createCircle({ x, y, time: 5000 });
+    s.beatmap.addObject(visible);
+    s.selection.select(x === 70 ? s.circle.id : s.slider.id);
+    s.clock.seek(5000);
+    s.fire('pointerdown', x, y);
+    s.fire('pointermove', x + 40, y + 30);
+    expect([...s.selection.ids]).toEqual([visible.id]);
+    expect(s.preview?.objects).toMatchObject([{ id: visible.id, x: x + 40, y: y + 30 }]);
+    s.fire('pointerup', x + 40, y + 30);
+    expect(visible).toMatchObject({ x: x + 40, y: y + 30 });
+    expect(s.circle).toMatchObject({ x: 70, y: 260 });
+    expect(s.slider).toMatchObject({ x: 100, y: 100 });
+    s.history.undo();
+    expect(visible).toMatchObject({ x, y });
+    expect(s.history.canUndo).toBe(false);
+  });
+
+  it.each([[96, 260], [100, 100], [280, 100]])('从消失的环 (%i, %i) 拖动只框选可见物件', (x, y) => {
+    const s = setup();
+    s.beatmap.setSliderGeometry(s.slider.id, [{ x: 100, y: 100, type: 'L' }, { x: 280, y: 100 }], 180);
+    const visible = createCircle({ x: x + 60, y: y + 50, time: 5000 });
+    s.beatmap.addObject(visible);
+    s.selection.select(y === 260 ? s.circle.id : s.slider.id);
+    s.clock.seek(5000);
+    s.fire('pointerdown', x, y);
+    s.fire('pointermove', x + 80, y + 70);
+    expect(s.preview).toBeNull();
+    s.fire('pointerup', x + 80, y + 70);
+    expect([...s.selection.ids]).toEqual([visible.id]);
+    expect(s.partHit).not.toHaveBeenCalled();
+    expect(s.history.canUndo).toBe(false);
+  });
+
+  it.each(['拖动', '右键删除', 'Ctrl 切红', 'Ctrl 插入'])('消失滑条禁止锚点操作 %s', action => {
+    const s = setup();
+    const before = structuredClone(s.slider);
+    s.selection.select(s.slider.id);
+    s.clock.seek(5000);
+    if (action === '右键删除') s.right(180, 180);
+    else {
+      const x = action === 'Ctrl 插入' ? 220 : 180;
+      const ctrlKey = action !== '拖动';
+      s.fire('pointerdown', x, 180, { ctrlKey });
+      if (!ctrlKey) s.fire('pointermove', 220, 210);
+      expect(s.preview).toBeNull();
+      s.fire('pointerup', ctrlKey ? x : 220, ctrlKey ? 180 : 210, { ctrlKey });
+    }
+    expect(s.beatmap.getObject(s.slider.id)).toEqual(before);
+    expect(s.history.canUndo).toBe(false);
+  });
+
+  function boxAt(s: ReturnType<typeof setup>, x: number, y: number) {
+    s.fire('pointerdown', x - 10, y - 80);
+    s.fire('pointermove', x + 10, y + 10);
+    s.fire('pointerup', x + 10, y + 10);
+    return [...s.selection.ids];
+  }
+
+  function boundaryScene(mode: 'gameplay' | 'editor') {
+    const s = setup(false, mode);
+    s.beatmap.setSliderGeometry(s.slider.id, [{ x: 100, y: 100, type: 'L' }, { x: 170, y: 100 }, { x: 240, y: 100 }], 140);
+    const spinner = createSpinner({ time: 3000, endTime: 4000 });
+    s.beatmap.addObject(spinner);
+    return { s, spinner };
+  }
+
+  it.each(['circle', 'slider', 'spinner'] as const)('gameplay 框选 %s 在结束后 240ms 失效', kind => {
+    const { s } = boundaryScene('gameplay');
+    const d = s.derived.objects.find(item => item.object.kind === kind)!;
+    s.clock.seek(d.endTime + 239);
+    expect(boxAt(s, d.object.x, d.object.y)).toEqual([d.object.id]);
+    s.clock.seek(d.endTime + 240);
+    expect(boxAt(s, d.object.x, d.object.y)).toEqual([]);
+  });
+
+  it.each([240, 699])('editor 结束后 %ims 框选仅命中仍可见的尾节点', dt => {
+    const { s } = boundaryScene('editor');
+    s.clock.seek(1500 + 239);
+    expect(boxAt(s, 170, 100)).toEqual([s.slider.id]);
+    s.clock.seek(1500 + dt);
+    expect(boxAt(s, 170, 100)).toEqual([]);
+    expect(boxAt(s, 100, 100)).toEqual([]);
+    expect(boxAt(s, 240, 100)).toEqual([s.slider.id]);
+    s.clock.seek(1500 + 700);
+    expect(boxAt(s, 240, 100)).toEqual([]);
+  });
+
+  it.each(['gameplay', 'editor'] as const)('%s 右键删除和 quick-hitsound 均跳过已消失物件', mode => {
+    const { s, spinner } = boundaryScene(mode);
+    const fade = mode === 'gameplay' ? 240 : 700;
+    for (const [end, x, y, ms] of [[1000, 70, 260, fade], [1500, 240, 100, fade], [spinner.endTime, 256, 192, 240]]) {
+      s.quick = true;
+      s.clock.seek(end + ms - 1);
+      s.right(x, y);
+      expect(s.quickGesture).toHaveBeenCalledTimes(1);
+      s.quickGesture.mockClear();
+      s.clock.seek(end + ms);
+      s.right(x, y);
+      expect(s.quickGesture).not.toHaveBeenCalled();
+      s.quick = false;
+      s.right(x, y);
+      expect(s.beatmap.objects).toHaveLength(3);
+      expect(s.history.canUndo).toBe(false);
+    }
   });
 
   it('音效专注模式单击消失选中环按空白清空选择', () => {
@@ -400,6 +459,104 @@ describe('物件模式手势与音效专注隔离', () => {
     expect(s.quickGesture).not.toHaveBeenCalled();
     s.history.undo();
     expect(s.beatmap.objects).toHaveLength(2);
+  });
+});
+
+describe('两点滑条插入第三个普通锚点', () => {
+  function insertThird(type: 'L' | 'B' | 'P' | 'C', redundant = false) {
+    const s = setup();
+    s.beatmap.setSliderGeometry(s.slider.id, [
+      { x: 100, y: 100, type },
+      { x: 280, y: 100, ...(redundant ? { type } : {}) },
+    ], 180);
+    s.selection.select(s.slider.id);
+    s.fire('pointerdown', 190, 100, { ctrlKey: true });
+    s.fire('pointerup', 190, 100, { ctrlKey: true });
+    expect(s.slider.curvePoints).toEqual([{ x: 100, y: 100, type: 'P' }, { x: 190, y: 100 }, { x: 280, y: 100 }]);
+    return s;
+  }
+
+  it('L 共线插点后拖弯保持 P，圆弧经过中间锚点', () => {
+    const s = insertThird('L');
+    s.fire('pointerdown', 190, 100);
+    s.fire('pointermove', 190, 190);
+    s.fire('pointerup', 190, 190);
+    expect(s.slider.curvePoints[0].type).toBe('P');
+    expect(s.slider.curvePoints[1]).toEqual({ x: 190, y: 190 });
+    const path = s.derived.objects.find(d => d.object.id === s.slider.id)!.path!.path;
+    expect(Math.max(...path.map(p => p.y))).toBeCloseTo(190, 0);
+  });
+
+  it.each(['B', 'P', 'C'] as const)('%s 两点共线插点转 P', type => {
+    insertThird(type);
+  });
+
+  it('第二点带冗余类型仍转为单段 P', () => {
+    insertThird('L', true);
+  });
+
+  it('两点 L 线段外共线插点保持 L 以对齐 v128 与 v14 导出，偏离直线 1px 或线段内仍转 P', () => {
+    const overshoot = setup();
+    overshoot.beatmap.setSliderGeometry(overshoot.slider.id, [
+      { x: 100, y: 100, type: 'L' },
+      { x: 200, y: 100 },
+    ], 100);
+    overshoot.selection.select(overshoot.slider.id);
+    overshoot.fire('pointerdown', 400, 100, { ctrlKey: true });
+    expect(overshoot.slider.curvePoints[0].type).toBe('L');
+    const v128 = computeSliderPath(overshoot.slider.curvePoints, { expectedDistance: overshoot.slider.pixelLength, formatVersion: 128 });
+    const v14 = computeSliderPath(overshoot.slider.curvePoints, { expectedDistance: overshoot.slider.pixelLength, formatVersion: 14 });
+    expect(v128.distance).toBeCloseTo(v14.distance, 6);
+    expect(positionAt(v128, 1)).toEqual(positionAt(v14, 1));
+
+    const offLine = setup();
+    offLine.beatmap.setSliderGeometry(offLine.slider.id, [
+      { x: 100, y: 100, type: 'L' },
+      { x: 200, y: 100 },
+    ], 100);
+    offLine.selection.select(offLine.slider.id);
+    offLine.fire('pointerdown', 400, 101, { ctrlKey: true });
+    expect(offLine.slider.curvePoints[0].type).toBe('P');
+
+    const inside = setup();
+    inside.beatmap.setSliderGeometry(inside.slider.id, [
+      { x: 100, y: 100, type: 'L' },
+      { x: 200, y: 100 },
+    ], 100);
+    inside.selection.select(inside.slider.id);
+    inside.fire('pointerdown', 150, 100, { ctrlKey: true });
+    expect(inside.slider.curvePoints[0].type).toBe('P');
+  });
+
+  it('已有三点 B 拖动保留 B，删回两点后再插点转 P', () => {
+    const s = setup();
+    s.selection.select(s.slider.id);
+    s.fire('pointerdown', 180, 180);
+    s.fire('pointermove', 190, 190);
+    s.fire('pointerup', 190, 190);
+    expect(s.slider.curvePoints[0].type).toBe('B');
+    expect(s.slider.curvePoints[1]).toEqual({ x: 190, y: 190 });
+    s.right(190, 190);
+    expect(s.slider.curvePoints).toHaveLength(2);
+    expect(s.slider.curvePoints[0].type).toBe('B');
+    s.fire('pointerdown', 190, 100, { ctrlKey: true });
+    expect(s.slider.curvePoints).toHaveLength(3);
+    expect(s.slider.curvePoints[0].type).toBe('P');
+  });
+
+  it.each([true, false])('三点 P 切红或再插点转 B，切红=%s', red => {
+    const s = insertThird('P');
+    s.fire('pointerdown', red ? 190 : 230, 100, { ctrlKey: true });
+    expect(s.slider.curvePoints[0].type).toBe('B');
+    const anchors = decodeSliderAnchors(s.slider.curvePoints);
+    expect(anchors).toHaveLength(red ? 3 : 4);
+    expect(!!anchors[1].red).toBe(red);
+  });
+
+  it('三点 P 删除中间锚点回到 L', () => {
+    const s = insertThird('P');
+    s.right(190, 100);
+    expect(s.slider.curvePoints).toEqual([{ x: 100, y: 100, type: 'L' }, { x: 280, y: 100 }]);
   });
 });
 

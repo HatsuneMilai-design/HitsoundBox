@@ -1,7 +1,3 @@
-// 选区变换（ppy stable 作曲菜单：反选 Ctrl+G / 左右翻转 Ctrl+H / 上下翻转 Ctrl+J /
-// 顺时针 90° Ctrl+> / 逆时针 90° Ctrl+< / 旋转… Ctrl+Shift+R / 缩放… Ctrl+Shift+S）。
-// 语义对齐 stable：翻转/旋转绕 playfield 中心 (256,192)；缩放百分比同中心并缩放 pixelLength；
-// 反选 = 时间区间镜像 + 滑条路径反转（段类型保留、spanCount/pixelLength/节点音效不动）+ New Combo 重排。
 import { describe, expect, it, vi } from 'vitest';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
 import { createEmptyBeatmapData, type PathPoint, type Slider } from '@/editor/beatmap/types';
@@ -11,20 +7,15 @@ import {
   buildFlipEntries,
   buildReverseEntries,
   buildRotate90Entries,
-  buildRotateEntries,
-  buildScaleEntries,
-  buildRestoreSpatialEntries,
-  snapshotTransformState,
+  buildRotateAroundEntries,
+  buildScaleXYEntries,
   cloneWithTransformState,
   reverseSliderPoints,
   TRANSFORM_CENTER,
   type ReverseTarget,
 } from '@/editor/playfield/selectionTransforms';
-import {
-  clampNumber,
-  commitDelta,
-} from '@/editor/playfield/transformPopoverLogic';
 import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
+import { computeSliderPath } from '@/editor/objects/sliderPath';
 
 const circle = (x: number, y: number, time: number) => createCircle({ x, y, time });
 
@@ -34,37 +25,6 @@ const slider = (points: PathPoint[], time: number, spanCount = 1, pixelLength: n
 describe('变换中心', () => {
   it('与 playfield 常量一致（256,192）', () => {
     expect(TRANSFORM_CENTER).toEqual({ x: PLAYFIELD_WIDTH / 2, y: PLAYFIELD_HEIGHT / 2 });
-  });
-});
-
-describe('toolbar session reset', () => {
-  it('restores slider geometry while preserving current time, combo and sample edits', () => {
-    const original = slider([{ x: 100, y: 90, type: 'L' }, { x: 200, y: 90 }], 2000, 2, 100);
-    const baseline = new Map([[original.id, snapshotTransformState(original)]]);
-    const changed = cloneWithTransformState(original, buildScaleEntries([original], 150)[0].after);
-    changed.time = 3000;
-    changed.newCombo = true;
-    changed.hitSample.volume = 42;
-    const [entry] = buildRestoreSpatialEntries([changed], baseline);
-    expect(entry.after).toMatchObject({ x: 100, y: 90, pixelLength: 100, time: 3000, newCombo: true });
-    const restored = cloneWithTransformState(changed, entry.after);
-    expect(restored.curvePoints).toEqual(original.curvePoints);
-    expect(restored.hitSample.volume).toBe(42);
-    expect(restored.spanCount).toBe(2);
-  });
-  it('reset is one undoable command and repeated reset adds no entries', () => {
-    const object = circle(110, 120, 1000);
-    const model = new EditorBeatmap(createEmptyBeatmapData());
-    model.addObject(object);
-    const baseline = new Map([[object.id, snapshotTransformState(object)]]);
-    const change = new TransformObjectsCommand('rotate', buildRotateEntries([object], 45));
-    change.do(model);
-    const rotated = snapshotTransformState(model.getObject(object.id)!);
-    const reset = new TransformObjectsCommand('reset', buildRestoreSpatialEntries(model.objects, baseline));
-    reset.do(model);
-    expect(buildRestoreSpatialEntries(model.objects, baseline)).toEqual([]);
-    reset.undo(model);
-    expect(snapshotTransformState(model.getObject(object.id)!)).toEqual(rotated);
   });
 });
 
@@ -153,7 +113,7 @@ describe('翻转（Ctrl+H / Ctrl+J）', () => {
   });
 });
 
-describe('旋转（Ctrl+> / Ctrl+< / Ctrl+Shift+R）', () => {
+describe('旋转（Ctrl+> / Ctrl+<）', () => {
   it('顺时针 90°：右边的点转到下边（整数精确）', () => {
     const entries = buildRotate90Entries([circle(320, 192, 1000)], 'cw');
     expect(entries[0].after).toMatchObject({ x: 256, y: 256 });
@@ -183,54 +143,14 @@ describe('旋转（Ctrl+> / Ctrl+< / Ctrl+Shift+R）', () => {
     expect(entries[0].after.pixelLength).toBe(100);
   });
 
-  it('任意角度：正数 = 顺时针（对话框语义）', () => {
-    const entries = buildRotateEntries([circle(320, 192, 1000)], 90);
+  it('绕中心旋转正角为顺时针，180° 无变化物件不产生条目', () => {
+    const entries = buildRotateAroundEntries([circle(320, 192, 1000)], TRANSFORM_CENTER, 90);
     expect(entries[0].after.x).toBeCloseTo(256, 6);
     expect(entries[0].after.y).toBeCloseTo(256, 6);
-    const ccw = buildRotateEntries([circle(320, 192, 1000)], -90);
+    const ccw = buildRotateAroundEntries([circle(320, 192, 1000)], TRANSFORM_CENTER, -90);
     expect(ccw[0].after.x).toBeCloseTo(256, 6);
     expect(ccw[0].after.y).toBeCloseTo(128, 6);
-  });
-
-  it('180° 与缩放 100% 均无变化的物件不产生条目', () => {
-    expect(buildRotateEntries([circle(256, 192, 1000)], 180)).toEqual([]);
-    expect(buildScaleEntries([circle(256, 192, 1000)], 100)).toEqual([]);
-  });
-});
-
-describe('缩放（Ctrl+Shift+S）', () => {
-  it('百分比缩放：位置与 pixelLength 同比例，spanCount 不动', () => {
-    const s = slider(
-      [
-        { x: 256 + 64, y: 192, type: 'L' },
-        { x: 256 + 128, y: 192 },
-      ],
-      2000,
-      2,
-      100,
-    );
-    const entries = buildScaleEntries([s], 200);
-    expect(entries[0].after.x).toBe(256 + 128);
-    expect(entries[0].after.curvePoints?.[1]).toMatchObject({ x: 256 + 256, y: 192 });
-    expect(entries[0].after.pixelLength).toBe(200);
-  });
-
-  it('pixelLength 为 null（自动长度）保持 null', () => {
-    const s = slider(
-      [
-        { x: 100, y: 100, type: 'L' },
-        { x: 200, y: 100 },
-      ],
-      2000,
-    );
-    expect(s.pixelLength).toBeNull();
-    const entries = buildScaleEntries([s], 50);
-    expect(entries[0].after.pixelLength).toBeNull();
-  });
-
-  it('小于 1% 或非有限数不产生条目', () => {
-    expect(buildScaleEntries([circle(300, 200, 1000)], 0)).toEqual([]);
-    expect(buildScaleEntries([circle(300, 200, 1000)], Number.NaN)).toEqual([]);
+    expect(buildRotateAroundEntries([circle(256, 192, 1000)], TRANSFORM_CENTER, 180)).toEqual([]);
   });
 });
 
@@ -448,36 +368,131 @@ describe('TransformObjectsCommand（一步撤销）', () => {
   });
 });
 
-describe('transformPopoverLogic（悬浮胶囊增量提交，2026-10-14）', () => {
-  const cd = (c: [number, number], d: [number, number]) => {
-    const r = commitDelta({ rotate: c[0], scale: c[1] }, { rotate: d[0], scale: d[1] });
-    return r ? [r.rotateDelta, r.scalePercent] : null;
-  };
+describe('选区自由变换', () => {
+  const pivot = { x: 10, y: 20 };
+  const points: PathPoint[] = [{ ...pivot, type: 'L' }, { x: 40, y: 60 }];
+  const spin = createSpinner({ time: 1200, endTime: 1600 });
 
-  it('rotate 取相对上次提交的增量', () => {
-    expect(cd([0, 100], [45, 100])).toEqual([45, 100]);
-    expect(cd([45, 100], [60, 100])).toEqual([15, 100]);
-    expect(cd([0, 100], [-30, 100])).toEqual([-30, 100]);
-    expect(cd([45, 100], [45, 100])).toBeNull();
+  it('绕指定中心顺时针旋转滑条，跳过转盘、原点和无效角度', () => {
+    const s = slider(points, 1000, 2, 75);
+    const entries = buildRotateAroundEntries([s, spin, circle(10, 20, 900)], pivot, 90);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].after).toMatchObject({ ...pivot, time: 1000, pixelLength: 75,
+      curvePoints: [points[0], { x: -30, y: 50 }] });
+    expect(buildRotateAroundEntries([s], pivot, NaN)).toEqual([]);
   });
 
-  it('scale 换算成相对上次提交的百分比（可大于 100）', () => {
-    expect(cd([0, 100], [0, 50])).toEqual([0, 50]);
-    expect(cd([0, 50], [0, 75])).toEqual([0, 150]);
-    expect(cd([0, 50], [0, 25])).toEqual([0, 50]);
-    expect(cd([0, 50], [0, 50])).toBeNull();
+  it.each([[2, 2, 150], [-2, 2, 150], [-2, -2, 150], [-2, 1, 75 * Math.hypot(60, 40) / 50]])(
+    '缩放 %s × %s 保留长度比例与方向独立，支持撤销和重做', (sx, sy, length) => {
+      const model = new EditorBeatmap(createEmptyBeatmapData());
+      const s = slider(points, 1000, 2, 75);
+      s.hitSound.clap = true;
+      s.newCombo = true;
+      model.addObject(s);
+      const before = structuredClone(s);
+      const entries = buildScaleXYEntries([s, spin], pivot, sx, sy, 14);
+      expect(entries).toHaveLength(1);
+      expect(entries[0].after.pixelLength).toBeCloseTo(length);
+      const cmd = new TransformObjectsCommand('缩放', entries);
+      cmd.do(model);
+      expect(s).toMatchObject({ time: 1000, newCombo: true, hitSound: { clap: true }, spanCount: 2,
+        curvePoints: [points[0], { x: 10 + 30 * sx, y: 20 + 40 * sy }] });
+      cmd.undo(model);
+      expect(s).toEqual(before);
+      cmd.do(model);
+      expect(s.pixelLength).toBeCloseTo(length);
+    });
+
+  it('截短的 L 型折线非等比缩放按可见路径段缩放，不误扩到隐藏段', () => {
+    const trimmed = slider(
+      [{ x: 100, y: 100, type: 'L' }, { x: 200, y: 100 }, { x: 200, y: 200 }],
+      1000,
+      1,
+      100,
+    );
+    const [entry] = buildScaleXYEntries([trimmed], { x: 100, y: 100 }, 0.5, 1, 14);
+    expect(entry.after.pixelLength).toBeCloseTo(50, 6);
   });
 
-  it('rotate 与 scale 同时有净变化才返回非 null', () => {
-    expect(cd([10, 50], [30, 25])).toEqual([20, 50]);
-    expect(commitDelta({ rotate: 0, scale: 100 }, { rotate: 0, scale: 100 })).toBeNull();
+  it('自动长度保持 null，退化路径回退到正长度，无变化或非法比例不提交', () => {
+    const s = slider(points, 1000);
+    expect(buildScaleXYEntries([s], pivot, 2, -1)[0].after.pixelLength).toBeNull();
+    const flat = slider([points[0], { ...pivot }], 1000, 1, 8);
+    expect(buildScaleXYEntries([flat], pivot, -0.1, 0.05)[0].after.pixelLength).toBe(1);
+    for (const [sx, sy] of [[1, 1], [NaN, 1], [1, Infinity], [0, 1], [1, -0.00001]]) {
+      expect(buildScaleXYEntries([s], pivot, sx, sy)).toEqual([]);
+    }
   });
 
-  it('clampNumber 边界与非有限值', () => {
-    expect(clampNumber(45, -180, 180)).toBe(45);
-    expect(clampNumber(999, -180, 180)).toBe(180);
-    expect(clampNumber(-999, -180, 180)).toBe(-180);
-    expect(clampNumber(Number.NaN, 10, 400)).toBe(10);
-    expect(clampNumber(Number.POSITIVE_INFINITY, 10, 400)).toBe(10);
+  it('传入 snapSliderLength 时等比与非等比缩放及自动长度滑条均按各自时间吸附，圆圈时间不变', () => {
+    const s1 = slider(points, 1000, 2, 75);
+    const s2 = slider(points, 2000, 1, null);
+    const c = circle(40, 60, 1500);
+    const snap = vi.fn((distance: number, time: number) => (time === 1000 ? Math.floor(distance / 35) * 35 : 70));
+    const uniform = buildScaleXYEntries([s1, s2, c], pivot, 2, 2, 14, snap);
+    expect(snap).toHaveBeenCalledWith(150, 1000);
+    expect(snap).toHaveBeenCalledWith(100, 2000);
+    expect(uniform.find((e) => e.id === s1.id)?.after.pixelLength).toBe(140);
+    expect(uniform.find((e) => e.id === s2.id)?.after.pixelLength).toBe(70);
+    expect(uniform.find((e) => e.id === c.id)?.after.time).toBe(1500);
+
+    snap.mockClear();
+    const nonUniform = buildScaleXYEntries([s1], pivot, 2, 1, 14, snap);
+    const expectedRaw = 75 * Math.hypot(60, 40) / 50;
+    expect(snap).toHaveBeenCalledWith(expect.closeTo(expectedRaw, 6), 1000);
+    expect(nonUniform[0].after.pixelLength).toBe(105);
+
+    snap.mockClear();
+    expect(buildScaleXYEntries([s1, s2], pivot, 1, 1, 14, snap)).toEqual([]);
+    const flipped = buildScaleXYEntries([s1, s2], pivot, -1, 1, 14, snap);
+    expect(snap).not.toHaveBeenCalled();
+    expect(flipped.find((e) => e.id === s1.id)?.after.pixelLength).toBe(75);
+    expect(flipped.find((e) => e.id === s2.id)?.after.pixelLength).toBeNull();
+    const horizontalAuto = slider([{ x: 100, y: 100, type: 'L' }, { x: 200, y: 100 }], 1000, 1, null);
+    const verticalOnly = buildScaleXYEntries([horizontalAuto], { x: 100, y: 100 }, 1, 2, 14, snap);
+    expect(snap).not.toHaveBeenCalled();
+    expect(verticalOnly).toEqual([]);
+  });
+
+  it('多选非等比缩放时仅平移、自身长度未变的自动长度滑条保持 null 且不误截短', () => {
+    const c = circle(100, 100, 900);
+    const horizontalAuto = slider([{ x: 100, y: 150, type: 'L' }, { x: 200, y: 150 }], 1000, 1, null);
+    const snap = vi.fn((distance: number) => Math.floor(distance / 35) * 35);
+    const entries = buildScaleXYEntries([c, horizontalAuto], { x: 100, y: 100 }, 1, 2, 14, snap);
+    expect(snap).not.toHaveBeenCalled();
+    const sliderEntry = entries.find((e) => e.id === horizontalAuto.id);
+    expect(sliderEntry).toBeDefined();
+    expect(sliderEntry?.after.y).toBe(200);
+    expect(sliderEntry?.after.pixelLength).toBeNull();
+    expect(computeSliderPath(sliderEntry!.after.curvePoints!, { formatVersion: 14 }).distance).toBeCloseTo(100, 6);
+  });
+
+  it.each([99.9995, 100.0005])('显式近自然长度 %d 仅平移时不误吸附', (pixelLength) => {
+    const c = circle(100, 50, 900);
+    const horizontal = slider([{ x: 100, y: 100, type: 'L' }, { x: 200, y: 100 }], 1000, 1, pixelLength);
+    const snap = vi.fn((distance: number) => Math.floor(distance / 35) * 35);
+    const entries = buildScaleXYEntries([c, horizontal], { x: 100, y: 50 }, 1, 2, 14, snap);
+    expect(snap).not.toHaveBeenCalled();
+    const sliderEntry = entries.find((e) => e.id === horizontal.id);
+    expect(sliderEntry?.after.y).toBe(150);
+    expect(sliderEntry?.after.pixelLength).toBe(pixelLength);
+  });
+
+  it.each([2.1, 0.2])('P 型圆弧在非等比缩放 sx=%d 下自动长度与显式自然长度吸附结果一致', (sx) => {
+    const arcPoints: PathPoint[] = [{ x: 100, y: 100, type: 'P' }, { x: 150, y: 150 }, { x: 200, y: 100 }];
+    const naturalLen = computeSliderPath(arcPoints, { formatVersion: 14 }).calculatedDistance;
+    const autoSlider = slider(arcPoints, 1000, 1, null);
+    const explicitSlider = slider(arcPoints, 1000, 1, naturalLen);
+    const snap = (distance: number) => Math.floor(distance / 35) * 35 || 35;
+    const [autoEntry] = buildScaleXYEntries([autoSlider], { x: 100, y: 100 }, sx, 1, 14, snap);
+    const [explicitEntry] = buildScaleXYEntries([explicitSlider], { x: 100, y: 100 }, sx, 1, 14, snap);
+    expect(explicitEntry.after.pixelLength).toBeCloseTo(autoEntry.after.pixelLength!, 6);
+    const autoDist = computeSliderPath(autoEntry.after.curvePoints!, {
+      expectedDistance: autoEntry.after.pixelLength!, formatVersion: 14,
+    }).distance;
+    const explicitDist = computeSliderPath(explicitEntry.after.curvePoints!, {
+      expectedDistance: explicitEntry.after.pixelLength!, formatVersion: 14,
+    }).distance;
+    expect(explicitDist).toBeCloseTo(autoDist, 6);
   });
 });

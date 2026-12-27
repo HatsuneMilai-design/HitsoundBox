@@ -18,18 +18,9 @@ function linearVisibleAt(
   mode: 'gameplay' | 'editor',
 ): DerivedObject[] {
   const out: DerivedObject[] = [];
-  if (mode === 'editor') {
-    for (const d of objects) {
-      if (t < d.object.time - preempt) continue;
-      if (t - d.endTime > 700) continue;
-      out.push(d);
-    }
-    return out.reverse();
-  }
   for (const d of objects) {
-    if (d.object.time - preempt <= t && t <= d.endTime + 700) {
-      out.push(d);
-    }
+    const fadeMs = mode === 'gameplay' || d.object.kind === 'spinner' ? 240 : 700;
+    if (t >= d.object.time - preempt && t - d.endTime < fadeMs) out.push(d);
   }
   return out.reverse();
 }
@@ -111,31 +102,32 @@ describe('editor performance optimizations', () => {
       1000 - preempt - 1,
       1000 - preempt,
       1000,
+      1000 + 239,
+      1000 + 240,
       1500,
       1700,
       2500,
       3200,
       5500,
       8200,
+      8200 + 239,
+      8200 + 240,
       8900,
       9000,
-      9700,
+      9000 + 699,
+      9000 + 700,
       9701,
     ];
 
+    const reversed = [...derived.objects].reverse();
     for (const mode of ['editor', 'gameplay'] as const) {
       for (const t of probeTimes) {
         const fast = derived.visibleAt(t, mode);
         const slow = linearVisibleAt(derived.objects, t, preempt, mode);
         expect(fast.map((d) => d.object.id)).toEqual(slow.map((d) => d.object.id));
+        expect(derived.visibleAt(t, mode, reversed)).toEqual(linearVisibleAt(reversed, t, preempt, mode));
       }
     }
-
-    // Custom possibly-unsorted preview array falls back to safe linear scan
-    const reversed = [...derived.objects].reverse();
-    const customFast = derived.visibleAt(3200, 'editor', reversed);
-    const customSlow = linearVisibleAt(reversed, 3200, preempt, 'editor');
-    expect(customFast.map((d) => d.object.id)).toEqual(customSlow.map((d) => d.object.id));
   });
 
   it('OverviewCanvas throttles ARIA position writes to 1s while playing and pauses when inactive or hidden', () => {

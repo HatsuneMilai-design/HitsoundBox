@@ -47,9 +47,7 @@ export type EditMenuItemId =
   | 'edit.flip-h'
   | 'edit.flip-v'
   | 'edit.rotate-cw'
-  | 'edit.rotate-ccw'
-  | 'edit.rotate'
-  | 'edit.scale';
+  | 'edit.rotate-ccw';
 /** 视图菜单（2026-10-08 可拆卡片）：面板开关 / 时间轴波形 / 底栏自动收起 / 重置布局。 */
 export type ViewMenuItemId = `view.panel.${PanelId}` | 'view.timeline-waveform' | 'view.timeline-volume' | 'view.timeline-instant-seek' | 'view.footer-autohide' | 'view.reset-layout' | 'custom-skin';
 /** 功能菜单（2026-10-08）：功能开关。 */
@@ -129,8 +127,6 @@ export const EDITOR_MENUS: EditorMenuDef[] = [
       { id: 'edit.flip-v', label: '上下翻转', desc: '绕横轴镜像（Ctrl+J）' },
       { id: 'edit.rotate-cw', label: '顺时针旋转 90°', desc: '绕编辑区中心（Ctrl+>）', separatorBefore: true },
       { id: 'edit.rotate-ccw', label: '逆时针旋转 90°', desc: '绕编辑区中心（Ctrl+<）' },
-      { id: 'edit.rotate', label: '旋转', desc: '悬浮胶囊滑块／数字（Ctrl+Shift+R）', separatorBefore: true },
-      { id: 'edit.scale', label: '缩放', desc: '悬浮胶囊滑块／数字（Ctrl+Shift+S）' },
     ],
   },
   {
@@ -268,8 +264,6 @@ export function menuItemDisabledReason(id: MenuItemId, s: MenuState): string | n
     case 'edit.flip-v':
     case 'edit.rotate-cw':
     case 'edit.rotate-ccw':
-    case 'edit.rotate':
-    case 'edit.scale':
       if (s.objectEditing === false) return '请切换到物件编辑模式后再变换选区';
       if (!s.selectedCount) return '请先选中物件';
       return null;

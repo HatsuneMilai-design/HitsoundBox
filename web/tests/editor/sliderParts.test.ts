@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
-import { createEmptyBeatmapData, type Slider, type TimingPointRow } from '@/editor/beatmap/types';
+import { createEmptyBeatmapData, type HitObject, type Slider, type TimingPointRow } from '@/editor/beatmap/types';
 import { circleRadius, circleScale } from '@/editor/core/difficulty';
 import { stackOffset } from '@/editor/core/stacking';
 import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
@@ -21,7 +21,6 @@ import {
   hitTestTimelineObjectPart,
   partToNodeIndex,
   pickObjectPart,
-  pickSelectedOutlinePart,
   sliderNodePositions,
 } from '@/editor/playfield/sliderParts';
 import { SLIDER_BODY_RADIUS_FACTOR } from '@/editor/playfield/sliderBody';
@@ -59,7 +58,7 @@ function straightSlider(id: string, spanCount: number, time = 1000): Slider {
   }) as Slider;
 }
 
-function setupWith(...objects: ReturnType<typeof createCircle>[]): {
+function setupWith(...objects: HitObject[]): {
   bm: EditorBeatmap;
   derived: EditorDerivedState;
 } {
@@ -218,11 +217,10 @@ describe('hitTestObjectPart（单物件部位层级：头 → 折返… → 尾 
     // 头已过节奏点但还没消失：仍可选（原先会让位给折返2）。
     expect(hitTestObjectPart(d, R, scale, 100, 100, 'editor', head + 600)).toEqual({ kind: 'head' });
     expect(hitTestObjectPart(d, R, scale, 300, 100, 'editor', head + 600)).toEqual({ kind: 'repeat', index: 1 });
-    // 边界：头完全消失（头 +700，与圆圈 editor 700ms 渐隐窗一致）之后，重合位置露出折返2。
-    expect(hitTestObjectPart(d, R, scale, 100, 100, 'editor', head + 700)).toEqual({ kind: 'head' });
-    expect(hitTestObjectPart(d, R, scale, 100, 100, 'editor', head + 701)).toEqual({ kind: 'repeat', index: 2 });
-    // gameplay 模式同一规则。
-    expect(hitTestObjectPart(d, R, scale, 100, 100, 'gameplay', head + 600)).toEqual({ kind: 'head' });
+    expect(hitTestObjectPart(d, R, scale, 100, 100, 'editor', head + 699)).toEqual({ kind: 'head' });
+    expect(hitTestObjectPart(d, R, scale, 100, 100, 'editor', head + 700)).toEqual({ kind: 'repeat', index: 2 });
+    expect(hitTestObjectPart(d, R, scale, 100, 100, 'gameplay', head + 239)).toEqual({ kind: 'head' });
+    expect(hitTestObjectPart(d, R, scale, 100, 100, 'gameplay', head + 240)).toEqual({ kind: 'repeat', index: 2 });
     // 身子完全消失后不可点（endTime+240 起 body 已淡出至 0，物件已消失的位置视为空白）。
     expect(hitTestObjectPart(d, R, scale, 200, 100, 'editor', 99999)).toBeNull();
     expect(hitTestObjectPart(d, R, scale, 100, 100, 'editor', 99999)).toBeNull();
@@ -231,6 +229,17 @@ describe('hitTestObjectPart（单物件部位层级：头 → 折返… → 尾 
     expect(hitTestObjectPart(d, R, scale, 200, 100, 'editor', 2740)).toBeNull();
     // 不传 time（旧调用形态）= 不做时间过滤（行为不变）。
     expect(hitTestObjectPart(d, R, scale, 100, 100, 'editor')).toEqual({ kind: 'head' });
+  });
+
+  it.each(['gameplay', 'editor'] as const)('%s 圆圈与转盘在淡出结束时不再命中', mode => {
+    const { derived } = setupWith(createCircle({ id: 'c', x: 100, y: 100, time: 1000 }));
+    const { derived: ds } = setupWith(createSpinner({ id: 'sp', time: 1000, endTime: 2000 }));
+    for (const d of [derivedOf(derived, 'c'), derivedOf(ds, 'sp')]) {
+      const fade = mode === 'editor' && d.object.kind === 'circle' ? 700 : 240;
+      const hit = (dt: number) => hitTestObjectPart(d, R, circleScale(CS), d.object.x, d.object.y, mode, d.endTime + dt);
+      expect(hit(fade - 1)).toEqual({ kind: 'whole' });
+      expect(hit(fade)).toBeNull();
+    }
   });
 
   it('circle / spinner → whole', () => {
@@ -259,51 +268,6 @@ describe('pickObjectPart（场景级：可见窗 + 最上层优先）', () => {
     const { derived } = setupWith(slider, circle);
     // 滑条尾圈与 circle 重叠于 (300,100)：滑条 time 更早 = 后画 = 最上层 → 滑条尾。
     expect(pickObjectPart(derived, 1200, 300, 100)).toEqual({ objectId: 's', part: { kind: 'tail' } });
-  });
-});
-
-describe('pickSelectedOutlinePart', () => {
-  it.each([
-    [1, 100, { kind: 'head' }],
-    [1, 300, { kind: 'tail' }],
-    [3, 300, { kind: 'repeat', index: 1 }],
-  ] as const)('消失滑条 spanCount=%i 在 x=%i 命中节点', (spans, x, part) => {
-    const { derived } = setupWith(straightSlider('s', spans));
-    expect(derived.visibleAt(5000)).toHaveLength(0);
-    expect(pickSelectedOutlinePart(derived, new Set(['s']), x, 100)).toEqual({ objectId: 's', part });
-  });
-
-  it('忽略滑条身子、转盘和未选中的圆圈', () => {
-    const { derived } = setupWith(straightSlider('s', 1),
-      createSpinner({ id: 'sp', time: 1000, endTime: 2000 }),
-      createCircle({ id: 'c', x: 400, y: 200, time: 1000 }));
-    const ids = new Set(['s', 'sp']);
-    for (const [x, y] of [[200, 100], [256, 192], [400, 200]]) {
-      expect(pickSelectedOutlinePart(derived, ids, x, y)).toBeNull();
-    }
-  });
-
-  it('逆时间添加和选择重叠圆圈，消失后仍命中最早的物件', () => {
-    const { derived } = setupWith(createCircle({ id: 'late', x: 100, y: 100, time: 1200 }),
-      createCircle({ id: 'early', x: 100, y: 100, time: 1000 }));
-    expect(derived.objects.map(d => d.object.id)).toEqual(['early', 'late']);
-    expect(derived.visibleAt(1200).map(d => d.object.id)).toEqual(['late', 'early']);
-    expect(derived.visibleAt(5000)).toHaveLength(0);
-    expect(pickSelectedOutlinePart(derived, new Set(['late', 'early']), 100, 100, 'editor'))
-      .toEqual({ objectId: 'early', part: { kind: 'whole' } });
-  });
-
-  it('gameplay 按堆叠位置、editor 按原始位置命中圆圈边缘', () => {
-    const { derived } = setupWith(createCircle({ id: 'a', x: 100, y: 100, time: 1000 }),
-      createCircle({ id: 'b', x: 100, y: 100, time: 1100 }));
-    const off = stackOffset(derivedOf(derived, 'a').stackHeight, derived.circleScale);
-    expect(off).toBeLessThan(0);
-    const ids = new Set(['a']);
-    const hit = { objectId: 'a', part: { kind: 'whole' } };
-    expect(pickSelectedOutlinePart(derived, ids, 100 - R + off, 100 + off)).toEqual(hit);
-    expect(pickSelectedOutlinePart(derived, ids, 100 - R + off, 100 + off, 'editor')).toBeNull();
-    expect(pickSelectedOutlinePart(derived, ids, 100 + R, 100, 'editor')).toEqual(hit);
-    expect(pickSelectedOutlinePart(derived, ids, 100 + R, 100)).toBeNull();
   });
 });
 

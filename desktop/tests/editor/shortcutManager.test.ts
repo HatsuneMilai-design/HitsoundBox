@@ -13,7 +13,7 @@ describe('保存到云端', () => {
     expect(formatBindings(m.getBindings('save-cloud'))).toBe('Ctrl+Alt+S');
     const ctrl = { ...chord, altKey: false };
     expect(m.matchEvent(ctrl)).toBe('save');
-    expect(m.matchEvent({ ...ctrl, shiftKey: true })).toBe('scale-popover');
+    expect(m.matchEvent({ ...ctrl, shiftKey: true })).toBeNull();
     expect(m.matchEvent({ ...ctrl, key: 'q' })).toBe('addition-bank-auto');
     expect(m.matchEvent({ ...ctrl, ctrlKey: false })).not.toBe('save-cloud');
     expect(m.matchEvent({ ...chord, ctrlKey: false })).not.toBe('save-cloud');

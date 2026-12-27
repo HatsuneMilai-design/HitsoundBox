@@ -72,22 +72,20 @@ describe('顶部菜单栏（ppy 编辑器：点击弹出下拉菜单，不整页
     expect(allActionIds.some((id) => id.startsWith('settings.'))).toBe(false);
   });
 
-  it('编辑菜单（2026-10-14，ppy stable 作曲菜单）= 反选 | 翻转 | 90° 旋转 | 旋转 / 缩放', () => {
+  it('编辑菜单 = 反选 | 翻转 | 90° 旋转', () => {
     expect(menuItemIds(menu('edit'))).toEqual([
       'edit.reverse',
       'edit.flip-h',
       'edit.flip-v',
       'edit.rotate-cw',
       'edit.rotate-ccw',
-      'edit.rotate',
-      'edit.scale',
     ]);
     const items = menu('edit').items;
-    expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(['edit.flip-h', 'edit.rotate-cw', 'edit.rotate']);
+    expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(['edit.flip-h', 'edit.rotate-cw']);
   });
 
   it('变换项在未选物件或音效专注模式灰掉并给原因', () => {
-    const ids = ['edit.reverse', 'edit.flip-h', 'edit.flip-v', 'edit.rotate-cw', 'edit.rotate-ccw', 'edit.rotate', 'edit.scale'] satisfies MenuItemId[];
+    const ids = ['edit.reverse', 'edit.flip-h', 'edit.flip-v', 'edit.rotate-cw', 'edit.rotate-ccw'] satisfies MenuItemId[];
     for (const id of ids) {
       expect(menuItemDisabledReason(id, { hasContent: true }), id).toContain('选中');
       expect(menuItemDisabledReason(id, { hasContent: true, selectedCount: 2, objectEditing: false }), id).toContain('物件编辑');

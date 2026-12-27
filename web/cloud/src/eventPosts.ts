@@ -13,6 +13,7 @@ import { extractEventExcerpt, sanitizeEventImageUrl } from '@shared/lib/eventMar
 import {
   EVENT_FORM_MAX_JSON_BYTES,
   hasBeatmapBlock,
+  stripDuplicateLegacyNotice,
   validateAndNormalizeFormSchema,
   type EventFormSchema,
 } from '@shared/lib/eventFormSchema';
@@ -239,8 +240,26 @@ async function save(request: Request, env: Env, postId?: string) {
     batch.push(env.DB.prepare(`INSERT OR IGNORE INTO event_review_configs(post_id,title,updated_by,updated_at)
       SELECT id,title,?,? FROM event_posts WHERE id=? AND feature_type='beatmap_review' AND deleting=0 AND edit_token=?`).bind(a.user.id, now, id, token));
     if ('reviewConfig' in input) {
-      const config = { ...configFields(input.reviewConfig), updated_by: a.user.id, updated_at: now };
-      batch.push(env.DB.prepare('UPDATE event_review_configs SET ' + assignments(config) + ' WHERE post_id IN (SELECT id FROM event_posts WHERE id=? AND edit_token=? AND deleting=0)')
+      const config: Fields = { ...configFields(input.reviewConfig), updated_by: a.user.id, updated_at: now };
+      let configUpdate: D1PreparedStatement | undefined;
+      if (existing && 'description' in config && !('form_schema_json' in config)) {
+        const currentReview = await queryOne(env.DB,
+          'SELECT description, form_schema_json AS formSchemaJson FROM event_review_configs WHERE post_id=?', [id]);
+        if (typeof currentReview?.formSchemaJson === 'string' && currentReview.formSchemaJson) {
+          const parsed = parseStoredFormSchema(currentReview.formSchemaJson);
+          if (parsed) {
+            const prevDescription = typeof currentReview.description === 'string' ? currentReview.description : '';
+            const cleaned = stripDuplicateLegacyNotice(parsed, prevDescription);
+            if (cleaned !== parsed) {
+              configUpdate = env.DB.prepare(
+                'UPDATE event_review_configs SET ' + assignments(config) +
+                ', form_schema_json=CASE WHEN form_schema_json=? AND description=? THEN ? ELSE form_schema_json END WHERE post_id IN (SELECT id FROM event_posts WHERE id=? AND edit_token=? AND deleting=0)',
+              ).bind(...Object.values(config), currentReview.formSchemaJson, prevDescription, JSON.stringify(cleaned), id, token);
+            }
+          }
+        }
+      }
+      batch.push(configUpdate ?? env.DB.prepare('UPDATE event_review_configs SET ' + assignments(config) + ' WHERE post_id IN (SELECT id FROM event_posts WHERE id=? AND edit_token=? AND deleting=0)')
         .bind(...Object.values(config), id, token));
     }
   } else if (input.reviewConfig != null) invalid('reviewConfig');

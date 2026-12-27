@@ -5,7 +5,8 @@ import type { EditorEditMode } from '../input/tools';
 import { stackOffset } from '../core/stacking';
 import type { ComputedSliderPath } from '../objects/sliderPath';
 import type { DerivedObject } from './derivedState';
-import type { RenderMode } from './objectRenderer';
+import { SELECTION_RING, type RenderMode } from './objectRenderer';
+import { drawTransformBox, TRANSFORM_BOX_PADDING_CSS, type TransformBoxOverlay } from './transformBox';
 
 /** Unpadded body extents in osu! playfield coordinates, including the supplied visual radius. */
 export interface SelectionBounds {
@@ -15,9 +16,11 @@ export interface SelectionBounds {
   maxY: number;
 }
 
-export const SELECTION_CORNER_PADDING_CSS = 12;
-export const SELECTION_CORNER_LENGTH_CSS = 20;
-export const SELECTION_CORNER_WIDTH_CSS = 2;
+export const SELECTION_CORNER_PADDING_CSS = TRANSFORM_BOX_PADDING_CSS;
+
+export function selectionBoxCircleRadius(visualRadius: number, renderedRadius: number): number {
+  return Math.max(renderedRadius, visualRadius * SELECTION_RING.radiusFactor + SELECTION_RING.lineWidth / 2);
+}
 
 const pathBounds = new WeakMap<ComputedSliderPath, SelectionBounds>();
 
@@ -43,7 +46,6 @@ function boundsOfPath(path: ComputedSliderPath): SelectionBounds | null {
 /**
  * Use all selected derived objects (or applyGeometryPreview's replacement array), not visibleAt.
  * circleRadius is the rendered visual radius; gameplay stacking matches objectRenderer.
- * Single circles return bounds too, so manually opened transform controls can use the same anchor.
  */
 export function selectedSpatialBounds(
   objects: readonly DerivedObject[],
@@ -107,34 +109,35 @@ export function padSelectionBounds(
   };
 }
 
-/** Four disconnected L marks only: no enclosing edge, fill or interactive handles. */
-export function drawSelectionCorners(ctx: CanvasRenderingContext2D, bounds: SelectionBounds, scale: number): void {
-  const { minX, minY, maxX, maxY } = padSelectionBounds(bounds, scale);
-  // Tiny objects on narrow viewports still need visible gaps between opposite corners.
-  const length = Math.min(SELECTION_CORNER_LENGTH_CSS / scale, (maxX - minX) / 3, (maxY - minY) / 3);
-  ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.setLineDash([]);
-  ctx.lineCap = 'square';
-  ctx.lineJoin = 'miter';
-  ctx.beginPath();
-  ctx.moveTo(minX, minY + length);
-  ctx.lineTo(minX, minY);
-  ctx.lineTo(minX + length, minY);
-  ctx.moveTo(maxX - length, minY);
-  ctx.lineTo(maxX, minY);
-  ctx.lineTo(maxX, minY + length);
-  ctx.moveTo(minX, maxY - length);
-  ctx.lineTo(minX, maxY);
-  ctx.lineTo(minX + length, maxY);
-  ctx.moveTo(maxX - length, maxY);
-  ctx.lineTo(maxX, maxY);
-  ctx.lineTo(maxX, maxY - length);
-  ctx.strokeStyle = 'rgba(12,17,27,0.8)';
-  ctx.lineWidth = 5 / scale;
-  ctx.stroke();
-  ctx.strokeStyle = '#66ccff';
-  ctx.lineWidth = SELECTION_CORNER_WIDTH_CSS / scale;
-  ctx.stroke();
-  ctx.restore();
+export function selectedGeometryBounds(
+  objects: readonly DerivedObject[],
+  selectedIds: ReadonlySet<string>,
+): SelectionBounds | null {
+  let bounds: SelectionBounds | null = null;
+  for (const item of objects) {
+    const object = item.object;
+    if (!selectedIds.has(object.id) || object.kind === 'spinner') continue;
+    const path = object.kind === 'slider' && item.path ? boundsOfPath(item.path) : null;
+    const minX = path?.minX ?? object.x;
+    const minY = path?.minY ?? object.y;
+    const maxX = path?.maxX ?? object.x;
+    const maxY = path?.maxY ?? object.y;
+    if (!bounds) bounds = { minX, minY, maxX, maxY };
+    else {
+      bounds.minX = Math.min(bounds.minX, minX);
+      bounds.minY = Math.min(bounds.minY, minY);
+      bounds.maxX = Math.max(bounds.maxX, maxX);
+      bounds.maxY = Math.max(bounds.maxY, maxY);
+    }
+  }
+  return bounds;
+}
+
+export function drawSelectionCorners(
+  ctx: CanvasRenderingContext2D,
+  bounds: SelectionBounds,
+  scale: number,
+  overlay?: TransformBoxOverlay | null,
+): void {
+  drawTransformBox(ctx, bounds, scale, overlay);
 }

@@ -115,17 +115,6 @@ export function hitTestTimelineObjectPart(
   return null;
 }
 
-/**
- * 单物件部位命中（堆叠偏移按模式：editor = 原始坐标无错位（2026-10-07 用户定），
- * gameplay = ppy stackOffset；调用方保证物件在可见窗内）。
- * 端点圈半径 = 物件半径 R（整半径端点圈，与 objectRenderer 一致）；
- * body 命中半径 = R × SLIDER_BODY_RADIUS_FACTOR（与 body 视觉等宽）。
- * 2026-10-11（用户定，取代 10-07「过了节奏点即不可选」）：传入 time 时，节点与圆圈同一规则——
- * 过了自己的节奏点后，只要还没完全消失（nodeTime + NODE_FADE_MS）都可选；完全消失后才让位给下层节点。
- * **身子在完全消失（endTime+BODY_FADE_MS，与 objectRenderer.sliderBodyAlphaAt 同步）后同样不再命中**——
- * 物件已消失的位置视为空白。
- * 不传 time = 不过滤。
- */
 export function hitTestObjectPart(
   d: DerivedObject,
   circleRadius: number,
@@ -137,11 +126,14 @@ export function hitTestObjectPart(
 ): HitPart | null {
   const obj = d.object;
   const off = mode === 'editor' ? 0 : stackOffset(d.stackHeight, circleScale);
+  const fadeMs = mode === 'gameplay' ? BODY_FADE_MS : NODE_FADE_MS;
 
   if (obj.kind === 'spinner') {
+    if (time !== undefined && time - d.endTime >= BODY_FADE_MS) return null;
     return Math.hypot(px - 256, py - 192) <= circleRadius * 2.2 ? { kind: 'whole' } : null;
   }
   if (obj.kind === 'circle') {
+    if (time !== undefined && time - d.endTime >= fadeMs) return null;
     return Math.hypot(px - obj.x - off, py - obj.y - off) <= circleRadius ? { kind: 'whole' } : null;
   }
 
@@ -149,7 +141,7 @@ export function hitTestObjectPart(
   const positions = sliderNodePositions(d);
   const spanCount = obj.spanCount;
   for (let i = 0; i <= spanCount; i++) {
-    if (time !== undefined && time - (obj.time + i * d.spanDuration) > NODE_FADE_MS) continue; // 已完全消失 → 让位给下层节点
+    if (time !== undefined && time - (obj.time + i * d.spanDuration) >= fadeMs) continue;
     const pos = positions[i];
     if (!pos) continue;
     if (Math.hypot(px - pos.x - off, py - pos.y - off) <= circleRadius) {
@@ -191,42 +183,6 @@ export function pickObjectPart(
   for (let i = visible.length - 1; i >= 0; i--) {
     const part = hitTestObjectPart(visible[i], derived.circleRadius, derived.circleScale, px, py, mode, time);
     if (part) return { objectId: visible[i].object.id, part };
-  }
-  return null;
-}
-
-/**
- * 命中已选中物件的常驻蓝虚线环（含离开可见窗或已淡出的圆圈/滑条节点，不含滑条身子与转盘）。
- * 遍历 derived.objects 正序（时间早 → 上层），与 pickObjectPart 保持同一层级顺序。
- */
-export function pickSelectedOutlinePart(
-  derived: EditorDerivedState,
-  selectedIds: ReadonlySet<string>,
-  px: number,
-  py: number,
-  mode: 'gameplay' | 'editor' = 'gameplay',
-): PartHit | null {
-  if (selectedIds.size === 0) return null;
-  const r = derived.circleRadius;
-  for (const d of derived.objects) {
-    const obj = d.object;
-    if (!selectedIds.has(obj.id) || obj.kind === 'spinner') continue;
-    const off = mode === 'editor' ? 0 : stackOffset(d.stackHeight, derived.circleScale);
-    if (obj.kind === 'circle') {
-      if (Math.hypot(px - obj.x - off, py - obj.y - off) <= r) {
-        return { objectId: obj.id, part: { kind: 'whole' } };
-      }
-      continue;
-    }
-    const positions = sliderNodePositions(d);
-    for (let j = 0; j <= obj.spanCount; j++) {
-      const pos = positions[j];
-      if (!pos) continue;
-      if (Math.hypot(px - pos.x - off, py - pos.y - off) <= r) {
-        const part: HitPart = j === 0 ? { kind: 'head' } : j === obj.spanCount ? { kind: 'tail' } : { kind: 'repeat', index: j };
-        return { objectId: obj.id, part };
-      }
-    }
   }
   return null;
 }

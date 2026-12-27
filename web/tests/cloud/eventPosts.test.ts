@@ -99,6 +99,62 @@ it('persists the QQ requirement per post through creation, edits and legacy conf
   expect((await config()).requireQq).toBe(true);
 });
 
+async function setupLegacyNotice(title = '活动说明') {
+  const f = await setup();
+  const description = '旧说明';
+  const notice = { id: 'legacy_notice', type: 'text_notice', title, description };
+  const beatmap = { id: 'legacy_beatmap', type: 'beatmap', title: '谱面投稿', description: '', required: true, allowLink: true, allowOsz: true };
+  const formSchema = { version: 1, enableReview: true, hasDeadline: false, hasLimit: true, blocks: [notice, beatmap] };
+  const post = await f.create({ featureType: 'beatmap_review', reviewConfig: { description, formSchema } });
+  const path = '/posts/' + post.id;
+  const patchDescription = async () => {
+    const res = await f.call('PATCH', path, 'admin', { editToken: post.editToken, reviewConfig: { description: '新说明' } });
+    expect(res.status).toBe(200);
+    const row = f.sqlite.prepare('SELECT description, form_schema_json FROM event_review_configs WHERE post_id=?').get(post.id)!;
+    expect(row.description).toBe('新说明');
+    return JSON.parse(String(row.form_schema_json));
+  };
+  return { ...f, path, post, formSchema, beatmap, patchDescription };
+}
+
+it('atomically removes the default legacy notice on a description-only patch', async () => {
+  const f = await setupLegacyNotice();
+  expect(await f.patchDescription()).toEqual({ ...f.formSchema, blocks: [f.beatmap] });
+});
+
+it('cleans the latest reviewer schema when the admin patches with the original article token', async () => {
+  const f = await setupLegacyNotice();
+  expect((await f.call('POST', f.path + '/review/reviewers', 'admin', { osuId: 103 })).ok).toBe(true);
+  const extra = { id: 'contact', type: 'short_text', title: '联系方式', description: '', placeholder: '', required: false, maxLength: 80 };
+  const detail = await f.call('GET', f.path, 'reviewer');
+  const { review } = await detail.json() as { review: { config: Record<string, unknown> } };
+  const put = await f.call('PUT', f.path + '/review/config', 'reviewer', {
+    ...review.config, formSchema: { ...f.formSchema, blocks: [...f.formSchema.blocks, extra] },
+  });
+  expect(put.status).toBe(200);
+  expect((await f.patchDescription()).blocks).toEqual([f.beatmap, extra]);
+});
+
+it('keeps a renamed legacy notice on a description-only patch', async () => {
+  const f = await setupLegacyNotice('截止前请备份谱面');
+  expect(await f.patchDescription()).toEqual(f.formSchema);
+});
+
+it.each(['schema', 'description'])('skips stale cleanup when the %s changes before the write batch', async field => {
+  const f = await setupLegacyNotice();
+  const batch = f.db.batch.bind(f.db);
+  const expected = field === 'schema' ? { ...f.formSchema, hasLimit: false } : f.formSchema;
+  vi.spyOn(f.db, 'batch').mockImplementationOnce(statements => {
+    if (field === 'schema') {
+      f.sqlite.prepare('UPDATE event_review_configs SET form_schema_json=? WHERE post_id=?').run(JSON.stringify(expected), f.post.id);
+    } else {
+      f.sqlite.prepare('UPDATE event_review_configs SET description=? WHERE post_id=?').run('并发修改', f.post.id);
+    }
+    return batch(statements);
+  });
+  expect(await f.patchDescription()).toEqual(expected);
+});
+
 it('rechecks QQ at archive commit and cleans up when it becomes mandatory', async () => {
   const f = await setup();
   const post = await f.create({ featureType: 'beatmap_review', reviewConfig: { requireQq: false } });

@@ -55,6 +55,7 @@ export interface TimingPointsPanelProps {
   visible: boolean;
   rows: readonly TimingPointRowLike[];
   hitObjects?: readonly TimingLinkedObjectLike[];
+  beatDivisor?: number;
   usedIndices: readonly number[];
   previewTime: number;
   getCurrentTimeMs: () => number;
@@ -213,6 +214,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
     visible,
     rows,
     hitObjects,
+    beatDivisor,
     usedIndices,
     previewTime,
     getCurrentTimeMs,
@@ -487,6 +489,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
         visible={visible && activeTab === 'analyzer'}
         rows={rows}
         hitObjects={hitObjects}
+        beatDivisor={beatDivisor}
         selectedRedRow={singleItem?.kind === 'red' ? singleItem.row : null}
         multiRedSelected={selectedItems.length > 1 && selectedItems.some((item) => item.kind === 'red')}
         getAudioBuffer={getAudioBuffer}

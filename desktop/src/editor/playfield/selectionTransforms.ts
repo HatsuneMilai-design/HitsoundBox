@@ -3,6 +3,7 @@
 // 转盘不参与空间变换；反选 = 时间区间镜像 + 滑条路径反转（段类型保留）+ New Combo 重排。
 // 纯函数模块：只产出 before/after 状态对与预览物件，写模型经 TransformObjectsCommand。
 
+import { computeSliderPath } from '../objects/sliderPath';
 import type { HitObject, PathPoint } from '../beatmap/types';
 
 export const TRANSFORM_CENTER = { x: 256, y: 192 } as const;
@@ -53,7 +54,7 @@ export function reverseSliderPoints(points: readonly PathPoint[]): PathPoint[] {
   return reversed;
 }
 
-export function snapshotTransformState(object: HitObject): TransformObjectState {
+function stateOf(object: HitObject): TransformObjectState {
   const base: TransformObjectState = { time: object.time, newCombo: object.newCombo, x: object.x, y: object.y };
   if (object.kind === 'spinner') {
     base.endTime = object.endTime;
@@ -62,29 +63,6 @@ export function snapshotTransformState(object: HitObject): TransformObjectState 
     base.pixelLength = object.pixelLength;
   }
   return base;
-}
-
-const stateOf = snapshotTransformState;
-
-/** Restore this toolbar session's spatial baseline without reverting timing, combo or hitsound edits. */
-export function buildRestoreSpatialEntries(
-  objects: readonly HitObject[],
-  baseline: ReadonlyMap<string, TransformObjectState>,
-): TransformEntry[] {
-  const entries: TransformEntry[] = [];
-  for (const object of objects) {
-    const initial = baseline.get(object.id);
-    if (!initial || object.kind === 'spinner') continue;
-    const before = stateOf(object);
-    const after = { ...before, x: initial.x, y: initial.y };
-    if (object.kind === 'slider') {
-      if (!initial.curvePoints) continue;
-      after.curvePoints = initial.curvePoints.map((point) => ({ ...point }));
-      after.pixelLength = initial.pixelLength;
-    }
-    if (!sameState(before, after)) entries.push({ id: object.id, before, after });
-  }
-  return entries;
 }
 
 function mapPoint(state: TransformObjectState, fn: (x: number, y: number) => { x: number; y: number }): TransformObjectState {
@@ -143,36 +121,82 @@ export function buildRotate90Entries(objects: readonly HitObject[], dir: 'cw' | 
   );
 }
 
-/** 任意角度旋转（度，正 = 顺时针，对话框语义）。 */
-export function buildRotateEntries(objects: readonly HitObject[], degreesClockwise: number): TransformEntry[] {
+export function buildRotateAroundEntries(
+  objects: readonly HitObject[],
+  pivot: { x: number; y: number },
+  degreesClockwise: number,
+): TransformEntry[] {
   if (!Number.isFinite(degreesClockwise)) return [];
   const theta = (degreesClockwise * Math.PI) / 180;
   const cos = Math.cos(theta);
   const sin = Math.sin(theta);
   return buildSpatialEntries(objects, (x, y) => {
-    const dx = x - TRANSFORM_CENTER.x;
-    const dy = y - TRANSFORM_CENTER.y;
+    const dx = x - pivot.x;
+    const dy = y - pivot.y;
     return {
-      x: TRANSFORM_CENTER.x + dx * cos - dy * sin,
-      y: TRANSFORM_CENTER.y + dx * sin + dy * cos,
+      x: pivot.x + dx * cos - dy * sin,
+      y: pivot.y + dx * sin + dy * cos,
     };
   });
 }
 
-/** 百分比缩放（%）：位置与 pixelLength 同比例，spanCount 不动。 */
-export function buildScaleEntries(objects: readonly HitObject[], percent: number): TransformEntry[] {
-  if (!Number.isFinite(percent) || percent < 1) return [];
-  const f = percent / 100;
+export function buildScaleXYEntries(
+  objects: readonly HitObject[],
+  pivot: { x: number; y: number },
+  sx: number,
+  sy: number,
+  formatVersion?: number,
+  snapSliderLength?: (distance: number, time: number) => number,
+): TransformEntry[] {
+  const ax = Math.abs(sx);
+  const ay = Math.abs(sy);
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || ax < 1e-4 || ay < 1e-4) return [];
   const entries: TransformEntry[] = [];
   for (const object of objects) {
     if (object.kind === 'spinner') continue;
     const before = stateOf(object);
     const after = mapPoint(before, (x, y) => ({
-      x: TRANSFORM_CENTER.x + (x - TRANSFORM_CENTER.x) * f,
-      y: TRANSFORM_CENTER.y + (y - TRANSFORM_CENTER.y) * f,
+      x: pivot.x + (x - pivot.x) * sx,
+      y: pivot.y + (y - pivot.y) * sy,
     }));
-    if (before.pixelLength != null && after.pixelLength != null) {
-      after.pixelLength = before.pixelLength * f;
+    if (before.curvePoints && after.curvePoints) {
+      const identityScale = Math.abs(ax - 1) < 1e-6 && Math.abs(ay - 1) < 1e-6;
+      if (before.pixelLength != null) {
+        let rawLength: number;
+        if (Math.abs(ax - ay) < 1e-6) {
+          rawLength = before.pixelLength * ax;
+        } else {
+          const beforePath = computeSliderPath(before.curvePoints, { expectedDistance: before.pixelLength, formatVersion });
+          if (beforePath.calculatedDistance > 1e-6 && Math.abs(before.pixelLength - beforePath.calculatedDistance) < 1e-3) {
+            const afterCalc = computeSliderPath(after.curvePoints, { formatVersion }).calculatedDistance;
+            rawLength = Math.abs(afterCalc - beforePath.calculatedDistance) < 1e-6
+              ? before.pixelLength
+              : afterCalc > 1e-6
+                ? afterCalc
+                : Math.max(1, before.pixelLength * Math.max(ax, ay));
+          } else {
+            let scaledVisible = 0;
+            for (let i = 1; i < beforePath.path.length; i++) {
+              const dx = (beforePath.path[i].x - beforePath.path[i - 1].x) * sx;
+              const dy = (beforePath.path[i].y - beforePath.path[i - 1].y) * sy;
+              scaledVisible += Math.hypot(dx, dy);
+            }
+            rawLength = scaledVisible > 1e-6
+              ? scaledVisible
+              : Math.max(1, before.pixelLength * Math.max(ax, ay));
+          }
+        }
+        const lengthChanged = !identityScale && Math.abs(rawLength - before.pixelLength) >= 1e-6;
+        after.pixelLength = snapSliderLength && lengthChanged
+          ? snapSliderLength(rawLength, object.time)
+          : rawLength;
+      } else if (snapSliderLength && !identityScale && !pointsEqual(before.curvePoints, after.curvePoints)) {
+        const beforeCalc = computeSliderPath(before.curvePoints, { formatVersion }).calculatedDistance;
+        const afterCalc = computeSliderPath(after.curvePoints, { formatVersion }).calculatedDistance;
+        if (Math.abs(afterCalc - beforeCalc) >= 1e-6) {
+          after.pixelLength = snapSliderLength(afterCalc > 1e-6 ? afterCalc : 1, object.time);
+        }
+      }
     }
     if (!sameState(before, after)) entries.push({ id: object.id, before, after });
   }

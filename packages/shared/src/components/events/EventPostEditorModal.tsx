@@ -28,6 +28,7 @@ import {
   createEmptyFormSchema,
   formSchemasEqual,
   legacyConfigToFormSchema,
+  stripDuplicateLegacyNotice,
   validateAndNormalizeFormSchema,
   type EventFormSchema,
 } from '../../lib/eventFormSchema';
@@ -90,8 +91,11 @@ function EventPostEditorModalInner({
   const [deadlineStr, setDeadlineStr] = useState(() => toDatetimeLocalValue(editingReviewConfig?.deadlineAt));
   const [maxPerUser, setMaxPerUser] = useState(() => editingReviewConfig?.maxPerUser ?? 1);
   const [isOpen, setIsOpen] = useState(() => editingReviewConfig?.isOpen ?? true);
+  const initialStrippedSchema = editingReviewConfig?.formSchema
+    ? stripDuplicateLegacyNotice(editingReviewConfig.formSchema, editingReviewConfig.description)
+    : null;
   const [formSchema, setFormSchema] = useState<EventFormSchema>(() => {
-    if (editingReviewConfig?.formSchema) return editingReviewConfig.formSchema;
+    if (initialStrippedSchema) return initialStrippedSchema;
     if (editingPost?.featureType === 'beatmap_review') {
       return legacyConfigToFormSchema(editingReviewConfig);
     }

@@ -188,7 +188,6 @@ import { TimingPointsPanel, type AddTimingOptions } from './TimingPointsPanel';
 import { beatLengthFromBpm, buildNewTimingRow, type TimingObjectTimeChange, type TimingPointRowLike } from './timing/timingPanelModel';
 import { AddSampleDialog, type AddSampleDialogState } from './AddSampleDialog';
 import { DistanceSnapPopover } from './DistanceSnapPopover';
-import { TransformPopover } from './TransformPopover';
 import { MoveObjectTimesCommand } from './timeline/objectTimeDrag';
 import {
   SOUND_ENTRY_DRAG_TYPE,
@@ -287,25 +286,12 @@ import {
   buildFlipEntries,
   buildReverseEntries,
   buildRotate90Entries,
-  buildRotateEntries,
-  buildScaleEntries,
-  cloneWithTransformState,
-  buildRestoreSpatialEntries,
-  snapshotTransformState,
-  type TransformObjectState,
   type TransformEntry,
 } from './playfield/selectionTransforms';
-import { selectionCornersEligible, selectedSpatialBounds, type SelectionBounds } from './playfield/selectionBounds';
+import type { TransformBoxOverlay } from './playfield/transformBox';
 import { visualCircleRadius } from './playfield/objectSkin';
 import { renderedCircleRadius } from './playfield/circleSize';
-import { stackOffset } from './core/stacking';
-import { decodeSliderAnchors } from './input/sliderConstruction';
-import {
-  clampNumber,
-  commitDelta,
-  type TransformDelta,
-  type TransformDraft,
-} from './playfield/transformPopoverLogic';
+import { selectionBoxCircleRadius } from './playfield/selectionBounds';
 import { loadComboNumberFont, type BitmapNumberFont } from './playfield/numberFont';
 import type { RenderMode } from './playfield/objectRenderer';
 import { coincidentNodeIndices, partToNodeIndex, type PartHit } from './playfield/sliderParts';
@@ -1119,18 +1105,6 @@ export default function EditorView() {
       window.removeEventListener('drop', onDrop);
     };
   }, []);
-  /** 四角范围与上方变换条；高频范围变化只更新局部外部 store。 */
-  const [transformPopover, setTransformPopover] = useState<{ revision: number; manual: boolean } | null>(null);
-  const [tfBoundsStore] = useState(() => createValueStore<SelectionBounds | null>(null));
-  const tfInteractingRef = useRef(false);
-  const tfDismissedRevisionRef = useRef<number | null>(null);
-  const tfBaselineRef = useRef(new Map<string, TransformObjectState>());
-  const tfGeometryKeyRef = useRef('');
-  const tfOwnPreviewRef = useRef<GeometryPreview | null>(null);
-  const tfOpenRef = useRef(false);
-  const [tfDraft, setTfDraft] = useState<TransformDraft>({ rotate: 0, scale: 100 });
-  /** 上次提交基线：胶囊每次松手提交后推进，下一次拖动按增量提交。 */
-  const tfCommittedRef = useRef<TransformDraft>({ rotate: 0, scale: 100 });
   /**
    * 2026-10-08 红 / 绿线浮窗（点击时间轴上的线标签打开；null = 关闭）。优先按行 ID 定位；旧数据无 ID 时才用类型 + 时间：
    * 改动 / 撤销把行对象换新后仍能找回同一条线。activeTimingKeyRef 同步记（时间轴逐帧读，不等 React 重渲染）。
@@ -1471,6 +1445,7 @@ export default function EditorView() {
   const divisorRef = useRef(divisor);
   useEffect(() => {
     divisorRef.current = divisor;
+    playfieldInteractionRef.current?.refreshDrag();
   }, [divisor]);
   const waveformVisibleRef = useRef(layout.timeline.waveform);
   useEffect(() => {
@@ -1599,7 +1574,6 @@ export default function EditorView() {
     if (mode === 'objects') {
       cancelPlayfieldGestureRef.current();
       if (isQuickHitsoundActive()) auditioner.stopUrl();
-      tfDismissedRevisionRef.current = null;
       setMidiOpen(false);
     } else {
       setDsPopoverOpen(false);
@@ -3461,6 +3435,7 @@ export default function EditorView() {
     if (!host) return;
     // 框选矩形（interaction onBoxChange 写入，PlayfieldCanvas 每帧读取绘制；quick = 右键加音效的粉色框）。
     let boxSelectRect: BoxSelectRect | null = null;
+    let transformBoxOverlay: TransformBoxOverlay | null = null;
     const playfield = new PlayfieldCanvas(
       host,
       derived,
@@ -3524,7 +3499,6 @@ export default function EditorView() {
           return null;
         },
         getGeometryPreview: () => geometryPreviewRef.current,
-        onSelectionBoundsChange: tfBoundsStore.set,
         getContentEndTime: getContentEnd,
         // 中央框显示谱面背景图时 canvas 透明化（DOM 层 img 在下透出）。
         getBackgroundImageVisible: () => bgUrlRef.current !== null,
@@ -3533,6 +3507,7 @@ export default function EditorView() {
         // 渲染模式（gameplay/editor），每帧读 ref（切换无需重建 canvas）。
         getRenderMode: () => renderModeRef.current,
         getBoxSelectRect: () => boxSelectRect,
+        getTransformBoxOverlay: () => transformBoxOverlay,
         getNumberFont: () => numberFontRef.current,
         getSkin: () => getCustomSkinRuntime()?.renderer ?? null,
         getLiveOverlay: () => liveSession.overlay,
@@ -3548,12 +3523,21 @@ export default function EditorView() {
       placement,
       history,
       onGeometryPreview: setGeometryPreview,
+      getPartFocus: () => partFocusRef.current,
+      getCircleRadius: () => {
+        const visualRadius = visualCircleRadius(derived.circleRadius);
+        return selectionBoxCircleRadius(visualRadius, renderedCircleRadius(visualRadius, !!getCustomSkinRuntime()?.renderer));
+      },
+      onTransformBoxOverlay: (overlay) => {
+        transformBoxOverlay = overlay;
+        playfield.invalidate();
+      },
       getPositionGrid: () => positionGridRef.current,
       getDistanceSnap: () => ({ enabled: isEffectiveDistanceSnapEnabled(), spacing: distanceSpacingRef.current }),
       onDistanceSnapDrag: (info) => {
         dragDistanceInfoRef.current = info;
       },
-      isInputBlocked: () => tfInteractingRef.current || linkImportBusyRef.current || receivedBusyRef.current || editorInputBlocked(),
+      isInputBlocked: () => linkImportBusyRef.current || receivedBusyRef.current || editorInputBlocked(),
       // 直点部位编辑：点击部位 → 选中（物件级）后写部位聚焦（与 Tab 同一写口）。
       onPartHit: doPartHit,
       getRenderMode: () => renderModeRef.current,
@@ -3748,7 +3732,7 @@ export default function EditorView() {
         resizeSliderSpanArrays(updated, spanCount);
         history.execute(new SetSliderSpanStateCommand(object, snapshotSliderSpans(updated)));
       },
-      isInputBlocked: () => tfInteractingRef.current || linkImportBusyRef.current || receivedBusyRef.current || editorInputBlocked(),
+      isInputBlocked: () => linkImportBusyRef.current || receivedBusyRef.current || editorInputBlocked(),
       getLiveOverlay: () => liveSession.overlay,
       onPointerPosition: (pos) => {
         if (!liveSession.isActive) return;
@@ -3891,6 +3875,8 @@ export default function EditorView() {
         const next = stepDivisor(divisorRef.current, -divSteps); // 上滚（deltaY<0）= 下一档（更细）
         if (next === divisorRef.current) return;
         beatmap.setEditorField('beatDivisor', next);
+        divisorRef.current = next;
+        playfieldInteractionRef.current?.refreshDrag();
         setDivisor(next);
         return;
       }
@@ -3964,162 +3950,7 @@ export default function EditorView() {
       case 'rotate-ccw':
         commitTransform('逆时针旋转 90°', buildRotate90Entries(objects, 'ccw'));
         break;
-      case 'rotate-popover':
-      case 'scale-popover':
-        openTransformPopover();
-        break;
     }
-  };
-
-  const transformGeometryKey = (objects: readonly HitObject[]) => JSON.stringify(objects
-    .filter((object) => object.kind !== 'spinner')
-    .map((object) => ({ id: object.id, x: object.x, y: object.y,
-      points: object.kind === 'slider' ? object.curvePoints : undefined,
-      length: object.kind === 'slider' ? object.pixelLength : undefined })));
-
-  /** Each selection/session starts at its current geometry; toolbar reset restores only this baseline. */
-  const startTransformSession = (manual: boolean) => {
-    const objects = selectedObjects().filter((object) => object.kind !== 'spinner');
-    if (objects.length === 0 || placement.editMode !== 'objects' || placement.isPlacing) return;
-    tfBaselineRef.current = new Map(objects.map((object) => [object.id, snapshotTransformState(object)]));
-    tfGeometryKeyRef.current = transformGeometryKey(objects);
-    tfBoundsStore.set(selectedSpatialBounds(derived.objects, selection.ids,
-      renderedCircleRadius(visualCircleRadius(derived.circleRadius), !!getCustomSkinRuntime()?.renderer),
-      derived.circleScale, renderModeRef.current));
-    tfCommittedRef.current = { rotate: 0, scale: 100 };
-    setTfDraft({ rotate: 0, scale: 100 });
-    setGeometryPreview(null);
-    setTransformPopover({ revision: selection.revision, manual });
-    tfOpenRef.current = true;
-  };
-
-  const openTransformPopover = () => {
-    if (placement.editMode !== 'objects' || placement.isPlacing) return;
-    updatePartFocus(() => null);
-    tfDismissedRevisionRef.current = null;
-    if (!tfOpenRef.current) startTransformSession(true);
-  };
-
-  /** Hiding for mode/part selection is temporary; explicit close stays closed for this selection. */
-  const hideTransformPopover = useCallback((dismiss: boolean) => {
-    if (dismiss) tfDismissedRevisionRef.current = selection.revision;
-    tfInteractingRef.current = false;
-    setTransformPopover(null);
-    tfOpenRef.current = false;
-    geometryPreviewRef.current = null;
-    tfOwnPreviewRef.current = null;
-  }, [selection]);
-  const closeTransformPopover = useCallback(() => {
-    // This Escape handler runs in capture phase: cancel canvas gestures before swallowing the event.
-    cancelPlayfieldGestureRef.current();
-    cancelTimelineGestureRef.current();
-    hideTransformPopover(true);
-  }, [hideTransformPopover]);
-
-  /**
-   * 胶囊增量 → 合并变换条目：先旋转后缩放；before 恒为物件原始状态、after 为最终状态
-   * （旋转 + 缩放同一次提交时合成一条，undo 直接回到原始位置）。
-   */
-  const buildTransformDeltaEntries = (objects: readonly HitObject[], delta: TransformDelta): TransformEntry[] => {
-    const byId = new Map(objects.map((o) => [o.id, o]));
-    const rotated = Math.abs(delta.rotateDelta) > 1e-9 ? buildRotateEntries(objects, delta.rotateDelta) : null;
-    const rotatedById = new Map((rotated ?? []).map((e) => [e.id, e]));
-    const scaled =
-      Math.abs(delta.scalePercent - 100) > 1e-9
-        ? buildScaleEntries(
-            rotated ? rotated.map((e) => cloneWithTransformState(byId.get(e.id)!, e.after)) : objects,
-            delta.scalePercent,
-          )
-        : null;
-    if (scaled) {
-      return scaled.map((se) => {
-        const re = rotatedById.get(se.id);
-        return re ? { id: se.id, before: re.before, after: se.after } : se;
-      });
-    }
-    return rotated ?? [];
-  };
-
-  // Multi-object/full-slider selections show the toolbar automatically. Same-count replacement is a new session.
-  useEffect(() => {
-    const objects = selectedObjects().filter((object) => object.kind !== 'spinner');
-    const available = editMode === 'objects' && tool === 'select' && !placementIsPlacing && objects.length > 0 && !partFocus;
-    if (!available) {
-      if (transformPopover) hideTransformPopover(false);
-      return;
-    }
-    const eligible = selectionCornersEligible(derived.objects, selection.ids, editMode, partFocus);
-    if (transformPopover) {
-      const selectionChanged = transformPopover.revision !== selection.revision;
-      const externalGeometryChanged = tfGeometryKeyRef.current !== transformGeometryKey(objects);
-      if (selectionChanged && !eligible) hideTransformPopover(false);
-      else if (selectionChanged || externalGeometryChanged) startTransformSession(transformPopover.manual && !selectionChanged);
-    } else if (eligible && tfDismissedRevisionRef.current !== selection.revision) startTransformSession(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editMode, tool, placementIsPlacing, partFocus, selectionRevision, modelVersion, transformPopover]);
-
-  /**
-   * 胶囊拖动实时预览：相对上次提交的增量（先旋转后缩放），
-   * 经共享 geometryPreviewRef 双画布下一帧生效；无净变化 / 关胶囊写回 null。
-   */
-  useEffect(() => {
-    if (!transformPopover) return;
-    const objects = selectedObjects();
-    const delta = commitDelta(tfCommittedRef.current, tfDraft);
-    if (objects.length === 0 || !delta) {
-      // Another canvas gesture may currently own the shared preview.
-      if (geometryPreviewRef.current === tfOwnPreviewRef.current) setGeometryPreview(null);
-      tfOwnPreviewRef.current = null;
-      return;
-    }
-    const entries = buildTransformDeltaEntries(objects, delta);
-    const byId = new Map(objects.map((o) => [o.id, o]));
-    const preview =
-      entries.length > 0
-        ? { objects: entries.map((e) => cloneWithTransformState(byId.get(e.id)!, e.after)) }
-        : null;
-    tfOwnPreviewRef.current = preview;
-    setGeometryPreview(preview);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transformPopover, tfDraft, selectionRevision]);
-
-  /** 胶囊提交：相对上次提交的增量为 0 不出命令；否则一步撤销并把基线推进到本次 draft。 */
-  const doConfirmTransform = (final?: TransformDraft) => {
-    if (!transformPopover || placement.editMode !== 'objects' || placement.isPlacing || transformPopover.revision !== selection.revision) return;
-    const objects = selectedObjects();
-    const draft = final ?? tfDraft;
-    const delta = commitDelta(tfCommittedRef.current, draft);
-    if (objects.length === 0 || !delta) return;
-    const entries = buildTransformDeltaEntries(objects, delta);
-    if (entries.length === 0) return;
-    const parts: string[] = [];
-    if (Math.abs(delta.rotateDelta) > 1e-9) parts.push(`旋转 ${Math.round(delta.rotateDelta)}°`);
-    if (Math.abs(delta.scalePercent - 100) > 1e-9) parts.push(`缩放 ${Math.round(delta.scalePercent)}%`);
-    tfCommittedRef.current = draft;
-    history.execute(new TransformObjectsCommand(parts.join(' + '), entries));
-    tfGeometryKeyRef.current = transformGeometryKey(selectedObjects());
-    setGeometryPreview(null);
-    setTfDraft(draft);
-  };
-
-  const resetTransformSession = () => {
-    if (!transformPopover || placement.editMode !== 'objects' || transformPopover.revision !== selection.revision) return;
-    const entries = buildRestoreSpatialEntries(selectedObjects(), tfBaselineRef.current);
-    setGeometryPreview(null);
-    if (entries.length > 0) history.execute(new TransformObjectsCommand('重置本次变换', entries));
-    tfGeometryKeyRef.current = transformGeometryKey(selectedObjects());
-    tfCommittedRef.current = { rotate: 0, scale: 100 };
-    setTfDraft({ rotate: 0, scale: 100 });
-  };
-
-  const transformAvoidAnchors = () => {
-    if (selection.size !== 1 || partFocusRef.current) return [];
-    const id = selection.ids.values().next().value;
-    const object = geometryPreviewRef.current?.objects.find((candidate) => candidate.id === id) ?? beatmap.getObject(id!);
-    if (object?.kind !== 'slider') return [];
-    const item = derived.objects.find((candidate) => candidate.object.id === id);
-    const offset = renderModeRef.current === 'editor' ? 0 : stackOffset(item?.stackHeight ?? 0, derived.circleScale);
-    return decodeSliderAnchors(object.curvePoints).map((point) => ({ x: point.x + offset, y: point.y + offset }));
   };
 
   // ---- Phase 6：hitsound 编辑动作（选中物件 / 无选中写放置默认值）----
@@ -5676,7 +5507,7 @@ export default function EditorView() {
           onCycleNodeFocus: doCycleNodeFocus,
           onTransform: doTransform,
         },
-        { isSuspended: () => !editorActiveRef.current || wheelStateRef.current.open || tfInteractingRef.current || linkImportBusyRef.current || receivedBusyRef.current || shortcutsOpenRef.current || editorInputBlocked() },
+        { isSuspended: () => !editorActiveRef.current || wheelStateRef.current.open || linkImportBusyRef.current || receivedBusyRef.current || shortcutsOpenRef.current || editorInputBlocked() },
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [beatmap, selection, history, placement, clock, shortcutManager, doToggleNewCombo],
@@ -5700,7 +5531,6 @@ export default function EditorView() {
     };
     const isWheelSuspended = () =>
       !editorActiveRef.current ||
-      tfInteractingRef.current ||
       linkImportBusyRef.current ||
       receivedBusyRef.current ||
       shortcutsOpenRef.current ||
@@ -5767,7 +5597,7 @@ export default function EditorView() {
     const onEscapeDeselect = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) return;
       if (useStore.getState().view !== 'editor') return;
-      if (tfInteractingRef.current || linkImportBusyRef.current || receivedBusyRef.current || shortcutsOpenRef.current || editorInputBlocked()) return;
+      if (linkImportBusyRef.current || receivedBusyRef.current || shortcutsOpenRef.current || editorInputBlocked()) return;
       const el = e.target as HTMLElement | null;
       if (el && isTypingTarget(el, e.key)) return;
       if (selection.size > 0) {
@@ -6286,8 +6116,6 @@ export default function EditorView() {
     'edit.flip-v': () => doTransform('flip-v'),
     'edit.rotate-cw': () => doTransform('rotate-cw'),
     'edit.rotate-ccw': () => doTransform('rotate-ccw'),
-    'edit.rotate': () => doTransform('rotate-popover'),
-    'edit.scale': () => doTransform('scale-popover'),
     'difficulty.list': () => {}, // 动态段（谱面集难度列表渲染在菜单内）
     'view.panel.sounds': () => { if (panelPlace(layout, 'sounds') === 'closed') revealPanel('sounds'); dispatchLayout({ type: 'toggle', id: 'sounds' }); },
     'view.panel.hitsound': () => { if (panelPlace(layout, 'hitsound') === 'closed') revealPanel('hitsound'); dispatchLayout({ type: 'toggle', id: 'hitsound' }); },
@@ -6343,8 +6171,6 @@ export default function EditorView() {
     'edit.flip-v': 'flip-vertical',
     'edit.rotate-cw': 'rotate-cw90',
     'edit.rotate-ccw': 'rotate-ccw90',
-    'edit.rotate': 'rotate-popover',
-    'edit.scale': 'scale-popover',
   };
 
   /** 菜单动态段：云端历史记录 / 难度列表 / 测试图列表。 */
@@ -6575,25 +6401,6 @@ export default function EditorView() {
   useModalEscape(!!importShown && importP.state !== 'closed', () => setImportReport(null));
   useModalEscape(!!exportShown && exportP.state !== 'closed', () => setExportReport(null));
   useModalEscape(!!warningsShown && warningsP.state !== 'closed', () => setWarningsDialog(null));
-  useEffect(() => {
-    if (!transformPopover) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (document.querySelector('[data-hsb-select-content], [data-bs-tracking="true"]')) return;
-      const target = e.target;
-      if (target instanceof HTMLInputElement && target.type !== 'range' && target.closest('.editor-transform-toolbar')) {
-        return;
-      }
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      cancelPlayfieldGestureRef.current();
-      cancelTimelineGestureRef.current();
-      hideTransformPopover(true);
-      if (selection.size > 0) selection.clear();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [transformPopover, hideTransformPopover, selection]);
   return (
     <div
       ref={rootRef}
@@ -7003,6 +6810,7 @@ export default function EditorView() {
               visible={panelPlace(shownLayout, 'timing') !== 'closed'}
               rows={timingRows}
               hitObjects={timingHitObjects}
+              beatDivisor={divisor}
               usedIndices={usedSampleIndices(beatmap.data.sampleFiles)}
               previewTime={beatmap.data.general.previewTime}
               getCurrentTimeMs={() => clock.currentTime}
@@ -7451,23 +7259,6 @@ export default function EditorView() {
           }}
           onConfirm={doConfirmAddSample}
           onCancel={() => replaceAddSampleDialog(null)}
-        />
-      )}
-      {transformPopover && playfieldHostRef.current && (
-        <TransformPopover
-          host={playfieldHostRef.current}
-          anchor={{ x: 256, y: 192 }}
-          boundsStore={tfBoundsStore}
-          portalTarget={rootRef.current ?? undefined}
-          draft={tfDraft}
-          onRotateChange={(v) => setTfDraft((d) => ({ ...d, rotate: clampNumber(v, -180, 180) }))}
-          onScaleChange={(v) => setTfDraft((d) => ({ ...d, scale: clampNumber(v, 10, 400) }))}
-          onRotateCommit={(v) => doConfirmTransform(v === undefined ? undefined : { rotate: clampNumber(v, -180, 180), scale: tfDraft.scale })}
-          onScaleCommit={(v) => doConfirmTransform(v === undefined ? undefined : { rotate: tfDraft.rotate, scale: clampNumber(v, 10, 400) })}
-          onClose={closeTransformPopover}
-          onReset={resetTransformSession}
-          getAvoidAnchors={transformAvoidAnchors}
-          onInteractionChange={(active) => { tfInteractingRef.current = active; }}
         />
       )}
       {dsPopoverOpen && editMode === 'objects' && (

@@ -18,7 +18,7 @@ import { renderedCircleRadius } from '@/editor/playfield/circleSize';
 import { DEFAULT_COMBO_COLOURS } from '@/editor/beatmap/combo';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
 import { createEmptyBeatmapData, type TimingPointRow } from '@/editor/beatmap/types';
-import { createCircle, createSlider } from '@/editor/objects/hitObject';
+import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
 import { EditorDerivedState } from '@/editor/playfield/derivedState';
 import {
   alphaAt,
@@ -637,7 +637,7 @@ describe('drawPlayfieldDecorations：物件完全消失后的高亮常驻', () =
 // ---------------------------------------------------------------------------
 
 describe('EditorDerivedState.visibleAt：模式分支', () => {
-  it('editor = time−preempt 起 + endTime 后 700 窗（倒序）；gameplay = preempt 窗（不变）', () => {
+  it('从预读起点开始可见，按时间倒序返回', () => {
     const { derived } = makeDerived(); // 物件 @5000，preempt=1200 → editor 起点 3800
     expect(derived.visibleAt(0, 'gameplay')).toHaveLength(0);
     expect(derived.visibleAt(3799, 'editor')).toHaveLength(0); // 可见起点之前 → 剔除
@@ -645,13 +645,17 @@ describe('EditorDerivedState.visibleAt：模式分支', () => {
     expect(near).toHaveLength(2);
     // 返回顺序为时间倒序（早物件后画 = 早物件压晚物件，osu! 哲学）。
     expect(near[0].object.time).toBeGreaterThanOrEqual(near[1].object.time);
-    // 到达后窗口统一 endTime+700（EDITOR_FADE_MS；尾圈 700ms 渐隐为最晚组件）：
-    // t=5700 → circle dd=700 恰在窗内（alpha 已 0，剔除靠 >）；t=5701 → circle 出窗、滑条仍在。
-    expect(derived.visibleAt(5700, 'editor')).toHaveLength(2);
-    expect(derived.visibleAt(5701, 'editor')).toHaveLength(1);
-    expect(derived.visibleAt(7128, 'editor')).toHaveLength(1); // 滑条 dd≈699.4 仍入窗
-    expect(derived.visibleAt(7129, 'editor')).toHaveLength(0); // 滑条出窗
-    expect(derived.visibleAt(0)).toHaveLength(0); // 缺省 = gameplay
+    expect(derived.visibleAt(5240)).toHaveLength(1);
+  });
+
+  it.each(['gameplay', 'editor'] as const)('%s 仅在淡出结束前可见', mode => {
+    const { derived } = makeDerived();
+    derived.beatmap.addObject(createSpinner({ time: 5000, endTime: 6000 }));
+    for (const d of derived.objects) {
+      const fade = mode === 'editor' && d.object.kind !== 'spinner' ? 700 : 240;
+      expect(derived.visibleAt(d.endTime + fade - 1, mode)).toContain(d);
+      expect(derived.visibleAt(d.endTime + fade, mode)).not.toContain(d);
+    }
   });
 });
 

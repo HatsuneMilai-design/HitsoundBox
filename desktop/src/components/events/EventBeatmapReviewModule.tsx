@@ -66,6 +66,7 @@ import {
   isDisplayBlock,
   isInputBlock,
   legacyConfigToFormSchema,
+  stripDuplicateLegacyNotice,
   validateAndNormalizeFormAnswers,
   validateAndNormalizeFormSchema,
   type EventFormAnswers,
@@ -256,7 +257,7 @@ export default function EventBeatmapReviewModule({
   const { config, viewer } = data;
   const hasCustomSchema = Boolean(config.formSchema);
   const effectiveSchema = useMemo(
-    () => config.formSchema ?? legacyConfigToFormSchema(config),
+    () => stripDuplicateLegacyNotice(config.formSchema ?? legacyConfigToFormSchema(config), config.description),
     [config],
   );
   const beatmapBlock = useMemo(() => getBeatmapBlock(effectiveSchema), [effectiveSchema]);
@@ -329,7 +330,12 @@ export default function EventBeatmapReviewModule({
     setCfgIsOpen(config.isOpen);
     setCfgDeadline(toDatetimeLocalValue(config.deadlineAt));
     setCfgMaxPerUser(config.maxPerUser);
-    setCfgSchema(config.formSchema ? structuredClone(config.formSchema) : legacyConfigToFormSchema(config));
+    setCfgSchema(
+      stripDuplicateLegacyNotice(
+        config.formSchema ? structuredClone(config.formSchema) : legacyConfigToFormSchema(config),
+        config.description,
+      ),
+    );
     setConfigOpen(true);
   };
 

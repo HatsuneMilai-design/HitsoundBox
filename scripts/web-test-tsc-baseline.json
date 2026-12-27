@@ -77,7 +77,6 @@
   "web/tests/editor/schedulerProduction.test.ts": 1,
   "web/tests/editor/sliderHeadNumber.test.ts": 1,
   "web/tests/editor/sliderNodeSamples.test.ts": 1,
-  "web/tests/editor/sliderParts.test.ts": 14,
   "web/tests/editor/soundEditOps.test.ts": 2,
   "web/tests/editor/soundLibraryPanel.test.ts": 8,
   "web/tests/editor/spinnerFade.test.ts": 1,

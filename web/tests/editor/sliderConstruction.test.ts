@@ -31,6 +31,27 @@ describe('创建与锚点编辑共用拍长吸附', () => {
     expect(snapSliderLength(200, 1000, controlPoints, 1.4, 4)).toBeCloseTo(175);
     expect(snapSliderLength(200, 1000, controlPoints, 1.4, 2)).toBeCloseTo(140);
   });
+
+  it('启用 minGridStep 时短于一格会向上吸附到至少一格并保留 1ms 余量与起点 SV', () => {
+    const controlPoints = new ControlPoints([timingRow(1000, 500), timingRow(1000, -50), timingRow(1400, 300)]);
+    expect(snapSliderLength(10, 1000, controlPoints, 1.4, 4, { minGridStep: true })).toBeCloseTo(70);
+    expect(snapSliderLength(139.8, 1000, new ControlPoints([timingRow(1000, 500)]), 1.4, 4, { minGridStep: true })).toBeCloseTo(140);
+    expect(snapSliderLength(10, 1000, new ControlPoints([timingRow(1000, 500)]), 1.4, 4, { minGridStep: true })).toBeCloseTo(35);
+    expect(snapSliderLength(300, 1000, controlPoints, 1.4, 4, { minGridStep: true })).toBeCloseTo(280);
+    expect(snapSliderLength(10, 1030, new ControlPoints([timingRow(1000, 500)]), 1.4, 4, { minGridStep: true })).toBeCloseTo(26.6);
+    expect(snapSliderLength(10, -1000, new ControlPoints([timingRow(1000, 500)]), 1.4, 4, { minGridStep: true })).toBeCloseTo(35);
+    const bpm175 = new ControlPoints([timingRow(1000, 60000 / 175)]);
+    expect(snapSliderLength(10, 7599, bpm175, 1.4, 4, { minGridStep: true }))
+      .toBeCloseTo(snapSliderLength(10, 1599, bpm175, 1.4, 4, { minGridStep: true }), 6);
+    const bpm140 = new ControlPoints([timingRow(1000, 60000 / 140)]);
+    expect(snapSliderLength(63, 2199, bpm140, 1.4, 4, { minGridStep: true }))
+      .toBeCloseTo(snapSliderLength(63, 1449, bpm140, 1.4, 4, { minGridStep: true }), 6);
+    expect(snapSliderLength(63, 2949, bpm140, 1.4, 4, { minGridStep: true }))
+      .toBeCloseTo(snapSliderLength(63, 1449, bpm140, 1.4, 4, { minGridStep: true }), 6);
+    const tinyTick = new ControlPoints([timingRow(1000, 0.000004)]);
+    expect(snapSliderLength(10, 1000, tinyTick, 1.4, 4, { minGridStep: true })).toBeCloseTo(35, 6);
+    expect(snapSliderLength(Number.NaN, 1000, controlPoints, 1.4, 4, { minGridStep: true })).toBeNaN();
+  });
 });
 
 describe('stable 滑条控制点编码', () => {

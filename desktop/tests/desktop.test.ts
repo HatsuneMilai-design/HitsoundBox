@@ -550,7 +550,7 @@ describe('desktop popup positioning and custom cursor capture regressions', () =
     ).toBe(true);
 
     const editorSrc = readFileSync(resolve(__dirname, '../src/editor/EditorView.tsx'), 'utf8');
-    expect(editorSrc).toContain('if (selection.size > 0) selection.clear();');
+    expect(editorSrc).toMatch(/if \(selection\.size > 0\) \{\s*e\.preventDefault\(\);\s*selection\.clear\(\);\s*\}/);
     expect(editorSrc).toContain('return false;');
   });
 });

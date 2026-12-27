@@ -13,6 +13,14 @@
 // 命中 / 框到的物件同时被选中（替换原选择；2026-10-08 用户要求），空白 / 空框不改选择；本层不写历史
 // （EditorView 按预设生成命令并写部位聚焦）。浏览器右键菜单一律阻止。
 
+import { acquireActiveDragCursor } from '../../lib/customCursors';
+import type { PartFocus } from '../hitsound/nodeFocus';
+import { padSelectionBounds, selectedGeometryBounds, selectedSpatialBounds, selectionCornersEligible } from './selectionBounds';
+import { buildRotateAroundEntries, buildScaleXYEntries, cloneWithTransformState, type TransformEntry } from './selectionTransforms';
+import {
+  computeTransformRotation, computeTransformScale, cursorForTransformHandle, flipTransformScaleHandle, hitTestTransformBox,
+  type TransformBoxOverlay, type TransformCursorKind, type TransformHandle, type TransformRect,
+} from './transformBox';
 import type { EditorClockLike } from '../core/editorClock';
 import type { EditorSelection } from '../core/selection';
 import type { HitObject, Slider } from '../beatmap/types';
@@ -27,10 +35,11 @@ import { playfieldTransform } from './PlayfieldCanvas';
 import { snapToPositionGrid, type PositionGridPrefs } from './positionGrid';
 import { computeDistanceSnapRing, findDistanceSnapAnchor, snapPointToDistanceRing } from './distanceSnap';
 import type { EditorDerivedState } from './derivedState';
-import { pickObjectPart, pickSelectedOutlinePart, type PartHit } from './sliderParts';
+import { EDITOR_FADE_MS, HIT_FADE } from './objectRenderer';
+import { pickObjectPart, sliderNodePositions, type PartHit } from './sliderParts';
 import { ObjectSnapProvider, objectSnapShape, snapObjectTranslation, snapToNearbyObject, type ObjectSnapShape } from './objectPositionSnap';
 import { type GeometryPreview, type SliderGeometry } from './geometryEditing';
-import { editedSliderGeometry, insertSliderAnchor, moveSliderAnchorGeometry, pickSliderAnchor, SetSliderGeometryCommand } from './geometryEditing';
+import { editedSliderGeometry, insertSliderAnchor, moveSliderAnchorGeometry, pickSliderAnchor, SetSliderGeometryCommand, TransformObjectsCommand } from './geometryEditing';
 
 /** 拖拽阈值（CSS px，mosu 模式：超过才算框选拖动）。 */
 const DRAG_THRESHOLD_PX = 4;
@@ -45,6 +54,9 @@ export interface PlayfieldInteractionDeps {
   getDistanceSnap?: () => { enabled: boolean; spacing: number };
   onDistanceSnapDrag?: (info: { time: number; excludeIds: ReadonlySet<string>; targetPoint: { x: number; y: number } | null } | null) => void;
   isInputBlocked?: () => boolean;
+  getPartFocus?: () => PartFocus | null;
+  getCircleRadius?: () => number;
+  onTransformBoxOverlay?: (overlay: TransformBoxOverlay | null) => void;
   onGeometryPreview?: (preview: GeometryPreview | null) => void;
   /** 部位级命中回调（选择工具点中物件时触发；wasSoleSelected = 点前是否已整选该物件）。 */
   onPartHit?: (hit: PartHit, wasSoleSelected: boolean) => void;
@@ -96,6 +108,25 @@ interface GeometryDrag {
   wasSoleSelected: boolean;
 }
 
+interface TransformBoxDrag {
+  pointerId: number;
+  start: { x: number; y: number; cssX: number; cssY: number; scale: number };
+  last: { x: number; y: number };
+  handle: TransformHandle;
+  padded: TransformRect;
+  geometry: TransformRect;
+  visualOffset: { x: number; y: number };
+  padExtentX: number;
+  padExtentY: number;
+  originals: Map<string, HitObject>;
+  entries: TransformEntry[];
+  shiftKey: boolean;
+  altKey: boolean;
+  moved: boolean;
+  cursorKind: TransformCursorKind;
+  releaseCursor: () => void;
+}
+
 interface BoxDrag {
   pointerId: number;
   startCssX: number;
@@ -117,6 +148,8 @@ export function attachPlayfieldInteraction(
   const { derived, selection, clock, placement } = deps;
   let box: BoxDrag | null = null;
   let drag: GeometryDrag | null = null;
+  let transform: TransformBoxDrag | null = null;
+  let hovered: TransformHandle | null = null;
   const beatmap = derived.beatmap;
   const objectSnapper = new ObjectSnapProvider(derived, selection);
   const objectEditing = (): boolean => placement.editMode === 'objects' && !!deps.history;
@@ -139,11 +172,34 @@ export function attachPlayfieldInteraction(
     } else deps.onBoxChange(null);
   };
 
+  const capturePointer = (e: PointerEvent): void => {
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      return;
+    }
+  };
   const releasePointer = (pointerId: number): void => {
     try { canvas.releasePointerCapture?.(pointerId); } catch { /* capture may already be released */ }
   };
+  const setHover = (handle: TransformHandle | null): void => {
+    if (hovered === handle) return;
+    hovered = handle;
+    if (canvas.dataset) {
+      if (handle) canvas.dataset.hsbCursor = cursorForTransformHandle(handle);
+      else delete canvas.dataset.hsbCursor;
+    }
+    deps.onTransformBoxOverlay?.(handle ? { hoveredHandle: handle, activeHandle: null } : null);
+  };
+
   const cancel = (): void => {
-    const pointerId = drag?.pointerId ?? box?.pointerId;
+    const pointerId = transform?.pointerId ?? drag?.pointerId ?? box?.pointerId;
+    if (transform) {
+      transform.releaseCursor();
+      transform = null;
+      deps.onTransformBoxOverlay?.(null);
+    }
+    setHover(null);
     const activeBox = box;
     drag = null;
     box = null;
@@ -165,7 +221,7 @@ export function attachPlayfieldInteraction(
     anchorIndex?: number,
     anchorOffset = 0,
   ): void => {
-    try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic events may not support capture */ }
+    capturePointer(e);
     const ids = new Set(originals.map(object => object.id));
     const snapSources = derived.objects.filter(item => ids.has(item.object.id))
       .map(item => objectSnapShape(item, derived.circleScale, mode(), derived.formatVersion));
@@ -188,11 +244,7 @@ export function attachPlayfieldInteraction(
   };
 
   const startBox = (e: PointerEvent, p: { x: number; y: number; cssX: number; cssY: number }, quick: boolean): void => {
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // 合成事件的 pointerId 可能不支持 capture
-    }
+    capturePointer(e);
     box = {
       pointerId: e.pointerId,
       startCssX: p.cssX,
@@ -213,16 +265,20 @@ export function attachPlayfieldInteraction(
     const y0 = Math.min(b.startOsu.y, b.curOsu.y);
     const y1 = Math.max(b.startOsu.y, b.curOsu.y);
     const currentMode = mode();
+    const time = clock.currentTime;
     const inRect = (x: number, y: number): boolean => x >= x0 && x <= x1 && y >= y0 && y <= y1;
     return derived
-      .visibleAt(clock.currentTime, currentMode)
+      .visibleAt(time, currentMode)
       .filter((d) => {
         const off = currentMode === 'editor' ? 0 : stackOffset(d.stackHeight, derived.circleScale);
-        if (inRect(d.object.x + off, d.object.y + off)) return true;
-        if (d.object.kind === 'slider' && d.path && d.path.path.length > 0) {
-          return d.path.path.some((pt) => inRect(pt.x + off, pt.y + off));
+        if (d.object.kind !== 'slider') return inRect(d.object.x + off, d.object.y + off);
+        if (time - d.endTime < HIT_FADE) {
+          return d.path && d.path.path.length > 0
+            ? d.path.path.some(pt => inRect(pt.x + off, pt.y + off))
+            : inRect(d.object.x + off, d.object.y + off);
         }
-        return false;
+        return sliderNodePositions(d).some((pt, i) =>
+          time - (d.object.time + i * d.spanDuration) < EDITOR_FADE_MS && inRect(pt.x + off, pt.y + off));
       })
       .map((d) => d.object.id);
   };
@@ -248,12 +304,166 @@ export function attachPlayfieldInteraction(
     deps.onQuickHitsound?.({ kind: 'part', hit });
   };
 
-  const toOsu = (e: PointerEvent | MouseEvent): { x: number; y: number; cssX: number; cssY: number } => {
+  const toOsu = (e: PointerEvent | MouseEvent): { x: number; y: number; cssX: number; cssY: number; scale: number } => {
     const rect = canvas.getBoundingClientRect();
     const cssX = e.clientX - rect.left;
     const cssY = e.clientY - rect.top;
     const { scale, ox, oy } = playfieldTransform(rect.width, rect.height);
-    return { x: (cssX - ox) / scale, y: (cssY - oy) / scale, cssX, cssY };
+    return { x: (cssX - ox) / scale, y: (cssY - oy) / scale, cssX, cssY, scale };
+  };
+
+  const pickTransform = (p: ReturnType<typeof toOsu>) => {
+    if (!deps.getCircleRadius && !deps.onTransformBoxOverlay) return null;
+    if (!selection.size || !selectionCornersEligible(derived.objects, selection.ids, placement.editMode, deps.getPartFocus?.() ?? null)) return null;
+    const bounds = selectedSpatialBounds(derived.objects, selection.ids, deps.getCircleRadius?.() ?? derived.circleRadius,
+      derived.circleScale, mode());
+    if (!bounds) return null;
+    const padded = padSelectionBounds(bounds, p.scale);
+    const handle = hitTestTransformBox(padded, p.x, p.y, p.scale);
+    return handle ? { handle, padded, rawBounds: bounds } : null;
+  };
+
+  const hoverAt = (e: PointerEvent, p: ReturnType<typeof toOsu>): TransformHandle | null => {
+    if (!objectEditing() || placement.activeTool !== 'select' || e.ctrlKey || e.metaKey || !selection.size) return null;
+    if (pickSliderAnchor(derived, selection.ids, p.x, p.y, 8 / p.scale, mode(), clock.currentTime)) return null;
+    const handle = pickTransform(p)?.handle ?? null;
+    if (handle === 'rotate' && pickObjectPart(derived, clock.currentTime, p.x, p.y, mode())) return null;
+    return handle;
+  };
+
+  const computeTransformState = (current: TransformBoxDrag): { entries: TransformEntry[]; overlay: TransformBoxOverlay } => {
+    const { handle, geometry, padded, visualOffset, padExtentX, padExtentY, start, last, altKey } = current;
+    const objects = [...current.originals.values()];
+    const overlay: TransformBoxOverlay = { hoveredHandle: null, activeHandle: handle };
+    if (handle === 'rotate') {
+      const geomPivot = { x: (geometry.minX + geometry.maxX) / 2, y: (geometry.minY + geometry.maxY) / 2 };
+      const visualPivot = { x: geomPivot.x + visualOffset.x, y: geomPivot.y + visualOffset.y };
+      const deg = computeTransformRotation(visualPivot, start, last, altKey);
+      const entries = buildRotateAroundEntries(objects, geomPivot, deg);
+      overlay.pivot = visualPivot;
+      overlay.activeRect = padded;
+      overlay.rotationDeg = deg;
+      return { entries, overlay };
+    }
+    const { pivot, sx, sy } = computeTransformScale(handle, geometry, padded,
+      last.x - start.x, last.y - start.y, current);
+    const entries = buildScaleXYEntries(
+      objects,
+      pivot,
+      sx,
+      sy,
+      derived.formatVersion,
+      (distance, time) => placement.snapSliderLength(distance, time, { minGridStep: true }),
+    );
+    const gx0 = pivot.x + (geometry.minX - pivot.x) * sx;
+    const gx1 = pivot.x + (geometry.maxX - pivot.x) * sx;
+    const gy0 = pivot.y + (geometry.minY - pivot.y) * sy;
+    const gy1 = pivot.y + (geometry.maxY - pivot.y) * sy;
+    const currentMode = mode();
+    const stackOffsetById = currentMode === 'editor' ? null : new Map(
+      derived.objects.map((item) => [item.object.id, stackOffset(item.stackHeight, derived.circleScale)]),
+    );
+    const previewById = new Map(entries.map((entry) => [entry.id, entry.after]));
+    let pMinX = Infinity;
+    let pMinY = Infinity;
+    let pMaxX = -Infinity;
+    let pMaxY = -Infinity;
+    for (const object of objects) {
+      const next = previewById.get(object.id);
+      const off = stackOffsetById?.get(object.id) ?? 0;
+      if (object.kind === 'slider') {
+        const curvePoints = next?.curvePoints ?? object.curvePoints;
+        const pixelLength = next ? next.pixelLength : object.pixelLength;
+        const path = computeSliderPath(curvePoints, {
+          expectedDistance: pixelLength ?? undefined,
+          formatVersion: derived.formatVersion,
+        });
+        if (path.path.length > 0) {
+          for (const pt of path.path) {
+            pMinX = Math.min(pMinX, pt.x + off);
+            pMinY = Math.min(pMinY, pt.y + off);
+            pMaxX = Math.max(pMaxX, pt.x + off);
+            pMaxY = Math.max(pMaxY, pt.y + off);
+          }
+          continue;
+        }
+      }
+      const x = (next?.x ?? object.x) + off;
+      const y = (next?.y ?? object.y) + off;
+      pMinX = Math.min(pMinX, x);
+      pMinY = Math.min(pMinY, y);
+      pMaxX = Math.max(pMaxX, x);
+      pMaxY = Math.max(pMaxY, y);
+    }
+    const radius = deps.getCircleRadius?.() ?? derived.circleRadius;
+    overlay.activeHandle = flipTransformScaleHandle(handle, sx < 0, sy < 0);
+    overlay.pivot = { x: pivot.x + visualOffset.x, y: pivot.y + visualOffset.y };
+    overlay.activeRect = Number.isFinite(pMinX)
+      ? padSelectionBounds({
+          minX: pMinX - radius,
+          maxX: pMaxX + radius,
+          minY: pMinY - radius,
+          maxY: pMaxY + radius,
+        }, start.scale)
+      : {
+          minX: Math.min(gx0, gx1) + visualOffset.x - padExtentX,
+          maxX: Math.max(gx0, gx1) + visualOffset.x + padExtentX,
+          minY: Math.min(gy0, gy1) + visualOffset.y - padExtentY,
+          maxY: Math.max(gy0, gy1) + visualOffset.y + padExtentY,
+        };
+    return { entries, overlay };
+  };
+
+  const previewTransform = (current: TransformBoxDrag): void => {
+    const { entries, overlay } = computeTransformState(current);
+    current.entries = entries;
+    const nextCursor = cursorForTransformHandle(overlay.activeHandle ?? current.handle);
+    if (nextCursor !== current.cursorKind) {
+      current.releaseCursor();
+      current.cursorKind = nextCursor;
+      current.releaseCursor = acquireActiveDragCursor(nextCursor, canvas.ownerDocument?.documentElement);
+    }
+    deps.onGeometryPreview?.(entries.length ? {
+      objects: entries.map(entry => cloneWithTransformState(current.originals.get(entry.id)!, entry.after)),
+    } : null);
+    deps.onTransformBoxOverlay?.(overlay);
+  };
+
+  const finishTransform = (e: PointerEvent, useEventPosition: boolean): void => {
+    if (!transform || transform.pointerId !== e.pointerId) return;
+    if (e.type === 'pointerup' && e.button !== 0 && (e.buttons & 1) !== 0) return;
+    const current = transform;
+    const canCommit = e.type !== 'pointercancel' && !blocked() && objectEditing() && placement.activeTool === 'select';
+    cancel();
+    if (!canCommit) return;
+    if (useEventPosition) {
+      const p = toOsu(e);
+      if (!current.moved && Math.hypot(p.cssX - current.start.cssX, p.cssY - current.start.cssY) >= DRAG_THRESHOLD_PX) {
+        current.moved = true;
+      }
+      if (!current.moved) {
+        if (current.handle === 'rotate') {
+          selection.clear();
+          deps.onEmptyClick?.();
+        }
+        return;
+      }
+      current.last = p;
+      if (typeof e.shiftKey === 'boolean') current.shiftKey = e.shiftKey;
+      if (typeof e.altKey === 'boolean') current.altKey = e.altKey;
+      const { entries } = computeTransformState(current);
+      if (entries.length) {
+        const label = current.handle === 'rotate' ? '旋转选区' : '缩放选区';
+        deps.history?.execute(new TransformObjectsCommand(label, entries));
+      }
+      return;
+    }
+    if (!current.moved) return;
+    const { entries } = computeTransformState(current);
+    if (entries.length) {
+      const label = current.handle === 'rotate' ? '旋转选区' : '缩放选区';
+      deps.history?.execute(new TransformObjectsCommand(label, entries));
+    }
   };
 
   const onPointerDown = (e: PointerEvent): void => {
@@ -273,7 +483,7 @@ export function attachPlayfieldInteraction(
       if (deps.isQuickHitsoundEnabled?.()) { startBox(e, p, true); return; }
       if (!objectEditing()) return;
       const scale = playfieldTransform(canvas.getBoundingClientRect().width, canvas.getBoundingClientRect().height).scale;
-      const anchor = placement.activeTool === 'select' ? pickSliderAnchor(derived, selection.ids, p.x, p.y, 8 / scale, mode()) : null;
+      const anchor = placement.activeTool === 'select' ? pickSliderAnchor(derived, selection.ids, p.x, p.y, 8 / scale, mode(), clock.currentTime) : null;
       if (anchor) {
         const anchors = decodeSliderAnchors(anchor.slider.curvePoints);
         // Removing an endpoint from the minimum path deletes the slider instead of leaving an invalid one.
@@ -309,7 +519,8 @@ export function attachPlayfieldInteraction(
     }
     const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
     if (sel && !sel.isCollapsed) sel.removeAllRanges?.();
-    if (box || drag) cancel();
+    if (box || drag || transform) cancel();
+    setHover(null);
 
     if (placement.activeTool !== 'select') {
       placement.primaryClick(p.x, p.y);
@@ -318,16 +529,11 @@ export function attachPlayfieldInteraction(
 
     const plain = !e.ctrlKey && !e.metaKey;
     const currentMode = mode();
-    let hit = pickObjectPart(derived, clock.currentTime, p.x, p.y, currentMode, plain ? selection.ids : undefined);
+    const hit = pickObjectPart(derived, clock.currentTime, p.x, p.y, currentMode, plain ? selection.ids : undefined);
     if (objectEditing()) {
-      const outlineHit = plain && selection.size > 0 && (!hit || !selection.has(hit.objectId))
-        ? pickSelectedOutlinePart(derived, selection.ids, p.x, p.y, currentMode) : null;
-      if (outlineHit) hit = outlineHit;
-      const bounds = canvas.getBoundingClientRect();
-      const anchor = outlineHit ? null : pickSliderAnchor(derived, selection.ids, p.x, p.y, 8 / playfieldTransform(bounds.width, bounds.height).scale, currentMode);
-      // 普通拖动仅编辑可见滑条的锚点；离窗后节点环拖整条，身子按空白处理。
-      if (anchor && (!plain || hit?.objectId === anchor.slider.id ||
-        derived.visibleAt(clock.currentTime, currentMode).some(d => d.object.id === anchor.slider.id))) {
+      const { scale } = p;
+      const anchor = pickSliderAnchor(derived, selection.ids, p.x, p.y, 8 / scale, currentMode, clock.currentTime);
+      if (anchor) {
         const anchors = decodeSliderAnchors(anchor.slider.curvePoints);
         if (e.ctrlKey || e.metaKey) {
           // Only internal anchors join two segments; endpoints are never red breakpoints.
@@ -340,10 +546,36 @@ export function attachPlayfieldInteraction(
         startGeometryDrag(e, p, [anchor.slider], hit, true, anchor.index, anchor.offset);
         return;
       }
+      const target = plain ? pickTransform(p) : null;
+      if (target && (target.handle !== 'rotate' || !hit)) {
+        const geometry = selectedGeometryBounds(derived.objects, selection.ids);
+        if (!geometry) return;
+        const originals = new Map<string, HitObject>();
+        for (const id of selection.ids) {
+          const object = beatmap.getObject(id);
+          if (object && object.kind !== 'spinner') originals.set(id, structuredClone(object));
+        }
+        capturePointer(e);
+        const visualOffset = {
+          x: (target.rawBounds.minX + target.rawBounds.maxX) / 2 - (geometry.minX + geometry.maxX) / 2,
+          y: (target.rawBounds.minY + target.rawBounds.maxY) / 2 - (geometry.minY + geometry.maxY) / 2,
+        };
+        const padExtentX = (target.padded.maxX - target.padded.minX - (geometry.maxX - geometry.minX)) / 2;
+        const padExtentY = (target.padded.maxY - target.padded.minY - (geometry.maxY - geometry.minY)) / 2;
+        const cursorKind = cursorForTransformHandle(target.handle);
+        transform = {
+          handle: target.handle, padded: target.padded, geometry, visualOffset, padExtentX, padExtentY,
+          originals, pointerId: e.pointerId, start: p, last: p, moved: false, entries: [],
+          shiftKey: e.shiftKey, altKey: e.altKey, cursorKind,
+          releaseCursor: acquireActiveDragCursor(cursorKind, canvas.ownerDocument?.documentElement),
+        };
+        deps.onTransformBoxOverlay?.({ activeHandle: target.handle, hoveredHandle: null, activeRect: target.padded });
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && selection.size === 1 && (!hit || selection.has(hit.objectId))) {
         const item = derived.objects.find((candidate) => selection.has(candidate.object.id));
-        if (item?.object.kind === 'slider') {
-          const offset = mode() === 'editor' ? 0 : stackOffset(item.stackHeight, derived.circleScale);
+        if (item?.object.kind === 'slider' && derived.isVisibleAt(item, clock.currentTime, currentMode)) {
+          const offset = currentMode === 'editor' ? 0 : stackOffset(item.stackHeight, derived.circleScale);
           const free = { x: p.x - offset, y: p.y - offset };
           const grid = deps.getPositionGrid?.();
           const position = grid ? snapToPositionGrid(free, grid) : free;
@@ -431,6 +663,8 @@ export function attachPlayfieldInteraction(
   };
 
   const refreshDrag = (): void => {
+    if (blocked()) { cancel(); return; }
+    if (transform?.moved) { previewTransform(transform); return; }
     if (!drag || !drag.moved || !objectEditing() || placement.activeTool !== 'select') return;
     applyDragPreview(drag.lastOsu);
   };
@@ -449,6 +683,22 @@ export function attachPlayfieldInteraction(
       return;
     }
     placement.updateCursor(p.x, p.y); // ghost 跟随（select 工具无 ghost）
+
+    if (transform) {
+      if (transform.pointerId !== e.pointerId) return;
+      if ((e.buttons & 1) === 0) { finishTransform(e, false); return; }
+      if (!transform.moved && Math.hypot(p.cssX - transform.start.cssX, p.cssY - transform.start.cssY) < DRAG_THRESHOLD_PX) return;
+      transform.moved = true;
+      transform.last = p;
+      if (typeof e.shiftKey === 'boolean') transform.shiftKey = e.shiftKey;
+      if (typeof e.altKey === 'boolean') transform.altKey = e.altKey;
+      previewTransform(transform);
+      return;
+    }
+    if (!drag && !box) {
+      setHover(hoverAt(e, p));
+      return;
+    }
 
     if (drag && drag.pointerId === e.pointerId) {
       if (!objectEditing() || placement.activeTool !== 'select') { cancel(); return; }
@@ -477,7 +727,14 @@ export function attachPlayfieldInteraction(
   };
 
   const onPointerUp = (e: PointerEvent): void => {
-    if (e.type === 'pointercancel') placement.cancel();
+    if (e.type === 'pointercancel') {
+      placement.cancel();
+      setHover(null);
+    }
+    if (transform && transform.pointerId === e.pointerId) {
+      finishTransform(e, true);
+      return;
+    }
     if (drag && drag.pointerId === e.pointerId) {
       const current = drag;
       const canCommit = e.type !== 'pointercancel' && !blocked() && objectEditing();
@@ -539,15 +796,41 @@ export function attachPlayfieldInteraction(
   };
 
   const onBlur = (): void => { cancel(); placement.cancel(); };
-  const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape') { cancel(); placement.cancel(); }
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.type === 'keydown' && event.key === 'Escape') {
+      const hadTransform = transform !== null;
+      const isBlocked = blocked();
+      cancel();
+      placement.cancel();
+      if (hadTransform && !isBlocked && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault?.();
+        selection.clear();
+      }
+      return;
+    }
+    if (!transform || (event.key !== 'Shift' && event.key !== 'Alt')) return;
+    if (event.key === 'Alt') event.preventDefault?.();
+    if (blocked()) { cancel(); return; }
+    const field = event.key === 'Shift' ? 'shiftKey' : 'altKey';
+    const pressed = event.type === 'keydown';
+    if (transform[field] === pressed) return;
+    transform[field] = pressed;
+    if (transform.moved) previewTransform(transform);
   };
+  const onLeave = (): void => setHover(null);
+  const unsubscribeSelection = selection.subscribe(() => {
+    if (transform) cancel();
+    else setHover(null);
+  });
   const onLostCapture = (): void => cancel();
   const unsubscribeBeatmap = beatmap.subscribe((event) => {
     if (event.type === 'objects-removed' && event.objects.length === 0) { cancel(); placement.cancel(); }
-    else if (drag && (event.type === 'objects-updated' || event.type === 'objects-removed')) {
-      const { targetIds } = drag;
-      if (event.objects.some(object => targetIds.has(object.id))) cancel();
+    else if (event.type === 'objects-updated' || event.type === 'objects-removed') {
+      const targets = transform?.originals ?? drag?.targetIds;
+      if (targets && event.objects.some(object => targets.has(object.id))) cancel();
+      else if (hovered && event.objects.some(object => selection.has(object.id))) setHover(null);
+    } else if (event.type === 'control-points-changed' || event.type === 'difficulty-changed') {
+      refreshDrag();
     }
   });
   let lastMode = placement.editMode;
@@ -560,12 +843,14 @@ export function attachPlayfieldInteraction(
 
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerleave', onLeave);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerUp);
   canvas.addEventListener('contextmenu', onContextMenu);
   canvas.addEventListener('lostpointercapture', onLostCapture);
   hostWindow?.addEventListener('blur', onBlur);
-  hostWindow?.addEventListener('keydown', onKeyDown);
+  hostWindow?.addEventListener('keydown', onKey);
+  hostWindow?.addEventListener('keyup', onKey);
 
   return {
     cancel,
@@ -573,15 +858,18 @@ export function attachPlayfieldInteraction(
     dispose(): void {
       cancel();
       unsubscribeBeatmap();
+      unsubscribeSelection();
       unsubscribePlacement();
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerleave', onLeave);
       canvas.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('pointercancel', onPointerUp);
       canvas.removeEventListener('contextmenu', onContextMenu);
       canvas.removeEventListener('lostpointercapture', onLostCapture);
       hostWindow?.removeEventListener('blur', onBlur);
-      hostWindow?.removeEventListener('keydown', onKeyDown);
+      hostWindow?.removeEventListener('keydown', onKey);
+      hostWindow?.removeEventListener('keyup', onKey);
     },
   };
 }

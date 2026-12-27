@@ -324,15 +324,6 @@ export function legacyConfigToFormSchema(
   config: LegacyEventConfigLike | null | undefined,
 ): EventFormSchema {
   const blocks: EventFormBlock[] = [];
-  const desc = (config?.description ?? '').trim();
-  if (desc) {
-    blocks.push({
-      id: 'legacy_notice',
-      type: 'text_notice',
-      title: '活动说明',
-      description: desc,
-    });
-  }
   const group = (config?.qqGroup ?? '').trim();
   const groupNote = (config?.qqGroupNote ?? '').trim();
   if (group) {
@@ -400,6 +391,29 @@ export function legacyConfigToFormSchema(
     hasDeadline: Boolean(config?.deadlineAt),
     hasLimit: true,
     blocks,
+  };
+}
+
+export function isDuplicateLegacyNoticeBlock(
+  block: EventFormBlock,
+  configDescription: string | null | undefined,
+): boolean {
+  if (block.type !== 'text_notice' || block.id !== 'legacy_notice' || block.title.trim() !== '活动说明') return false;
+  const topDesc = (configDescription ?? '').trim();
+  const blockDesc = block.description.trim();
+  return Boolean(topDesc) && topDesc === blockDesc;
+}
+
+export function stripDuplicateLegacyNotice(
+  schema: EventFormSchema,
+  configDescription: string | null | undefined,
+): EventFormSchema {
+  if (!schema.blocks.some((b) => isDuplicateLegacyNoticeBlock(b, configDescription))) {
+    return schema;
+  }
+  return {
+    ...schema,
+    blocks: schema.blocks.filter((b) => !isDuplicateLegacyNoticeBlock(b, configDescription)),
   };
 }
 

@@ -23,13 +23,26 @@ export function snapSliderLength(
   controlPoints: ControlPoints,
   sliderMultiplier: number,
   divisor: number,
+  options?: { minGridStep?: boolean },
 ): number {
+  if (!Number.isFinite(distance)) return distance;
   const beatSnap = (BASE_SCORING_DISTANCE * controlPoints.svAt(time) * sliderMultiplier) / divisor;
-  const tick = controlPoints.timingPointAt(time).beatLength / divisor;
+  const point = controlPoints.timingPointAt(time);
+  const tick = point.beatLength / divisor;
   if (!(beatSnap > 0) || !(tick > 0)) return distance;
   const actualEnd = time + (distance / beatSnap) * tick;
-  let snapped = controlPoints.snapTime(actualEnd, divisor, time);
-  if (snapped > actualEnd + 1) snapped -= tick;
+  let snapped = options?.minGridStep && actualEnd < 0
+    ? point.time + Math.round((actualEnd - point.time) / tick) * tick
+    : controlPoints.snapTime(actualEnd, divisor, time);
+  if (!Number.isFinite(snapped)) return distance;
+  const eps = Math.min(tick * 0.25, Math.max(1e-6, Math.abs(time) * 1e-12));
+  if (snapped > actualEnd + 1 + (options?.minGridStep ? eps : 0)) snapped -= tick;
+  if (options?.minGridStep) {
+    const minDelta = Math.min(1, tick * 0.5);
+    if (snapped < time + minDelta - eps) {
+      snapped += Math.ceil((time + minDelta - eps - snapped) / tick) * tick;
+    }
+  }
   const length = ((snapped - time) / tick) * beatSnap;
   return length > 0 && Number.isFinite(length) ? length : distance;
 }

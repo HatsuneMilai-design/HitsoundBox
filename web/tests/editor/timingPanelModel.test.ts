@@ -16,7 +16,8 @@ import {
   buildNewTimingRow, buildTimeOffsetUpdate, buildTimingListItems, buildTimingPointUpdate,
   buildToggleInheritedRow, clampBpm, clampMeter, clampSv, clampTimingSampleIndex,
   clampTimingVolume, computeTimingBatchSummary, reconcileTimingSelection,
-  buildRedLineSyncPlan, countRedLineLinkedContent, hasRedLineBoundaryConflict, isTimeInRedLineScope, mapTimeByRedLineChange,
+  buildRedLineSyncPlan, countRedLineLinkedContent, hasRedLineBoundaryConflict, isTimeInRedLineScope,
+  findEarliestGreenTimeInScope, pullBackFirstRedLineTime,
   resolveTimingRowKeys, resolveTimingSelectionClick, selectAllVisibleTimings, svFromBeatLength,
 } from '@/editor/timing/timingPanelModel';
 
@@ -358,7 +359,7 @@ describe('timing panel regressions', () => {
     const root = createRoot(div);
     const pcm = new Float32Array(48000 * 6);
     for (let i = 0; i < pcm.length; i += 24000) pcm[i] = 1;
-    const onAddTiming = vi.fn();
+    const onAddTiming = vi.fn(() => point(-251, true));
     const byId = <T extends HTMLElement = HTMLButtonElement>(id: string) =>
       div.querySelector<T>(`[data-testid="${id}"]`);
     const setInputValue = (el: HTMLInputElement, value: string) => {
@@ -368,7 +369,7 @@ describe('timing panel regressions', () => {
     try {
       act(() => root.render(createElement(TimingPointsPanel, {
         visible: true,
-        rows: [],
+        rows: [point(0, false)],
         usedIndices: [],
         previewTime: -1,
         getCurrentTimeMs: () => 0,
@@ -398,7 +399,8 @@ describe('timing panel regressions', () => {
         setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '178');
       });
       act(() => byId('ta-apply-create')!.click());
-      expect(onAddTiming).toHaveBeenCalledWith('red', 178, {
+      expect(byId('ta-action-hint')!.textContent).toContain('整拍前移');
+      expect(onAddTiming).toHaveBeenCalledWith('red', -251, {
         bpm: 140,
         preserveSv: false,
         label: '应用测速结果',
@@ -426,28 +428,144 @@ describe('red line synchronization', () => {
       .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
   });
 
-  it('counts each crossing once including rounded times and spinner ends', () => {
-    const rows = [red, point(150, false), point(200, true)];
+  it('pulls back 16 beats at 190 BPM and translates the entire first segment by -21 ms', () => {
+    const first = point(6163, true, { beatLength: 60000 / 95 });
+    const rows = [point(70000, false), point(70000, true), first, point(6163, false)];
     const objects = [
-      { ...slider, time: 150 },
-      { id: 'tail', kind: 'spinner' as const, time: 120, endTime: 150 },
-      { id: 'both', kind: 'spinner' as const, time: 160, endTime: 170 },
-      { ...slider, id: 'outside', time: 200 },
-    ];
-    expect(buildRedLineSyncPlan(rows, objects, red, { ...red, beatLength: 996 }))
-      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 4 });
+      { ...slider, time: 66163, endTime: 71000, pixelLength: 200 },
+      { id: 'c', kind: 'circle' as const, time: 6163 },
+      { ...slider, id: 'outside', time: 70000 },
+    ] as const;
+    const plan = buildRedLineSyncPlan(rows, objects, first, { ...first, time: 11195, beatLength: 60000 / 190 }, 4);
+    expect(plan).toMatchObject({
+      scope: { startTime: -Infinity, endTime: 70000 }, linkedGreenCount: 1, linkedObjectCount: 2,
+      adjustedRedTime: 6142, redPulledBack: true, deltaMs: -21, divisor: 4, hasBoundaryCrossing: false,
+    });
+    expect(plan.greenUpdates.map(u => u.after.time)).toEqual([6142]);
+    expect(plan.objectChanges).toEqual([{ id: 's', time: 66142 }, { id: 'c', time: 6142 }]);
+    expect(objects[0].pixelLength).toBe(200);
   });
 
-  it('allows content before the first red line when moved forward without crossing negative time or next red', () => {
-    const rows = [red, point(99, false), point(100, false)];
-    expect(buildRedLineSyncPlan(rows, [{ ...slider, time: 99 }], red, { ...red, time: 120 }))
+  it('is idempotent when reapplying sync or plain offset after pullback alignment', () => {
+    const beatLength = 60000 / 190;
+    const syncedRed = point(6142, true, { beatLength });
+    const syncedRows = [syncedRed, point(6142, false)];
+    const syncedObjects = [
+      { id: 'c', kind: 'circle' as const, time: 6142 },
+      { ...slider, time: 66142 },
+    ];
+    expect(pullBackFirstRedLineTime(11195, beatLength, 6142)).toBe(6142);
+    expect(buildRedLineSyncPlan(syncedRows, syncedObjects, syncedRed, { ...syncedRed, time: 11195, beatLength }, 4))
       .toMatchObject({
+        adjustedRedTime: 6142,
+        redPulledBack: true,
+        deltaMs: 0,
         hasBoundaryCrossing: false,
-        crossedCount: 0,
-        objectChanges: [{ id: 's', time: 119 }],
+        greenUpdates: [],
+        objectChanges: [],
       });
-    expect(buildRedLineSyncPlan([red, green], [slider], red, { ...red, time: 120 }))
-      .toMatchObject({ hasBoundaryCrossing: false, crossedCount: 0 });
+    const earlyRed = point(5827, true, { beatLength });
+    const earlyRows = [earlyRed, ...[6137, 6141, 6142].map(t => point(t, false, { beatLength: -50 }))];
+    expect(buildRedLineSyncPlan(earlyRows, [{ ...slider, time: 6142 }], earlyRed, { ...earlyRed, time: 11195, beatLength }, 4))
+      .toMatchObject({
+        adjustedRedTime: 5827,
+        redPulledBack: true,
+        deltaMs: 0,
+        hasBoundaryCrossing: false,
+        greenUpdates: [],
+        objectChanges: [],
+      });
+  });
+
+  it.each([6162, 6162.25])('keeps sync and plain apply consistent without oscillating for early green %s', greenTime => {
+    const beatLength = 60000 / 190;
+    const first = point(6163, true, { beatLength: 60000 / 95 });
+    const after = { ...first, time: 11195, beatLength };
+    const rows = [first, point(greenTime, false)];
+    const objects = [{ id: 'c', kind: 'circle' as const, time: 6163 }];
+    const sync1 = buildRedLineSyncPlan(rows, objects, first, after, 4);
+    expect(sync1).toMatchObject({ adjustedRedTime: 5827, deltaMs: -21, hasBoundaryCrossing: false });
+    const nextRows = [buildTimingPointUpdate(first, { time: sync1.adjustedRedTime, bpm: 190 })!.after, sync1.greenUpdates[0].after];
+    const nextObjects = [{ ...objects[0], ...sync1.objectChanges[0] }];
+    expect(buildRedLineSyncPlan(nextRows, nextObjects, nextRows[0], after, 4))
+      .toMatchObject({ adjustedRedTime: 5827, deltaMs: 0, greenUpdates: [], objectChanges: [] });
+    expect(pullBackFirstRedLineTime(11195, beatLength, findEarliestGreenTimeInScope(nextRows, nextRows[0]))).toBe(5827);
+  });
+
+  it('produces the fixed-point red line in one pass when positive shift moves the earliest green to or past offset', () => {
+    const r0 = point(0, true);
+    const plan1 = buildRedLineSyncPlan([r0, point(990, false)], [{ id: 'c', kind: 'circle', time: 990 }], r0, { ...r0, time: 1000 }, 4);
+    expect(plan1).toMatchObject({ adjustedRedTime: 1000, redPulledBack: false, deltaMs: 10, hasBoundaryCrossing: false });
+    const r1 = buildTimingPointUpdate(r0, { time: plan1.adjustedRedTime })!.after;
+    expect(buildRedLineSyncPlan([r1, plan1.greenUpdates[0].after], [{ id: 'c', kind: 'circle', time: 1000 }], r1, { ...r1, time: 1000 }, 4))
+      .toMatchObject({ adjustedRedTime: 1000, deltaMs: 0, greenUpdates: [], objectChanges: [] });
+
+    const beatLength = 60000 / 190;
+    const f = point(6163, true, { beatLength: 60000 / 95 });
+    const pA = buildRedLineSyncPlan([f, point(6141, false)], [{ id: 'c', kind: 'circle', time: 6615 }], f, { ...f, time: 11195, beatLength }, 4);
+    expect(pA.hasBoundaryCrossing).toBe(false);
+    const fNext = buildTimingPointUpdate(f, { time: pA.adjustedRedTime, bpm: 190 })!.after;
+    const gNext = pA.greenUpdates[0]?.after ?? point(6141, false);
+    const oNext = [{ id: 'c', kind: 'circle' as const, time: pA.objectChanges[0]?.time ?? 6615 }];
+    expect(buildRedLineSyncPlan([fNext, gNext], oNext, fNext, { ...fNext, time: 11195, beatLength }, 4))
+      .toMatchObject({ adjustedRedTime: pA.adjustedRedTime, deltaMs: 0, greenUpdates: [], objectChanges: [] });
+  });
+
+  it('skips snapping when grid step is at most 1 ms so fractional anchors do not drift', () => {
+    const fast = point(0, true, { beatLength: 60000 / 7500 });
+    expect(buildRedLineSyncPlan([fast, point(100.5, false)], [], fast, fast, 8))
+      .toMatchObject({ adjustedRedTime: 0, deltaMs: 0, hasBoundaryCrossing: false, greenUpdates: [], objectChanges: [] });
+  });
+
+  it('pulls back an extra beat for early greens after snapping on the offset grid', () => {
+    const rows = [red, ...[6163, 6158, 6162].map(t => point(t, false, { beatLength: -50 }))];
+    const plan = buildRedLineSyncPlan(rows, [{ ...slider, time: 6163 }], red,
+      { ...red, time: 11195, beatLength: 60000 / 190 });
+    expect(plan).toMatchObject({ adjustedRedTime: 5827, deltaMs: -21, hasBoundaryCrossing: false });
+    expect(plan.objectChanges).toEqual([{ id: 's', time: 6142 }]);
+    expect(plan.greenUpdates.map(u => u.after.time)).toEqual([6142, 6137, 6141]);
+    expect(plan.greenUpdates.every(u => u.after.beatLength === -50 && u.after.time >= plan.adjustedRedTime)).toBe(true);
+  });
+
+  it('uses only finite greens in scope and strictly pre-red greens for creation', () => {
+    const next = point(200, true);
+    const rows = [point(NaN, true), point(-Infinity, false), next, point(200, false), red, point(100, false)];
+    expect(findEarliestGreenTimeInScope(rows, red)).toBe(100);
+    expect(findEarliestGreenTimeInScope(rows, next)).toBe(200);
+    expect(findEarliestGreenTimeInScope(rows, null)).toBeNull();
+    expect(findEarliestGreenTimeInScope([...rows, point(-5, false)], null)).toBe(-5);
+    expect(findEarliestGreenTimeInScope([green, point(1, false)], null)).toBe(1);
+    expect(pullBackFirstRedLineTime(100.5, 500, 1)).toBe(-399);
+    expect(pullBackFirstRedLineTime(100.4, 500, null)).toBe(100);
+    expect(pullBackFirstRedLineTime(501, 500.4, 0.7)).toBe(-500);
+  });
+
+  it('uses the earliest green without objects, permits negative reds and handles empty content', () => {
+    const plan = buildRedLineSyncPlan([red, green, point(1, false)], [], red, { ...red, time: 120 });
+    expect(plan).toMatchObject({ adjustedRedTime: -380, redPulledBack: true, deltaMs: -6, crossedCount: 1 });
+    expect(plan.greenUpdates.map(u => u.after.time)).toEqual([97, -5]);
+    expect(buildRedLineSyncPlan([red, point(1, false)], [], red, { ...red, time: 10 }))
+      .toMatchObject({ adjustedRedTime: 10, deltaMs: 9, hasBoundaryCrossing: false });
+    expect(buildRedLineSyncPlan([red], [], red, { ...red, time: 120.6 }))
+      .toMatchObject({ adjustedRedTime: 121, redPulledBack: false, deltaMs: 0, greenUpdates: [], objectChanges: [] });
+  });
+
+  it.each([[4, 4, -50], [7.8, 8, 13], [0, 4, -50], [Infinity, 4, -50]])(
+    'snaps objects even with an unchanged red and no greens at divisor %s', (input, divisor, deltaMs) => {
+      expect(buildRedLineSyncPlan([red], [{ ...slider, time: 150 }], red, red, input))
+        .toMatchObject({ divisor, deltaMs, adjustedRedTime: 100, objectChanges: [{ id: 's', time: 150 + deltaMs }] });
+    });
+
+  it('counts each newly crossing member once, excluding the second red and its content', () => {
+    const rows = [red, point(180, false), point(200, true)];
+    const objects = [
+      { ...slider, time: 175 },
+      { id: 'tail', kind: 'spinner' as const, time: 175, endTime: 190 },
+      { id: 'both', kind: 'spinner' as const, time: 180, endTime: 195 },
+      { ...slider, id: 'outside', time: 200 },
+    ];
+    expect(buildRedLineSyncPlan(rows, objects, red, red))
+      .toMatchObject({ deltaMs: 50, hasBoundaryCrossing: true, crossedCount: 4, linkedObjectCount: 3 });
   });
 
   it('ignores floating-point BPM noise within 1e-6 so fractional green lines are not rounded', () => {
@@ -477,35 +595,32 @@ describe('red line synchronization', () => {
       .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 3 });
   });
 
-  it('rejects negative mapped object times instead of silently clamping to 0 ms', () => {
-    const r = point(100, true);
+  it('blocks new negative times, including already negative greens shifted further back', () => {
     const objects = [
-      { id: 'c1', kind: 'circle' as const, time: 110 },
-      { id: 'c2', kind: 'circle' as const, time: 150 },
-      { id: 'sp', kind: 'spinner' as const, time: 170, endTime: 190 },
+      { id: 'c', kind: 'circle' as const, time: 10 },
+      { id: 'sp', kind: 'spinner' as const, time: 15, endTime: 17 },
     ];
-    expect(buildRedLineSyncPlan([r, point(110, false)], objects, r, { ...r, time: -100 }))
-      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 3 });
+    const plan = buildRedLineSyncPlan([red, point(5, false), point(-1, false)], objects, red, { ...red, time: -20 });
+    expect(plan).toMatchObject({ deltaMs: -30, hasBoundaryCrossing: true, crossedCount: 4 });
+    expect(plan.objectChanges).toEqual([{ id: 'c', time: 0 }, { id: 'sp', time: 0, endTime: 1 }]);
+    expect(buildRedLineSyncPlan([red, point(-1, false)], [], red, { ...red, time: -1 }).hasBoundaryCrossing).toBe(false);
   });
 
-  it('rejects original cross-boundary spinner ends and slider ends crossing next red', () => {
-    const r0 = point(0, true);
-    const r2000 = point(2000, true);
-    const crossSpinner = { id: 'sp-cross', kind: 'spinner' as const, time: 1500, endTime: 2300 };
-    expect(buildRedLineSyncPlan([r0, r2000], [crossSpinner], r0, { ...r0, beatLength: 250 }))
-      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
-    const sliderObj = { id: 'sl-cross', kind: 'slider' as const, time: 1500, endTime: 1900 };
-    expect(buildRedLineSyncPlan([r0, r2000], [sliderObj], r0, { ...r0, time: 200 }))
-      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
-    const origSliderCross = { id: 'sl-orig', kind: 'slider' as const, time: 1500, endTime: 2100 };
-    expect(buildRedLineSyncPlan([r0, r2000], [origSliderCross], r0, { ...r0, beatLength: 250 }))
+  it('allows existing cross-segment tails and checks only new spinner crossings', () => {
+    const rows = [red, point(1000, true)];
+    const spin = { id: 'sp', kind: 'spinner' as const, time: 200, endTime: 1100 };
+    const objects = [spin, { ...slider, time: 300, endTime: 990 }];
+    const plan = buildRedLineSyncPlan(rows, objects, red, red);
+    expect(plan.hasBoundaryCrossing).toBe(false);
+    expect(plan.objectChanges).toEqual([{ id: 'sp', time: 225, endTime: 1125 }, { id: 's', time: 325 }]);
+    expect(buildRedLineSyncPlan(rows, [{ ...spin, endTime: 975 }], red, red))
       .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
   });
 
   it('rejects spinner minimum-duration push across next red, pre-first-red tail invasion, and NaN red time', () => {
     const start = point(0, true);
     const next = point(1000, true);
-    expect(buildRedLineSyncPlan([start, next], [{ id: 'sp', kind: 'spinner', time: 0, endTime: 1 }], start, { ...start, time: 999, beatLength: 200 }))
+    expect(buildRedLineSyncPlan([start, next], [{ id: 'sp', kind: 'spinner', time: 998, endTime: 998.2 }], start, { ...start, time: 999, beatLength: 200 }))
       .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
     const prev = point(100, true);
     const second = point(2000, true);
@@ -515,23 +630,11 @@ describe('red line synchronization', () => {
       .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
   });
 
-  it.each([
-    [120, 500, 123], [100, 250, 102], [120, 250, 122],
-  ])('maps coincident content with offset %i and beat length %i', (time, beatLength, expected) => {
-    const plan = buildRedLineSyncPlan([red, green], [slider], red, { ...red, time, beatLength });
-    expect(plan.greenUpdates.map(update => update.after.time)).toEqual([expected]);
-    expect(plan.objectChanges).toEqual([{ id: 's', time: expected }]);
-  });
-
-  it('includes content before the first red and rejects negative mapped spinner times', () => {
-    const spinner = { id: 'spin', kind: 'spinner' as const, time: 50, endTime: 51 };
-    const plan = buildRedLineSyncPlan([point(-Infinity, true), { ...red }, red, point(50, false)],
-      [spinner], red, { ...red, time: -10, beatLength: 1 });
-    expect(plan.scope).toEqual({ startTime: -Infinity, endTime: Infinity });
-    expect(plan.greenUpdates[0].after.time).toBe(-10);
-    expect(plan.hasBoundaryCrossing).toBe(true);
-    expect(plan.crossedCount).toBe(2); // 1 for co-located duplicate red + 1 for negative spinner
-    expect(plan.objectChanges).toEqual([{ id: 'spin', time: 0, endTime: 1 }]);
+  it('keeps fractional green times and includes objects before the first red', () => {
+    const plan = buildRedLineSyncPlan([red, point(49.5, false)], [{ ...slider, time: 50 }], red, red);
+    expect(plan.adjustedRedTime).toBe(-400);
+    expect(plan.greenUpdates[0].after.time).toBe(99.5);
+    expect(plan.objectChanges).toEqual([{ id: 's', time: 100 }]);
   });
 
   it('counts unchanged members and isolates edits to the original half-open interval', () => {
@@ -543,17 +646,14 @@ describe('red line synchronization', () => {
     });
     const plan = buildRedLineSyncPlan(rows, objects, red, { ...red, beatLength: 250 });
     expect([plan.linkedGreenCount, plan.linkedObjectCount]).toEqual([2, 2]);
-    expect(plan.greenUpdates.map(update => update.before.time)).toEqual([103]);
-    expect(plan.objectChanges).toEqual([{ id: '103', time: 102 }]);
+    expect(plan.greenUpdates).toEqual([]);
+    expect(plan.objectChanges).toEqual([]);
   });
 
-  it.each([Infinity, -Infinity, NaN])('handles non-finite input %s', bad => {
-    expect(mapTimeByRedLineChange(bad, red, red)).toBe(0);
+  it.each([Infinity, -Infinity, NaN])('excludes non-finite times %s', bad => {
     expect(isTimeInRedLineScope(bad, { startTime: -Infinity, endTime: Infinity })).toBe(false);
-    for (const invalid of [{ time: bad }, { beatLength: bad }, { beatLength: 0 }, { beatLength: -1 }]) {
-      expect(mapTimeByRedLineChange(33, { ...red, ...invalid }, red)).toBe(33);
-      expect(mapTimeByRedLineChange(33, red, { ...red, ...invalid })).toBe(33);
-    }
+    expect(buildRedLineSyncPlan([red, point(bad, false)], [{ ...slider, time: bad }], red, red))
+      .toMatchObject({ linkedGreenCount: 0, linkedObjectCount: 0, deltaMs: 0 });
   });
 
   it('undoes and redoes the red, green and object edits as one transaction', () => {
@@ -568,8 +668,11 @@ describe('red line synchronization', () => {
     ];
     const model = new EditorBeatmap(data);
     const history = new EditorHistory(model);
-    const after = buildTimingPointUpdate(red, { time: 200, bpm: 240 })!.after;
-    const plan = buildRedLineSyncPlan(model.controlPoints.rows, model.objects, red, after);
+    const target = model.controlPoints.rows[0];
+    const plan = buildRedLineSyncPlan(model.controlPoints.rows, model.objects, target,
+      { ...target, time: 200, beatLength: 250 });
+    expect(plan).toMatchObject({ hasBoundaryCrossing: false, adjustedRedTime: -50, deltaMs: -28 });
+    const after = buildTimingPointUpdate(target, { time: plan.adjustedRedTime, bpm: 240 })!.after;
     const snapshot = () => ({
       rows: model.controlPoints.rows.map(row => ({ ...row })),
       times: model.objects.map(obj => obj.kind === 'spinner' ? [obj.id, obj.time, obj.endTime] : [obj.id, obj.time]),
@@ -581,8 +684,8 @@ describe('red line synchronization', () => {
       new MoveObjectTimesCommand(model, plan.objectChanges),
     ]);
     const applied = snapshot();
-    expect(applied.rows).toEqual([after, buildTimingPointUpdate(before.rows[1], { time: 202 })!.after]);
-    expect(applied.times).toEqual([['c', 202], ['s', 205, 225]]);
+    expect(applied.rows).toEqual([after, buildTimingPointUpdate(before.rows[1], { time: 75 })!.after]);
+    expect(applied.times).toEqual([['c', 75], ['s', 82, 122]]);
     history.undo();
     expect(snapshot()).toEqual(before);
     expect(history.canUndo).toBe(false);
@@ -602,7 +705,7 @@ describe('red line synchronization', () => {
     const otherGreenRow = point(1200, false, { beatLength: -80 });
     const hitObjects = [
       { id: 'c1', kind: 'circle' as const, time: 300 },
-      { id: 'spin1', kind: 'spinner' as const, time: 400, endTime: 600 },
+      { id: 'spin1', kind: 'spinner' as const, time: 400, endTime: 970 },
       { id: 'outside', kind: 'circle' as const, time: 1100 },
     ];
     const onUpdateTimings = vi.fn();
@@ -618,6 +721,7 @@ describe('red line synchronization', () => {
         visible: true,
         rows: [redRow, greenRow, otherRedRow, otherGreenRow],
         hitObjects,
+        beatDivisor: 8,
         usedIndices: [],
         previewTime: -1,
         getCurrentTimeMs: () => 0,
@@ -653,10 +757,11 @@ describe('red line synchronization', () => {
       expect(updates1[0].after.time).toBe(150);
       expect(updates1[0].after.beatLength).toBe(250);
       expect(updates1[1].before).toBe(greenRow);
-      expect(updates1[1].after.time).toBe(250);
+      expect(updates1[1].after.time).toBe(306);
+      expect(byId('ta-action-hint').textContent).toContain('1/8');
       expect(objChanges1).toEqual([
-        { id: 'c1', time: 250 },
-        { id: 'spin1', time: 300, endTime: 400 },
+        { id: 'c1', time: 306 },
+        { id: 'spin1', time: 406, endTime: 976 },
       ]);
 
       act(() => byId('ta-apply-update').click());
@@ -669,11 +774,10 @@ describe('red line synchronization', () => {
       expect(updates2[0].after.beatLength).toBe(250);
       expect(objChanges2).toBeUndefined();
 
-      // Only the spinner tail crosses the next red (150 + 500 * 2).
-      act(() => setInputValue(byId<HTMLInputElement>('ta-result-bpm'), '60'));
+      act(() => setInputValue(byId<HTMLInputElement>('ta-result-bpm'), '30'));
       act(() => byId('ta-apply-update-sync').click());
       expect(onUpdateTimings).toHaveBeenCalledTimes(2);
-      expect(div.textContent).toMatch(/越界.*仅更新当前红线.*相邻红线/);
+      expect(div.textContent).toMatch(/1 项变为负时间或越过相邻红线.*仅更新当前红线.*相邻红线/);
       act(() => byId('ta-apply-update').click());
       expect(onUpdateTimings).toHaveBeenCalledTimes(3);
       expect(onUpdateTimings.mock.calls[2][0]).toHaveLength(1);
@@ -755,7 +859,7 @@ describe('red line synchronization', () => {
     const green1 = point(300, false, { id: 'g1', beatLength: -50 });
     const red2 = point(1000, true, { id: 'r2', beatLength: 400 });
     const objects = [{ id: 'c1', kind: 'circle' as const, time: 300 }];
-    let currentRows: TimingPointRow[] = [red1, green1, red2];
+    let currentRows: TimingPointRow[] = [red1, red2];
     const onUpdateTimings = vi.fn<
       (
         updates: readonly { before: TimingPointRow; after: TimingPointRow }[],
@@ -835,16 +939,20 @@ describe('red line synchronization', () => {
       expect(byId('ta-action-hint')!.textContent).toMatch(/跨越或重叠相邻红线/);
 
       // #10 plain apply followed by sync still aligns green & object.
-      act(() => setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '150'));
+      currentRows = [red1, green1, red2];
+      act(() => render(0));
+      act(() => setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '900'));
       act(() => byId('ta-apply-update')!.click());
       expect(onUpdateTimings).toHaveBeenCalledTimes(1);
+      expect(currentRows[0].time).toBe(150);
+      expect(byId('ta-action-hint')!.textContent).toContain('整拍前移');
       act(() => render(0));
       act(() => byId('ta-apply-update-sync')!.click());
       expect(onUpdateTimings).toHaveBeenCalledTimes(2);
       const [followUpdates, , followObjects] = onUpdateTimings.mock.calls[1];
       expect(followUpdates).toHaveLength(1);
-      expect(followUpdates[0].after.time).toBe(250);
-      expect(followObjects).toEqual([{ id: 'c1', time: 250 }]);
+      expect(followUpdates[0].after.time).toBe(275);
+      expect(followObjects).toEqual([{ id: 'c1', time: 275 }]);
 
       // P2-3 multi-selecting multiple non-first red lines also blocks applying whole-song Offset.
       const red3 = point(2000, true, { id: 'r3', beatLength: 400 });
@@ -865,7 +973,7 @@ describe('red line synchronization', () => {
     }
   });
 
-  it('keeps original baseline when editing after plain apply and rejects mismatched row ID', async () => {
+  it('aligns current objects after plain apply and when the red already matches', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const div = document.createElement('div');
     const root = createRoot(div);
@@ -934,18 +1042,16 @@ describe('red line synchronization', () => {
       ];
       act(() => render());
 
-      // P1-1: edit offset to 160 after plain apply, then sync -> must map from original 100/120 (300 -> 260, not 310).
       act(() => setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '160'));
       act(() => byId('ta-apply-update-sync')!.click());
       expect(onUpdateTimings).toHaveBeenCalledTimes(2);
       const [updates, , objChanges] = onUpdateTimings.mock.calls[1];
       expect(updates[0].after.time).toBe(160);
       expect(objChanges).toEqual([
-        { id: 'c1', time: 260 },
-        { id: 'sl1', time: 310 },
+        { id: 'c1', time: 285 },
+        { id: 'sl1', time: 385 },
       ]);
 
-      // P1-2: plain apply on r1, then swap row to r-other with identical time/beatLength -> sync must not reuse r1 baseline.
       act(() => setInputValue(byId<HTMLInputElement>('ta-result-offset')!, '170'));
       act(() => byId('ta-apply-update')!.click());
       expect(onUpdateTimings).toHaveBeenCalledTimes(3);
@@ -953,8 +1059,15 @@ describe('red line synchronization', () => {
       currentRows = [rOther, nextRed];
       act(() => render());
       act(() => byId('ta-apply-update-sync')!.click());
-      expect(onUpdateTimings).toHaveBeenCalledTimes(3);
-      expect(byId('ta-action-hint')!.textContent).toMatch(/一致/);
+      expect(onUpdateTimings).toHaveBeenCalledTimes(4);
+      expect(onUpdateTimings.mock.calls[3]).toEqual([[], '应用测速结果', [
+        { id: 'c1', time: 295 }, { id: 'sl1', time: 395 },
+      ]]);
+      objects = objects.map(o => ({ ...o, time: o.time - 5 }));
+      act(() => render());
+      act(() => byId('ta-apply-update-sync')!.click());
+      expect(onUpdateTimings).toHaveBeenCalledTimes(4);
+      expect(byId('ta-action-hint')!.textContent).toBe('当前红线与时间轴已对齐，无需修改。');
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();

@@ -42,16 +42,17 @@ describe('编辑器帮助内容', () => {
     ]);
   });
 
-  it('胶囊拖动物件时实时跟随及换边，仅旋转／缩放调整期间固定', () => {
+  it('选区变换帮助说明自由变换框并移除旧悬浮胶囊与 Ctrl+Shift+R/S', () => {
     const items = section('transforms').items;
-    const corners = items.find(i => i.term === '四角选区')!.desc;
-    expect(corners).toContain('拖动物件时');
-    expect(corners).toContain('实时跟随选区移动');
-    expect(corners).toContain('随空间位置自动换边');
-    for (const key of ['Ctrl+Shift+R', 'Ctrl+Shift+S']) {
-      const description = items.find(i => i.keys?.includes(key))!.desc;
-      expect(description).toContain('调整中胶囊固定，结束后重新定位');
+    const box = items.find(i => i.term === '自由变换框')!.desc;
+    for (const word of ['中性白细实线变换框', '8 个控制点', 'Alt', 'Shift', '5°', '一步撤销']) {
+      expect(box).toContain(word);
     }
+    expect(box).not.toContain('15°');
+    expect(box).not.toContain('琥珀金');
+    expect(sectionText('transforms')).not.toContain('Ctrl+Shift+R');
+    expect(sectionText('transforms')).not.toContain('Ctrl+Shift+S');
+    expect(sectionText('transforms')).not.toContain('悬浮胶囊');
   });
 
   it('90°旋转使用 Ctrl+<／Ctrl+>，说明逗号／句号键无需 Shift', () => {

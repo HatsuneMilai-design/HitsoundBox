@@ -7,6 +7,8 @@ import { stackOffset } from '@/editor/core/stacking';
 import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
 import { EditorDerivedState } from '@/editor/playfield/derivedState';
 import { applyGeometryPreview, type GeometryPreview } from '@/editor/playfield/geometryEditing';
+import * as renderer from '@/editor/playfield/objectRenderer';
+import * as boundsRenderer from '@/editor/playfield/selectionBounds';
 import { PlayfieldCanvas } from '@/editor/playfield/PlayfieldCanvas';
 import { visualCircleRadius } from '@/editor/playfield/objectSkin';
 import { renderedCircleRadius } from '@/editor/playfield/circleSize';
@@ -15,7 +17,9 @@ import { DEFAULT_SKIN_CONFIG } from '@/editor/skin/types';
 import {
   drawSelectionCorners,
   padSelectionBounds,
+  selectedGeometryBounds,
   selectedSpatialBounds,
+  selectionBoxCircleRadius,
   selectionCornersEligible,
 } from '@/editor/playfield/selectionBounds';
 
@@ -131,50 +135,145 @@ describe('四角显示与恒定尺寸', () => {
     expect((padded.maxY - raw.maxY) * scale).toBeCloseTo(12);
   });
 
-  it('绘制只有四个独立 ∟，每腿 20 CSSpx／蓝线 2 CSSpx，无连接框或填充', () => {
-    const scale = 2;
-    const paths: { x: number; y: number }[][] = [];
-    const strokes: { width: number; style: string }[] = [];
-    const ctx = {
-      lineWidth: 0, strokeStyle: '', globalAlpha: 1, lineCap: '', lineJoin: '',
-      save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), setLineDash: vi.fn(),
-      moveTo: (x: number, y: number) => paths.push([{ x, y }]),
-      lineTo: (x: number, y: number) => paths.at(-1)!.push({ x, y }),
-      stroke: () => strokes.push({ width: ctx.lineWidth, style: ctx.strokeStyle }),
-      fill: vi.fn(), rect: vi.fn(), strokeRect: vi.fn(), closePath: vi.fn(),
-    };
-    drawSelectionCorners(ctx as unknown as CanvasRenderingContext2D,
-      { minX: 100, minY: 100, maxX: 300, maxY: 200 }, scale);
-    expect(paths).toHaveLength(4);
-    for (const path of paths) {
-      expect(path).toHaveLength(3);
-      expect(Math.hypot(path[1].x - path[0].x, path[1].y - path[0].y) * scale).toBe(20);
-      expect(Math.hypot(path[2].x - path[1].x, path[2].y - path[1].y) * scale).toBe(20);
-    }
-    expect(strokes).toEqual([{ width: 2.5, style: 'rgba(12,17,27,0.8)' }, { width: 1, style: '#66ccff' }]);
-    expect(ctx.fill).not.toHaveBeenCalled();
-    expect(ctx.rect).not.toHaveBeenCalled();
-    expect(ctx.strokeRect).not.toHaveBeenCalled();
-    expect(ctx.closePath).not.toHaveBeenCalled();
+  it('几何范围使用截短路径，不含半径、堆叠、未选物件或转盘', () => {
+    const model = fixture([line('short', 50), circle('other', 400, 350),
+      createSpinner({ id: 'spin', time: 2000, endTime: 3000 })]);
+    model.derived.objects[0].stackHeight = 3;
+    expect(selectedGeometryBounds(model.derived.objects, new Set(['short', 'spin'])))
+      .toEqual({ minX: 100, minY: 100, maxX: 150, maxY: 100 });
+    expect(selectedGeometryBounds(model.derived.objects, new Set(['spin']))).toBeNull();
   });
 
-  it('窄屏上的极小选区仍保留直角间隙，不因 20px 固定腿长连成边框', () => {
-    const paths: { x: number; y: number }[][] = [];
-    const ctx = { save() {}, restore() {}, beginPath() {}, setLineDash() {}, stroke() {},
-      moveTo: (x: number, y: number) => paths.push([{ x, y }]),
-      lineTo: (x: number, y: number) => paths.at(-1)!.push({ x, y }) };
-    // 4px rendered object + 24px total padding = 28px side, below two ordinary 20px legs.
-    drawSelectionCorners(ctx as unknown as CanvasRenderingContext2D,
-      { minX: 100, minY: 100, maxX: 110, maxY: 110 }, 0.4);
-    const [topLeft, topRight, bottomLeft] = paths;
-    expect(topRight[0].x - topLeft[2].x).toBeGreaterThan(0);
-    expect(bottomLeft[0].y - topLeft[0].y).toBeGreaterThan(0);
-    expect((topLeft[2].x - topLeft[1].x) * 0.4).toBeCloseTo(28 / 3);
+  it('selectionBoxCircleRadius 覆盖默认与自定义皮肤的蓝虚线环外沿', () => {
+    const visualRadius = 30;
+    const expectedRingOuter = visualRadius * renderer.SELECTION_RING.radiusFactor + renderer.SELECTION_RING.lineWidth / 2;
+    const defaultRendered = renderedCircleRadius(visualRadius, false);
+    const customRendered = renderedCircleRadius(visualRadius, true);
+    expect(selectionBoxCircleRadius(visualRadius, defaultRendered)).toBe(Math.max(defaultRendered, expectedRingOuter));
+    expect(selectionBoxCircleRadius(visualRadius, customRendered)).toBe(expectedRingOuter);
+    expect(selectionBoxCircleRadius(visualRadius, defaultRendered)).toBeGreaterThanOrEqual(expectedRingOuter);
+  });
+
+  function drawing() {
+    const paths: number[][][] = [];
+    const strokes: [string, number][] = [];
+    const roundRects: [number, number, number, number, number][] = [];
+    const ctx = {
+      strokeStyle: '', fillStyle: '', lineWidth: 0,
+      save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), setLineDash: vi.fn(),
+      moveTo: (x: number, y: number) => paths.push([[x, y]]),
+      lineTo: (x: number, y: number) => paths.at(-1)!.push([x, y]),
+      stroke: () => strokes.push([ctx.strokeStyle, ctx.lineWidth]),
+      fillRect: vi.fn(), strokeRect: vi.fn(), translate: vi.fn(), rotate: vi.fn(),
+      roundRect: vi.fn((x: number, y: number, w: number, h: number, r: number) => { roundRects.push([x, y, w, h, r]); }),
+      arc: vi.fn(), fill: vi.fn(), fillText: vi.fn(),
+    };
+    return { ctx, context: ctx as unknown as CanvasRenderingContext2D, paths, strokes, roundRects };
+  }
+
+  const bounds = { minX: 100, minY: 100, maxX: 300, maxY: 200 };
+
+  it('中性白细实线框、无 L 角标、圆角方角点与胶囊边中点手柄', () => {
+    const { ctx, context, paths, strokes, roundRects } = drawing();
+    drawSelectionCorners(context, bounds, 2);
+    expect(ctx.setLineDash.mock.calls).toEqual([[[]]]);
+    expect(paths).toEqual([[[94, 94], [306, 94], [306, 206], [94, 206], [94, 94]]]);
+    expect(strokes).toContainEqual(['rgba(8, 10, 18, 0.48)', 1.5]);
+    expect(strokes).toContainEqual(['rgba(255, 255, 255, 0.88)', 0.625]);
+    expect(roundRects.map(([, , w, h, r]) => [w, h, r])).toEqual([
+      ...Array(4).fill([3.75, 3.75, 1]),
+      [7, 2, 1],
+      [7, 2, 1],
+      [2, 7, 1],
+      [2, 7, 1],
+    ]);
+  });
+
+  it.each([[3, 3, 4], [3, 4, 6], [4, 4, 8]])('极小框 %s × %s 在边长不足 28 CSSpx 时隐藏中点并避开角点热区', (w, h, count) => {
+    const { ctx, context, roundRects } = drawing();
+    drawSelectionCorners(context, { ...bounds, maxX: 100 + w, maxY: 100 + h }, 1);
+    expect(ctx.roundRect).toHaveBeenCalledTimes(count);
+    const minX = 100 - 12;
+    const maxX = 100 + w + 12;
+    const minY = 100 - 12;
+    const maxY = 100 + h + 12;
+    for (const [rx, ry, rw, rh] of roundRects.slice(4)) {
+      if (rw > rh) {
+        expect(rx).toBeGreaterThanOrEqual(minX + 11 - 1e-6);
+        expect(rx + rw).toBeLessThanOrEqual(maxX - 11 + 1e-6);
+      } else {
+        expect(ry).toBeGreaterThanOrEqual(minY + 11 - 1e-6);
+        expect(ry + rh).toBeLessThanOrEqual(maxY - 11 + 1e-6);
+      }
+    }
+  });
+
+  it('悬停边与角点时纯白高亮并放大手柄', () => {
+    const { strokes, roundRects, context } = drawing();
+    drawSelectionCorners(context, bounds, 1, { hoveredHandle: 'n', activeHandle: null });
+    expect(strokes).toContainEqual(['rgba(255, 255, 255, 0.28)', 5]);
+    expect(strokes).toContainEqual(['#ffffff', 2]);
+    expect(roundRects[4].slice(2, 5)).toEqual([16, 5, 2.5]);
+
+    const corner = drawing();
+    drawSelectionCorners(corner.context, bounds, 1, { hoveredHandle: 'nw', activeHandle: null });
+    expect(corner.strokes).toContainEqual(['rgba(255, 255, 255, 0.28)', 5.5]);
+    expect(corner.roundRects[0].slice(2, 5)).toEqual([9.5, 9.5, 2]);
+  });
+
+  it('旋转原框、激活内衬与轴心准星，不绘制读数胶囊', () => {
+    const { ctx, context, paths } = drawing();
+    drawSelectionCorners(context, bounds, 1, { activeHandle: 'rotate', hoveredHandle: null,
+      pivot: { x: 150, y: 150 }, activeRect: { ...bounds, maxX: 200 }, rotationDeg: 90 });
+    expect(ctx.translate.mock.calls).toEqual([[150, 150], [-150, -150]]);
+    expect(ctx.rotate).toHaveBeenCalledWith(Math.PI / 2);
+    expect(ctx.fillRect).toHaveBeenCalledWith(100, 100, 100, 100);
+    expect(paths[0][1]).toEqual([200, 100]);
+    expect(paths.slice(-2)).toEqual([[[144.5, 150], [155.5, 150]], [[150, 144.5], [150, 155.5]]]);
+    expect(ctx.arc).toHaveBeenCalledWith(150, 150, 2.25, 0, Math.PI * 2);
+    expect(ctx.restore).toHaveBeenCalledOnce();
+    expect(ctx.fillText).not.toHaveBeenCalled();
   });
 });
 
 describe('画布向浮动工具条共享当前范围', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('选择工具绘制当前悬停覆盖层，放置工具隐藏变换框', () => {
+    const { beatmap, derived } = fixture([circle('a', 100, 100), circle('b', 200, 200)]);
+    const selection = new EditorSelection(beatmap);
+    selection.setRange(['a', 'b']);
+    const ctx = { setTransform: vi.fn(), clearRect: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn() };
+    const host = { clientWidth: 800, clientHeight: 600, appendChild: vi.fn() };
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('document', { createElement: () => ({ style: {}, parentElement: host, getContext: () => ctx, remove: vi.fn() }) });
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('requestAnimationFrame', vi.fn());
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.spyOn(renderer, 'drawDerivedObject').mockImplementation(() => {});
+    vi.spyOn(renderer, 'drawPlayfieldDecorations').mockImplementation(() => {});
+    const draw = vi.spyOn(boundsRenderer, 'drawSelectionCorners').mockImplementation(() => {});
+    const overlay = { hoveredHandle: 'n' as const, activeHandle: null };
+    let placing = false;
+    const canvas = new PlayfieldCanvas(host as unknown as HTMLElement, derived, new EditorClock(), {}, {
+      selection, getEditMode: () => 'objects', getTransformBoxOverlay: () => overlay,
+      ghostProvider: () => placing ? { kind: 'circle', x: 50, y: 50, time: 100, valid: true, newCombo: false } : null,
+    });
+    try {
+      canvas['frameSignature']();
+      canvas['render']();
+      expect(draw).toHaveBeenCalledWith(ctx, expect.any(Object), expect.any(Number), overlay);
+      placing = true;
+      canvas['frameSignature']();
+      canvas['render']();
+      expect(draw).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+      canvas.dispose();
+      selection.dispose();
+      derived.dispose();
+    }
+  });
 
   it('暂停时选区及 preview 下一帧同步；相同范围不反复发布', () => {
     let frame: FrameRequestCallback | null = null;
@@ -188,46 +287,47 @@ describe('画布向浮动工具条共享当前范围', () => {
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
     const { beatmap, derived } = fixture([circle('a', 100, 100)]);
     const selection = new EditorSelection(beatmap);
-    const publish = vi.fn();
     let preview: GeometryPreview | null = null;
+    let hovered = false;
     let skin: CustomSkinRenderer | null = null;
     const canvas = new PlayfieldCanvas(host as unknown as HTMLElement, derived, new EditorClock(), {}, {
       selection, getRenderMode: () => 'editor', getEditMode: () => 'objects',
-      getGeometryPreview: () => preview, onSelectionBoundsChange: publish,
+      getGeometryPreview: () => preview,
       getSkin: () => skin,
+      getTransformBoxOverlay: () => hovered ? { hoveredHandle: 'n', activeHandle: null } : null,
     });
     const tick = () => (frame as unknown as FrameRequestCallback)(0);
     tick();
-    expect(publish).toHaveBeenLastCalledWith(null);
+    expect(canvas['selectionBounds']).toBeNull();
+    const signature = canvas['frameSignature']();
+    hovered = true;
+    expect(canvas['frameSignature']()).not.toBe(signature);
     selection.select('a');
     tick();
     const visualRadius = visualCircleRadius(derived.circleRadius);
-    const radius = renderedCircleRadius(visualRadius);
-    expect(publish).toHaveBeenLastCalledWith({ minX: 100 - radius, minY: 100 - radius,
+    const radius = selectionBoxCircleRadius(visualRadius, renderedCircleRadius(visualRadius, false));
+    expect(canvas['selectionBounds']).toEqual({ minX: 100 - radius, minY: 100 - radius,
       maxX: 100 + radius, maxY: 100 + radius });
-    tick();
-    tick();
-    expect(publish).toHaveBeenCalledTimes(2);
     preview = { objects: [circle('a', 180, 160)] };
     tick();
-    expect(publish).toHaveBeenLastCalledWith({ minX: 180 - radius, minY: 160 - radius,
+    expect(canvas['selectionBounds']).toEqual({ minX: 180 - radius, minY: 160 - radius,
       maxX: 180 + radius, maxY: 160 + radius });
-    tick();
-    expect(publish).toHaveBeenCalledTimes(3);
     preview = null;
     tick();
-    expect(publish).toHaveBeenCalledTimes(4);
+    expect(canvas['selectionBounds']).toEqual({ minX: 100 - radius, minY: 100 - radius,
+      maxX: 100 + radius, maxY: 100 + radius });
     skin = new CustomSkinRenderer({}, DEFAULT_SKIN_CONFIG);
     tick();
-    expect(publish).toHaveBeenLastCalledWith({ minX: 100 - visualRadius, minY: 100 - visualRadius,
-      maxX: 100 + visualRadius, maxY: 100 + visualRadius });
+    const customRadius = selectionBoxCircleRadius(visualRadius, renderedCircleRadius(visualRadius, true));
+    expect(canvas['selectionBounds']).toEqual({ minX: 100 - customRadius, minY: 100 - customRadius,
+      maxX: 100 + customRadius, maxY: 100 + customRadius });
     skin = null;
     tick();
-    expect(publish).toHaveBeenLastCalledWith({ minX: 100 - radius, minY: 100 - radius,
+    expect(canvas['selectionBounds']).toEqual({ minX: 100 - radius, minY: 100 - radius,
       maxX: 100 + radius, maxY: 100 + radius });
     selection.clear();
     tick();
-    expect(publish).toHaveBeenLastCalledWith(null);
+    expect(canvas['selectionBounds']).toBeNull();
     canvas.dispose();
     selection.dispose();
     derived.dispose();

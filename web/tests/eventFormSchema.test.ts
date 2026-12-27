@@ -3,10 +3,13 @@ import {
   EVENT_FORM_MAX_BLOCKS,
   createBeatmapReviewTemplate,
   createBlock,
+  createEmptyFormSchema,
   createSignupFormTemplate,
   deriveFormSubmissionTitle,
   exportSubmissionsToCsv,
+  isDuplicateLegacyNoticeBlock,
   legacyConfigToFormSchema,
+  stripDuplicateLegacyNotice,
   validateAndNormalizeFormAnswers,
   validateAndNormalizeFormSchema,
 } from '../src/lib/eventFormSchema';
@@ -24,11 +27,48 @@ describe('eventFormSchema', () => {
     expect(schema.enableReview).toBe(true);
     expect(schema.hasDeadline).toBe(true);
     expect(schema.hasLimit).toBe(true);
-    expect(schema.blocks.some((b) => b.type === 'text_notice' && b.description === '旧规则说明')).toBe(true);
+    expect(schema.blocks.some((b) => b.type === 'text_notice')).toBe(false);
     expect(schema.blocks.some((b) => b.type === 'info_card' && b.content === '876806164' && b.copyable)).toBe(true);
     expect(schema.blocks.some((b) => b.type === 'beatmap' && b.allowLink && b.allowOsz)).toBe(true);
     expect(schema.blocks.some((b) => b.type === 'checkbox_confirm' && b.required)).toBe(true);
     expect(schema.blocks.some((b) => b.type === 'short_text' && b.required)).toBe(true);
+    expect(schema.blocks.some((b) => b.type === 'long_text' && !b.required)).toBe(true);
+  });
+
+  const legacyNotice = { ...createBlock('text_notice', 'legacy_notice'), title: '活动说明', description: ' 旧规则说明 ' };
+  const customNotice = { ...legacyNotice, id: 'custom_notice' };
+
+  it('strips only the matching legacy notice after trimming both descriptions', () => {
+    const schema = { ...createEmptyFormSchema(), blocks: [legacyNotice, customNotice] };
+    const description = '\n旧规则说明\t';
+    expect(isDuplicateLegacyNoticeBlock(legacyNotice, description)).toBe(true);
+    expect(isDuplicateLegacyNoticeBlock(customNotice, description)).toBe(false);
+    const result = stripDuplicateLegacyNotice(schema, description);
+    expect(result).not.toBe(schema);
+    expect(result.blocks).toEqual([customNotice]);
+    expect(schema.blocks).toEqual([legacyNotice, customNotice]);
+  });
+
+  it.each(['截止前请备份谱面', '', '  '])('preserves a legacy notice with edited title %j', title => {
+    const notice = { ...legacyNotice, title };
+    const schema = { ...createEmptyFormSchema(), blocks: [notice] };
+    expect.soft(isDuplicateLegacyNoticeBlock(notice, '旧规则说明')).toBe(false);
+    expect(stripDuplicateLegacyNotice(schema, '旧规则说明')).toBe(schema);
+    expect(schema.blocks[0]).toBe(notice);
+  });
+
+  it.each(['', '  ', null, undefined, '其他规则'])('keeps the original schema for description %j', description => {
+    const schema = { ...createEmptyFormSchema(), blocks: [legacyNotice] };
+    expect(isDuplicateLegacyNoticeBlock(legacyNotice, description)).toBe(false);
+    expect(stripDuplicateLegacyNotice(schema, description)).toBe(schema);
+  });
+
+  it('keeps blank notices, user notices and other block types even when the text matches', () => {
+    const blank = { ...legacyNotice, description: ' ' };
+    expect(isDuplicateLegacyNoticeBlock(blank, '')).toBe(false);
+    const card = { ...createBlock('info_card', 'legacy_notice'), description: '旧规则说明' };
+    const schema = { ...createEmptyFormSchema(), blocks: [customNotice, card] };
+    expect(stripDuplicateLegacyNotice(schema, '旧规则说明')).toBe(schema);
   });
 
   it('validates schema constraints and rejects invalid configurations', () => {

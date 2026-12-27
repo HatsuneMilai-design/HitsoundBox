@@ -14,15 +14,12 @@
 
 export type ShortcutCategory = '播放' | '音效' | '编辑' | '工具' | '视图';
 
-/** 选区变换种类（stable 作曲菜单：反选 / 翻转 / 旋转 / 缩放；后两者开悬浮胶囊）。 */
 export type TransformKind =
   | 'reverse'
   | 'flip-h'
   | 'flip-v'
   | 'rotate-cw'
-  | 'rotate-ccw'
-  | 'rotate-popover'
-  | 'scale-popover';
+  | 'rotate-ccw';
 
 /** 面板分组显示顺序。 */
 export const SHORTCUT_CATEGORY_ORDER: readonly ShortcutCategory[] = ['播放', '音效', '编辑', '工具', '视图'];
@@ -127,14 +124,11 @@ export const SHORTCUT_ACTIONS: readonly ShortcutActionDef[] = [
   { id: 'duplicate', label: '复制放置（Duplicate）', keywords: 'duplicate clone 复制放置', category: '编辑', defaults: [{ key: 'd', ctrl: true }] },
   { id: 'delete', label: '删除选中', keywords: 'delete backspace 删除', category: '编辑', defaults: [{ key: 'Delete' }, { key: 'Backspace' }], repeatable: true },
   { id: 'cancel', label: '取消 / 清除选择', keywords: 'cancel escape esc 取消', category: '编辑', defaults: [{ key: 'Escape' }] },
-  // 选区变换（ppy stable 作曲菜单，2026-10-14）：反选 / 翻转 / 90° 旋转 / 悬浮胶囊旋转与缩放。
   { id: 'reverse-selection', label: '反选（时间镜像 + 滑条路径反转）', keywords: 'reverse 反选 mirror 镜像 时间', category: '编辑', defaults: [{ key: 'g', ctrl: true }] },
   { id: 'flip-horizontal', label: '左右翻转', keywords: 'flip horizontal mirror 左右 翻转', category: '编辑', defaults: [{ key: 'h', ctrl: true }] },
   { id: 'flip-vertical', label: '上下翻转', keywords: 'flip vertical mirror 上下 翻转', category: '编辑', defaults: [{ key: 'j', ctrl: true }] },
   { id: 'rotate-cw90', label: '顺时针旋转 90°', keywords: 'rotate clockwise 90 顺时针 旋转', category: '编辑', defaults: [{ key: '>', ctrl: true }] },
   { id: 'rotate-ccw90', label: '逆时针旋转 90°', keywords: 'rotate counterclockwise ccw 逆时针 旋转', category: '编辑', defaults: [{ key: '<', ctrl: true }] },
-  { id: 'rotate-popover', label: '旋转（悬浮胶囊）', keywords: 'rotate popover angle 旋转 角度 滑块', category: '编辑', defaults: [{ key: 'r', ctrl: true, shift: true }] },
-  { id: 'scale-popover', label: '缩放（悬浮胶囊）', keywords: 'scale popover percent 缩放 百分比 滑块', category: '编辑', defaults: [{ key: 's', ctrl: true, shift: true }] },
   // ---- 工具 ----（2026-10-07 只留选择；圈/滑条/转盘放置工具已删）
   { id: 'tool-select', label: '工具：选择（Select）', keywords: 'tool select 选择', category: '工具', defaults: [{ key: '1' }] },
   { id: 'tool-circle', label: '物件模式：圆圈（Circle）', keywords: 'tool circle 圆圈 物件', category: '工具', defaults: [{ key: '2' }] },
@@ -518,7 +512,6 @@ export interface EditorShortcutHandlers {
    * 返回 false = 未处理（无单选滑条）→ 不 preventDefault，保留 Tab 原生焦点语义。
    */
   onCycleNodeFocus?: (dir: 1 | -1) => boolean | void;
-  /** 选区变换（stable 作曲菜单）：反选 / 翻转 / 旋转 / 缩放（后两者弹对话框）。 */
   onTransform?: (kind: TransformKind) => void;
 }
 
@@ -632,10 +625,6 @@ function dispatch(actionId: string, handlers: EditorShortcutHandlers): (() => bo
       return handlers.onTransform ? () => handlers.onTransform!('rotate-cw') : undefined;
     case 'rotate-ccw90':
       return handlers.onTransform ? () => handlers.onTransform!('rotate-ccw') : undefined;
-    case 'rotate-popover':
-      return handlers.onTransform ? () => handlers.onTransform!('rotate-popover') : undefined;
-    case 'scale-popover':
-      return handlers.onTransform ? () => handlers.onTransform!('scale-popover') : undefined;
     default:
       return undefined;
   }

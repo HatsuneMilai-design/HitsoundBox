@@ -26,7 +26,8 @@ import { drawDistanceSnapOverlay, type DistanceSnapOverlay } from './distanceSna
 import { SliderBodyCache } from './sliderBody';
 import { SelectionRingSprites } from './selectionRingSprite';
 import { applyGeometryPreview, type GeometryPreview } from './geometryEditing';
-import { drawSelectionCorners, selectedSpatialBounds, selectionCornersEligible, type SelectionBounds } from './selectionBounds';
+import { transformBoxOverlaySignature, type TransformBoxOverlay } from './transformBox';
+import { drawSelectionCorners, selectedSpatialBounds, selectionBoxCircleRadius, selectionCornersEligible, type SelectionBounds } from './selectionBounds';
 import { collectOffscreenObjectIds, isPointOffscreen, isPolylineOffscreen, SliderOffscreenHighlighter } from './offscreenHighlight';
 import { drawPlayfieldLiveOverlay, type LiveCanvasOverlaySource } from '../live/liveCanvasOverlay';
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH, playfieldTransform } from './playfieldRect';
@@ -47,11 +48,8 @@ export interface PlayfieldCanvasOptions {
   getEditMode?: () => EditorEditMode;
   getPositionGrid?: () => PositionGridPrefs;
   getDistanceSnapOverlay?: () => DistanceSnapOverlay | null;
+  getTransformBoxOverlay?: () => TransformBoxOverlay | null;
   getGeometryPreview?: () => GeometryPreview | null;
-  /** Unpadded body bounds in osu! coordinates; includes preview and render-mode stacking.
-   * Published only when changed, including single-circle/manual-toolbar selections.
-   */
-  onSelectionBoundsChange?: (bounds: SelectionBounds | null) => void;
   /** 内容末尾（自动暂停 = 末尾 + 700ms 淡出窗）。缺省 = 末物件 endTime。 */
   getContentEndTime?: () => number;
   /**
@@ -204,18 +202,15 @@ export class PlayfieldCanvas {
     const signature = [selection?.revision ?? 0, this.derived.revision, this.previewVersion, mode,
       editMode, partFocusSignature(partFocus), this.options.getSkin?.()?.revision ?? 0].join('|');
     if (signature === this.selectionBoundsInputs) return;
-    const first = this.selectionBoundsInputs === '';
     this.selectionBoundsInputs = signature;
     const objects = this.previewObjects ?? this.derived.objects;
+    const visualRadius = visualCircleRadius(this.derived.circleRadius);
+    const renderedRadius = renderedCircleRadius(visualRadius, !!this.options.getSkin?.());
     const next = selection ? selectedSpatialBounds(objects, selection.ids,
-      renderedCircleRadius(visualCircleRadius(this.derived.circleRadius), !!this.options.getSkin?.()),
+      selectionBoxCircleRadius(visualRadius, renderedRadius),
       this.derived.circleScale, mode) : null;
     this.selectionCornersVisible = !!selection && selectionCornersEligible(objects, selection.ids, editMode, partFocus);
-    const previous = this.selectionBounds;
-    const changed = previous?.minX !== next?.minX || previous?.minY !== next?.minY ||
-      previous?.maxX !== next?.maxX || previous?.maxY !== next?.maxY;
     this.selectionBounds = next;
-    if (first || changed) this.options.onSelectionBoundsChange?.(next);
   }
 
   constructor(
@@ -408,6 +403,7 @@ export class PlayfieldCanvas {
       o.getSkin?.()?.revision ?? 0,
       o.selection?.revision ?? 0,
       this.derived.revision,
+      transformBoxOverlaySignature(o.getTransformBoxOverlay?.() ?? null),
       partFocusSignature(o.getPartFocus?.() ?? null),
       boxSelectRectSignature(o.getBoxSelectRect?.()),
       ghostSignature(o.ghostProvider?.() ?? null),
@@ -540,7 +536,9 @@ export class PlayfieldCanvas {
       }
     }
 
-    if (this.selectionCornersVisible && this.selectionBounds) drawSelectionCorners(ctx, this.selectionBounds, scale);
+    if (!ghost && this.selectionCornersVisible && this.selectionBounds) {
+      drawSelectionCorners(ctx, this.selectionBounds, scale, this.options.getTransformBoxOverlay?.() ?? null);
+    }
 
     // 框选矩形（2026-10-06 新增）：选择工具空白拖动时实时显示范围（蓝 12% 填充 + 70% 描边）。
     const boxRect = this.options.getBoxSelectRect?.() ?? null;

@@ -2,7 +2,7 @@
 import type { EditorBeatmap } from '../beatmap/editorBeatmap';
 import type { HitObject, PathPoint, Slider } from '../beatmap/types';
 import { canApplyObjectTime, getSlider, objectTimeKeys, outcome, sameValue, SliderSpanEdit, type EditorCommand, type SpanState } from '../history/commands';
-import { classifyNewSliderPath, decodeSliderAnchors, encodeSliderAnchors, sliderAnchorPointIndices, type SliderAnchor } from '../input/sliderConstruction';
+import { decodeSliderAnchors, encodeSliderAnchors, sliderAnchorPointIndices, type SliderAnchor } from '../input/sliderConstruction';
 import { stackOffset } from '../core/stacking';
 import { sliderVelocityAt } from '../objects/hitObject';
 import { generateSliderEventsFor } from '../objects/sliderEvents';
@@ -60,17 +60,27 @@ export class SetSliderGeometryCommand implements EditorCommand {
   }
 }
 
-/** Editing an imported path keeps its family unless the edit makes that family impossible. */
+function isCollinearOvershoot(a: SliderAnchor, b: SliderAnchor, c: SliderAnchor): boolean {
+  const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  if (Math.abs(cross) > 1e-3) return false;
+  return (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) < 0;
+}
+
 export function editedSliderGeometry(slider: Slider, anchors: readonly SliderAnchor[]): SliderGeometry {
+  const beforeAnchors = decodeSliderAnchors(slider.curvePoints);
+  const hasInternalRed = anchors.some((anchor, index) => index > 0 && index < anchors.length - 1 && anchor.red);
+  if (!hasInternalRed && beforeAnchors.length === 2 && anchors.length === 3) {
+    const nextType = isCollinearOvershoot(anchors[0], anchors[1], anchors[2]) ? 'L' : 'P';
+    return { curvePoints: encodeSliderAnchors(anchors, nextType), pixelLength: slider.pixelLength };
+  }
   // Imported lazer mixed paths have per-segment types. Structural edits must not flatten
   // unrelated P/C/L segments into one Bezier just because their starts look like red handles.
   if (slider.curvePoints.slice(1).some((point) => point.type !== undefined)) {
     return { curvePoints: editMixedPath(slider.curvePoints, anchors), pixelLength: slider.pixelLength };
   }
   let type = slider.curvePoints[0]?.type ?? 'B';
-  if (anchors.some((anchor, index) => index > 0 && index < anchors.length - 1 && anchor.red)) type = 'B';
-  else if (type === 'L' && decodeSliderAnchors(slider.curvePoints).length === 2 && anchors.length > 2) type = classifyNewSliderPath(anchors);
-  else if (type === 'P' && anchors.length !== 3) type = 'B';
+  if (hasInternalRed || (type === 'L' && beforeAnchors.length === 2 && anchors.length > 3)) type = 'B';
+  else if (type === 'P' && anchors.length !== 3) type = anchors.length <= 2 ? 'L' : 'B';
   const curvePoints = encodeSliderAnchors(anchors, type);
   // The input layer applies the current beat snap to this new path before committing.
   return { curvePoints, pixelLength: slider.pixelLength };
@@ -130,7 +140,6 @@ export interface AnchorHit {
   offset: number;
 }
 
-/** Only one selected slider exposes handles; they remain editable with its selection outline. */
 export function pickSliderAnchor(
   derived: EditorDerivedState,
   selectedIds: ReadonlySet<string>,
@@ -138,10 +147,12 @@ export function pickSliderAnchor(
   y: number,
   radius: number,
   mode: 'gameplay' | 'editor',
+  time: number,
 ): AnchorHit | null {
   if (selectedIds.size !== 1) return null;
   const item = derived.objects.find((candidate) => selectedIds.has(candidate.object.id));
   if (!item || item.object.kind !== 'slider') return null;
+  if (!derived.isVisibleAt(item, time, mode)) return null;
   const offset = mode === 'editor' ? 0 : stackOffset(item.stackHeight, derived.circleScale);
   const anchors = decodeSliderAnchors(item.object.curvePoints);
   let result: AnchorHit | null = null;

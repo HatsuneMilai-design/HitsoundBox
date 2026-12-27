@@ -489,14 +489,12 @@ describe('gameplay：节点各自爆炸（无大球）+ 两层同步缩放渐隐
 });
 
 // ---------------------------------------------------------------------------
-// 5. visibleAt：editor 全物件窗口统一 endTime + EDITOR_FADE_MS(700)
-// ---------------------------------------------------------------------------
-
-describe('EditorDerivedState.visibleAt：editor 窗口统一 700', () => {
-  it('L 形 fixture：窗口 = endTime+700（尾圈 700 渐隐为最晚组件）', () => {
+describe('EditorDerivedState.visibleAt：滑条尾节点淡出边界', () => {
+  it.each(['editor', 'gameplay'] as const)('%s 在尾节点完全消失时出窗', mode => {
     const { derived } = makeDerived();
-    expect(derived.visibleAt(TAIL.time + EDITOR_FADE_MS, 'editor')).toHaveLength(1); // dd=700 边界仍入窗
-    expect(derived.visibleAt(TAIL.time + EDITOR_FADE_MS + 1, 'editor')).toHaveLength(0);
+    const fade = mode === 'editor' ? EDITOR_FADE_MS : HIT_FADE;
+    expect(derived.visibleAt(TAIL.time + fade - 1, mode)).toHaveLength(1);
+    expect(derived.visibleAt(TAIL.time + fade, mode)).toHaveLength(0);
   });
 
   it('短 span fixture 同样 = endTime+700（折返 700 渐隐不超窗）', () => {

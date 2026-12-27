@@ -7,7 +7,7 @@ import { ControlPoints } from '@/editor/beatmap/controlPoints';
 import { sliderVelocityAt } from '@/editor/objects/hitObject';
 import { generateGridTicks, snapTimeWithinSegment } from '@/editor/timeline/grid';
 import { timingMarkerLabels } from '@/editor/timeline/timingMarkers';
-import { mapTimeByRedLineChange } from '@/editor/timing/timingPanelModel';
+import { buildRedLineSyncPlan, pullBackFirstRedLineTime } from '@/editor/timing/timingPanelModel';
 
 const red = { time: 0, beatLength: 500, meter: 4, sampleSet: 'normal' as const, sampleIndex: 0,
   volume: 70, uninherited: true, effects: 0 };
@@ -24,15 +24,32 @@ it.each([0, -1, NaN, Infinity, Number.MIN_VALUE])('keeps malformed red beatLengt
   expect(Number.isFinite(snapTimeWithinSegment(123, row, 4))).toBe(true);
   expect(generateGridTicks(0, 1000, [row], 4)).toEqual([]);
   expect(cp.rows[0].beatLength).toBe(beatLength);
+  expect(pullBackFirstRedLineTime(100.4, beatLength, 10)).toBe(100);
+  const green = { ...red, time: 10, uninherited: false, beatLength: -100 };
+  const plan = buildRedLineSyncPlan([red, green, { ...red, time: 500 }],
+    [{ id: 'c', kind: 'circle', time: 20 }], red, { ...row, time: 100.4 }, NaN);
+  const tiny = beatLength === Number.MIN_VALUE;
+  expect(plan).toEqual({
+    scope: { startTime: -Infinity, endTime: 500 }, linkedGreenCount: 1, linkedObjectCount: 1,
+    adjustedRedTime: tiny ? 100 : 0, redPulledBack: false, divisor: 4, deltaMs: 0,
+    hasBoundaryCrossing: !tiny, crossedCount: tiny ? 0 : 1, greenUpdates: [], objectChanges: [],
+  });
 });
 
-it('rejects unusable snap steps and overflowing timing remaps', () => {
+it('rejects unusable snap steps and non-finite offsets', () => {
   const cp = new ControlPoints([red]);
   for (const div of [0, Infinity, NaN]) {
     expect(cp.snapTime(321, div)).toBe(321);
     expect(snapTimeWithinSegment(321, red, div)).toBe(321);
   }
-  expect(mapTimeByRedLineChange(100, { ...red, beatLength: Number.MIN_VALUE }, red)).toBe(100);
+  for (const time of [NaN, Infinity, -Infinity]) {
+    expect(pullBackFirstRedLineTime(time, 500, 0)).toBe(0);
+    expect(pullBackFirstRedLineTime(100.6, 500, time)).toBe(101);
+    expect(buildRedLineSyncPlan([red], [], red, { ...red, time })).toMatchObject({
+      hasBoundaryCrossing: true, crossedCount: 1, adjustedRedTime: 0, deltaMs: 0,
+      redPulledBack: false, greenUpdates: [], objectChanges: [],
+    });
+  }
   expect(generateGridTicks(100, 100, [{ ...red, time: NaN }], 4)).toEqual([]);
 });
 

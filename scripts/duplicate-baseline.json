@@ -62,8 +62,6 @@
   "editor/SongSetupDialog.tsx",
   "editor/SoundLibraryPanel.css",
   "editor/TimingPointPopover.tsx",
-  "editor/TransformPopover.css",
-  "editor/TransformPopover.tsx",
   "editor/audio/demoTrack.ts",
   "editor/audio/outputBus.ts",
   "editor/audio/timeStretch.ts",

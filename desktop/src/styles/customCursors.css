@@ -100,6 +100,30 @@ html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"]) :where(
   cursor: nesw-resize !important;
 }
 
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"]) [data-hsb-cursor="rotate"] {
+  cursor: var(--hsb-cursor-rotate, grab) !important;
+}
+
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"]) [data-hsb-cursor="ew-resize"] {
+  cursor: ew-resize !important;
+}
+
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"]) [data-hsb-cursor="ns-resize"] {
+  cursor: ns-resize !important;
+}
+
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"]) [data-hsb-cursor="nwse-resize"] {
+  cursor: nwse-resize !important;
+}
+
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"]) [data-hsb-cursor="nesw-resize"] {
+  cursor: nesw-resize !important;
+}
+
+html:not([data-custom-cursor="true"]) [data-hsb-cursor="rotate"] {
+  cursor: var(--hsb-cursor-rotate, grab) !important;
+}
+
 html[data-custom-cursor="true"] :where(
   .editor-panel-header,
   .cursor-grab,
@@ -203,6 +227,10 @@ html[data-custom-drag-cursor="true"] :where(
   cursor: var(--hsb-cursor-nesw, nesw-resize) !important;
 }
 
+html[data-custom-drag-cursor="true"] [data-hsb-cursor="rotate"] {
+  cursor: var(--hsb-cursor-rotate, grab) !important;
+}
+
 /* ── 3. Active global drag cursor lock (highest priority while dragging) ────────────────────── */
 html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="ew-resize"],
 html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="ew-resize"] * {
@@ -222,6 +250,11 @@ html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="nwse-resize"] * {
 html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="nesw-resize"],
 html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="nesw-resize"] * {
   cursor: var(--hsb-cursor-nesw-active, nesw-resize) !important;
+}
+
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="rotate"],
+html[data-custom-drag-cursor="true"][data-hsb-drag-cursor="rotate"] * {
+  cursor: var(--hsb-cursor-rotate-active, grabbing) !important;
 }
 
 html[data-custom-cursor="true"][data-hsb-drag-cursor="grab"],
@@ -252,6 +285,36 @@ html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-d
 html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nesw-resize"],
 html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nesw-resize"] * {
   cursor: nesw-resize !important;
+}
+
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="rotate"],
+html[data-custom-cursor="true"]:not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="rotate"] * {
+  cursor: var(--hsb-cursor-rotate-active, grabbing) !important;
+}
+
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="ew-resize"],
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="ew-resize"] * {
+  cursor: ew-resize !important;
+}
+
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="ns-resize"],
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="ns-resize"] * {
+  cursor: ns-resize !important;
+}
+
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nwse-resize"],
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nwse-resize"] * {
+  cursor: nwse-resize !important;
+}
+
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nesw-resize"],
+html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"])[data-hsb-drag-cursor="nesw-resize"] * {
+  cursor: nesw-resize !important;
+}
+
+html:not([data-custom-cursor="true"])[data-hsb-drag-cursor="rotate"],
+html:not([data-custom-cursor="true"])[data-hsb-drag-cursor="rotate"] * {
+  cursor: var(--hsb-cursor-rotate-active, grabbing) !important;
 }
 
 html:not([data-custom-cursor="true"])[data-hsb-drag-cursor="grab"],

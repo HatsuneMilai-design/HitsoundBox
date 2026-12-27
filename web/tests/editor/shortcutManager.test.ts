@@ -103,8 +103,6 @@ const EXPECTED_ACTION_IDS = [
   'flip-vertical',
   'rotate-cw90',
   'rotate-ccw90',
-  'rotate-popover',
-  'scale-popover',
 ];
 
 describe('动作注册表', () => {
@@ -349,14 +347,14 @@ describe('matchEvent（默认绑定驱动，迁移自原 matchShortcut 语义）
     expect(m.matchEvent(key('ArrowDown', { ctrl: true }))).toBeNull();
   });
 
-  it('选区变换：Ctrl+G/H/J、Ctrl+>/<（不加 Shift）、Ctrl+Shift+R/S', () => {
+  it('选区变换：Ctrl+G/H/J、Ctrl+>/<（不加 Shift），Ctrl+Shift+R/S 已移除', () => {
     expect(m.matchEvent(key('g', { ctrl: true }))).toBe('reverse-selection');
     expect(m.matchEvent(key('h', { ctrl: true }))).toBe('flip-horizontal');
     expect(m.matchEvent(key('j', { ctrl: true }))).toBe('flip-vertical');
     expect(m.matchEvent(key('>', { ctrl: true }))).toBe('rotate-cw90');
     expect(m.matchEvent(key('<', { ctrl: true }))).toBe('rotate-ccw90');
-    expect(m.matchEvent(key('r', { ctrl: true, shift: true }))).toBe('rotate-popover');
-    expect(m.matchEvent(key('s', { ctrl: true, shift: true }))).toBe('scale-popover');
+    expect(m.matchEvent(key('r', { ctrl: true, shift: true }))).toBeNull();
+    expect(m.matchEvent(key('s', { ctrl: true, shift: true }))).toBeNull();
   });
 
   it.each([
@@ -392,8 +390,7 @@ describe('matchEvent（默认绑定驱动，迁移自原 matchShortcut 语义）
   });
 
   it('修饰键严格匹配：旧宽松命中（多按 Shift）不再触发', () => {
-    // Ctrl+Shift+S 现为缩放对话框（ppy stable 作曲菜单），不再宽松命中 Ctrl+S 保存。
-    expect(m.matchEvent(key('s', { ctrl: true, shift: true }))).toBe('scale-popover');
+    expect(m.matchEvent(key('s', { ctrl: true, shift: true }))).toBeNull();
     expect(m.matchEvent(key('y', { ctrl: true, shift: true }))).toBeNull();
     expect(m.matchEvent(key('Delete', { shift: true }))).toBeNull();
     expect(m.matchEvent(key('a', { ctrl: true, shift: true }))).toBeNull();
@@ -800,7 +797,7 @@ describe('attachEditorShortcuts（DOM 薄封装）', () => {
     expect(m.matchEvent(key('ß', { meta: true, alt: true, code: 'KeyS' }))).toBe('save-cloud');
     expect(formatBindings(m.getBindings('save-cloud'))).toBe('Ctrl+Alt+S');
     expect(m.matchEvent(key('s', { ctrl: true }))).toBe('save');
-    expect(m.matchEvent(key('s', { ctrl: true, shift: true }))).toBe('scale-popover');
+    expect(m.matchEvent(key('s', { ctrl: true, shift: true }))).toBeNull();
     for (const other of [{}, { alt: true }, { ...mods, shift: true }]) {
       expect(m.matchEvent(key('s', other))).not.toBe('save-cloud');
     }

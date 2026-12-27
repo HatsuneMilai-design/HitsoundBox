@@ -176,6 +176,29 @@ export function buildTextCursorCssValue(active: boolean): string {
   return svgDataUrl(svg, 16, 16, 'text');
 }
 
+export function buildRotateCursorCssValue(active: boolean): string {
+  const stroke = active ? '#e84290' : '#ff66ab';
+  const scale = active ? 0.92 : 1;
+  const transformAttr = scale === 1 ? '' : ` transform="translate(16 16) scale(${scale}) translate(-16 -16)"`;
+  const path =
+    'M 8.9 17.7 L 8.4 11.7 L 10.0 13.8 A 9.8 9.8 0 0 1 22.0 13.8 L 23.6 11.7 L 23.1 17.7 L 18.2 18.7 L 19.8 16.6 A 6.2 6.2 0 0 0 12.2 16.6 L 13.8 18.7 Z';
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">',
+    '<defs>',
+    '<linearGradient id="f" x1="0" y1="0" x2="0" y2="1">',
+    '<stop offset="0%" stop-color="#ffffff"/>',
+    '<stop offset="100%" stop-color="#fff5fa"/>',
+    '</linearGradient>',
+    '<filter id="s" x="-40%" y="-40%" width="180%" height="180%">',
+    '<feDropShadow dx="0" dy="1.2" stdDeviation="1.2" flood-color="#0e0914" flood-opacity="0.52"/>',
+    '</filter>',
+    '</defs>',
+    `<path d="${path}"${transformAttr} fill="url(#f)" stroke="${stroke}" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round" filter="url(#s)"/>`,
+    '</svg>',
+  ].join('');
+  return svgDataUrl(svg, 16, 16, active ? 'grabbing' : 'grab');
+}
+
 export const CUSTOM_CURSOR_VARS = {
   '--hsb-cursor-default': buildHardwareCursorCssValue('#ff66ab', 1, 'default'),
   '--hsb-cursor-hover': buildHardwareCursorCssValue('#ff86c0', 1.06, 'pointer'),
@@ -190,6 +213,8 @@ export const CUSTOM_CURSOR_VARS = {
   '--hsb-cursor-nwse-active': buildResizeCursorCssValue(45, true, 'nwse-resize'),
   '--hsb-cursor-nesw': buildResizeCursorCssValue(-45, false, 'nesw-resize'),
   '--hsb-cursor-nesw-active': buildResizeCursorCssValue(-45, true, 'nesw-resize'),
+  '--hsb-cursor-rotate': buildRotateCursorCssValue(false),
+  '--hsb-cursor-rotate-active': buildRotateCursorCssValue(true),
   '--hsb-cursor-grab': buildHardwareCursorCssValue('#ff66ab', 1, 'default'),
   '--hsb-cursor-grabbing': buildHardwareCursorCssValue('#e84290', 0.86, 'default'),
 } as const;
@@ -207,6 +232,7 @@ export type DragCursorKind =
   | 'ns-resize'
   | 'nwse-resize'
   | 'nesw-resize'
+  | 'rotate'
   | 'grab'
   | 'grabbing';
 
@@ -222,6 +248,8 @@ export function normalizeDragCursorKind(cursor: string | null | undefined): Drag
       return 'nwse-resize';
     case 'nesw-resize':
       return 'nesw-resize';
+    case 'rotate':
+      return 'rotate';
     case 'grab':
       return 'grab';
     case 'grabbing':

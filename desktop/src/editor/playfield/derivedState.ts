@@ -10,7 +10,7 @@ import { applyStacking, type StackingSubject } from '../core/stacking';
 import { sliderVelocityAt } from '../objects/hitObject';
 import { generateSliderEventsFor, type SliderEvent } from '../objects/sliderEvents';
 import { computeSliderPath, LAZER_FORMAT_VERSION, type ComputedSliderPath } from '../objects/sliderPath';
-import { EDITOR_FADE_MS } from './objectRenderer';
+import { EDITOR_FADE_MS, HIT_FADE } from './objectRenderer';
 
 export interface DerivedObject {
   object: HitObject;
@@ -28,6 +28,19 @@ export interface DerivedObject {
   events: SliderEvent[] | null;
   /** 单 span 时长（ms）。 */
   spanDuration: number;
+}
+
+export function objectFadeOutMs(kind: HitObject['kind'], mode: 'gameplay' | 'editor'): number {
+  return mode === 'gameplay' || kind === 'spinner' ? HIT_FADE : EDITOR_FADE_MS;
+}
+
+export function isDerivedObjectVisibleAt(
+  d: DerivedObject,
+  t: number,
+  preempt: number,
+  mode: 'gameplay' | 'editor' = 'gameplay',
+): boolean {
+  return t >= d.object.time - preempt && t - d.endTime < objectFadeOutMs(d.object.kind, mode);
 }
 
 export interface DerivedStateOptions {
@@ -133,22 +146,18 @@ export class EditorDerivedState {
     return this.cachedMaxDuration;
   }
 
-  /**
-   * 当前时刻需要绘制的物件。
-   * gameplay（缺省）：startTime − preempt ≤ t ≤ endTime + 700（击打后淡出窗）；
-   * editor（2026-10-06 规格）：t ≥ time − preempt（到达前可见起点与 gameplay 一致）
-   * 且 t − endTime ≤ EDITOR_FADE_MS(700)（圆圈/spinner/滑条节点统一 700 渐隐窗——
-   * 尾圈 700 为最晚组件；滑条 body 240 在 objectRenderer.sliderBodyAlphaAt）。
-   * 返回顺序为时间倒序（早物件后画 = 早物件压晚物件，osu! 哲学）。
-   */
+  isVisibleAt(d: DerivedObject, t: number, mode: 'gameplay' | 'editor' = 'gameplay'): boolean {
+    return isDerivedObjectVisibleAt(d, t, this.preempt, mode);
+  }
+
   visibleAt(t: number, mode: 'gameplay' | 'editor' = 'gameplay', objects: readonly DerivedObject[] = this.derivedObjects): DerivedObject[] {
     const preempt = this.preempt;
-    const fadeMs = mode === 'editor' ? EDITOR_FADE_MS : 700;
+    const maxFadeMs = mode === 'editor' ? EDITOR_FADE_MS : HIT_FADE;
     const result: DerivedObject[] = [];
 
     if (objects === this.derivedObjects) {
       if (objects.length === 0) return result;
-      const minStartTime = t - fadeMs - this.cachedMaxDuration;
+      const minStartTime = t - maxFadeMs - this.cachedMaxDuration;
       const maxStartTime = t + preempt;
       let lo = 0;
       let hi = objects.length;
@@ -160,27 +169,12 @@ export class EditorDerivedState {
       for (let i = lo; i < objects.length; i++) {
         const d = objects[i];
         if (d.time > maxStartTime) break;
-        if (mode === 'editor') {
-          if (t < d.object.time - preempt) continue;
-          if (t - d.endTime > EDITOR_FADE_MS) continue;
-        } else {
-          if (d.object.time - preempt > t || t > d.endTime + 700) continue;
-        }
-        result.push(d);
+        if (isDerivedObjectVisibleAt(d, t, preempt, mode)) result.push(d);
       }
-      return result.reverse();
-    }
-
-    if (mode === 'editor') {
+    } else {
       for (const d of objects) {
-        if (t < d.object.time - preempt) continue; // 到达前可见起点 = time − preempt（与 gameplay 一致）
-        if (t - d.endTime > EDITOR_FADE_MS) continue; // editor 700 渐隐窗（全物件统一）
-        result.push(d);
+        if (isDerivedObjectVisibleAt(d, t, preempt, mode)) result.push(d);
       }
-      return result.reverse();
-    }
-    for (const d of objects) {
-      if (d.object.time - preempt <= t && t <= d.endTime + 700) result.push(d);
     }
     return result.reverse();
   }
