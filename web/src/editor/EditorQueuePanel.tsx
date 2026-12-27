@@ -151,14 +151,17 @@ export function EditorQueuePanel({
     origX: number;
     origY: number;
   } | null>(null);
+  const floatingNoteRef = useRef<HTMLDivElement | null>(null);
 
   const dragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => { dragCleanupRef.current?.(); }, []);
 
   const clampFloatingPos = useCallback((x: number, y: number) => {
     if (typeof window === 'undefined') return { x, y };
-    const maxX = Math.max(12, window.innerWidth - 340);
-    const maxY = Math.max(12, window.innerHeight - 220);
+    const width = floatingNoteRef.current?.offsetWidth || Math.min(430, Math.max(0, window.innerWidth - 24));
+    const height = floatingNoteRef.current?.offsetHeight || Math.min(220, Math.max(0, window.innerHeight - 24));
+    const maxX = Math.max(12, window.innerWidth - width - 12);
+    const maxY = Math.max(12, window.innerHeight - height - 12);
     return {
       x: Math.min(Math.max(12, x), maxX),
       y: Math.min(Math.max(12, y), maxY),
@@ -167,7 +170,7 @@ export function EditorQueuePanel({
 
   const openDetachedNote = useCallback(
     (kind: 'mod_queue' | 'event_review', subId: string, postId?: string, clientX?: number, clientY?: number) => {
-      const defaultX = typeof window !== 'undefined' ? Math.max(24, Math.min(window.innerWidth - 400, 320)) : 320;
+      const defaultX = typeof window !== 'undefined' ? Math.max(12, Math.min(window.innerWidth - 442, 320)) : 320;
       const defaultY = 110;
       const pos = clampFloatingPos(clientX !== undefined ? clientX - 140 : defaultX, clientY !== undefined ? clientY - 18 : defaultY);
       setExpandedNoteId(null);
@@ -204,6 +207,17 @@ export function EditorQueuePanel({
     if (!detachedNote) return;
     startNoteDrag(e, floatingDragRef, dragCleanupRef, detachedNote, moveDetachedNote);
   };
+
+  const detachedKey = detachedNote ? `${detachedNote.kind}:${detachedNote.subId}` : null;
+
+  useEffect(() => {
+    if (!detachedKey || !floatingNoteRef.current) return;
+    setDetachedNote((prev) => {
+      if (!prev) return null;
+      const clamped = clampFloatingPos(prev.x, prev.y);
+      return clamped.x === prev.x && clamped.y === prev.y ? prev : { ...prev, ...clamped };
+    });
+  }, [detachedKey, clampFloatingPos]);
 
   useEffect(() => {
     if (!detachedNote) return;
@@ -809,7 +823,6 @@ export function EditorQueuePanel({
               : `已加载 ${eventDetail?.review.submissions.length ?? 0} 张投稿`}
           </div>
         </div>
-        {(modDetail?.nextCursor || eventDetail?.review.nextCursor) && <button type="button" disabled={paging} onClick={() => void loadMore()}>加载更多投稿</button>}
         {isOwnModQueue && modDetail && (
           <button
             type="button"
@@ -936,7 +949,7 @@ export function EditorQueuePanel({
                           by {sub.submitter.username} · {sub.sourceType === 'osz' ? '.osz' : '链接'}
                         </span>
                         {isActive && <span className="hsb-eqp-badge is-current">当前</span>}
-                        {loadingSubId === sub.id && <Loader2 size={12} className="animate-spin" />}
+                        {loadingSubId === sub.id && <Loader2 size={12} className="animate-spin shrink-0" />}
                       </div>
                     </div>
                   </div>
@@ -1276,6 +1289,16 @@ export function EditorQueuePanel({
             );
           })
         )}
+        {(modDetail?.nextCursor || eventDetail?.review.nextCursor) && (
+          <button
+            type="button"
+            className="hsb-eqp-load-more-btn"
+            disabled={paging}
+            onClick={() => void loadMore()}
+          >
+            加载更多投稿
+          </button>
+        )}
       </div>
     </div>
   );
@@ -1337,6 +1360,7 @@ export function EditorQueuePanel({
             const rejectVotes = eventSub?.voteCounts?.reject ?? 0;
             return (
               <div className="hsb-eqp-docked-review osu-scroll" onKeyDown={(e) => e.stopPropagation()}>
+                <div className="hsb-eqp-review-inner">
                 <div className="hsb-eqp-docked-review-head">
                   <span className="hsb-eqp-docked-review-title">{titleText}</span>
                   {eventSub && (
@@ -1495,6 +1519,7 @@ export function EditorQueuePanel({
                     )}
                   </div>
                 )}
+                </div>
               </div>
             );
           })(),
@@ -1536,6 +1561,7 @@ export function EditorQueuePanel({
             const canEdit = isMod ? Boolean(modSub?.canManage) : Boolean(eventSub?.canReview);
             return (
               <div
+                ref={floatingNoteRef}
                 className="hsb-eqp-floating-note"
                 style={{ left: `${detachedNote.x}px`, top: `${detachedNote.y}px` }}
                 onKeyDown={(e) => e.stopPropagation()}
@@ -1565,6 +1591,7 @@ export function EditorQueuePanel({
                   </button>
                 </div>
                 <div className="hsb-eqp-floating-body osu-scroll">
+                  <div className="hsb-eqp-review-inner">
                   {targetSub.note && (
                     <div className="hsb-eqp-submitter-note">
                       <div className="hsb-eqp-submitter-note-label">投稿附言</div>
@@ -1693,6 +1720,7 @@ export function EditorQueuePanel({
                       )}
                     </div>
                   )}
+                  </div>
                 </div>
               </div>
             );
