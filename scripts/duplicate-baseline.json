@@ -148,7 +148,6 @@
   "editor/playfield/offscreenHighlight.ts",
   "editor/playfield/selectionBounds.ts",
   "editor/playfield/selectionRingSprite.ts",
-  "editor/playfield/selectionTransforms.ts",
   "editor/playfield/sliderBody.ts",
   "editor/playfield/sliderFollowCircle.ts",
   "editor/playfield/sliderParts.ts",

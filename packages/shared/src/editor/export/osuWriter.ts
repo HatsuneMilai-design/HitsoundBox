@@ -168,7 +168,10 @@ function serializeTimingRow(row: TimingPointRow): string {
 function serializeCurve(slider: Slider): string {
   const parts: string[] = [];
   const points = slider.curvePoints;
-  if (points.length > 0 && points[0].type) parts.push(points[0].type);
+  if (points[0]?.type) {
+    parts.push(points[0].type);
+    if (points[1]?.type) parts.push(`${Math.trunc(slider.x)}:${Math.trunc(slider.y)}`);
+  }
   for (let i = 1; i < points.length; i++) {
     const p = points[i];
     if (p.type) parts.push(p.type);

@@ -15,7 +15,9 @@ import {
   type ReverseTarget,
 } from '@/editor/playfield/selectionTransforms';
 import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
-import { computeSliderPath } from '@/editor/objects/sliderPath';
+import { computeSliderPath, positionAt, segmentControlPoints } from '@/editor/objects/sliderPath';
+import { serializeOsu } from '@/editor/export/osuWriter';
+import { parseCurveString, parseOsu } from '@/editor/import/osuParser';
 
 const circle = (x: number, y: number, time: number) => createCircle({ x, y, time });
 
@@ -68,9 +70,222 @@ describe('reverseSliderPoints（滑条路径反转）', () => {
     expect(reverseSliderPoints(points)).toEqual([
       { x: 300, y: 100, type: 'B' },
       { x: 200, y: 100 },
-      { x: 200, y: 0 },
-      { x: 100, y: 0, type: 'L' },
+      { x: 200, y: 0, type: 'L' },
+      { x: 100, y: 0 },
       { x: 0, y: 0 },
+    ]);
+  });
+
+  it('v14 混合段反转后首段只有一条边，导出重读保留分段和反向几何', () => {
+    const curve = 'L|50:0|B|100:0|100:100';
+    const { data, warnings } = parseOsu(`osu file format v14\n[HitObjects]\n0,0,1000,2,0,${curve},1,200`);
+    expect(warnings).toEqual([]);
+    expect(serializeOsu(data)).toContain(curve);
+    const object = data.hitObjects[0];
+    if (object.kind !== 'slider') throw new Error('缺少原始滑条');
+    const options = { formatVersion: 14, expectedDistance: object.pixelLength };
+    const before = computeSliderPath(object.curvePoints, options);
+    const reversed = reverseSliderPoints(object.curvePoints, { formatVersion: 14, pixelLength: object.pixelLength });
+    object.curvePoints = reversed;
+    object.x = reversed[0].x;
+    object.y = reversed[0].y;
+
+    const parsed = parseOsu(serializeOsu(data));
+    expect(parsed.warnings).toEqual([]);
+    expect(parsed.data.hitObjects).toHaveLength(1);
+    const after = parsed.data.hitObjects[0];
+    if (after.kind !== 'slider') throw new Error('缺少反转滑条');
+    expect(after.pixelLength).toBe(200);
+    expect(segmentControlPoints(after.curvePoints, 14)).toEqual([
+      { type: 'B', points: [{ x: 100, y: 100 }, { x: 100, y: 0 }] },
+      { type: 'L', points: [{ x: 100, y: 0 }, { x: 50, y: 0 }, { x: 0, y: 0 }] },
+    ]);
+    expect(computeSliderPath(after.curvePoints, options).path).toEqual([...before.path].reverse());
+  });
+
+  const line: PathPoint[] = [{ x: 0, y: 0, type: 'L' }, { x: 100, y: 0 }];
+  const corner = [...line, { x: 100, y: 100 }];
+
+  it('60px 直线连续反转两次只保留可见部分', () => {
+    const reversed = reverseSliderPoints(line, { pixelLength: 60 });
+    expect(reversed).toEqual([{ x: 60, y: 0, type: 'L' }, { x: 0, y: 0 }]);
+    expect(reverseSliderPoints(reversed, { pixelLength: 60 })).toEqual([line[0], { x: 60, y: 0 }]);
+  });
+
+  it('直线延长至 140px，自动长度沿用原末点', () => {
+    expect(reverseSliderPoints(line, { pixelLength: 140 })).toEqual([
+      { x: 140, y: 0, type: 'L' }, { x: 0, y: 0 },
+    ]);
+    const object = slider(line, 1000);
+    const [entry] = buildReverseEntries([{ object, endTime: 1500 }]);
+    expect(entry.after.pixelLength).toBeNull();
+    expect(entry.after.curvePoints).toEqual([{ x: 100, y: 0, type: 'L' }, { x: 0, y: 0 }]);
+  });
+
+  it.each([80, 100])('折线在 %dpx 结束时裁除不可见的第二段', (pixelLength) => {
+    expect(reverseSliderPoints(corner, { pixelLength })).toEqual([
+      { x: pixelLength, y: 0, type: 'L' }, { x: 0, y: 0 },
+    ]);
+  });
+
+  it('折线截至 120px 保留拐点且不写入临时 L 类型', () => {
+    expect(reverseSliderPoints(corner, { pixelLength: 120 })).toEqual([
+      { x: 100, y: 20, type: 'L' }, line[1], { x: 0, y: 0 },
+    ]);
+  });
+
+  const distance = (a: PathPoint, b: PathPoint) => Math.hypot(a.x - b.x, a.y - b.y);
+
+  function expectCentered(a: PathPoint, mid: PathPoint, b: PathPoint) {
+    expect(distance(a, mid)).toBeGreaterThan(1);
+    expect(Math.abs(distance(a, mid) - distance(mid, b))).toBeLessThan(1);
+  }
+
+  const arc: PathPoint[] = [{ x: 0, y: 0, type: 'P' }, { x: 200, y: -50 }, { x: 250, y: 0 }];
+  it.each([
+    { points: arc, pixelLength: 250 },
+    { points: arc, pixelLength: 200 },
+    { points: arc, pixelLength: null },
+    { points: [arc[0], { x: 25, y: -50 }, { x: 100, y: 75 }], pixelLength: 190 },
+  ])('P 弧长度 $pixelLength 的中点和反向可见路径', ({ points, pixelLength }) => {
+    const before = computeSliderPath(points, { expectedDistance: pixelLength });
+    const reversed = reverseSliderPoints(points, { pixelLength });
+    expect(reversed.map(p => p.type)).toEqual(['P', undefined, undefined]);
+    expect(reversed[1]).toEqual(positionAt(before, 0.5));
+    expectCentered(reversed[0], reversed[1], reversed[2]);
+    const after = computeSliderPath(reversed, { expectedDistance: pixelLength });
+    expect(Math.abs(after.distance - before.distance)).toBeLessThan(1);
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+      expect(distance(positionAt(after, t), positionAt(before, 1 - t))).toBeLessThan(1);
+    }
+  });
+
+  it.each([
+    { mid: { x: 100.009, y: -50.0009 }, end: { x: 200.0089, y: -100 }, formatVersion: 128 },
+    { mid: { x: 60, y: -30 }, end: { x: 200, y: -100 }, formatVersion: 14 },
+  ])('v$formatVersion 近直线或共线 P 连续反转三次', ({ mid, end, formatVersion }) => {
+    let points: PathPoint[] = [arc[0], mid, end];
+    const options = { expectedDistance: 190, formatVersion };
+    const original = computeSliderPath(points, options);
+    for (let i = 0; i < 3; i++) {
+      points = reverseSliderPoints(points, { pixelLength: 190, formatVersion });
+      expect(points.map(p => p.type)).toEqual(['P', undefined, undefined]);
+      if (formatVersion === 14) expect(points[1]).toEqual(mid);
+      else expectCentered(points[0], points[1], points[2]);
+      const path = computeSliderPath(points, options);
+      expect(path.distance).toBeCloseTo(190, 6);
+      expect(distance(points[0], positionAt(original, 1 - i % 2))).toBeLessThan(1);
+      expect(distance(positionAt(path, 1), positionAt(original, i % 2))).toBeLessThan(1);
+    }
+  });
+
+  it.each([null, 250, 120])('v14 共线 P 按折线反转，长度 %s', (pixelLength) => {
+    const points = parseCurveString('P|200:0|100:0', 0, 0, true);
+    const options = { formatVersion: 14, expectedDistance: pixelLength };
+    const before = computeSliderPath(points, options);
+    const reversed = reverseSliderPoints(points, { formatVersion: 14, pixelLength });
+    const after = computeSliderPath(reversed, options);
+    expect(after.calculatedDistance).toBe(pixelLength ?? 300);
+    expect(after.path).toEqual([...before.path].reverse());
+  });
+
+  it('三段 P 连续反转三次后首尾各自居中，长度和端点保持', () => {
+    let points: PathPoint[] = [
+      arc[0], { x: 100, y: 150 }, { x: 75, y: -50, type: 'P' }, { x: 225, y: -75 },
+      { x: 350, y: 50, type: 'P' }, { x: 500, y: -75 }, { x: 350, y: -120 },
+    ];
+    const original = computeSliderPath(points, { expectedDistance: 1314 });
+    for (let i = 0; i < 3; i++) {
+      points = reverseSliderPoints(points, { pixelLength: 1314 });
+      expect(points.map(p => p.type)).toEqual(['P', undefined, 'P', undefined, 'P', undefined, undefined]);
+      const path = computeSliderPath(points, { expectedDistance: 1314 });
+      expect(path.distance).toBeCloseTo(1314, 6);
+      expect(distance(points[0], positionAt(original, 1 - i % 2))).toBeLessThan(1);
+      expect(distance(positionAt(path, 1), positionAt(original, i % 2))).toBeLessThan(1);
+    }
+    expectCentered(points[0], points[1], points[2]);
+    expectCentered(points[4], points[5], points[6]);
+  });
+
+  it('P + B 在第一段截短只保留三点圆弧', () => {
+    const points: PathPoint[] = [arc[0], arc[1], { ...arc[2], type: 'B' }, { x: 300, y: 60 }, { x: 400, y: 0 }];
+    const path = computeSliderPath(points, { expectedDistance: 200 });
+    expect(reverseSliderPoints(points, { pixelLength: 200 })).toEqual([
+      { ...positionAt(path, 1), type: 'P' }, positionAt(path, 0.5), { x: 0, y: 0 },
+    ]);
+  });
+
+  const red: PathPoint[] = [
+    { x: 0, y: 0, type: 'B' }, { x: 50, y: 0 }, { x: 100, y: 0 },
+    { x: 100, y: 0 }, { x: 100, y: 50 }, { x: 100, y: 100 },
+  ];
+  it.each([null, 175])('stable B 红锚点在长度 %s 时保留并通过 .osu 往返', (pixelLength) => {
+    const reversed = reverseSliderPoints(red, { pixelLength, formatVersion: 14 });
+    expect(reversed).toEqual([
+      { x: 100, y: pixelLength === null ? 100 : 75, type: 'B' },
+      red[4], red[3], red[2], red[1], { x: 0, y: 0 },
+    ]);
+    const data = createEmptyBeatmapData();
+    data.hitObjects.push(slider(reversed, 1000, 1, pixelLength));
+    const text = serializeOsu(data);
+    expect(text).toContain('B|100:50|100:0|100:0|50:0|0:0');
+    const parsed = parseOsu(text);
+    expect(parsed.warnings).toEqual([]);
+    expect(parsed.data.hitObjects[0]).toMatchObject({ kind: 'slider', curvePoints: reversed });
+  });
+
+  it('stable B 在第一段截短时删除尾段与孤立红锚点', () => {
+    expect(reverseSliderPoints(red, { pixelLength: 75 })).toEqual([
+      { x: 75, y: 0, type: 'B' }, red[1], { x: 0, y: 0 },
+    ]);
+  });
+
+  it('四点 B 截短后仅吸附新头，保留绝对坐标与浮点精度', () => {
+    const points: PathPoint[] = [
+      { x: 10, y: 20, type: 'B' }, { x: 50, y: 150 }, { x: 160, y: 40 }, { x: 220, y: 160 },
+    ];
+    const end = positionAt(computeSliderPath(points, { expectedDistance: 123.45 }), 1);
+    const object = slider(points, 1000, 1, 123.45);
+    const [entry] = buildReverseEntries([{ object, endTime: 1400 }]);
+    expect(entry.after).toMatchObject(end);
+    expect(entry.after.curvePoints).toEqual([{ ...end, type: 'B' }, points[2], points[1], { x: 10, y: 20 }]);
+  });
+
+  it('v14 Catmull 内部重复点不拆段，段末保留截短前的补偿长度', () => {
+    const points: PathPoint[] = [{ x: 0, y: 0, type: 'C' }, line[1], line[1], corner[2]];
+    const path = computeSliderPath(points, { expectedDistance: 80, formatVersion: 14 });
+    expect(path.segmentEndDistances).toEqual([path.calculatedDistance]);
+    expect(path.calculatedDistance).toBeGreaterThan(200);
+    const object = slider(points, 1000, 1, 80);
+    const [entry] = buildReverseEntries([{ object, endTime: 1200 }], 14);
+    expect(entry.after.curvePoints).toEqual([
+      { ...positionAt(path, 1), type: 'C' }, line[1], line[1], { x: 0, y: 0 },
+    ]);
+  });
+
+  it('裁除 v14 Catmull 尾段后不把其优化补偿计入保留的折线', () => {
+    const points = parseCurveString('L|50:0|C|100:0|200:0|200:0|200:100', 0, 0, true);
+    const reversed = reverseSliderPoints(points, { formatVersion: 14, pixelLength: 80 });
+    const after = computeSliderPath(reversed, { formatVersion: 14, expectedDistance: 80 });
+    expect(after.path).toEqual([{ x: 80, y: 0 }, { x: 50, y: 0 }, { x: 0, y: 0 }]);
+  });
+
+  it.each([1e-8, 1e-7])('极短正长度 %s 的反转头点取可见终点', (pixelLength) => {
+    const path = computeSliderPath(line, { expectedDistance: pixelLength });
+    expect(positionAt(path, 1)).toEqual({ x: 0, y: 0 });
+    expect(reverseSliderPoints(line, { pixelLength })).toEqual([line[0], { x: 0, y: 0 }]);
+  });
+
+  it('自动长度的重合两点反转保持不变', () => {
+    const points = [line[0], { x: 0, y: 0 }];
+    expect(reverseSliderPoints(points, { pixelLength: null })).toEqual(points);
+  });
+
+  it.each([null, 0])('零长度退化滑条保留坐标和共享边界类型，长度 %s', (pixelLength) => {
+    const x = pixelLength === null ? 0 : 100;
+    const points: PathPoint[] = [line[0], { x, y: 0, type: 'B' }, { x, y: x, type: 'P' }];
+    expect(reverseSliderPoints(points, { pixelLength })).toEqual([
+      { x, y: x, type: 'B' }, { x, y: 0, type: 'L' }, { x: 0, y: 0 },
     ]);
   });
 });
@@ -191,8 +406,9 @@ describe('反选（Ctrl+G）', () => {
     const entries = buildReverseEntries(targets());
     const b = entries.find((e) => e.before.curvePoints)!;
     expect(b.after.time).toBe(3000);
+    expect(b.after.x).toBe(428);
     expect(b.after.curvePoints).toEqual([
-      { x: 228, y: 128, type: 'L' },
+      { x: 428, y: 128, type: 'L' },
       { x: 128, y: 128 },
     ]);
     expect(b.after.pixelLength).toBe(300);
@@ -316,8 +532,12 @@ describe('TransformObjectsCommand（一步撤销）', () => {
     expect(beatmap.getObject(b.id)?.newCombo).toBe(true);
     expect(beatmap.getObject(a.id)?.newCombo).toBe(false);
     expect(beatmap.getObject(a.id)?.comboOffset).toBe(2);
+    expect(beatmap.getObject(b.id)?.x).toBe(428);
+    const reversed = structuredClone(beatmap.objects);
     command.undo(beatmap);
     expect(beatmap.objects).toEqual(original);
+    command.do(beatmap);
+    expect(beatmap.objects).toEqual(reversed);
   });
 
   it('反选后 undo 恢复同起始时间物件的原顺序（circle 1000 + spinner 1000–2000）', () => {

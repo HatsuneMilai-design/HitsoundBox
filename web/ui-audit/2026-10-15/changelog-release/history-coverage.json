@@ -2,9 +2,24 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 330,
+  "publicEntries": 331,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-slider-reverse-ppy-alignment",
+      "sources": [
+        "packages/shared/src/editor/objects/sliderPath.ts",
+        "packages/shared/src/editor/playfield/selectionTransforms.ts",
+        "packages/shared/src/editor/export/osuWriter.ts",
+        "web/src/editor/playfield/selectionTransforms.ts",
+        "desktop/src/editor/playfield/selectionTransforms.ts",
+        "web/src/editor/EditorView.tsx",
+        "desktop/src/editor/EditorView.tsx"
+      ],
+      "basis": "Aligned slider Ctrl+G reversal across web and desktop with ppy/osu SliderPathExtensions.Reverse (snapping new head to PositionAt(1), trimming hidden trailing segments via expanded linear spans, recentering valid 3-point perfect arc midpoints while honoring legacy v<128 downgrades, recomputing retained paths to drop discarded Catmull compensation, preserving duplicate red anchors, and fixing mixed-segment .osu export round-trip), and migrated selectionTransforms.ts to packages/shared.",
+      "evidence": "修复编辑器滑条反转（Ctrl+G）锚点偏移问题，对齐 osu! 控制点重置逻辑",
+      "sourceTimestamp": "2026-12-27T09:00:00.000Z"
+    },
     {
       "id": "editor-canvas-free-transform-box",
       "sources": [

@@ -3935,7 +3935,7 @@ export default function EditorView() {
       case 'reverse': {
         const endById = new Map(derived.objects.map((d) => [d.object.id, d.endTime]));
         const targets = objects.map((o) => ({ object: o, endTime: endById.get(o.id) ?? o.time }));
-        commitTransform('反选', buildReverseEntries(targets));
+        commitTransform('反选', buildReverseEntries(targets, derived.formatVersion));
         break;
       }
       case 'flip-h':

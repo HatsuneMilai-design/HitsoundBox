@@ -3,6 +3,24 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "editor-slider-reverse-ppy-alignment",
+    "title": "修复编辑器滑条反转（Ctrl+G）锚点偏移问题，对齐 osu! 控制点重置逻辑",
+    "items": [
+      "反转截短或延长的滑条时，新起点现自动贴齐滑条实际尾部圆圈中心，消除反转后尾端虚线甩在滑条外或整条滑条错位的问题。",
+      "反转三点完美圆弧滑条时自动将中间锚点重置到有效弧长中点，连续反转保持原有弧形与长度稳定不变；多锚点与多段滑条反转会自动裁除完全落在有效尾部之后的隐藏冗余段。",
+      "修复多段混合曲线反转后的段边界归属与 .osu 导出保存兼容问题，双端编辑器同步生效。"
+    ],
+    "date": "2026-12-27",
+    "time": "17:00:00",
+    "timeSource": "record",
+    "kind": "fix",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "editor-canvas-free-transform-box",
     "title": "编辑器上线画布自由变换框，支持直接拖拽缩放、镜像翻转与 Alt 5° 步进旋转",
     "items": [

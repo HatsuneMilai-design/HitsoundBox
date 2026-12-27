@@ -440,6 +440,7 @@ export interface ComputedSliderPath {
   path: Vec2[];
   /** 每个顶点的累积长度（长度通常与 path 相同；末两点重合不延长时会多一项，与 ppy 一致）。 */
   cumulativeLength: number[];
+  segmentEndDistances: number[];
   /** 截短/延长后的总长（= cumulativeLength 末项）。 */
   distance: number;
   /** 截短/延长前的真实长度（含 Catmull 去抖补偿）。 */
@@ -531,6 +532,7 @@ export function computeSliderPath(points: readonly PathPoint[], options: SliderP
   const optimiseCatmull = options.optimiseCatmull ?? true;
 
   const calculatedPath: Vec2[] = [];
+  const segmentEndIndices: number[] = [];
   const optimised = { length: 0 };
 
   if (points.length > 0) {
@@ -549,6 +551,7 @@ export function computeSliderPath(points: readonly PathPoint[], options: SliderP
           calculatedPath.length > 0 && subPath.length > 0 && samePosition(calculatedPath[calculatedPath.length - 1], subPath[0]);
 
         for (let j = skipFirst ? 1 : 0; j < subPath.length; j++) calculatedPath.push(subPath[j]);
+        segmentEndIndices.push(calculatedPath.length - 1);
       }
     }
   }
@@ -561,6 +564,8 @@ export function computeSliderPath(points: readonly PathPoint[], options: SliderP
     calculatedLength += distance(calculatedPath[i], calculatedPath[i + 1]);
     cumulativeLength.push(calculatedLength);
   }
+
+  const segmentEndDistances = segmentEndIndices.map((idx) => cumulativeLength[idx] ?? 0);
 
   if (expectedDistance !== null && calculatedLength !== expectedDistance) {
     // osu!stable：末两路径点重合时不延长。
@@ -605,6 +610,7 @@ export function computeSliderPath(points: readonly PathPoint[], options: SliderP
   return {
     path: calculatedPath,
     cumulativeLength,
+    segmentEndDistances,
     distance: cumulativeLength.length === 0 ? 0 : cumulativeLength[cumulativeLength.length - 1],
     calculatedDistance: calculatedLength,
   };
