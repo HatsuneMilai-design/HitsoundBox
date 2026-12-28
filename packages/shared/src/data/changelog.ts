@@ -3,6 +3,24 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "editor-transform-box-ctrl-sv-and-corner-remap",
+    "title": "自由变换框支持按住 Ctrl 保时值缩放滑条并自动加绿线，四角默认改为自由拉伸",
+    "items": [
+      "物件编辑模式下按住 Ctrl（Mac 为 ⌘）拖动变换框 8 个缩放手柄（或缩放途中按下 Ctrl），可在保持滑条原时值的前提下自由拉长或缩短滑条，并自动在滑条头部新建或更新绿线匹配滑速，按需在尾部或交错滑条处补回原滑速绿线。",
+      "触及 osu! 0.1x–10x 滑速边界时自动钳位并同步约束滑条几何长度，避免时值漂移或控制点跑飞；实时预览与提交支持一步撤销/重做及实时协同同步。",
+      "调整自由变换框四角默认缩放手感：拖四角现默认为自由拉伸，按住 Alt 锁定固定比例，按住 Shift 绕选区中心对称缩放，外围旋转仍保持 Alt 5° 步进吸附，双端编辑器同步生效。"
+    ],
+    "date": "2026-12-28",
+    "time": "14:20:00",
+    "timeSource": "record",
+    "kind": "improvement",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "editor-slider-reverse-ppy-alignment",
     "title": "修复编辑器滑条反转（Ctrl+G）锚点偏移问题，对齐 osu! 控制点重置逻辑",
     "items": [

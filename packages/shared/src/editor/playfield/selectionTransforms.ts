@@ -1,5 +1,8 @@
 import { computeSliderPath, LAZER_FORMAT_VERSION, positionAt, segmentControlPoints, type SliderPathType } from '../objects/sliderPath';
-import type { HitObject, PathPoint } from '../beatmap/types';
+import type { HitObject, PathPoint, TimingPointRow } from '../beatmap/types';
+import { ControlPoints, type GeneralSampleDefaults } from '../beatmap/controlPoints';
+import { BASE_SCORING_DISTANCE, precisionAdjustedBeatLength, sliderVelocityAt } from '../objects/hitObject';
+import { beatLengthFromSv, clampSv } from '../timing/timingPanelModel';
 
 export const TRANSFORM_CENTER = { x: 256, y: 192 } as const;
 
@@ -298,6 +301,210 @@ export function buildScaleXYEntries(
     if (!sameState(before, after)) entries.push({ id: object.id, before, after });
   }
   return entries;
+}
+
+export type SliderSvTimingEdit =
+  | { kind: 'add'; row: TimingPointRow }
+  | { kind: 'update'; before: TimingPointRow; after: TimingPointRow };
+
+export interface ScaleXYWithSvOptions {
+  formatVersion?: number;
+  controlPoints: ControlPoints;
+  sliderMultiplier: number;
+  general: GeneralSampleDefaults;
+  allObjects: readonly HitObject[];
+}
+
+export interface ScaleXYWithSvResult {
+  entries: TransformEntry[];
+  timingEdits: SliderSvTimingEdit[];
+}
+
+export function applyTimingEditsToControlPoints(
+  base: ControlPoints,
+  edits: readonly SliderSvTimingEdit[],
+): ControlPoints {
+  const rows = base.rows.map(r => ({ ...r }));
+  const byId = new Map(rows.map(row => [row.id, row]));
+  for (const edit of edits) {
+    if (edit.kind === 'add') {
+      const copy = { ...edit.row };
+      rows.push(copy);
+      if (copy.id) byId.set(copy.id, copy);
+    } else {
+      const { before, after } = edit;
+      const row = before.id ? byId.get(before.id) : [...rows].reverse().find(r =>
+        r.time === before.time && r.uninherited === before.uninherited && r.beatLength === before.beatLength);
+      if (row) Object.assign(row, after, { id: row.id });
+    }
+  }
+  return new ControlPoints(rows);
+}
+
+interface SliderHeadEdit {
+  sv: number;
+  tailTime: number;
+}
+
+function sliderHeadTime(time: number, controlPoints: ControlPoints): number {
+  const floored = Math.floor(time);
+  if (time === floored) return floored;
+  const row = controlPoints.winnerRowAt(time);
+  return row && row.time > floored && row.time <= time ? time : floored;
+}
+
+function planSliderTimingEdits(
+  heads: Map<number, SliderHeadEdit>,
+  protectedIds: ReadonlySet<string>,
+  { controlPoints, general, allObjects }: ScaleXYWithSvOptions,
+): SliderSvTimingEdit[] {
+  const edits: SliderSvTimingEdit[] = [];
+  const addGreen = (time: number, beatLength: number) => {
+    edits.push({ kind: 'add', row: {
+      time, beatLength, uninherited: false,
+      ...controlPoints.samplePointAt(time, general),
+      meter: controlPoints.timingPointAt(time).meter,
+      effects: controlPoints.kiaiAt(time) ? 1 : 0,
+    } });
+  };
+  const active = new Map<number, number>();
+  for (const [time, { sv, tailTime }] of heads) {
+    const beatLength = beatLengthFromSv(sv);
+    const existing = controlPoints.winnerRowAt(time);
+    if (existing?.time === time && !existing.uninherited) {
+      if (Math.abs(existing.beatLength - beatLength) < 1e-9) continue;
+      edits.push({ kind: 'update', before: { ...existing }, after: { ...existing, beatLength } });
+    } else {
+      addGreen(time, beatLength);
+    }
+    active.set(time, tailTime);
+  }
+  if (!active.size) return edits;
+  const times = [...active.keys()].sort((a, b) => a - b);
+  const tails = new Set<number>();
+  const unprotectedStarts = allObjects
+    .filter(o => o.kind === 'slider' && !protectedIds.has(o.id))
+    .map(o => o.time)
+    .sort((a, b) => a - b);
+  let rowIndex = 0, startIndex = 0;
+  for (const [i, head] of times.entries()) {
+    const tail = active.get(head)!;
+    if (tail <= head) continue;
+    const rows = controlPoints.rows;
+    while (rowIndex < rows.length && rows[rowIndex].time <= head) rowIndex++;
+    const next = Math.min(rows[rowIndex]?.time ?? Infinity, times[i + 1] ?? Infinity);
+    while (startIndex < unprotectedStarts.length && unprotectedStarts[startIndex] <= head) startIndex++;
+    const start = unprotectedStarts[startIndex] ?? Infinity;
+    if (next !== Infinity && start >= next) continue;
+    let restoreTime = tail;
+    if (start < tail) {
+      const overlapHead = sliderHeadTime(start, controlPoints);
+      restoreTime = overlapHead <= head ? start : overlapHead;
+    }
+    if (restoreTime <= head || next <= restoreTime || tails.has(restoreTime)) continue;
+    tails.add(restoreTime);
+    addGreen(restoreTime, beatLengthFromSv(controlPoints.svAt(restoreTime)));
+  }
+  return edits;
+}
+
+export function buildScaleXYPreserveDurationEntries(
+  objects: readonly HitObject[],
+  pivot: { x: number; y: number },
+  sx: number,
+  sy: number,
+  options: ScaleXYWithSvOptions,
+): ScaleXYWithSvResult {
+  const { formatVersion, controlPoints, sliderMultiplier } = options;
+  const entries = buildScaleXYEntries(objects, pivot, sx, sy, formatVersion, distance => distance);
+  const ax = Math.abs(sx), ay = Math.abs(sy);
+  if (!entries.length || (ax === 1 && ay === 1)) return { entries, timingEdits: [] };
+  const identityScale = Math.abs(ax - 1) < 1e-6 && Math.abs(ay - 1) < 1e-6;
+  const scaled = new Map(entries.map(entry => [entry.id, entry]));
+  const heads = new Map<number, SliderHeadEdit>();
+  const targets = [];
+  const scoringDistance = BASE_SCORING_DISTANCE * sliderMultiplier;
+  const effectiveLength = (state: TransformObjectState) => computeSliderPath(state.curvePoints!, {
+    expectedDistance: state.pixelLength, formatVersion,
+  }).distance;
+  for (const object of objects) {
+    if (object.kind !== 'slider') continue;
+    const entry = scaled.get(object.id);
+    const length = effectiveLength(object);
+    const raw = entry ? effectiveLength(entry.after) : length;
+    if (!Number.isFinite(length) || length <= 1e-6 || !Number.isFinite(raw)) continue;
+    const head = sliderHeadTime(object.time, controlPoints);
+    const velocity = sliderVelocityAt(object.time, sliderMultiplier, controlPoints);
+    const span = length / velocity;
+    const red = controlPoints.timingPointAt(object.time).beatLength;
+    const oldAdjusted = precisionAdjustedBeatLength(red, controlPoints.svAt(object.time));
+    const lengthAt = (sv: number) => length * (oldAdjusted / precisionAdjustedBeatLength(red, sv));
+    const svRaw = identityScale ? controlPoints.svAt(object.time) : (raw / length) * velocity * red / scoringDistance;
+    const sv = clampSv(svRaw);
+    const changed = Math.abs(raw - length) >= 1e-6;
+    targets.push({ object, entry, head, length, raw, lengthAt, svRaw, sv, changed });
+    if (changed && Math.abs(lengthAt(sv) - length) >= 1e-6) {
+      heads.set(head, { sv, tailTime: Math.round(object.time + object.spanCount * span) });
+    }
+  }
+  const protectedIds = new Set<string>();
+  for (const target of targets) {
+    const { object, head, length, raw, lengthAt, svRaw, sv, changed } = target;
+    const winner = heads.get(head);
+    if (!winner && !changed) continue;
+    if (winner) protectedIds.add(object.id);
+    const entry = target.entry ?? { id: object.id, before: stateOf(object), after: stateOf(object) };
+    if (!target.entry) entries.push(entry);
+    const { before, after } = entry;
+    const targetSv = winner?.sv ?? sv;
+    const targetLength = lengthAt(targetSv);
+    const constrained = svRaw !== targetSv || !changed;
+    const origin = objects.length === 1 ? pivot : after;
+    const rescale = (k: number) => mapPoint(entry.after, (x, y) => ({
+      x: origin.x + (x - origin.x) * k, y: origin.y + (y - origin.y) * k,
+    }));
+    if (constrained) {
+      let distance = raw;
+      if (objects.length === 1) {
+        if (Math.abs(targetLength - length) < 1e-6) {
+          entry.after = mapPoint(before, (x, y) => ({
+            x: pivot.x + (x - pivot.x) * Math.sign(sx),
+            y: pivot.y + (y - pivot.y) * Math.sign(sy),
+          }));
+          continue;
+        }
+        let lo = 0, hi = 1;
+        for (let i = 0; i < 24; i++) {
+          const u = (lo + hi) / 2;
+          const x = Math.sign(sx) * (1 + (ax - 1) * u);
+          const y = Math.sign(sy) * (1 + (ay - 1) * u);
+          const [candidate] = buildScaleXYEntries([object], pivot, x, y, formatVersion, distance => distance);
+          entry.after = candidate?.after ?? { ...before };
+          distance = effectiveLength(entry.after);
+          if ((distance < targetLength) === (raw > length)) lo = u;
+          else hi = u;
+        }
+      }
+      if (distance > 1e-6) entry.after = rescale(targetLength / distance);
+    }
+    entry.after.pixelLength = targetLength;
+    const actualDistance = effectiveLength(entry.after);
+    if (constrained || object.curvePoints.some(point => point.type === 'P') ||
+        (actualDistance > 1e-6 && actualDistance < targetLength - 1e-9)) {
+      const actualCalc = computeSliderPath(entry.after.curvePoints!, { formatVersion }).calculatedDistance;
+      if (actualCalc > 1e-6 && targetLength > actualCalc) {
+        entry.after = rescale(targetLength / actualCalc);
+        const fitted = computeSliderPath(entry.after.curvePoints!, { formatVersion }).calculatedDistance;
+        if (fitted > 1e-6 && Math.abs(fitted - targetLength) > 1e-7) {
+          entry.after = rescale(targetLength / fitted);
+        }
+      }
+    }
+  }
+  return {
+    entries: entries.filter(entry => !sameState(entry.before, entry.after)),
+    timingEdits: planSliderTimingEdits(heads, protectedIds, options),
+  };
 }
 
 export function buildReverseEntries(targets: readonly ReverseTarget[], formatVersion?: number): TransformEntry[] {

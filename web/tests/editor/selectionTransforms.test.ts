@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ControlPoints } from '@/editor/beatmap/controlPoints';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
 import { createEmptyBeatmapData, type PathPoint, type Slider } from '@/editor/beatmap/types';
 import { TransformObjectsCommand } from '@/editor/playfield/geometryEditing';
@@ -9,12 +10,14 @@ import {
   buildRotate90Entries,
   buildRotateAroundEntries,
   buildScaleXYEntries,
+  buildScaleXYPreserveDurationEntries,
+  applyTimingEditsToControlPoints,
   cloneWithTransformState,
   reverseSliderPoints,
   TRANSFORM_CENTER,
   type ReverseTarget,
 } from '@/editor/playfield/selectionTransforms';
-import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
+import { createCircle, createSlider, createSpinner, sliderVelocityAt } from '@/editor/objects/hitObject';
 import { computeSliderPath, positionAt, segmentControlPoints } from '@/editor/objects/sliderPath';
 import { serializeOsu } from '@/editor/export/osuWriter';
 import { parseCurveString, parseOsu } from '@/editor/import/osuParser';
@@ -714,5 +717,352 @@ describe('选区自由变换', () => {
       expectedDistance: explicitEntry.after.pixelLength!, formatVersion: 14,
     }).distance;
     expect(explicitDist).toBeCloseTo(autoDist, 6);
+  });
+});
+
+describe('Ctrl 缩放与滑条时值', () => {
+  const pivot = { x: 0, y: 100 };
+  const straight = (time = 1000, length: number | null = 100) =>
+    slider([{ x: 100, y: 100, type: 'L' }, { x: 200, y: 100 }], time, 1, length);
+  const row = (time: number, beatLength: number) => ({
+    time, beatLength, meter: 3, sampleSet: 'soft' as const, sampleIndex: 7, volume: 63,
+    uninherited: beatLength > 0, effects: 9,
+  });
+  const scale = (objects: (Slider | ReturnType<typeof circle>)[], sx: number, sy = 1,
+    controlPoints = new ControlPoints([row(0, 500)]), sliderMultiplier = 1, allObjects = objects) =>
+    buildScaleXYPreserveDurationEntries(objects, pivot, sx, sy, {
+      formatVersion: 14, controlPoints, sliderMultiplier, general: createEmptyBeatmapData().general, allObjects,
+    });
+  const duration = (s: Slider, cp: ControlPoints, multiplier = 1) =>
+    computeSliderPath(s.curvePoints, { expectedDistance: s.pixelLength, formatVersion: 14 }).distance /
+      sliderVelocityAt(s.time, multiplier, cp);
+  const times = (result: ReturnType<typeof scale>) =>
+    result.timingEdits.map(edit => edit.kind === 'add' ? edit.row.time : edit.after.time).sort((a, b) => a - b);
+
+  it.each([0.37129, 1.51789, 2.43])('非整数倍率 %s 保持多段时值且长度跟随指针', sx => {
+    const cp = new ControlPoints([row(0, 437.8321), row(900, -77.123456)]);
+    const s = straight(1000.9);
+    s.spanCount = 5;
+    const result = scale([s], sx, 1, cp, 1.4);
+    const after = cloneWithTransformState(s, result.entries[0].after);
+    const changed = applyTimingEditsToControlPoints(cp, result.timingEdits);
+    const span = duration(s, cp, 1.4);
+    expect(after.pixelLength).toBeCloseTo(100 * sx, 4);
+    expect(duration(after, changed, 1.4)).toBeCloseTo(span, 10);
+    expect(duration(after, changed, 1.4) * 5).toBeCloseTo(span * 5, 9);
+    const tail = Math.round(s.time + 5 * span);
+    expect(times(result)).toEqual([1000, tail]);
+    expect(changed.svAt(tail)).toBeCloseTo(cp.svAt(tail), 12);
+    for (const time of [1000, tail]) {
+      expect(changed.winnerRowAt(time)).toMatchObject({
+        time, meter: 3, sampleSet: 'soft', sampleIndex: 7, volume: 63, effects: 1, uninherited: false,
+      });
+    }
+    expect(cp.rows).toHaveLength(2);
+  });
+
+  it.each([[-20, 10], [-0.01, 0.1], [12, 10], [0.03, 0.1]])('单选与编组 %s 保留翻转、支点或编组头部', (sx, limit) => {
+    const s = straight();
+    const cp = new ControlPoints([row(0, 500)]);
+    for (const group of [false, true]) {
+      const result = scale(group ? [s, circle(10, 20, 1500)] : [s], sx, 1, cp);
+      const after = cloneWithTransformState(s, result.entries[0].after);
+      const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+      expect(next.svAt(1000)).toBe(limit);
+      expect(after.pixelLength).toBeCloseTo(100 * limit, 8);
+      expect(after.x).toBeCloseTo(100 * (group ? sx : Math.sign(sx) * limit), 4);
+      expect(after.curvePoints[0].x).toBe(after.x);
+      expect(after.curvePoints[1].x - after.x).toBeCloseTo(Math.sign(sx) * 100 * limit, 4);
+      expect(duration(after, next)).toBeCloseTo(duration(s, cp), 9);
+      if (group) expect(result.entries[1].after.x).toBeCloseTo(10 * sx);
+    }
+  });
+
+  it('截短折线只缩放可见段，自动长度转为显式长度，翻转及无效长度不写绿线', () => {
+    const trimmed = straight();
+    trimmed.curvePoints.push({ x: 200, y: 300 });
+    expect(scale([trimmed], 0.5, 4).entries[0].after.pixelLength).toBeCloseTo(50);
+    const auto = straight(1000, null);
+    expect(scale([auto], 2).entries[0].after.pixelLength).toBeCloseTo(200);
+    for (const s of [trimmed, auto]) {
+      expect(scale([s], -1, 1).timingEdits).toEqual([]);
+      expect(scale([s], 1, 3).timingEdits).toEqual([]);
+    }
+    for (const length of [0, 1e-7, NaN, Infinity]) {
+      expect(scale([straight(1000, length)], 2, 2).timingEdits).toEqual([]);
+    }
+  });
+
+  it('同刻仅更新最后一条绿线，保留字段、顺序和原数据；无 id 时也匹配最后一行', () => {
+    const cp = new ControlPoints([row(1000, 500), row(1000, -100), row(1000, -100)]);
+    const before = structuredClone(cp.rows);
+    const result = scale([straight()], 2, 1, cp);
+    expect(result.timingEdits[0]).toEqual({ kind: 'update', before: before[2], after: { ...before[2], beatLength: -50 } });
+    const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+    expect(next.rows.slice(0, 2)).toEqual(before.slice(0, 2));
+    expect(next.rows[0]).not.toBe(cp.rows[0]);
+    expect(next.svAt(1000)).toBe(2);
+    const fallback = applyTimingEditsToControlPoints(cp, [{ kind: 'update', before: row(1000, -100), after: row(1000, -25) }]);
+    expect(fallback.rows[2]).toEqual({ ...before[2], beatLength: -25 });
+    expect(cp.rows).toEqual(before);
+  });
+
+  it('红线同刻新增绿线，连续缩放不叠加头尾行，到达边界后不重复编辑', () => {
+    let cp = new ControlPoints([row(1000, 500)]);
+    let s = straight();
+    for (const factor of [2, 0.5, 10]) {
+      const result = scale([s], factor, 1, cp);
+      cp = applyTimingEditsToControlPoints(cp, result.timingEdits);
+      s = cloneWithTransformState(s, result.entries[0].after);
+      expect(cp.rows.map(r => r.time)).toEqual([1000, 1000, 1500]);
+      expect(cp.rows[0].uninherited).toBe(true);
+      expect(duration(s, cp)).toBeCloseTo(500, 9);
+    }
+    expect(scale([s], 2, 1, cp).timingEdits).toEqual([]);
+  });
+
+  it('同刻不同方向共用最后一个目标 SV 时，两条都保持时值', () => {
+    const a = straight();
+    const b = slider([{ x: 100, y: 100, type: 'L' }, { x: 100, y: 200 }], 1000, 2, 100);
+    const cp = new ControlPoints([row(0, 500)]);
+    const result = scale([a, b], 2, 3, cp);
+    const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+    expect(times(result)).toEqual([1000, 2000]);
+    expect(next.svAt(1000)).toBeCloseTo(3);
+    for (const [i, original] of [a, b].entries()) {
+      const changed = cloneWithTransformState(original, result.entries[i].after);
+      expect(duration(changed, next)).toBeCloseTo(duration(original, cp), 9);
+      expect(computeSliderPath(changed.curvePoints).distance).toBeCloseTo(changed.pixelLength!, 4);
+    }
+  });
+
+  it.each([[-10, 2], [-1000, 0.5]])('已到 SV 边界 %s 时继续向外拖动不创建空历史', (beat, factor) => {
+    const cp = new ControlPoints([row(0, 500), row(1000, beat)]);
+    const s = straight(1000, null);
+    expect(scale([s], factor, 1, cp)).toEqual({ entries: [], timingEdits: [] });
+    const flipped = scale([s], -factor, 1, cp);
+    expect(flipped.timingEdits).toEqual([]);
+    expect(flipped.entries[0].after).toMatchObject({ x: -100, pixelLength: null });
+  });
+
+  it('同头且沿未缩放轴的滑条仍跟随共享 SV 保持时值', () => {
+    const a = straight();
+    const b = slider([{ x: 0, y: 100, type: 'L' }, { x: 0, y: 200 }], 1000);
+    const cp = new ControlPoints([row(0, 500)]);
+    const result = scale([a, b], 2, 1, cp);
+    expect(times(result)).toEqual([1000, 1500]);
+    const changed = result.entries.find(entry => entry.id === b.id);
+    expect(changed).toBeDefined();
+    const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+    expect(duration(cloneWithTransformState(b, changed!.after), next)).toBeCloseTo(500, 9);
+  });
+
+  it.each([0.01, 18])('非等比双轴翻转 %s 钳位时斜线无飞点且离轴支点固定', factor => {
+    const s = slider([{ x: 30, y: 140, type: 'L' }, { x: 60, y: 180 }], 1000, 3, 50);
+    const cp = new ControlPoints([row(0, 430)]);
+    const result = scale([s], -factor, -factor * 2, cp, 1.4);
+    const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+    const after = cloneWithTransformState(s, result.entries[0].after);
+    expect(after.x).toBeLessThan(0);
+    expect(after.y).toBeLessThan(100);
+    expect(after.curvePoints[1].x).toBeCloseTo(after.x * 2, 8);
+    expect(after.curvePoints[1].y).toBeCloseTo(after.y * 2 - 100, 8);
+    expect(computeSliderPath(after.curvePoints).distance).toBeCloseTo(factor > 1 ? 500 : 5, 6);
+    expect(duration(after, next, 1.4)).toBeCloseTo(duration(s, cp, 1.4), 9);
+  });
+
+  it.each([1, 2])('纵向缩放 %s 且横向 SV 落在同一 float32 精度区间时不增加绿线', sy => {
+    const cp = new ControlPoints([row(0, 500)]);
+    const result = scale([straight()], 1.00000002, sy, cp);
+    expect(result.timingEdits).toEqual([]);
+    expect(result.entries[0].after.pixelLength).toBe(100);
+  });
+
+  it('多次改变非整数 SV 不改变尾时或积累绿线', () => {
+    let cp = new ControlPoints([row(0, 463.350782), row(1000, -73.883)]);
+    let s = straight(1000.75);
+    const span = duration(s, cp, 1.4);
+    for (let i = 0; i < 60; i++) {
+      const result = scale([s], i % 2 === 0 ? 1.37 : 1 / 1.37, 1, cp, 1.4);
+      cp = applyTimingEditsToControlPoints(cp, result.timingEdits);
+      s = cloneWithTransformState(s, result.entries[0].after);
+      expect(duration(s, cp, 1.4)).toBeCloseTo(span, 9);
+      expect(cp.rows.map(r => r.time)).toEqual([0, 1000, Math.round(s.time + span)]);
+    }
+  });
+
+  it('同刻头去重，相邻尾头共用一个时间点，尾线不覆盖下一个头', () => {
+    const a = straight(), b = straight(1500);
+    expect(times(scale([a, straight()], 2))).toEqual([1000, 1500]);
+    expect(times(scale([b, a], 2))).toEqual([1000, 1500, 2000]);
+    expect(times(scale([a, straight(1300)], 2))).toEqual([1000, 1300, 1800]);
+    expect(times(scale([a, straight(1700)], 2))).toEqual([1000, 1700, 2200]);
+    expect(times(scale([straight(1000, 0.01)], 2))).toEqual([1000]);
+  });
+
+  it.each([row(1250, 500), row(1500, -50), row(1500, 400)])('原有时间点 $time 阻止尾部补线', point => {
+    expect(times(scale([straight()], 2, 1, new ControlPoints([row(0, 500), point])))).toEqual([1000]);
+  });
+
+  it('有后继时间点时提前保护交错滑条并保持尾后半开区间', () => {
+    const a = straight();
+    const cp = new ControlPoints([row(0, 500), row(1800, 400)]);
+    for (const time of [1499, 1500, 1799, 1800]) {
+      const result = scale([a], 2, 1, cp, 1, [a, circle(0, 0, 1600), straight(time)]);
+      expect(times(result)).toEqual(time < 1800 ? [1000, Math.min(time, 1500)] : [1000]);
+    }
+  });
+
+  it.each([
+    [100, 270, 5, 4, 1, 10],
+    [150, 412, 0.2, 0.5, 0.05, 0.1],
+    [100, 270, 1, 4, 1, null],
+  ] as const)('截短 P 弧初始 SV %s/%s/%s 非等比缩放不延长直线尾段', (height, length, sv, sx, sy, limit) => {
+    const s = slider([{ x: 0, y: 0, type: 'P' }, { x: 50, y: height }, { x: 100, y: 0 }], 1000, 1, length);
+    const cp = new ControlPoints([row(0, 500), row(900, -100 / sv)]);
+    for (const group of [false, true]) {
+      const result = scale(group ? [s, circle(300, 200, 2000)] : [s], sx, sy, cp, 1.4);
+      const after = cloneWithTransformState(s, result.entries[0].after);
+      const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+      if (limit !== null) {
+        expect(next.svAt(s.time)).toBe(limit);
+        expect(after.pixelLength).toBeCloseTo(length * limit / sv, 8);
+      } else {
+        expect(next.svAt(s.time)).toBeGreaterThan(1);
+        expect(next.svAt(s.time)).toBeLessThan(10);
+      }
+      if (group) expect(after.y).toBeCloseTo(pivot.y + (s.y - pivot.y) * sy, 8);
+      expect(after.curvePoints[0]).toMatchObject({ x: after.x, y: after.y, type: 'P' });
+      const natural = computeSliderPath(after.curvePoints, { formatVersion: 14 }).calculatedDistance;
+      expect(natural).toBeCloseTo(after.pixelLength!, 6);
+      expect(duration(after, next, 1.4)).toBeCloseTo(duration(s, cp, 1.4), 9);
+    }
+  });
+
+  it.each([
+    [1000.5, -100, 1000.75],
+    [1000.5, 400, 1000.75],
+    [1000.75, -50, 1000.75],
+    [1000.8, -100, 1000],
+  ])('小数时间点 %s / %s 仅在覆盖整毫秒头线时改用真实起点', (time, beat, head) => {
+    const cp = new ControlPoints([row(0, 500), row(time, beat)]);
+    const s = straight(1000.75);
+    const result = scale([s], 2, 1, cp, 1.4);
+    const changed = cloneWithTransformState(s, result.entries[0].after);
+    const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+    expect(times(result)[0]).toBe(head);
+    expect(next.svAt(s.time)).toBeCloseTo(2 * cp.svAt(s.time), 10);
+    expect(duration(changed, next, 1.4)).toBeCloseTo(duration(s, cp, 1.4), 9);
+    if (time === s.time) expect(result.timingEdits[0].kind).toBe('update');
+    else expect(next.getTimingPointById(cp.rows[1].id!)).toEqual(cp.rows[1]);
+  });
+
+  it.each([true, false])('交错滑条选中状态 %s 按最早未变速起点恢复，保留后续时值', selected => {
+    const a = straight();
+    const b = slider([{ x: 100, y: 100, type: 'L' }, { x: 100, y: 200 }], 1200, 1, 100);
+    const c = straight(1250);
+    for (const rows of [[], [row(1300, -50)], [row(1500, 400)]]) {
+      const cp = new ControlPoints([row(0, 500), ...rows]);
+      const result = scale(selected ? [a, b] : [a], 2, 1, cp, 1.4, [c, a, b]);
+      const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+      expect(times(result)).toEqual([1000, 1200]);
+      for (const original of [a, b, c]) {
+        const entry = result.entries.find(e => e.id === original.id);
+        const changed = entry ? cloneWithTransformState(original, entry.after) : original;
+        expect(duration(changed, next, 1.4)).toBeCloseTo(duration(original, cp, 1.4), 9);
+      }
+    }
+  });
+
+  it('同毫秒交错时仅为未获得头线保护的滑条精确恢复 SV', () => {
+    const a = straight();
+    const b = slider([{ x: 100, y: 100, type: 'L' }, { x: 100, y: 200 }], 1000.75, 1, 100);
+    const cp = new ControlPoints([row(0, 500)]);
+    for (const selected of [false, true]) {
+      const result = scale(selected ? [a, b] : [a], 2, 1, cp, 1.4, [a, b]);
+      const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+      expect(times(result)).toEqual([1000, selected ? 1357 : 1000.75]);
+      expect(next.svAt(a.time)).toBeCloseTo(2, 10);
+      expect(next.svAt(b.time)).toBeCloseTo(selected ? 2 : 1, 10);
+      const entry = result.entries.find(e => e.id === b.id);
+      const changed = entry ? cloneWithTransformState(b, entry.after) : b;
+      expect(duration(changed, next, 1.4)).toBeCloseTo(duration(b, cp, 1.4), 9);
+    }
+  });
+
+  it('交错区间优先服从已有和计划中的时间点', () => {
+    const a = straight(), b = straight(1200), c = straight(1300);
+    for (const t of [1100, 1200]) {
+      const cp = new ControlPoints([row(0, 500), row(t, -50)]);
+      expect(times(scale([a], 2, 1, cp, 1.4, [a, b]))).toEqual([1000]);
+    }
+    const cp = new ControlPoints([row(0, 500)]);
+    expect(times(scale([a, c], 2, 1, cp, 1.4, [c, b, a]))).toEqual([1000, 1200, 1300, 1657]);
+    expect(times(scale([a, b], 2, 1, cp, 1.4, [c, b, a]))).toEqual([1000, 1200, 1300]);
+  });
+
+  it.each([
+    [2, 1, 2],
+    [2, 2, 2],
+    [0.05, 0.05, 0.1],
+    [-0.05, 1, 0.1],
+    [15, 15, 10],
+  ])('末点重合按实际距离缩放 %s × %s，目标 SV 为 %s', (sx, sy, sv) => {
+    const s = straight(1000, 150);
+    s.curvePoints.push({ x: 200, y: 100 });
+    const cp = new ControlPoints([row(0, 500)]);
+    expect(duration(s, cp, 1.4)).toBeCloseTo(100 / 0.28, 9);
+    for (const grouped of [false, true]) {
+      const result = scale(grouped ? [s, circle(300, 300, 1300)] : [s], sx, sy, cp, 1.4);
+      const after = cloneWithTransformState(s, result.entries[0].after);
+      const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+      expect(next.svAt(s.time)).toBeCloseTo(sv, 10);
+      expect(after.pixelLength).toBeCloseTo(100 * sv, 9);
+      expect(after.curvePoints[1].x - after.x).toBeCloseTo(Math.sign(sx) * 100 * sv, 8);
+      expect(duration(after, next, 1.4)).toBeCloseTo(duration(s, cp, 1.4), 9);
+      expect(times(result)).toEqual([1000, 1357]);
+    }
+  });
+
+  it('重合末点非整数缩放保留半毫秒尾时，普通延长滑条不移动末端控制点', () => {
+    const cp = new ControlPoints([row(0, 430)]);
+    for (const duplicate of [false, true]) {
+      const s = slider([{ x: 100, y: 100, type: 'L' }, { x: 205, y: 100 }], 1000, 1, 150);
+      if (duplicate) s.curvePoints.push({ x: 205, y: 100 });
+      const result = scale([s], 1.5, 1, cp, 1.4);
+      const next = applyTimingEditsToControlPoints(cp, result.timingEdits);
+      const after = cloneWithTransformState(s, result.entries[0].after);
+      const endTime = s.time + duration(after, next, 1.4);
+      if (duplicate) {
+        expect(Math.round(endTime)).toBe(1323);
+        expect(endTime).toBeCloseTo(1322.5, 9);
+        expect(after.curvePoints[1]).toEqual(after.curvePoints[2]);
+        expect(after.curvePoints[1].x - after.x).toBeCloseTo(after.pixelLength!, 9);
+      } else {
+        expect(after.curvePoints[1].x - after.x).toBeCloseTo(157.5, 9);
+        expect(after.pixelLength).toBeGreaterThan(157.5);
+      }
+      expect(endTime).toBeCloseTo(s.time + duration(s, cp, 1.4), 9);
+    }
+  });
+
+  it.each([400, 430])('下限 0.1x 用调整后拍长比计算精确长度，红线 %s', red => {
+    const cp = new ControlPoints([row(0, red)]);
+    expect(scale([straight()], 0.05, 1, cp, 1.4).entries[0].after.pixelLength).toBe(10);
+  });
+
+  it('同批新增后按 id 更新绿线，不改写原行和输入对象', () => {
+    const cp = new ControlPoints([row(0, 500), row(1000, -100)]);
+    const added = { ...row(1000, -100), id: 'new-green' };
+    const updated = { ...added, beatLength: -25 };
+    const next = applyTimingEditsToControlPoints(cp, [
+      { kind: 'add', row: added },
+      { kind: 'update', before: added, after: updated },
+    ]);
+    expect(next.getTimingPointById(added.id)).toEqual(updated);
+    expect(next.svAt(1000)).toBe(4);
+    expect(next.rows.slice(0, 2)).toEqual(cp.rows);
+    expect(cp.svAt(1000)).toBe(1);
+    expect(added.beatLength).toBe(-100);
   });
 });

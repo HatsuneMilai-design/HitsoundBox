@@ -1,4 +1,5 @@
 // Geometry is previewed outside the live beatmap and committed once on pointer-up.
+import type { ControlPoints } from '../beatmap/controlPoints';
 import type { EditorBeatmap } from '../beatmap/editorBeatmap';
 import type { HitObject, PathPoint, Slider } from '../beatmap/types';
 import { canApplyObjectTime, getSlider, objectTimeKeys, outcome, sameValue, SliderSpanEdit, type EditorCommand, type SpanState } from '../history/commands';
@@ -11,6 +12,7 @@ import type { DerivedObject, EditorDerivedState } from './derivedState';
 import type { TransformEntry, TransformObjectState } from './selectionTransforms';
 
 export interface GeometryPreview {
+  controlPoints?: ControlPoints;
   objects: readonly HitObject[];
   /** Whole-map shifts preserve slider velocity because timing points move with the objects. */
   timeShiftDelta?: number;
@@ -233,10 +235,10 @@ export function applyGeometryPreview(
   const replacements = new Map(preview.objects.map((object) => [object.id, object]));
   const removed = preview.removedIds?.length ? new Set(preview.removedIds) : null;
   const difficulty = derived.beatmap.data.difficulty;
-  const controlPoints = derived.beatmap.controlPoints;
+  const controlPoints = preview.controlPoints ?? derived.beatmap.controlPoints;
 
   const toDerived = (object: HitObject, base?: DerivedObject): DerivedObject => {
-    if (preview.timeShiftDelta !== undefined && base) {
+    if (preview.timeShiftDelta !== undefined && base && !preview.controlPoints) {
       const delta = preview.timeShiftDelta;
       return {
         ...base,
@@ -288,7 +290,8 @@ export function applyGeometryPreview(
   for (const item of derived.objects) {
     if (removed?.has(item.object.id)) continue;
     const replacement = replacements.get(item.object.id);
-    next.push(replacement ? toDerived(replacement, item) : item);
+    const refreshSlider = preview.controlPoints && item.object.kind === 'slider';
+    next.push(replacement || refreshSlider ? toDerived(replacement ?? item.object, item) : item);
   }
   if (preview.added?.length) {
     for (const added of preview.added) {

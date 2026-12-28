@@ -2,9 +2,25 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 331,
+  "publicEntries": 332,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-transform-box-ctrl-sv-and-corner-remap",
+      "sources": [
+        "packages/shared/src/editor/playfield/transformBox.ts",
+        "packages/shared/src/editor/playfield/selectionTransforms.ts",
+        "desktop/src/editor/playfield/geometryEditing.ts",
+        "web/src/editor/playfield/geometryEditing.ts",
+        "desktop/src/editor/playfield/interaction.ts",
+        "web/src/editor/playfield/interaction.ts",
+        "desktop/src/editor/helpContent.ts",
+        "web/src/editor/helpContent.ts"
+      ],
+      "basis": "Remapped canvas transform box modifiers so corners default to free stretch, Alt locks proportional scaling (keeping Alt 5-degree rotation snap), and Shift scales symmetrically from center; added Ctrl/Meta duration-preserving slider scaling across all 8 scale handles using effective path distance, osu! precision-adjusted beat length ratio, [0.1, 10] SV clamping with curve refitting, fractional/overlapping slider green-line planning, off-model virtual control-point preview, and atomic batched CommandGroup undo/redo across desktop and web.",
+      "evidence": "自由变换框支持按住 Ctrl 保时值缩放滑条并自动加绿线，四角默认改为自由拉伸",
+      "sourceTimestamp": "2026-12-28T06:20:00.000Z"
+    },
     {
       "id": "editor-slider-reverse-ppy-alignment",
       "sources": [

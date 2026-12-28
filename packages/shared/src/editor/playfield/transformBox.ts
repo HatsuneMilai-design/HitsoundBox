@@ -192,22 +192,22 @@ export function computeTransformScale(
     x: (geomBounds.minX + geomBounds.maxX) / 2,
     y: (geomBounds.minY + geomBounds.maxY) / 2,
   };
-  const pivot = opts.altKey
+  const pivot = opts.shiftKey
     ? center
     : {
         x: signX < 0 ? geomBounds.maxX : signX > 0 ? geomBounds.minX : center.x,
         y: signY < 0 ? geomBounds.maxY : signY > 0 ? geomBounds.minY : center.y,
       };
 
-  if (signX !== 0 && signY !== 0 && !opts.shiftKey) {
-    let vx = signX * (opts.altKey ? geomW / 2 : geomW);
-    let vy = signY * (opts.altKey ? geomH / 2 : geomH);
+  if (signX !== 0 && signY !== 0 && opts.altKey) {
+    let vx = signX * (opts.shiftKey ? geomW / 2 : geomW);
+    let vy = signY * (opts.shiftKey ? geomH / 2 : geomH);
     let denom = vx * vx + vy * vy;
     if (denom < 1e-6) {
       const boxW = boxBounds.maxX - boxBounds.minX;
       const boxH = boxBounds.maxY - boxBounds.minY;
-      vx = signX * (opts.altKey ? boxW / 2 : boxW);
-      vy = signY * (opts.altKey ? boxH / 2 : boxH);
+      vx = signX * (opts.shiftKey ? boxW / 2 : boxW);
+      vy = signY * (opts.shiftKey ? boxH / 2 : boxH);
       denom = vx * vx + vy * vy;
     }
     const rawScale = denom < 1e-6 ? 1 : 1 + (dx * vx + dy * vy) / denom;
@@ -217,12 +217,12 @@ export function computeTransformScale(
 
   let sx = 1;
   if (signX !== 0) {
-    const spanX = opts.altKey ? geomW / 2 : geomW;
+    const spanX = opts.shiftKey ? geomW / 2 : geomW;
     if (spanX >= 1e-3) sx = clampSignedScale(1 + (signX * dx) / spanX);
   }
   let sy = 1;
   if (signY !== 0) {
-    const spanY = opts.altKey ? geomH / 2 : geomH;
+    const spanY = opts.shiftKey ? geomH / 2 : geomH;
     if (spanY >= 1e-3) sy = clampSignedScale(1 + (signY * dy) / spanY);
   }
   return { pivot, sx, sy };

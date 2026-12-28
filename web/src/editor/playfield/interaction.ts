@@ -16,7 +16,10 @@
 import { acquireActiveDragCursor } from '../../lib/customCursors';
 import type { PartFocus } from '../hitsound/nodeFocus';
 import { padSelectionBounds, selectedGeometryBounds, selectedSpatialBounds, selectionCornersEligible } from './selectionBounds';
-import { buildRotateAroundEntries, buildScaleXYEntries, cloneWithTransformState, type TransformEntry } from './selectionTransforms';
+import {
+  applyTimingEditsToControlPoints, buildRotateAroundEntries, buildScaleXYEntries, buildScaleXYPreserveDurationEntries,
+  cloneWithTransformState, type SliderSvTimingEdit, type TransformEntry,
+} from './selectionTransforms';
 import {
   computeTransformRotation, computeTransformScale, cursorForTransformHandle, flipTransformScaleHandle, hitTestTransformBox,
   type TransformBoxOverlay, type TransformCursorKind, type TransformHandle, type TransformRect,
@@ -25,7 +28,7 @@ import type { EditorClockLike } from '../core/editorClock';
 import type { EditorSelection } from '../core/selection';
 import type { HitObject, Slider } from '../beatmap/types';
 import { stackOffset } from '../core/stacking';
-import { MoveObjectsCommand, RemoveObjectsCommand } from '../history/commands';
+import { AddTimingPointCommand, CommandGroup, MoveObjectsCommand, RemoveObjectsCommand, UpdateTimingPointCommand } from '../history/commands';
 import type { EditorHistory } from '../history/history';
 import type { QuickHitsoundGesture } from '../hitsound/quickHitsound';
 import type { PlacementController } from '../input/tools';
@@ -122,6 +125,7 @@ interface TransformBoxDrag {
   entries: TransformEntry[];
   shiftKey: boolean;
   altKey: boolean;
+  ctrlKey: boolean;
   moved: boolean;
   cursorKind: TransformCursorKind;
   releaseCursor: () => void;
@@ -324,14 +328,14 @@ export function attachPlayfieldInteraction(
   };
 
   const hoverAt = (e: PointerEvent, p: ReturnType<typeof toOsu>): TransformHandle | null => {
-    if (!objectEditing() || placement.activeTool !== 'select' || e.ctrlKey || e.metaKey || !selection.size) return null;
+    if (!objectEditing() || placement.activeTool !== 'select' || !selection.size) return null;
     if (pickSliderAnchor(derived, selection.ids, p.x, p.y, 8 / p.scale, mode(), clock.currentTime)) return null;
     const handle = pickTransform(p)?.handle ?? null;
-    if (handle === 'rotate' && pickObjectPart(derived, clock.currentTime, p.x, p.y, mode())) return null;
+    if (handle === 'rotate' && (e.ctrlKey || e.metaKey || pickObjectPart(derived, clock.currentTime, p.x, p.y, mode()))) return null;
     return handle;
   };
 
-  const computeTransformState = (current: TransformBoxDrag): { entries: TransformEntry[]; overlay: TransformBoxOverlay } => {
+  const computeTransformState = (current: TransformBoxDrag): { entries: TransformEntry[]; overlay: TransformBoxOverlay; timingEdits: SliderSvTimingEdit[] } => {
     const { handle, geometry, padded, visualOffset, padExtentX, padExtentY, start, last, altKey } = current;
     const objects = [...current.originals.values()];
     const overlay: TransformBoxOverlay = { hoveredHandle: null, activeHandle: handle };
@@ -343,18 +347,23 @@ export function attachPlayfieldInteraction(
       overlay.pivot = visualPivot;
       overlay.activeRect = padded;
       overlay.rotationDeg = deg;
-      return { entries, overlay };
+      return { entries, overlay, timingEdits: [] };
     }
     const { pivot, sx, sy } = computeTransformScale(handle, geometry, padded,
       last.x - start.x, last.y - start.y, current);
-    const entries = buildScaleXYEntries(
-      objects,
-      pivot,
-      sx,
-      sy,
-      derived.formatVersion,
-      (distance, time) => placement.snapSliderLength(distance, time, { minGridStep: true }),
-    );
+    const { entries, timingEdits } = current.ctrlKey
+      ? buildScaleXYPreserveDurationEntries(objects, pivot, sx, sy, {
+          formatVersion: derived.formatVersion,
+          controlPoints: beatmap.controlPoints,
+          sliderMultiplier: beatmap.data.difficulty.sliderMultiplier,
+          general: beatmap.data.general,
+          allObjects: beatmap.data.hitObjects,
+        })
+      : {
+          entries: buildScaleXYEntries(objects, pivot, sx, sy, derived.formatVersion,
+            (distance, time) => placement.snapSliderLength(distance, time, { minGridStep: true })),
+          timingEdits: [],
+        };
     const gx0 = pivot.x + (geometry.minX - pivot.x) * sx;
     const gx1 = pivot.x + (geometry.maxX - pivot.x) * sx;
     const gy0 = pivot.y + (geometry.minY - pivot.y) * sy;
@@ -411,11 +420,11 @@ export function attachPlayfieldInteraction(
           minY: Math.min(gy0, gy1) + visualOffset.y - padExtentY,
           maxY: Math.max(gy0, gy1) + visualOffset.y + padExtentY,
         };
-    return { entries, overlay };
+    return { entries, overlay, timingEdits };
   };
 
   const previewTransform = (current: TransformBoxDrag): void => {
-    const { entries, overlay } = computeTransformState(current);
+    const { entries, overlay, timingEdits } = computeTransformState(current);
     current.entries = entries;
     const nextCursor = cursorForTransformHandle(overlay.activeHandle ?? current.handle);
     if (nextCursor !== current.cursorKind) {
@@ -424,6 +433,7 @@ export function attachPlayfieldInteraction(
       current.releaseCursor = acquireActiveDragCursor(nextCursor, canvas.ownerDocument?.documentElement);
     }
     deps.onGeometryPreview?.(entries.length ? {
+      ...(timingEdits.length ? { controlPoints: applyTimingEditsToControlPoints(beatmap.controlPoints, timingEdits) } : {}),
       objects: entries.map(entry => cloneWithTransformState(current.originals.get(entry.id)!, entry.after)),
     } : null);
     deps.onTransformBoxOverlay?.(overlay);
@@ -451,18 +461,25 @@ export function attachPlayfieldInteraction(
       current.last = p;
       if (typeof e.shiftKey === 'boolean') current.shiftKey = e.shiftKey;
       if (typeof e.altKey === 'boolean') current.altKey = e.altKey;
-      const { entries } = computeTransformState(current);
-      if (entries.length) {
-        const label = current.handle === 'rotate' ? '旋转选区' : '缩放选区';
-        deps.history?.execute(new TransformObjectsCommand(label, entries));
-      }
-      return;
+      if (typeof e.ctrlKey === 'boolean' || typeof e.metaKey === 'boolean') current.ctrlKey = Boolean(e.ctrlKey || e.metaKey);
     }
     if (!current.moved) return;
-    const { entries } = computeTransformState(current);
-    if (entries.length) {
-      const label = current.handle === 'rotate' ? '旋转选区' : '缩放选区';
-      deps.history?.execute(new TransformObjectsCommand(label, entries));
+    const { entries, timingEdits } = computeTransformState(current);
+    if (!entries.length || !deps.history) return;
+    const label = current.handle === 'rotate' ? '旋转选区' : '缩放选区';
+    const transformCommand = new TransformObjectsCommand(label, entries);
+    if (!timingEdits.length) {
+      deps.history.execute(transformCommand);
+      return;
+    }
+    const timingCommands = timingEdits.map(edit => edit.kind === 'add'
+      ? new AddTimingPointCommand(edit.row)
+      : new UpdateTimingPointCommand(edit.before, edit.after));
+    beatmap.beginBatch();
+    try {
+      deps.history.execute(new CommandGroup('缩放选区', [transformCommand, ...timingCommands]));
+    } finally {
+      beatmap.endBatch();
     }
   };
 
@@ -546,7 +563,8 @@ export function attachPlayfieldInteraction(
         startGeometryDrag(e, p, [anchor.slider], hit, true, anchor.index, anchor.offset);
         return;
       }
-      const target = plain ? pickTransform(p) : null;
+      const rawTarget = pickTransform(p);
+      const target = rawTarget && (plain || rawTarget.handle !== 'rotate') ? rawTarget : null;
       if (target && (target.handle !== 'rotate' || !hit)) {
         const geometry = selectedGeometryBounds(derived.objects, selection.ids);
         if (!geometry) return;
@@ -566,7 +584,7 @@ export function attachPlayfieldInteraction(
         transform = {
           handle: target.handle, padded: target.padded, geometry, visualOffset, padExtentX, padExtentY,
           originals, pointerId: e.pointerId, start: p, last: p, moved: false, entries: [],
-          shiftKey: e.shiftKey, altKey: e.altKey, cursorKind,
+          shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: Boolean(e.ctrlKey || e.metaKey), cursorKind,
           releaseCursor: acquireActiveDragCursor(cursorKind, canvas.ownerDocument?.documentElement),
         };
         deps.onTransformBoxOverlay?.({ activeHandle: target.handle, hoveredHandle: null, activeRect: target.padded });
@@ -692,6 +710,7 @@ export function attachPlayfieldInteraction(
       transform.last = p;
       if (typeof e.shiftKey === 'boolean') transform.shiftKey = e.shiftKey;
       if (typeof e.altKey === 'boolean') transform.altKey = e.altKey;
+      if (typeof e.ctrlKey === 'boolean' || typeof e.metaKey === 'boolean') transform.ctrlKey = Boolean(e.ctrlKey || e.metaKey);
       previewTransform(transform);
       return;
     }
@@ -808,11 +827,11 @@ export function attachPlayfieldInteraction(
       }
       return;
     }
-    if (!transform || (event.key !== 'Shift' && event.key !== 'Alt')) return;
+    if (!transform || !['Shift', 'Alt', 'Control', 'Meta'].includes(event.key)) return;
     if (event.key === 'Alt') event.preventDefault?.();
     if (blocked()) { cancel(); return; }
-    const field = event.key === 'Shift' ? 'shiftKey' : 'altKey';
-    const pressed = event.type === 'keydown';
+    const field = event.key === 'Shift' ? 'shiftKey' : event.key === 'Alt' ? 'altKey' : 'ctrlKey';
+    const pressed = event.type === 'keydown' || (field === 'ctrlKey' && Boolean(event.ctrlKey || event.metaKey));
     if (transform[field] === pressed) return;
     transform[field] = pressed;
     if (transform.moved) previewTransform(transform);
