@@ -45,7 +45,7 @@
   outline: none;
 }
 
-.hsb-mascot-quick-chat,
+.hsb-mascot-quick-menu,
 .hsb-mascot-quick-collapse {
   position: absolute;
   top: 40%;
@@ -72,7 +72,7 @@
   top: 66%;
 }
 
-.hsb-mascot-quick-chat::after,
+.hsb-mascot-quick-menu::after,
 .hsb-mascot-quick-collapse::after {
   content: '';
   position: absolute;
@@ -82,27 +82,27 @@
   width: 16px;
 }
 
-.hsb-mascot-quick-chat.is-right,
+.hsb-mascot-quick-menu.is-right,
 .hsb-mascot-quick-collapse.is-right {
   left: calc(78% + 6px);
   transform: translateY(-50%) translateX(-6px) scale(0.88);
 }
 
-.hsb-mascot-quick-chat.is-right::after,
+.hsb-mascot-quick-menu.is-right::after,
 .hsb-mascot-quick-collapse.is-right::after {
   left: auto;
   right: 100%;
 }
 
-.hsb-mascot-quick-chat.is-visible,
+.hsb-mascot-quick-menu.is-visible,
 .hsb-mascot-quick-collapse.is-visible {
   opacity: 1;
   pointer-events: auto;
   transform: translateY(-50%) translateX(0) scale(1);
 }
 
-.hsb-mascot-quick-chat:hover,
-.hsb-mascot-quick-chat.is-active,
+.hsb-mascot-quick-menu:hover,
+.hsb-mascot-quick-menu.is-active,
 .hsb-mascot-quick-collapse:hover {
   border-color: #ff66ab;
   background: rgb(255 102 171 / 24%);
@@ -192,7 +192,6 @@
   100% { transform: translateX(0) scale(1); }
 }
 
-/* 轻量提示气泡 */
 .hsb-mascot-bubble {
   position: fixed;
   z-index: 54;
@@ -267,7 +266,6 @@
   pointer-events: auto;
 }
 
-/* 迷你收起胶囊 */
 .hsb-mascot-collapsed-pill {
   position: fixed;
   right: 16px;
@@ -296,7 +294,21 @@
   transform: translateY(-1px);
 }
 
-/* 右键菜单与设置面板 */
+.hsb-mascot-pill-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #ff66ab;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .hsb-mascot-menu {
   position: fixed;
   z-index: 58;
@@ -411,21 +423,6 @@
   width: 100%;
 }
 
-/* 对话抽屉与富媒体卡片 */
-.hsb-mascot-drawer {
-  position: fixed;
-  z-index: 56;
-  border-radius: 16px;
-  background: rgb(19 17 34 / 96%);
-  border: 1px solid rgb(255 102 171 / 42%);
-  box-shadow: 0 20px 48px rgb(0 0 0 / 68%);
-  backdrop-filter: blur(18px);
-  color: #f4f3fa;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
 .hsb-mascot-icon-btn {
   width: 24px;
   height: 24px;
@@ -442,415 +439,4 @@
 .hsb-mascot-icon-btn:hover {
   background: rgb(255 255 255 / 10%);
   color: #fff;
-}
-
-.hsb-mascot-drawer-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 12px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.hsb-mascot-msg {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.hsb-mascot-msg.is-user { align-items: flex-end; }
-.hsb-mascot-msg.is-assistant { align-items: flex-start; }
-
-.hsb-mascot-msg-bubble {
-  max-width: 90%;
-  padding: 7px 10px;
-  border-radius: 11px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.hsb-mascot-msg.is-user .hsb-mascot-msg-bubble {
-  background: rgb(255 102 171 / 20%);
-  border: 1px solid rgb(255 102 171 / 40%);
-  color: #fff;
-  border-bottom-right-radius: 4px;
-}
-
-.hsb-mascot-msg.is-assistant .hsb-mascot-msg-bubble {
-  background: rgb(255 255 255 / 6%);
-  border: 1px solid rgb(255 255 255 / 10%);
-  color: #f4f3fa;
-  border-bottom-left-radius: 4px;
-}
-
-.hsb-mascot-msg-bubble.is-loading { color: #b7b4ce; }
-.hsb-mascot-elapsed { font-size: 11px; color: #8f8cab; font-variant-numeric: tabular-nums; }
-.hsb-mascot-msg-cards { width: 100%; }
-
-.hsb-mascot-link,
-.hsb-mascot-ts-link {
-  color: #ff8bc0;
-  text-decoration: underline;
-  text-decoration-color: rgb(255 102 171 / 55%);
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-.hsb-mascot-ts-link {
-  display: inline;
-  padding: 0 2px;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-}
-
-.hsb-mascot-link:hover,
-.hsb-mascot-ts-link:hover { color: #fff; }
-
-.hsb-mascot-drawer-foot {
-  padding: 6px 10px 10px;
-  flex-shrink: 0;
-}
-
-.hsb-mascot-input-box {
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  width: 100%;
-  padding: 5px 6px 5px 12px;
-  border-radius: 12px;
-  border: 1px solid rgb(255 255 255 / 14%);
-  background: rgb(255 255 255 / 5%);
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.hsb-mascot-input-box:focus-within {
-  border-color: rgb(255 102 171 / 72%);
-  background: rgb(255 255 255 / 7%);
-}
-
-.hsb-mascot-drawer-textarea {
-  flex: 1;
-  min-width: 0;
-  min-height: 26px;
-  max-height: 88px;
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  color: #f4f3fa;
-  font-size: 12.5px;
-  line-height: 1.45;
-  resize: none;
-  outline: none;
-  font-family: inherit;
-}
-
-.hsb-mascot-drawer-textarea::placeholder {
-  color: #8f8cab;
-}
-
-.hsb-mascot-send,
-.hsb-mascot-stop-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
-}
-
-.hsb-mascot-send {
-  border: 1px solid rgb(255 102 171 / 48%);
-  background: rgb(255 102 171 / 22%);
-  color: #fff;
-}
-
-.hsb-mascot-send:hover:not(:disabled) {
-  border-color: #ff66ab;
-  background: rgb(255 102 171 / 34%);
-}
-
-.hsb-mascot-send:disabled {
-  border-color: transparent;
-  background: transparent;
-  color: #7c7996;
-  opacity: 0.65;
-  cursor: not-allowed;
-}
-
-.hsb-mascot-stop-btn {
-  border: 1px solid rgb(244 63 94 / 52%);
-  background: rgb(244 63 94 / 16%);
-  color: #fda4af;
-}
-
-/* 澄清 / 改图 / 音效 / 快捷按钮卡片 */
-.hsb-mascot-clarify-card,
-.hsb-mascot-edit-card {
-  margin-top: 6px;
-  padding: 9px 10px;
-  border-radius: 10px;
-  border: 1px solid rgb(255 102 171 / 34%);
-  background: rgb(255 255 255 / 4%);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.hsb-mascot-edit-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.hsb-mascot-edit-title { font-size: 12px; font-weight: 600; color: #ff9bc7; }
-.hsb-mascot-edit-cancel-link {
-  border: 0;
-  background: transparent;
-  color: #9e9bb8;
-  font-size: 11px;
-  cursor: pointer;
-}
-.hsb-mascot-edit-hint { font-size: 11px; color: #a9a6c4; }
-.hsb-mascot-edit-badge {
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  background: rgb(255 255 255 / 10%);
-  color: #cbc8e0;
-}
-.hsb-mascot-edit-badge.is-done {
-  background: rgb(52 211 153 / 20%);
-  color: #6ee7b7;
-}
-.hsb-mascot-edit-result { font-size: 11.5px; color: #dcd9ee; line-height: 1.45; }
-.hsb-mascot-edit-summary { margin: 0; padding-left: 16px; font-size: 11.5px; color: #e6e4f2; line-height: 1.45; }
-.hsb-mascot-edit-warn { font-size: 11px; color: #fcd34d; }
-.hsb-mascot-edit-blocked {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 11px;
-  color: #fda4af;
-}
-.hsb-mascot-edit-switch {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 7px;
-  border: 1px solid rgb(255 102 171 / 48%);
-  background: rgb(255 102 171 / 16%);
-  color: #ffd3e6;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.hsb-mascot-clarify-options { display: flex; flex-direction: column; gap: 5px; }
-.hsb-mascot-clarify-btn {
-  width: 100%;
-  text-align: left;
-  padding: 6px 8px;
-  border-radius: 8px;
-  border: 1px solid rgb(255 255 255 / 12%);
-  background: rgb(255 255 255 / 4%);
-  color: #f4f3fa;
-  cursor: pointer;
-}
-.hsb-mascot-clarify-btn.is-recommended { border-color: rgb(255 102 171 / 45%); }
-.hsb-mascot-clarify-btn.is-selected {
-  border-color: #ff66ab;
-  background: rgb(255 102 171 / 18%);
-}
-.hsb-mascot-clarify-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.hsb-mascot-clarify-label { font-size: 12px; font-weight: 500; }
-.hsb-mascot-rec-pill {
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: rgb(255 102 171 / 24%);
-  color: #ffb0d4;
-  font-size: 10px;
-}
-.hsb-mascot-clarify-detail { font-size: 11px; color: #a9a6c4; margin-top: 2px; }
-.hsb-mascot-clarify-custom {
-  align-self: flex-start;
-  border: 0;
-  background: transparent;
-  color: #a9a6c4;
-  font-size: 11px;
-  cursor: pointer;
-  padding: 0;
-}
-
-.hsb-mascot-edit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.hsb-mascot-edit-primary,
-.hsb-mascot-edit-secondary {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border-radius: 7px;
-  font-size: 11px;
-  cursor: pointer;
-}
-.hsb-mascot-edit-primary {
-  border: 1px solid rgb(255 102 171 / 60%);
-  background: rgb(255 102 171 / 28%);
-  color: #fff;
-}
-.hsb-mascot-edit-secondary {
-  border: 1px solid rgb(255 255 255 / 14%);
-  background: rgb(255 255 255 / 6%);
-  color: #e4e1f3;
-}
-.hsb-mascot-edit-primary:disabled,
-.hsb-mascot-edit-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
-
-.hsb-mascot-sound-list,
-.hsb-mascot-desktop-list {
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.hsb-mascot-sound-item,
-.hsb-mascot-desktop-card {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 8px;
-  border-radius: 9px;
-  border: 1px solid rgb(255 255 255 / 10%);
-  background: rgb(255 255 255 / 4%);
-  color: #f4f3fa;
-  text-align: left;
-}
-
-.hsb-mascot-desktop-card { cursor: pointer; }
-.hsb-mascot-desktop-card:hover { border-color: rgb(255 102 171 / 48%); }
-.hsb-mascot-desktop-card-icon { color: #ff8bc0; flex-shrink: 0; }
-.hsb-mascot-sound-item.is-draggable { cursor: grab; }
-.hsb-mascot-sound-drag { color: #7e7a9a; flex-shrink: 0; }
-
-.hsb-mascot-sound-play,
-.hsb-mascot-sound-add {
-  width: 24px;
-  height: 24px;
-  border-radius: 999px;
-  border: 1px solid rgb(255 102 171 / 44%);
-  background: rgb(255 102 171 / 12%);
-  color: #ffd3e6;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.hsb-mascot-sound-play.is-playing {
-  background: #ff66ab;
-  color: #fff;
-}
-
-.hsb-mascot-sound-meta {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.hsb-mascot-sound-name {
-  font-size: 12px;
-  color: #f4f3fa;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.hsb-mascot-sound-name.is-link {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-
-.hsb-mascot-sound-sub {
-  font-size: 10.5px;
-  color: #9e9bb8;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.hsb-mascot-action-row,
-.hsb-mascot-jump-row {
-  margin-top: 6px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.hsb-mascot-jump-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid rgb(255 102 171 / 38%);
-  background: rgb(255 102 171 / 12%);
-  color: #ffd3e6;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.hsb-mascot-jump-btn:hover {
-  border-color: #ff66ab;
-  background: rgb(255 102 171 / 24%);
-  color: #fff;
-}
-
-html[data-performance-mode='true'] .hsb-mascot-drawer,
-html[data-performance-mode='true'] .hsb-mascot-bubble,
-html[data-performance-mode='true'] .hsb-mascot-menu,
-html[data-performance-mode='true'] .hsb-mascot-settings,
-html[data-performance-mode='true'] .hsb-mascot-collapsed-pill,
-html[data-performance-mode='true'] .hsb-mascot-quick-chat,
-html[data-performance-mode='true'] .hsb-mascot-quick-collapse {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-html[data-performance-mode='true'] .hsb-mascot-stage.is-dodging .hsb-mascot-sprite-frame,
-html[data-performance-mode='true'] .hsb-mascot-sweat-drop.is-visible {
-  animation: none;
-}
-
-html[data-performance-mode='true'] .hsb-mascot-stage.is-dragging .hsb-mascot-sprite-frame {
-  transform: translateY(-4px);
-  transition: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .hsb-mascot-stage.is-dodging .hsb-mascot-sprite-frame,
-  .hsb-mascot-sweat-drop.is-visible {
-    animation: none;
-  }
-
-  .hsb-mascot-stage.is-dragging .hsb-mascot-sprite-frame {
-    transform: translateY(-4px);
-    transition: none;
-  }
 }

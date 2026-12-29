@@ -530,6 +530,24 @@ describe('拖动变换框', () => {
     expect((item.endTime - 1000) % 125).toBeCloseTo(0, 6);
   });
 
+  it('双程滑条跨红线缩放时预览与提交均对齐 1475ms', () => {
+    const slider = line(200, 100);
+    slider.spanCount = 2;
+    const s = setup([slider]);
+    for (const [time, beatLength] of [[1000, 500], [1000, -50], [1400, 300]]) {
+      s.history.execute(new AddTimingPointCommand({
+        time, beatLength, meter: 4, sampleSet: 'normal', sampleIndex: 0, volume: 100, uninherited: beatLength > 0, effects: 0,
+      }));
+    }
+    s.beatmap.setDifficultyField('sliderMultiplier', 1.4);
+    s.fire('pointerdown', 240, 100);
+    s.fire('pointermove', 290, 100);
+    expect((s.state.preview?.objects[0] as typeof slider).pixelLength).toBeCloseTo(133, 6);
+    s.fire('pointerup', 290, 100, { buttons: 0 });
+    const committed = s.beatmap.getObject('slider') as typeof slider;
+    expect(committed.time + committed.pixelLength! * committed.spanCount / 0.56).toBeCloseTo(1475, 6);
+  });
+
   it('拖动中修改 sliderMultiplier 后预览与提交同步刷新', () => {
     const s = setup([line(240, 100, 140)]);
     s.history.execute(new AddTimingPointCommand({

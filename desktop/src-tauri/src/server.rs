@@ -2118,50 +2118,6 @@ async fn proxy_upstream(
         );
     }
 
-    if status.is_success()
-        && content_type
-            .to_ascii_lowercase()
-            .starts_with("text/event-stream")
-        && target.starts_with("/api/mascot/chat")
-    {
-        if !has_cache_control {
-            out_headers.push(("Cache-Control".to_string(), "no-store".to_string()));
-        }
-        out_headers.push(("X-Accel-Buffering".to_string(), "no".to_string()));
-        const MAX_SSE_BYTES: usize = 4 * 1024 * 1024;
-        let stream = futures_util::stream::unfold((resp, 0usize), |(mut resp, total)| async move {
-            match resp.chunk().await {
-                Ok(Some(chunk)) => {
-                    let next_total = total.saturating_add(chunk.len());
-                    if next_total > MAX_SSE_BYTES {
-                        return None;
-                    }
-                    Some((Ok::<Bytes, std::io::Error>(chunk), (resp, next_total)))
-                }
-                _ => None,
-            }
-        });
-        let mut builder = Response::builder().status(status);
-        for (k, v) in &out_headers {
-            builder = builder.header(k.as_str(), v.as_str());
-        }
-        builder = builder.header(header::CONTENT_TYPE, content_type);
-        let response = builder
-            .body(if method == Method::HEAD {
-                Body::empty()
-            } else {
-                Body::from_stream(stream)
-            })
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-        return guard_response_with_refresh(
-            &state.auth,
-            epoch,
-            &method,
-            response,
-            deferred_refresh,
-        );
-    }
-
     let mut payload = Vec::new();
     let mut too_large = false;
     loop {
@@ -3149,85 +3105,6 @@ mod tests {
             ),
             "https://hitsoundbox.com.evil.com/phish"
         );
-    }
-
-    #[tokio::test]
-    async fn streams_mascot_sse_without_buffering() {
-        use axum::{routing::post, Router};
-        use tokio::net::TcpListener;
-
-        let upstream_app = Router::new().route(
-            "/api/mascot/chat",
-            post(|| async {
-                let body = Body::from_stream(futures_util::stream::iter(vec![
-                    Ok::<Bytes, std::io::Error>(Bytes::from(
-                        "event: stage\ndata: {\"stage\":\"thinking\"}\n\n",
-                    )),
-                    Ok::<Bytes, std::io::Error>(Bytes::from(
-                        "event: done\ndata: {\"reply\":\"ok\",\"mood\":\"normal\"}\n\n",
-                    )),
-                ]));
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
-                    .body(body)
-                    .unwrap()
-            }),
-        );
-        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let upstream_addr = upstream_listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(upstream_listener, upstream_app).await.unwrap();
-        });
-
-        let temp = tempfile::tempdir().unwrap();
-        let origin_url = reqwest::Url::parse(&format!("http://{}", upstream_addr)).unwrap();
-        let auth = AuthManager::new(temp.path().to_path_buf(), origin_url).unwrap();
-        let cache = Arc::new(LocalSoundCache::load(
-            temp.path().join("cache.json"),
-            temp.path().join("hs"),
-        ));
-        let server = start_local_server(
-            0,
-            temp.path().to_path_buf(),
-            temp.path().join("MidiTimbres"),
-            temp.path().join("hs"),
-            auth,
-            "[]".to_string(),
-            String::new(),
-            "[]".to_string(),
-            cache,
-            Arc::new(|_| None),
-            Arc::new(|| {}),
-        )
-        .await
-        .unwrap();
-
-        let client = reqwest::Client::new();
-        let resp = client
-            .post(format!("http://127.0.0.1:{}/api/mascot/chat", server.port))
-            .header("Origin", format!("http://127.0.0.1:{}", server.port))
-            .header(
-                "Cookie",
-                format!("hsb_local_token={}", server.session_token),
-            )
-            .header("Content-Type", "application/json")
-            .body(serde_json::json!({ "message": "hi", "stream": true }).to_string())
-            .send()
-            .await
-            .unwrap();
-
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert!(resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("text/event-stream"));
-        let text = resp.text().await.unwrap();
-        assert!(text.contains("event: stage"));
-        assert!(text.contains("event: done"));
     }
 
     #[tokio::test]

@@ -2,9 +2,71 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 332,
+  "publicEntries": 336,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-mapset-tools-modeless-window",
+      "sources": [
+        "packages/shared/src/editor/mapsetToolsWindowLayout.ts",
+        "packages/shared/src/editor/MapsetToolsDialog.tsx",
+        "packages/shared/src/editor/MapsetToolsDialog.css",
+        "desktop/src/editor/mapsetToolsWindowLayout.ts",
+        "web/src/editor/mapsetToolsWindowLayout.ts",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/EditorView.tsx"
+      ],
+      "basis": "Converted MapsetToolsDialog from a blurred blocking modal into a right-docked, draggable, 8-way resizable, collapsible modeless floating window with data-wheel-scroll protection, scoped Escape and Tab radial-wheel exemption, non-closing issue jump that blurs back to the editor, real-time issue refresh while open, validated sync source/targets, stale preview clearing, pointerId isolation, integer-rounded resize anchoring, and transient 0x0 viewport resize guard across desktop and web.",
+      "evidence": "「图集工具与自检」升级为可拖拽缩放的非模态浮窗，支持边看谱面边修改",
+      "sourceTimestamp": "2026-12-29T02:28:00.000Z"
+    },
+    {
+      "id": "shiyun-lightweight-brand-mascot",
+      "sources": [
+        "packages/shared/src/components/mascot/MascotWidgetCore.tsx",
+        "packages/shared/src/components/mascot/MascotWidget.css",
+        "packages/shared/src/components/mascot/mascotInteraction.ts",
+        "packages/shared/src/components/mascot/mascotLines.ts",
+        "packages/shared/src/components/mascot/mascotSettings.ts",
+        "packages/shared/src/components/mascot/mascotTypes.ts",
+        "packages/shared/src/editor/beatmap/mapsetToolsTypes.ts",
+        "desktop/src/components/mascot/MascotWidget.tsx",
+        "web/src/components/mascot/MascotWidget.tsx",
+        "desktop/src/editor/beatmap/mapsetToolsEngine.ts",
+        "web/src/editor/beatmap/mapsetToolsEngine.ts",
+        "desktop/src/editor/beatmap/mapsetInspector.ts",
+        "web/src/editor/beatmap/mapsetInspector.ts",
+        "web/cloud/src/worker.ts"
+      ],
+      "basis": "Removed DeepSeek AI mascot chat backend, SSE proxy, chat drawer, rich cards, and mapset reader; kept Shiyun as a lightweight local brand mascot with 9-frame sprite expressions, drag positioning, collapse pill, visit greetings, sound banter, quiet editor issue badge, and quick menu; decoupled deterministic mapset tools engine/inspector/types from mascot modules across shared, desktop, and web.",
+      "evidence": "看板娘「十云」精简为轻量品牌吉祥物，移除 AI 对话并独立图集工具入口",
+      "sourceTimestamp": "2026-12-29T00:45:00.000Z"
+    },
+    {
+      "id": "editor-cross-redline-slider-tail-drag-guard",
+      "sources": [
+        "desktop/src/editor/timeline/TimelineCanvas.ts",
+        "web/src/editor/timeline/TimelineCanvas.ts"
+      ],
+      "basis": "Disabled timeline tail-repeat dragging for sliders crossing a subsequent red line (hover shows grab/default cursor and dragging falls back to whole-slider time move while clicking still focuses the tail), clamped rightward tail drags on non-crossing sliders before the next red line with unified tolerance and startSpan lower bound, cancelled active tail drags and refreshed idle cursors on control-points-changed across desktop and web.",
+      "evidence": "编辑器跨红线滑条禁用时间轴拖尾增减折返，防止拖出跨变速折返滑条",
+      "sourceTimestamp": "2026-12-28T09:12:00.000Z"
+    },
+    {
+      "id": "editor-slider-tail-cross-redline-snap",
+      "sources": [
+        "desktop/src/editor/input/sliderConstruction.ts",
+        "web/src/editor/input/sliderConstruction.ts",
+        "desktop/src/editor/input/tools.ts",
+        "web/src/editor/input/tools.ts",
+        "desktop/src/editor/playfield/interaction.ts",
+        "web/src/editor/playfield/interaction.ts",
+        "packages/shared/src/editor/playfield/selectionTransforms.ts"
+      ],
+      "basis": "Updated slider length snapping across desktop, web, and shared selection transforms so slider velocity stays locked to the start timing point while slider tails snap to the active red-line segment at the tail (handling rephased same-BPM red lines, float boundaries, tiny tick lengths, minGridStep across dense red lines, and multi-span sliders aligning the final tail when crossing red lines).",
+      "evidence": "修复编辑器滑条跨红线后尾部无法吸附到新 BPM 节奏细分线的问题",
+      "sourceTimestamp": "2026-12-28T08:25:00.000Z"
+    },
     {
       "id": "editor-transform-box-ctrl-sv-and-corner-remap",
       "sources": [

@@ -5,13 +5,11 @@ export type MascotChatterLevel = 'quiet' | 'normal' | 'chatty';
 
 export interface MascotSettings {
   enabled: boolean;
-  /** 手动缩放比例（0.60 ~ 1.50）；null 表示自动默认（100%）。 */
   scale: number | null;
   greetOnVisit: boolean;
   editorChecks: boolean;
   soundBanter: boolean;
   chatterLevel: MascotChatterLevel;
-  shareEditorContext: boolean;
 }
 
 export const DEFAULT_MASCOT_SETTINGS: MascotSettings = {
@@ -21,7 +19,6 @@ export const DEFAULT_MASCOT_SETTINGS: MascotSettings = {
   editorChecks: true,
   soundBanter: true,
   chatterLevel: 'normal',
-  shareEditorContext: true,
 };
 
 export const BASE_MASCOT_SPRITE_SIZE: MascotSize = { width: 198, height: 202 };
@@ -82,7 +79,6 @@ export function loadMascotSettings(): MascotSettings {
       editorChecks: typeof parsed.editorChecks === 'boolean' ? parsed.editorChecks : true,
       soundBanter: typeof parsed.soundBanter === 'boolean' ? parsed.soundBanter : true,
       chatterLevel,
-      shareEditorContext: typeof parsed.shareEditorContext === 'boolean' ? parsed.shareEditorContext : true,
     };
   } catch {
     return DEFAULT_MASCOT_SETTINGS;
@@ -99,8 +95,7 @@ function sameMascotSettings(a: MascotSettings, b: MascotSettings): boolean {
     a.greetOnVisit === b.greetOnVisit &&
     a.editorChecks === b.editorChecks &&
     a.soundBanter === b.soundBanter &&
-    a.chatterLevel === b.chatterLevel &&
-    a.shareEditorContext === b.shareEditorContext
+    a.chatterLevel === b.chatterLevel
   );
 }
 
@@ -134,12 +129,11 @@ export function saveMascotCollapsed(collapsed: boolean): void {
     if (typeof window === 'undefined') return;
     window.localStorage.setItem(COLLAPSED_PERSIST_KEY, collapsed ? '1' : '0');
   } catch {
-    /* ignore */
+    return;
   }
-  if (previous !== collapsed) settingsListeners.forEach(listener => listener());
+  if (previous !== collapsed) settingsListeners.forEach((listener) => listener());
 }
 
-/** Automatic inspections sleep while their consumer is hidden; explicit inspection remains available. */
 function subscribeInspectionVisibility(listener: () => void): () => void {
   const unsubscribe = subscribeMascotSettings(listener);
   document.addEventListener('visibilitychange', listener);
@@ -173,7 +167,7 @@ export function saveMascotSettings(settings: MascotSettings): void {
       );
     }
   } catch {
-    /* ignore */
+    return;
   }
   if (!sameMascotSettings(cachedMascotSettings, settings)) {
     cachedMascotSettings = settings;

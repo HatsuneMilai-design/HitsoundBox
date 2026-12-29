@@ -44,18 +44,18 @@ import { SetSliderGeometryCommand } from '../playfield/geometryEditing';
 import { MoveObjectTimesCommand } from '../timeline/objectTimeDrag';
 import { planSnapAlignment } from './snapInspector';
 import type {
-  MascotEditAffectedDiff,
-  MascotEditApplyResult,
-  MascotEditOperation,
-  MascotEditPreview,
-  MascotEditProposal,
-  MascotEditRollbackToken,
-  MascotEditTargetDiffs,
-  MascotGeneralSyncField,
-  MascotMetadataSyncField,
-  MascotObjectSelector,
-  MascotRgbTuple,
-} from './mascotEditTypes';
+  MapsetToolsAffectedDiff,
+  MapsetToolsApplyResult,
+  MapsetToolsOperation,
+  MapsetToolsPreview,
+  MapsetToolsProposal,
+  MapsetToolsRollbackToken,
+  MapsetToolsTargetDiffs,
+  MapsetToolsGeneralSyncField,
+  MapsetToolsMetadataSyncField,
+  MapsetToolsObjectSelector,
+  MapsetToolsRgbTuple,
+} from './mapsetToolsTypes';
 
 const FORBIDDEN_KEYS = new Set([
   '__proto__',
@@ -67,7 +67,7 @@ const FORBIDDEN_KEYS = new Set([
   '__lookupsetter__',
 ]);
 
-const GENERAL_FIELD_TO_OSU_KEY: Record<MascotGeneralSyncField, string> = {
+const GENERAL_FIELD_TO_OSU_KEY: Record<MapsetToolsGeneralSyncField, string> = {
   audioLeadIn: 'AudioLeadIn',
   previewTime: 'PreviewTime',
   stackLeniency: 'StackLeniency',
@@ -80,7 +80,7 @@ const GENERAL_FIELD_TO_OSU_KEY: Record<MascotGeneralSyncField, string> = {
   samplesMatchPlaybackRate: 'SamplesMatchPlaybackRate',
 };
 
-const METADATA_FIELD_TO_OSU_KEY: Record<MascotMetadataSyncField, string> = {
+const METADATA_FIELD_TO_OSU_KEY: Record<MapsetToolsMetadataSyncField, string> = {
   title: 'Title',
   titleUnicode: 'TitleUnicode',
   artist: 'Artist',
@@ -90,7 +90,7 @@ const METADATA_FIELD_TO_OSU_KEY: Record<MascotMetadataSyncField, string> = {
   tags: 'Tags',
 };
 
-function formatGeneralKeyForRaw(field: MascotGeneralSyncField, value: unknown): string {
+function formatGeneralKeyForRaw(field: MapsetToolsGeneralSyncField, value: unknown): string {
   if (field === 'sampleSet') {
     const s = String(value ?? 'normal').toLowerCase();
     return s === 'soft' ? 'Soft' : s === 'drum' ? 'Drum' : 'Normal';
@@ -110,9 +110,9 @@ export interface RawOsuPatch {
   general?: Record<string, string>;
   metadata?: Record<string, string>;
   colours?: {
-    combo?: MascotRgbTuple[];
-    sliderTrackOverride?: MascotRgbTuple | null;
-    sliderBorder?: MascotRgbTuple | null;
+    combo?: MapsetToolsRgbTuple[];
+    sliderTrackOverride?: MapsetToolsRgbTuple | null;
+    sliderBorder?: MapsetToolsRgbTuple | null;
   };
   backgroundFilename?: string;
 }
@@ -344,7 +344,7 @@ function matchDifficultyRef(diffs: readonly WorkingDiff[], ref: string): Working
 
 function resolveTargetDiffs(
   diffs: readonly WorkingDiff[],
-  target: MascotEditTargetDiffs | undefined,
+  target: MapsetToolsTargetDiffs | undefined,
   currentId: string,
   sourceId: string,
 ): WorkingDiff[] {
@@ -369,7 +369,7 @@ function resolveTargetDiffs(
   return picked;
 }
 
-function parseRgbString(raw: string | undefined): MascotRgbTuple | null {
+function parseRgbString(raw: string | undefined): MapsetToolsRgbTuple | null {
   if (!raw) return null;
   const parts = raw.split(',').map((s) => Number(s.trim()));
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
@@ -377,13 +377,13 @@ function parseRgbString(raw: string | undefined): MascotRgbTuple | null {
 }
 
 function extractRawColours(rawText: string): {
-  combo: MascotRgbTuple[];
-  sliderTrackOverride: MascotRgbTuple | null;
-  sliderBorder: MascotRgbTuple | null;
+  combo: MapsetToolsRgbTuple[];
+  sliderTrackOverride: MapsetToolsRgbTuple | null;
+  sliderBorder: MapsetToolsRgbTuple | null;
 } {
-  const comboMap: { idx: number; rgb: MascotRgbTuple }[] = [];
-  let sliderTrackOverride: MascotRgbTuple | null = null;
-  let sliderBorder: MascotRgbTuple | null = null;
+  const comboMap: { idx: number; rgb: MapsetToolsRgbTuple }[] = [];
+  let sliderTrackOverride: MapsetToolsRgbTuple | null = null;
+  let sliderBorder: MapsetToolsRgbTuple | null = null;
   let inColours = false;
   for (const rawLine of rawText.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -456,10 +456,10 @@ function extractRawBackground(rawText: string): string {
 }
 
 function buildSafeColours(
-  combo: readonly MascotRgbTuple[],
+  combo: readonly MapsetToolsRgbTuple[],
   existingCustom: Readonly<Record<string, string>>,
-  sliderTrackOverride?: MascotRgbTuple | null,
-  sliderBorder?: MascotRgbTuple | null,
+  sliderTrackOverride?: MapsetToolsRgbTuple | null,
+  sliderBorder?: MapsetToolsRgbTuple | null,
 ): EditorBeatmapData['colours'] {
   const custom = Object.create(null) as Record<string, string>;
   for (const [k, v] of Object.entries(existingCustom)) {
@@ -572,7 +572,7 @@ function cloneEdgeSet(src: SampleBankPair): SampleBankPair {
 
 function resolveObjectSelector(
   data: EditorBeatmapData,
-  selector: MascotObjectSelector,
+  selector: MapsetToolsObjectSelector,
   selectedIds: readonly string[],
 ): HitObject[] {
   const kindAllowed = (obj: HitObject, kinds?: readonly ('circle' | 'slider' | 'spinner')[]) =>
@@ -691,7 +691,7 @@ async function loadWorkingDiffs(params: {
 
 function simulateOperations(
   diffs: WorkingDiff[],
-  operations: readonly MascotEditOperation[],
+  operations: readonly MapsetToolsOperation[],
   opts: {
     liveBeatmap?: EditorBeatmap;
     selectedIds: readonly string[];
@@ -878,7 +878,7 @@ function simulateOperations(
         continue;
       }
       const srcMetaRaw = src.isRaw ? extractRawSectionMap(src.rawText ?? '', 'Metadata') : null;
-      const resolvedValues: Partial<Record<MascotMetadataSyncField, string>> = {};
+      const resolvedValues: Partial<Record<MapsetToolsMetadataSyncField, string>> = {};
       for (const field of op.fields) {
         if (op.overrides && op.overrides[field] !== undefined) {
           resolvedValues[field] = sanitizeOsuSingleLine(String(op.overrides[field]), field === 'tags' ? 1000 : 200);
@@ -1513,13 +1513,13 @@ function simulateOperations(
   return sim;
 }
 
-export interface MascotEditSimulationResult {
-  preview: MascotEditPreview;
+export interface MapsetToolsSimulationResult {
+  preview: MapsetToolsPreview;
   currentTimingPoints?: readonly TimingPointRow[];
 }
 
-export async function previewMascotEditProposal(params: {
-  proposal: MascotEditProposal;
+export async function previewMapsetToolsProposal(params: {
+  proposal: MapsetToolsProposal;
   beatmap: EditorBeatmapData;
   difficultySet: DifficultySet | null;
   projectId: string | null;
@@ -1530,7 +1530,7 @@ export async function previewMascotEditProposal(params: {
   editMode: 'sound' | 'objects';
   liveReadOnly: boolean;
   beatDivisor?: number;
-}): Promise<MascotEditSimulationResult> {
+}): Promise<MapsetToolsSimulationResult> {
   if (params.liveReadOnly) {
     return {
       preview: {
@@ -1560,7 +1560,7 @@ export async function previewMascotEditProposal(params: {
     beatDivisor: params.beatDivisor,
   });
 
-  const affectedDifficulties: MascotEditAffectedDiff[] = sim.diffs
+  const affectedDifficulties: MapsetToolsAffectedDiff[] = sim.diffs
     .filter((d) => d.dirty && d.changes.length > 0)
     .map((d) => ({
       id: d.id,
@@ -1615,8 +1615,8 @@ export async function previewMascotEditProposal(params: {
   };
 }
 
-export interface MascotEditRollbackRecord {
-  token: MascotEditRollbackToken;
+export interface MapsetToolsRollbackRecord {
+  token: MapsetToolsRollbackToken;
   projectId: string | null;
   currentDiffId: string;
   currentHistoryUsed: boolean;
@@ -1625,8 +1625,8 @@ export interface MascotEditRollbackRecord {
   otherDiffSnapshots: { diffId: string; before: StoredDifficulty; after: StoredDifficulty }[];
 }
 
-export async function applyMascotEditProposal(params: {
-  proposal: MascotEditProposal;
+export async function applyMapsetToolsProposal(params: {
+  proposal: MapsetToolsProposal;
   isCurrent?: () => boolean;
   beatmap: EditorBeatmap;
   history: EditorHistory;
@@ -1641,7 +1641,7 @@ export async function applyMascotEditProposal(params: {
   beatDivisor?: number;
   onDifficultySetUpdate?: (nextSet: DifficultySet) => void;
   onBackgroundRefresh?: (nextBg: string | undefined) => Promise<void> | void;
-}): Promise<{ result: MascotEditApplyResult; rollbackRecord?: MascotEditRollbackRecord }> {
+}): Promise<{ result: MapsetToolsApplyResult; rollbackRecord?: MapsetToolsRollbackRecord }> {
   if (params.liveReadOnly) {
     return { result: { ok: false, error: '当前处于协同直播观看模式，不能改谱面。' } };
   }
@@ -1759,7 +1759,7 @@ export async function applyMascotEditProposal(params: {
     await params.onBackgroundRefresh?.(params.beatmap.data.events.background);
   }
 
-  const token: MascotEditRollbackToken = {
+  const token: MapsetToolsRollbackToken = {
     id: `rb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     label: params.proposal.title,
     createdAt: Date.now(),
@@ -1789,8 +1789,8 @@ export async function applyMascotEditProposal(params: {
   };
 }
 
-export async function rollbackMascotEditRecord(params: {
-  record: MascotEditRollbackRecord;
+export async function rollbackMapsetToolsRecord(params: {
+  record: MapsetToolsRollbackRecord;
   beatmap: EditorBeatmap;
   history: EditorHistory;
   assetStore: ProjectAssetStore;

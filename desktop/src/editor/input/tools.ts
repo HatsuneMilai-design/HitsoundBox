@@ -292,7 +292,7 @@ export class PlacementController {
   }
 
   /** 新建与已有滑条锚点编辑使用相同的拍长规则。 */
-  snapSliderLength(distance: number, time: number, options?: { minGridStep?: boolean }): number {
+  snapSliderLength(distance: number, time: number, options?: { minGridStep?: boolean; spanCount?: number }): number {
     const s = this.services;
     return snapSliderLength(distance, time, s.beatmap.controlPoints, s.getSliderMultiplier(), s.getDivisor(), options);
   }

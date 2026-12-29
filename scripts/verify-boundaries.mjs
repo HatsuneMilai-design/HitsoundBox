@@ -24,7 +24,7 @@ export const EXACT_DUPLICATE_BASELINE = DUPLICATE_BASELINE_PATHS.length;
 export const LEGACY_SUPPRESSION_BUDGET = {
   'packages/shared/src': 6,
   'desktop/src': 20,
-  'web/src': 23,
+  'web/src': 22,
   'web/cloud/src': 9,
 };
 

@@ -56,13 +56,6 @@ export interface Env {
   RATE_LIMIT_DISCUSSION_INIT?: string;
   /** 边缘缓存（2026-10-09，edgeCache.ts）：'off' 关闭（smoke 主实例）。 */
   EDGE_CACHE?: string;
-  /** 看板娘「十云」DeepSeek 对话配置（密钥一律 wrangler secret put / .dev.vars，不入仓）。 */
-  DEEPSEEK_API_KEY?: string;
-  DEEPSEEK_BASE_URL?: string;
-  DEEPSEEK_MODEL?: string;
-  /** 看板娘「十云」对话每分钟限流（默认访客 5 / 登录用户 15）。 */
-  RATE_LIMIT_MASCOT_GUEST?: string;
-  RATE_LIMIT_MASCOT_USER?: string;
   /** OAuth 登录与回调按 IP 每分钟限流（默认 20）。 */
   RATE_LIMIT_AUTH?: string;
 }

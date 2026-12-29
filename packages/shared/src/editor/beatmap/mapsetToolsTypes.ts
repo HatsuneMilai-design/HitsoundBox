@@ -1,38 +1,39 @@
-export interface MascotClarificationOption {
-  id: string;
-  label: string;
-  detail?: string;
-  recommended?: boolean;
+export type MapsetBeatmapIssueKind =
+  | 'overlapping-green-lines'
+  | 'offscreen-objects'
+  | 'overlapping-objects'
+  | 'missing-red-line'
+  | 'unsnapped-objects';
+
+export interface MapsetBeatmapIssue {
+  kind: MapsetBeatmapIssueKind;
+  signature: string;
+  count: number;
+  firstTimeMs: number;
+  firstObjectId?: string;
+  summary: string;
 }
 
-export interface MascotClarificationRequest {
-  question: string;
-  options: MascotClarificationOption[];
-  multiSelect?: boolean;
-  allowCustomInput?: boolean;
-  contextHint?: string;
-}
+export type MapsetToolsTargetDiffs = 'current' | 'all' | 'other' | string[];
 
-export type MascotEditTargetDiffs = 'current' | 'all' | 'other' | string[];
-
-export type MascotObjectSelector =
+export type MapsetToolsObjectSelector =
   | { kind: 'selected' }
   | { kind: 'ids'; ids: string[] }
   | { kind: 'time_range'; startMs: number; endMs: number; objectKinds?: ('circle' | 'slider' | 'spinner')[] }
   | { kind: 'nearest'; timeMs: number; objectKinds?: ('circle' | 'slider' | 'spinner')[] }
   | { kind: 'all'; objectKinds?: ('circle' | 'slider' | 'spinner')[] };
 
-export interface MascotHitSoundPatch {
+export interface MapsetToolsHitSoundPatch {
   whistle?: boolean;
   finish?: boolean;
   clap?: boolean;
 }
 
-export type MascotSampleBankChoice = 'auto' | 'normal' | 'soft' | 'drum';
+export type MapsetToolsSampleBankChoice = 'auto' | 'normal' | 'soft' | 'drum';
 
-export type MascotRgbTuple = [number, number, number];
+export type MapsetToolsRgbTuple = [number, number, number];
 
-export type MascotMetadataSyncField =
+export type MapsetToolsMetadataSyncField =
   | 'title'
   | 'titleUnicode'
   | 'artist'
@@ -41,7 +42,7 @@ export type MascotMetadataSyncField =
   | 'source'
   | 'tags';
 
-export type MascotGeneralSyncField =
+export type MapsetToolsGeneralSyncField =
   | 'audioLeadIn'
   | 'previewTime'
   | 'stackLeniency'
@@ -53,40 +54,40 @@ export type MascotGeneralSyncField =
   | 'epilepsyWarning'
   | 'samplesMatchPlaybackRate';
 
-export type MascotEditOperation =
+export type MapsetToolsOperation =
   | {
       op: 'sync_colours';
       sourceDifficulty?: string;
-      targetDifficulties: MascotEditTargetDiffs;
-      comboColours?: MascotRgbTuple[];
-      sliderTrackOverride?: MascotRgbTuple | null;
-      sliderBorder?: MascotRgbTuple | null;
+      targetDifficulties: MapsetToolsTargetDiffs;
+      comboColours?: MapsetToolsRgbTuple[];
+      sliderTrackOverride?: MapsetToolsRgbTuple | null;
+      sliderBorder?: MapsetToolsRgbTuple | null;
       includeSliderColours?: boolean;
     }
   | {
       op: 'sync_metadata';
       sourceDifficulty?: string;
-      targetDifficulties: MascotEditTargetDiffs;
-      fields: MascotMetadataSyncField[];
-      overrides?: Partial<Record<MascotMetadataSyncField, string>>;
+      targetDifficulties: MapsetToolsTargetDiffs;
+      fields: MapsetToolsMetadataSyncField[];
+      overrides?: Partial<Record<MapsetToolsMetadataSyncField, string>>;
     }
   | {
       op: 'sync_general';
       sourceDifficulty?: string;
-      targetDifficulties: MascotEditTargetDiffs;
-      fields: MascotGeneralSyncField[];
-      overrides?: Partial<Record<MascotGeneralSyncField, number | string | boolean>>;
+      targetDifficulties: MapsetToolsTargetDiffs;
+      fields: MapsetToolsGeneralSyncField[];
+      overrides?: Partial<Record<MapsetToolsGeneralSyncField, number | string | boolean>>;
     }
   | {
       op: 'sync_background';
       sourceDifficulty?: string;
-      targetDifficulties: MascotEditTargetDiffs;
+      targetDifficulties: MapsetToolsTargetDiffs;
       backgroundFilename?: string;
     }
   | {
       op: 'copy_hitsounds';
       sourceDifficulty?: string;
-      targetDifficulties: MascotEditTargetDiffs;
+      targetDifficulties: MapsetToolsTargetDiffs;
       includeTimingPoints: boolean;
       includeObjects: boolean;
       overwriteExisting: boolean;
@@ -99,8 +100,8 @@ export type MascotEditOperation =
     }
   | {
       op: 'snap_objects';
-      targetDifficulties?: MascotEditTargetDiffs;
-      target?: MascotObjectSelector;
+      targetDifficulties?: MapsetToolsTargetDiffs;
+      target?: MapsetToolsObjectSelector;
       divisors?: number[];
       toleranceMs?: number;
       includeSliderTails?: boolean;
@@ -108,10 +109,10 @@ export type MascotEditOperation =
     }
   | {
       op: 'edit_objects';
-      target: MascotObjectSelector;
-      hitSound?: MascotHitSoundPatch;
-      normalSet?: MascotSampleBankChoice;
-      additionSet?: MascotSampleBankChoice;
+      target: MapsetToolsObjectSelector;
+      hitSound?: MapsetToolsHitSoundPatch;
+      normalSet?: MapsetToolsSampleBankChoice;
+      additionSet?: MapsetToolsSampleBankChoice;
       volume?: number;
       customIndex?: number;
       sliderNodeIndex?: number;
@@ -131,15 +132,15 @@ export type MascotEditOperation =
       kiai?: boolean;
     };
 
-export interface MascotEditProposal {
+export interface MapsetToolsProposal {
   id: string;
   title: string;
   summary: string[];
   warnings?: string[];
-  operations: MascotEditOperation[];
+  operations: MapsetToolsOperation[];
 }
 
-export interface MascotEditAffectedDiff {
+export interface MapsetToolsAffectedDiff {
   id: string;
   version: string;
   isCurrent: boolean;
@@ -147,29 +148,29 @@ export interface MascotEditAffectedDiff {
   changes: string[];
 }
 
-export interface MascotEditPreview {
+export interface MapsetToolsPreview {
   canApply: boolean;
   blockedReason?: 'live_readonly' | 'sound_mode_locked' | 'empty_diff' | 'no_changes';
   blockedMessage?: string;
   requiresObjectEditing: boolean;
-  affectedDifficulties: MascotEditAffectedDiff[];
+  affectedDifficulties: MapsetToolsAffectedDiff[];
   affectedObjectCount: number;
   warnings: string[];
   focusTimeMs: number | null;
 }
 
-export interface MascotEditRollbackToken {
+export interface MapsetToolsRollbackToken {
   id: string;
   label: string;
   createdAt: number;
 }
 
-export type MascotEditApplyResult =
+export type MapsetToolsApplyResult =
   | {
       ok: true;
       summary: string;
       affectedDiffCount: number;
-      rollbackToken: MascotEditRollbackToken;
+      rollbackToken: MapsetToolsRollbackToken;
       focusTimeMs: number | null;
     }
   | {
@@ -177,7 +178,7 @@ export type MascotEditApplyResult =
       error: string;
     };
 
-export interface MascotEditorEditState {
+export interface MapsetToolsEditorState {
   editMode: 'sound' | 'objects';
   liveReadOnly: boolean;
   playheadMs: number;

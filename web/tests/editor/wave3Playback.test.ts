@@ -4,7 +4,7 @@ import { TrackPlayer } from '@/editor/audio/trackPlayer';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
 import { createEmptyBeatmapData } from '@/editor/beatmap/types';
 import { EditorHistory } from '@/editor/history/history';
-import { applyMascotEditProposal } from '@/editor/beatmap/mascotEditEngine';
+import { applyMapsetToolsProposal } from '@/editor/beatmap/mapsetToolsEngine';
 
 const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
 afterEach(() => { vi.useRealTimers(); });
@@ -83,7 +83,7 @@ it('restores sibling difficulties when executing the current batch throws', asyn
     sampleMap: {}, liveReadOnly: false, difficultySet: { currentId: 'one', entries: [{ id: 'one' }, { id: 'two' }] },
     assetStore: { loadDifficulty: async () => stored, saveDifficulty },
     proposal: { title: 'sync', operations: [{ op: 'sync_metadata', fields: ['title'], targetDifficulties: 'all', overrides: { title: 'new' } }] } };
-  await expect(applyMascotEditProposal(params as unknown as Parameters<typeof applyMascotEditProposal>[0])).rejects.toThrow('batch failed');
+  await expect(applyMapsetToolsProposal(params as unknown as Parameters<typeof applyMapsetToolsProposal>[0])).rejects.toThrow('batch failed');
   expect(saveDifficulty).toHaveBeenCalledTimes(2);
   expect(saveDifficulty).toHaveBeenLastCalledWith('p', 'two', before);
 });
@@ -114,7 +114,7 @@ it('rolls back current and sibling difficulties when the second Mascot command f
     assetStore: { loadDifficulty: async (_pid: string, id: string) => siblings.get(id), saveDifficulty },
     proposal: { title: 'sync', operations: [{ op: 'sync_metadata', fields: ['title', 'artist'],
       targetDifficulties: 'all', overrides: { title: 'new title', artist: 'new artist' } }] } };
-  await expect(applyMascotEditProposal(params as unknown as Parameters<typeof applyMascotEditProposal>[0]))
+  await expect(applyMapsetToolsProposal(params as unknown as Parameters<typeof applyMapsetToolsProposal>[0]))
     .rejects.toThrow('second command failed');
   expect(set.mock.calls.slice(0, 2).map(([key]) => key)).toEqual(['title', 'artist']);
   expect(siblings).toStrictEqual(originals);

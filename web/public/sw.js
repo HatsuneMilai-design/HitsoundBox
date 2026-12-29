@@ -3,7 +3,7 @@
  * 只缓存同源静态壳和哈希资源；API、音频流、封面和跨域资源一律走网络，
  * 避免把权限相关内容或大文件写进 Cache Storage。
  */
-const VERSION = 'osl-pwa-v78';
+const VERSION = 'osl-pwa-v81';
 const SHELL = ['/', '/manifest.webmanifest', '/favicon.svg', '/official-library-badge.svg', '/site-library-badge.svg'];
 const HASHED_PREFIX = '/assets/';
 const STATIC_PREFIXES = ['/fonts/', '/icons/'];

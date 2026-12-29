@@ -1,9 +1,5 @@
-import type {
-  MascotBeatmapIssue,
-  MascotMood,
-  MascotSoundEvent,
-  MascotViewName,
-} from './mascotTypes';
+import type { MapsetBeatmapIssue } from '../../editor/beatmap/mapsetToolsTypes';
+import type { MascotMood, MascotSoundEvent, MascotViewName } from './mascotTypes';
 
 export type MascotFrame =
   | 'closed'
@@ -20,7 +16,6 @@ export interface MascotFrameParams {
   speaking: boolean;
   mood: MascotMood;
   blinking: boolean;
-  loading: boolean;
   holdExpression: boolean;
   dragging?: boolean;
   liftedGlance?: boolean;
@@ -30,13 +25,11 @@ export function resolveMascotFrame({
   speaking,
   mood,
   blinking,
-  loading,
   holdExpression,
   dragging = false,
   liftedGlance = false,
 }: MascotFrameParams): MascotFrame {
   if (dragging) {
-    if (loading) return 'lifted-blink';
     if ((speaking || holdExpression) && (mood === 'shy' || mood === 'speechless')) {
       return 'lifted-side';
     }
@@ -45,7 +38,6 @@ export function resolveMascotFrame({
     if (liftedGlance) return 'lifted-side';
     return 'lifted-idle';
   }
-  if (loading) return 'blink';
   if (speaking || holdExpression) {
     if (mood === 'shy' || mood === 'speechless') return 'side';
     if (mood === 'happy') return 'happy';
@@ -85,8 +77,7 @@ export const MASCOT_PRESET_LINES: readonly MascotPresetLine[] = [
   { text: '再戳我就要躲了。', mood: 'shy' },
   { text: '吵死了。', mood: 'speechless', sweat: true },
   { text: '……你看我干嘛。', mood: 'shy' },
-  { text: '有事右键打开对话。', mood: 'normal' },
-  { text: '拖我可以挪地方，右键还能调大小。', mood: 'normal' },
+  { text: '拖我可以挪地方，右键能打开快捷入口或调大小。', mood: 'normal' },
   { text: '去打图。', mood: 'normal' },
   { text: 'Hitsound 别堆太满，耳朵会抗议的。', mood: 'speechless', sweat: true },
   { text: '监听音量记得调小点，别吓着自己。', mood: 'normal' },
@@ -96,7 +87,7 @@ export const MASCOT_PRESET_LINES: readonly MascotPresetLine[] = [
   { text: '……稍微有点发呆了。', mood: 'normal' },
   { text: '别盯着我的呆毛看。', mood: 'shy' },
   { text: '官方库在最上面。', mood: 'normal', views: ['library'] },
-  { text: '想找人或找图，打开对话直接问我就行。', mood: 'normal', views: ['library'] },
+  { text: '想找音效直接用顶部搜索框就行。', mood: 'normal', views: ['library'] },
   { text: '这页能挂你喜欢的图给别人看。', mood: 'normal', views: ['profile'] },
   { text: '音高和声像别拉太极端，会穿帮。', mood: 'speechless', sweat: true, views: ['workshop'] },
   { text: '混音前记得看看峰值余量。', mood: 'happy', views: ['workshop'] },
@@ -156,8 +147,8 @@ export function pickVisitGreeting(params: {
     if (!params.isGuest && name) {
       return {
         text: isDesktop
-          ? `……${name}？第一次打开客户端？有事直接叫我。`
-          : `……${name}？第一次来？有事直接叫我。`,
+          ? `……${name}？第一次打开客户端？右键有快捷入口。`
+          : `……${name}？第一次来？右键有快捷入口。`,
         mood: 'happy',
         absenceDays: null,
       };
@@ -306,7 +297,7 @@ export function pickSoundBanter(
   return FALLBACK_SOUND_BANTER[idx];
 }
 
-export function pickBeatmapIssueLine(issue: MascotBeatmapIssue): MascotLineResult {
+export function pickBeatmapIssueLine(issue: MapsetBeatmapIssue): MascotLineResult {
   switch (issue.kind) {
     case 'overlapping-green-lines':
       return {

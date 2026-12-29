@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   MapPin,
   RefreshCw,
   Undo2,
   Wrench,
   X,
 } from 'lucide-react';
-import type { MascotBeatmapIssue } from '../components/mascot/mascotTypes';
 import {
   AppSelect,
   Button,
@@ -21,15 +22,26 @@ import {
 } from '../components/ui';
 import { formatEditorTimestamp } from '../lib/formatEditorTimestamp';
 import type {
-  MascotEditApplyResult,
-  MascotEditOperation,
-  MascotEditPreview,
-  MascotEditProposal,
-  MascotEditRollbackToken,
-  MascotGeneralSyncField,
-  MascotMetadataSyncField,
-} from './beatmap/mascotEditTypes';
+  MapsetBeatmapIssue,
+  MapsetToolsApplyResult,
+  MapsetToolsOperation,
+  MapsetToolsPreview,
+  MapsetToolsProposal,
+  MapsetToolsRollbackToken,
+  MapsetToolsGeneralSyncField,
+  MapsetToolsMetadataSyncField,
+} from './beatmap/mapsetToolsTypes';
+import {
+  clampMapsetToolsRect,
+  computeResizedMapsetToolsRect,
+  defaultMapsetToolsRect,
+  type MapsetToolsRect,
+  type MapsetToolsResizeEdge,
+} from './mapsetToolsWindowLayout';
 import './MapsetToolsDialog.css';
+
+const RESIZE_EDGES: readonly MapsetToolsResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+const DRAG_IGNORE_SELECTOR = 'button, a, input, select, textarea, [role="button"]';
 
 export interface MapsetToolDifficultyItem {
   id: string;
@@ -43,15 +55,15 @@ export interface MapsetToolsDialogProps {
   onClose: () => void;
   currentDifficultyVersion: string;
   difficulties: readonly MapsetToolDifficultyItem[];
-  issues: readonly MascotBeatmapIssue[];
+  issues: readonly MapsetBeatmapIssue[];
   editMode: 'sound' | 'objects';
   selectedCount: number;
   liveReadOnly: boolean;
   onJumpToIssue: (timeMs: number, objectId?: string) => void;
   onSwitchToObjectsMode: () => boolean;
-  onPreviewProposal: (proposal: MascotEditProposal) => Promise<MascotEditPreview>;
-  onApplyProposal: (proposal: MascotEditProposal) => Promise<MascotEditApplyResult>;
-  onRollbackEdit: (token: MascotEditRollbackToken) => Promise<{ ok: boolean; message: string }>;
+  onPreviewProposal: (proposal: MapsetToolsProposal) => Promise<MapsetToolsPreview>;
+  onApplyProposal: (proposal: MapsetToolsProposal) => Promise<MapsetToolsApplyResult>;
+  onRollbackEdit: (token: MapsetToolsRollbackToken) => Promise<{ ok: boolean; message: string }>;
 }
 
 type TabId = 'inspect' | 'sync';
@@ -59,7 +71,7 @@ type TargetMode = 'other' | 'all' | 'custom';
 
 const SNAP_DIVISOR_CHOICES = [1, 2, 3, 4, 6, 8, 12, 16] as const;
 
-const METADATA_FIELD_OPTIONS: readonly { field: MascotMetadataSyncField; label: string }[] = [
+const METADATA_FIELD_OPTIONS: readonly { field: MapsetToolsMetadataSyncField; label: string }[] = [
   { field: 'artist', label: 'Artist' },
   { field: 'artistUnicode', label: 'ArtistUnicode' },
   { field: 'title', label: 'Title' },
@@ -69,7 +81,7 @@ const METADATA_FIELD_OPTIONS: readonly { field: MascotMetadataSyncField; label: 
   { field: 'tags', label: 'Tags' },
 ];
 
-const GENERAL_FIELD_OPTIONS: readonly { field: MascotGeneralSyncField; label: string }[] = [
+const GENERAL_FIELD_OPTIONS: readonly { field: MapsetToolsGeneralSyncField; label: string }[] = [
   { field: 'audioLeadIn', label: 'AudioLeadIn' },
   { field: 'previewTime', label: 'PreviewTime' },
   { field: 'stackLeniency', label: 'StackLeniency' },
@@ -82,12 +94,12 @@ const GENERAL_FIELD_OPTIONS: readonly { field: MascotGeneralSyncField; label: st
   { field: 'samplesMatchPlaybackRate', label: 'SamplesMatchPlaybackRate' },
 ];
 
-function issueBadgeTone(kind: MascotBeatmapIssue['kind']): 'danger' | 'warning' {
+function issueBadgeTone(kind: MapsetBeatmapIssue['kind']): 'danger' | 'warning' {
   if (kind === 'missing-red-line' || kind === 'offscreen-objects') return 'danger';
   return 'warning';
 }
 
-function issueBadgeLabel(kind: MascotBeatmapIssue['kind']): string {
+function issueBadgeLabel(kind: MapsetBeatmapIssue['kind']): string {
   switch (kind) {
     case 'missing-red-line': return '红线';
     case 'offscreen-objects': return '出界';
@@ -113,6 +125,24 @@ export function MapsetToolsDialog({
   onRollbackEdit,
 }: MapsetToolsDialogProps) {
   const [tab, setTab] = useState<TabId>('inspect');
+  const [collapsed, setCollapsed] = useState(false);
+  const [rect, setRect] = useState<MapsetToolsRect>(() =>
+    defaultMapsetToolsRect(
+      typeof window !== 'undefined' ? window.innerWidth : 1280,
+      typeof window !== 'undefined' ? window.innerHeight : 800,
+    ),
+  );
+  const rectRef = useRef(rect);
+  const collapsedRef = useRef(collapsed);
+  const pointerCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    rectRef.current = rect;
+  }, [rect]);
+
+  useEffect(() => {
+    collapsedRef.current = collapsed;
+  }, [collapsed]);
 
   // Tab 1: Snap 选项
   const [snapScope, setSnapScope] = useState<'all' | 'selected'>('all');
@@ -129,9 +159,9 @@ export function MapsetToolsDialog({
   const [doSyncColours, setDoSyncColours] = useState(true);
   const [includeSliderColours, setIncludeSliderColours] = useState(true);
   const [doSyncMetadata, setDoSyncMetadata] = useState(false);
-  const [metadataFields, setMetadataFields] = useState<MascotMetadataSyncField[]>(['source', 'tags']);
+  const [metadataFields, setMetadataFields] = useState<MapsetToolsMetadataSyncField[]>(['source', 'tags']);
   const [doSyncGeneral, setDoSyncGeneral] = useState(false);
-  const [generalFields, setGeneralFields] = useState<MascotGeneralSyncField[]>(['audioLeadIn', 'previewTime', 'stackLeniency']);
+  const [generalFields, setGeneralFields] = useState<MapsetToolsGeneralSyncField[]>(['audioLeadIn', 'previewTime', 'stackLeniency']);
   const [doSyncBackground, setDoSyncBackground] = useState(false);
   const [doCopyHitsounds, setDoCopyHitsounds] = useState(false);
   const [hsIncludeTiming, setHsIncludeTiming] = useState(true);
@@ -140,40 +170,136 @@ export function MapsetToolsDialog({
 
   // 预览 / 应用 / 撤销状态
   const [busy, setBusy] = useState(false);
-  const [activeProposal, setActiveProposal] = useState<MascotEditProposal | null>(null);
-  const [preview, setPreview] = useState<MascotEditPreview | null>(null);
+  const [activeProposal, setActiveProposal] = useState<MapsetToolsProposal | null>(null);
+  const [preview, setPreview] = useState<MapsetToolsPreview | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
-  const [appliedInfo, setAppliedInfo] = useState<{ summary: string; token?: MascotEditRollbackToken } | null>(null);
+  const [appliedInfo, setAppliedInfo] = useState<{ summary: string; token?: MapsetToolsRollbackToken } | null>(null);
 
   const wasOpenRef = useRef(false);
+  const prevEditContextRef = useRef('');
+  const editContextKey = `${currentDiff?.id ?? ''}|${currentDifficultyVersion}|${editMode}|${selectedCount}|${liveReadOnly}`;
   useEffect(() => {
     const opened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!opened) return;
+    prevEditContextRef.current = editContextKey;
+    setCollapsed(false);
     setSourceDiffId(currentDiff?.id ?? difficulties[0]?.id ?? '');
     setPreview(null);
     setActiveProposal(null);
     setApplyError(null);
     setAppliedInfo(null);
-  }, [open, currentDiff?.id, difficulties]);
+  }, [open, currentDiff?.id, difficulties, editContextKey]);
 
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
+    if (prevEditContextRef.current === editContextKey) return;
+    prevEditContextRef.current = editContextKey;
+    setPreview(null);
+    setActiveProposal(null);
+    setApplyError(null);
+  }, [open, editContextKey]);
+
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth <= 0 || window.innerHeight <= 0) return;
+      setRect((prev) =>
+        clampMapsetToolsRect(prev, window.innerWidth, window.innerHeight, collapsedRef.current),
+      );
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose]);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      pointerCleanupRef.current?.();
+      pointerCleanupRef.current = null;
+    }
+  }, [open]);
+
+  useEffect(() => () => {
+    pointerCleanupRef.current?.();
+    pointerCleanupRef.current = null;
+  }, []);
 
   if (!open) return null;
 
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      setRect((curr) => clampMapsetToolsRect(curr, window.innerWidth, window.innerHeight, next));
+      return next;
+    });
+  };
+
+  const startPointerInteraction = (
+    e: ReactPointerEvent<HTMLElement>,
+    onMove: (startRect: MapsetToolsRect, dx: number, dy: number) => void,
+  ) => {
+    if (e.button !== 0) return;
+    pointerCleanupRef.current?.();
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const activePointerId = e.pointerId;
+    const startRect = rectRef.current;
+    const handleMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== activePointerId) return;
+      onMove(startRect, moveEvent.clientX - startX, moveEvent.clientY - startY);
+    };
+    const handleEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== activePointerId) return;
+      cleanup();
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleEnd);
+      window.removeEventListener('pointercancel', handleEnd);
+      if (pointerCleanupRef.current === cleanup) {
+        pointerCleanupRef.current = null;
+      }
+    };
+    pointerCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleEnd);
+    window.addEventListener('pointercancel', handleEnd);
+  };
+
+  const handleHeaderPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.target instanceof Element && e.target.closest(DRAG_IGNORE_SELECTOR)) return;
+    startPointerInteraction(e, (startRect, dx, dy) => {
+      setRect(
+        clampMapsetToolsRect(
+          { ...startRect, x: startRect.x + dx, y: startRect.y + dy },
+          window.innerWidth,
+          window.innerHeight,
+          collapsedRef.current,
+        ),
+      );
+    });
+  };
+
+  const handleResizePointerDown = (edge: MapsetToolsResizeEdge, e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    startPointerInteraction(e, (startRect, dx, dy) => {
+      setRect(
+        computeResizedMapsetToolsRect(
+          startRect,
+          edge,
+          dx,
+          dy,
+          window.innerWidth,
+          window.innerHeight,
+        ),
+      );
+    });
+  };
+
   const hasMultipleDiffs = difficulties.length >= 2;
-  const effectiveSource = sourceDiffId || currentDiff?.id || '';
+  const effectiveSource = difficulties.some((d) => d.id === sourceDiffId)
+    ? sourceDiffId
+    : (currentDiff?.id ?? difficulties[0]?.id ?? '');
   const hasOverlappingGreenLines = issues.some((i) => i.kind === 'overlapping-green-lines');
 
   const clearPreview = () => {
@@ -182,7 +308,7 @@ export function MapsetToolsDialog({
     setApplyError(null);
   };
 
-  const runPreview = async (proposal: MascotEditProposal) => {
+  const runPreview = async (proposal: MapsetToolsProposal) => {
     setBusy(true);
     setApplyError(null);
     setAppliedInfo(null);
@@ -235,14 +361,14 @@ export function MapsetToolsDialog({
     }
   };
 
-  const buildFixGreenLinesProposal = (): MascotEditProposal => ({
+  const buildFixGreenLinesProposal = (): MapsetToolsProposal => ({
     id: `mt_gl_${Date.now().toString(36)}`,
     title: '清理重叠绿线',
     summary: ['合并当前难度同一时刻重叠的继承控制点'],
     operations: [{ op: 'fix_issues', issueKinds: ['overlapping_green_lines'], targetDifficulties: 'current' }],
   });
 
-  const buildSnapProposal = (): MascotEditProposal => ({
+  const buildSnapProposal = (): MapsetToolsProposal => ({
     id: `mt_snap_${Date.now().toString(36)}`,
     title: '一键对齐节拍（Snap）',
     summary: [`按 ${snapDivisors.map((d) => `1/${d}`).join('、')} 对齐${snapScope === 'selected' ? '当前选中物件' : '当前难度全部物件'}`],
@@ -258,15 +384,16 @@ export function MapsetToolsDialog({
     ],
   });
 
-  const buildSyncProposal = (): MascotEditProposal | null => {
+  const buildSyncProposal = (): MapsetToolsProposal | null => {
+    const validCustomTargets = customTargetIds.filter((id) => difficulties.some((d) => d.id === id));
     const targetDifficulties: 'other' | 'all' | string[] =
-      targetMode === 'all' ? 'all' : targetMode === 'other' ? 'other' : customTargetIds;
-    if (targetMode === 'custom' && customTargetIds.length === 0) {
+      targetMode === 'all' ? 'all' : targetMode === 'other' ? 'other' : validCustomTargets;
+    if (targetMode === 'custom' && validCustomTargets.length === 0) {
       setApplyError('请至少勾选一个目标难度');
       return null;
     }
 
-    const operations: MascotEditOperation[] = [];
+    const operations: MapsetToolsOperation[] = [];
     const summary: string[] = [];
     if (doSyncColours) {
       operations.push({
@@ -328,30 +455,72 @@ export function MapsetToolsDialog({
   };
 
   return (
-    <div
-      className="hsb-mt-backdrop"
-      data-editor-modal="true"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+    <section
+      className={`hsb-mt-window${collapsed ? ' is-collapsed' : ''}`}
+      style={{
+        left: rect.x,
+        top: rect.y,
+        width: rect.w,
+        height: collapsed ? 'auto' : rect.h,
+      }}
+      role="dialog"
+      aria-modal="false"
+      aria-label="图集工具与自检"
+      data-wheel-scroll=""
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        if (e.target instanceof HTMLElement && e.target.closest('[data-hsb-select-content], select')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
       }}
     >
-      <div className="hsb-mt-dialog" role="dialog" aria-modal="true" aria-label="图集工具与自检">
-        <div className="hsb-mt-head">
-          <div className="hsb-mt-title-group">
-            <Wrench size={18} className="hsb-mt-title-icon" />
-            <div>
-              <h2 className="hsb-mt-title">图集工具与自检</h2>
-              <p className="hsb-mt-subtitle">
-                当前难度：{currentDifficultyVersion || '当前难度'} · 共 {difficulties.length} 个难度
-              </p>
-            </div>
+      <div
+        className="hsb-mt-head"
+        onPointerDown={handleHeaderPointerDown}
+        onDoubleClick={(e) => {
+          if (e.target instanceof Element && e.target.closest(DRAG_IGNORE_SELECTOR)) return;
+          toggleCollapsed();
+        }}
+      >
+        <div className="hsb-mt-title-group">
+          <Wrench size={16} className="hsb-mt-title-icon" />
+          <div className="hsb-mt-title-text">
+            <h2 className="hsb-mt-title">图集工具与自检</h2>
+            <p className="hsb-mt-subtitle">
+              当前难度：{currentDifficultyVersion || '当前难度'} · 共 {difficulties.length} 个难度
+            </p>
           </div>
-          <button type="button" className="hsb-mt-close" aria-label="关闭图集工具与自检" onClick={onClose}>
-            <X size={16} />
+        </div>
+        <div className="hsb-mt-head-actions">
+          {collapsed && (
+            <StatusBadge tone={issues.length === 0 ? 'success' : 'warning'} size="sm">
+              {issues.length === 0 ? '无问题' : `${issues.length} 类问题`}
+            </StatusBadge>
+          )}
+          <button
+            type="button"
+            className="hsb-mt-icon-btn"
+            aria-label={collapsed ? '展开图集工具与自检' : '折叠图集工具与自检'}
+            aria-expanded={!collapsed}
+            onClick={toggleCollapsed}
+          >
+            {collapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+          </button>
+          <button
+            type="button"
+            className="hsb-mt-icon-btn"
+            aria-label="关闭图集工具与自检"
+            onClick={onClose}
+          >
+            <X size={15} />
           </button>
         </div>
+      </div>
 
-        <div className="hsb-mt-tabs">
+      {!collapsed && (
+        <>
+          <div className="hsb-mt-tabs">
           <SegmentedControl<TabId>
             value={tab}
             onValueChange={(next) => {
@@ -402,9 +571,9 @@ export function MapsetToolsDialog({
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => {
+                          onClick={(e) => {
                             onJumpToIssue(issue.firstTimeMs, issue.firstObjectId);
-                            onClose();
+                            e.currentTarget.blur();
                           }}
                         >
                           <MapPin size={12} />
@@ -785,7 +954,17 @@ export function MapsetToolsDialog({
             )}
           </div>
         </div>
-      </div>
-    </div>
+        {RESIZE_EDGES.map((edge) => (
+          <div
+            key={edge}
+            className={`hsb-mt-resize-handle hsb-mt-resize-${edge}`}
+            data-edge={edge}
+            aria-hidden="true"
+            onPointerDown={(e) => handleResizePointerDown(edge, e)}
+          />
+        ))}
+        </>
+      )}
+    </section>
   );
 }

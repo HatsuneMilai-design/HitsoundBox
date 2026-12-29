@@ -352,8 +352,14 @@ export class TimelineCanvas {
     // Only advance a drag's revision for changes known to spare its targets.
     this.unsubscribeDrag = this.beatmap.subscribe?.(event => {
       const drag = this.drag;
+      if (!drag && event.type === 'control-points-changed' && this.pointer && !this.hoverMarkerKey) {
+        return this.updateCursor(this.pointer.x);
+      }
       if (!drag || !('pointerId' in drag)) return;
       if (event.type === 'objects-removed' && !event.objects.length) return this.cancelInputDrag();
+      if (drag.mode === 'tail' && event.type === 'control-points-changed') {
+        return this.updateTailDrag(drag, drag.curX);
+      }
       if (drag.mode === 'green-timing') {
         const segmentObjectsChanged = drag.movingObjectIds != null &&
           (event.type === 'objects-added' || event.type === 'objects-removed' || event.type === 'objects-updated');
@@ -522,6 +528,28 @@ export class TimelineCanvas {
     return null;
   }
 
+  private validRedLines(): TimingPointRow[] {
+    return this.beatmap.controlPoints.rows.filter(row => row.uninherited &&
+      Number.isFinite(row.time) && Number.isFinite(row.beatLength) && row.beatLength > 0)
+      .sort((a, b) => a.time - b.time);
+  }
+
+  private nextRedLineTimeAfter(start: number, reds: readonly TimingPointRow[]): number {
+    if (!reds.length) return Infinity;
+    if (start < reds[0].time) return reds[0].time;
+    return reds[activeRedLineIndex(start, reds) + 1]?.time ?? Infinity;
+  }
+
+  private tailDragBounds(item: DerivedObject, reds: readonly TimingPointRow[]) {
+    const { object, endTime, spanDuration } = item;
+    if (object.kind !== 'slider' || !Number.isFinite(object.time) || !Number.isFinite(endTime) ||
+        !(spanDuration > 0) || !Number.isFinite(spanDuration)) return null;
+    const next = this.nextRedLineTimeAfter(object.time, reds);
+    const tolerance = Math.max(1e-6, spanDuration * 1e-9);
+    const upper = Math.min(MAX_SLIDER_SPAN_COUNT, Math.floor((next - object.time + tolerance) / spanDuration));
+    return endTime <= next + tolerance && object.spanCount <= upper ? { next, upper } : null;
+  }
+
   private pointerTarget(x: number, y: number, additive: boolean, shift: boolean, press = false) {
     const inRow = y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight);
     // Selection works across the timeline. Only the object row owns geometry drags.
@@ -529,10 +557,13 @@ export class TimelineCanvas {
     const hit = press || editing ? this.pickObjectPart(this.viewport.xToTime(x), additive ? undefined : this.selection.ids) : null;
     const rangeSelect = shift && !additive && !!hit;
     const editable = editing && !shift && !!hit;
-    const tail = editable && hit?.part.kind === 'tail' && !!this.options.onSliderTailAdjust;
+    const tailItem = editable && hit?.part.kind === 'tail' && this.options.onSliderTailAdjust
+      ? this.derived.objects.find(candidate => candidate.object.id === hit.objectId)
+      : undefined;
+    const tail = !!tailItem && !!this.tailDragBounds(tailItem, this.validRedLines());
     const canMoveTime = editable && !!this.options.onObjectTimeMove;
-    const scrub = !rangeSelect && !tail && !canMoveTime && Math.abs(x - this.centreMarkerX) <= LAYOUT.playheadGrabPx;
-    return { hit, tail, canMoveTime, rangeSelect, scrub };
+    const scrub = !rangeSelect && !tailItem && !canMoveTime && Math.abs(x - this.centreMarkerX) <= LAYOUT.playheadGrabPx;
+    return { hit, tail, tailItem, canMoveTime, rangeSelect, scrub };
   }
 
   private onPointerDown = (e: PointerEvent): void => {
@@ -613,7 +644,7 @@ export class TimelineCanvas {
     }
     const time = this.viewport.xToTime(x);
     const additive = e.ctrlKey || e.metaKey;
-    const { hit, tail, canMoveTime, rangeSelect, scrub } = this.pointerTarget(x, y, additive, e.shiftKey, true);
+    const { hit, tail, tailItem, canMoveTime, rangeSelect, scrub } = this.pointerTarget(x, y, additive, e.shiftKey, true);
     if (scrub) {
       this.options.onUserScrub?.();
       const wasPlaying = this.clock.isPlaying;
@@ -655,12 +686,7 @@ export class TimelineCanvas {
         this.options.onPartHit?.(hit, false);
         return;
       }
-      // 物件编辑模式下在物件轨道按住任意滑条尾节点 = 拖尾增减折返（lazer DragArea 语义）；
-      // 若此前未选中则直接选中，未拖动松手仍回落普通点选/聚焦尾节点。
-      const tailItem = tail
-        ? this.derived.objects.find((candidate) => candidate.object.id === hit.objectId)
-        : undefined;
-      if (tailItem?.object.kind === 'slider') {
+      if (tail && tailItem?.object.kind === 'slider') {
         this.rangeAnchorId = hit.objectId;
         if (!wasSoleSelected) this.selection.select(hit.objectId);
         this.drag = {
@@ -825,22 +851,23 @@ export class TimelineCanvas {
     drag.curX = x;
     const item = this.derived.objects.find(candidate => candidate.object.id === drag.objectId);
     const time = this.viewport.xToTime(x);
-    if (!this.options.isObjectEditing?.() || !item || item.object.kind !== 'slider' ||
-        !(item.spanDuration > 0) || !Number.isFinite(item.spanDuration) || !Number.isFinite(time)) {
+    if (!this.options.isObjectEditing?.() || !item || item.object.kind !== 'slider' || !Number.isFinite(time)) {
       this.cancelInputDrag();
       return;
     }
-    const reds = this.beatmap.controlPoints.rows.filter(row => row.uninherited &&
-      Number.isFinite(row.time) && Number.isFinite(row.beatLength) && row.beatLength > 0);
+    const reds = this.validRedLines();
+    const bounds = this.tailDragBounds(item, reds);
+    if (!bounds) {
+      this.cancelInputDrag();
+      return;
+    }
+    if (!drag.moved) return;
     const start = item.object.time;
-    const pointer = Math.max(start, time);
-    // The first grid extends backwards. Before it starts, its origin is an upper bound.
-    const nextIndex = pointer < reds[0]?.time ? 0 : activeRedLineIndex(pointer, reds) + 1;
-    const next = reds[nextIndex]?.time ?? Infinity;
+    const { next, upper } = bounds;
+    const pointer = Math.min(next, Math.max(start, time));
     const snapped = Math.min(next, snapTimeToGridLine(pointer, reds, this.divisor));
-    // Rounding to whole spans must not carry a pre-boundary pointer past the next red line.
-    const upper = Math.min(MAX_SLIDER_SPAN_COUNT, Math.floor((next - start) / item.spanDuration + 1e-9));
-    const spanCount = Math.max(1, Math.min(upper, Math.round((snapped - start) / item.spanDuration)));
+    const lower = x >= drag.startX ? drag.startSpan : 1;
+    const spanCount = Math.max(lower, Math.min(upper, Math.round((snapped - start) / item.spanDuration)));
     if (spanCount === drag.lastSpan) return;
     drag.lastSpan = spanCount;
     const slider = structuredClone(item.object);

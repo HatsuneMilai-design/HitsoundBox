@@ -46,7 +46,6 @@ import { searchAll } from './search';
 import { apiUserBeatmaps, apiUserBeatmapCounts } from './profileBeatmaps';
 import { backfillBeatmapMetadata } from './beatmapMetadata';
 import { apiOfficialBeatmapSearch } from './officialBeatmapSearch';
-import { apiMascotChat } from './mascot';
 import { hit, rateLimitsEnabled } from './rateLimit';
 import { getPublicSettings } from './settings';
 import type { Env } from './env';
@@ -54,7 +53,7 @@ import { createSharedSoundBucket } from './sharedSoundStorage';
 import { recordStoredSound, recordSoundLocation, invalidateMutableSoundMetadata, withSoundMetadata, withSearchSoundMetadata } from './soundContents';
 import { runSoundContentBackfill } from './soundContentBackfill';
 import { apiSoundMaintenance } from './soundMaintenanceApi';
-import { json, privateJson, sessionSubjectForStatus, sessionUser, statusGuard, isAdmin, canViewUnreviewed, canSeeLibrary, internalError, errorResponse } from './guards';
+import { json, privateJson, sessionUser, isAdmin, canViewUnreviewed, canSeeLibrary, internalError, errorResponse } from './guards';
 import { isPublicLibrary } from './publicLibraryPolicy';
 import {
   apiAuthOsu,
@@ -928,19 +927,6 @@ async function rateLimit(request: Request, env: Env, path: string, method: strin
   const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
   const tooMany = () => json({ error: '操作太频繁，请稍后再试' }, 429, { 'Retry-After': '60' });
   if (path === '/api/stats/play') return (await hit(env, 'play', `ip:${ip}`)) ? null : tooMany();
-  if (method === 'POST' && path === '/api/mascot/chat') {
-    const subject = await sessionSubjectForStatus(request, env);
-    if (subject) {
-      const deny = statusGuard(subject);
-      if (deny) return deny;
-      return (await hit(env, 'mascotUser', `u:${(subject as any).id}`))
-        ? null
-        : json({ error: '问太快了，歇会儿再聊。' }, 429, { 'Retry-After': '60' });
-    }
-    return (await hit(env, 'mascotGuest', `ip:${ip}`))
-      ? null
-      : json({ error: '问太快了，歇会儿再聊（登录后额度更高）。' }, 429, { 'Retry-After': '60' });
-  }
   const user = await sessionUser(request, env);
   const who = user ? `u:${(user as any).id}` : `ip:${ip}`;
   // 编辑器云端保存与直播临时资产上传单独一个桶（一次可能有上百个音效文件），不占普通写操作配额
@@ -1145,7 +1131,6 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   }
 
   if (method === 'POST') {
-    if (path === '/api/mascot/chat') return apiMascotChat(request, env);
     if (path === '/api/events/ticket') return apiSiteEventsTicket(request, env);
     if (path === '/api/stats/play') return apiStatsPlay(request, env);
     if (path === '/api/auth/desktop/start') return apiDesktopStart(request, env);

@@ -6,7 +6,6 @@ export interface MascotSpriteProps {
   speaking: boolean;
   mood: MascotMood;
   blinking?: boolean;
-  loading?: boolean;
   holdExpression?: boolean;
   showSweat?: boolean;
   dragging?: boolean;
@@ -39,7 +38,6 @@ export function MascotSpriteCore({
   speaking,
   mood,
   blinking = false,
-  loading = false,
   holdExpression = false,
   showSweat = false,
   dragging = false,
@@ -49,7 +47,6 @@ export function MascotSpriteCore({
     speaking,
     mood,
     blinking,
-    loading,
     holdExpression,
     dragging,
     liftedGlance,

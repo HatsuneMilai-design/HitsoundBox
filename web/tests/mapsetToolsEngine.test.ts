@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
 import {
-  applyMascotEditProposal,
+  applyMapsetToolsProposal,
   patchRawOsuText,
-  previewMascotEditProposal,
-  rollbackMascotEditRecord,
-} from '@/editor/beatmap/mascotEditEngine';
+  previewMapsetToolsProposal,
+  rollbackMapsetToolsRecord,
+} from '@/editor/beatmap/mapsetToolsEngine';
 import type { DifficultySet } from '@/editor/beatmap/difficultySet';
-import type { MascotEditProposal } from '@/editor/beatmap/mascotEditTypes';
+import type { MapsetToolsProposal } from '@/editor/beatmap/mapsetToolsTypes';
 import { createEmptyBeatmapData, type EditorBeatmapData } from '@/editor/beatmap/types';
 import { EditorHistory } from '@/editor/history/history';
 import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
@@ -121,7 +121,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
       ],
     };
 
-    const proposal: MascotEditProposal = {
+    const proposal: MapsetToolsProposal = {
       id: 'prop-sync-all',
       title: '全难度对齐设置',
       summary: ['按 Insane 对齐颜色、来源/tag、AudioLeadIn 和背景'],
@@ -133,7 +133,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
       ],
     };
 
-    const preview = await previewMascotEditProposal({
+    const preview = await previewMapsetToolsProposal({
       proposal,
       beatmap: beatmap.data,
       difficultySet,
@@ -149,7 +149,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     expect(preview.preview.requiresObjectEditing).toBe(false);
     expect(preview.preview.affectedDifficulties.map((d) => d.id)).toEqual(['d-normal', 'd-mania']);
 
-    const { result, rollbackRecord } = await applyMascotEditProposal({
+    const { result, rollbackRecord } = await applyMapsetToolsProposal({
       proposal,
       beatmap,
       history,
@@ -188,7 +188,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
       expect(updatedMania.text).toContain('0,0,"aligned_bg.png",0,0');
     }
 
-    const undoRes = await rollbackMascotEditRecord({
+    const undoRes = await rollbackMapsetToolsRecord({
       record: rollbackRecord!,
       beatmap,
       history,
@@ -304,7 +304,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     };
 
     // 1. fill-only mode (overwriteExisting: false)
-    const fillProposal: MascotEditProposal = {
+    const fillProposal: MapsetToolsProposal = {
       id: 'prop-hs-fill',
       title: '补充空白音效',
       summary: ['从 Insane 复制空白位置音效'],
@@ -320,7 +320,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
         },
       ],
     };
-    const fillRes = await applyMascotEditProposal({
+    const fillRes = await applyMapsetToolsProposal({
       proposal: fillProposal,
       beatmap,
       history,
@@ -347,7 +347,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     expect(beatmap.data.timingPoints.filter((tp) => !tp.uninherited)).toHaveLength(0);
 
     // 2. overwrite mode (overwriteExisting: true)
-    const overwriteRes = await applyMascotEditProposal({
+    const overwriteRes = await applyMapsetToolsProposal({
       proposal: {
         ...fillProposal,
         id: 'prop-hs-ow',
@@ -400,7 +400,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     const beatmap = new EditorBeatmap(data);
     const history = new EditorHistory(beatmap);
 
-    const proposal: MascotEditProposal = {
+    const proposal: MapsetToolsProposal = {
       id: 'prop-snap-1',
       title: '对齐未对准拍点的物件',
       summary: ['把圆圈、滑条尾与转盘起止对齐到时间轴'],
@@ -413,7 +413,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
       ],
     };
 
-    const soundPrev = await previewMascotEditProposal({
+    const soundPrev = await previewMapsetToolsProposal({
       proposal,
       beatmap: beatmap.data,
       difficultySet: null,
@@ -431,7 +431,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     expect(soundPrev.preview.requiresObjectEditing).toBe(true);
     expect(soundPrev.preview.affectedObjectCount).toBe(3);
 
-    const applied = await applyMascotEditProposal({
+    const applied = await applyMapsetToolsProposal({
       proposal,
       beatmap,
       history,
@@ -469,7 +469,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     const assetStore = new ProjectAssetStore(createMemoryBackend());
     const diffSet = null;
     const sampleMap = {};
-    const proposal: MascotEditProposal = {
+    const proposal: MapsetToolsProposal = {
       id: 'hs_and_tp',
       title: '调整物件音效与绿线',
       summary: ['给首个物件加口哨音效并新增绿线'],
@@ -478,13 +478,13 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
         { op: 'edit_timing_points', action: 'upsert_green', timeMs: 1000, sv: 1.5, sampleSet: 'soft', volume: 80 },
       ],
     };
-    const sim = await previewMascotEditProposal({
+    const sim = await previewMapsetToolsProposal({
       proposal, beatmap: beatmap.data, difficultySet: diffSet, projectId: 'proj-1', assetStore,
       formatVersion: 14, sampleMap, selectedIds: [], editMode: 'sound', liveReadOnly: false,
     });
     expect(sim.preview.canApply).toBe(true);
     expect(sim.preview.requiresObjectEditing).toBe(false);
-    const applied = await applyMascotEditProposal({
+    const applied = await applyMapsetToolsProposal({
       proposal, beatmap, history, difficultySet: diffSet, projectId: 'proj-1', assetStore,
       formatVersion: 14, sampleMap, selectedIds: [], editMode: 'sound', liveReadOnly: false,
     });
@@ -492,7 +492,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     expect(beatmap.objects[0].hitSound.whistle).toBe(true);
     expect(beatmap.objects[0].hitSample.volume).toBe(85);
     if (applied.result.ok) {
-      const rb = await rollbackMascotEditRecord({ record: applied.rollbackRecord!, beatmap, history, assetStore });
+      const rb = await rollbackMapsetToolsRecord({ record: applied.rollbackRecord!, beatmap, history, assetStore });
       expect(rb.ok).toBe(true);
       expect(beatmap.objects[0].hitSound.whistle).toBe(false);
     }
@@ -506,8 +506,8 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
         { op: 'fix_issues', issueKinds: ['offscreen_objects'] },
         { op: 'edit_objects', target: { kind: 'selected' }, x: 100, timeMs: 1200 },
       ],
-    } as unknown as MascotEditProposal;
-    const blockedSim = await previewMascotEditProposal({
+    } as unknown as MapsetToolsProposal;
+    const blockedSim = await previewMapsetToolsProposal({
       proposal: blockedProposal, beatmap: beatmap.data, difficultySet: diffSet, projectId: 'proj-1', assetStore,
       formatVersion: 14, sampleMap, selectedIds: [beatmap.objects[0].id], editMode: 'objects', liveReadOnly: false,
     });
@@ -536,7 +536,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
       ],
     };
 
-    const syncProp: MascotEditProposal = {
+    const syncProp: MapsetToolsProposal = {
       id: 'prop-tx-sync',
       title: '同步连击颜色',
       summary: ['同步连击颜色到其他难度'],
@@ -546,7 +546,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     // 1. isCurrent() 返回 false 时拒绝应用且不污染 history
     const revBefore = history.revision;
     await expect(
-      applyMascotEditProposal({
+      applyMapsetToolsProposal({
         proposal: syncProp,
         isCurrent: () => false,
         beatmap,
@@ -565,8 +565,8 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     const afterAbort = await store.loadDifficulty('proj-tx', 'd-other');
     expect(afterAbort?.kind === 'beatmap' && afterAbort.beatmap.colours.combo).toEqual([[0, 255, 0]]);
 
-    // 2. 正常应用后，若其他难度被外部修改，rollbackMascotEditRecord 安全拒绝
-    const applied = await applyMascotEditProposal({
+    // 2. 正常应用后，若其他难度被外部修改，rollbackMapsetToolsRecord 安全拒绝
+    const applied = await applyMapsetToolsProposal({
       proposal: syncProp,
       beatmap,
       history,
@@ -586,7 +586,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     external.metadata.tags = 'external-edit';
     await store.saveDifficulty('proj-tx', 'd-other', { kind: 'beatmap', beatmap: external, formatVersion: 14, sampleMap: {} });
 
-    const rejected = await rollbackMascotEditRecord({
+    const rejected = await rollbackMapsetToolsRecord({
       record: applied.rollbackRecord!,
       beatmap,
       history,
@@ -603,7 +603,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     const history = new EditorHistory(beatmap);
     const store = new ProjectAssetStore(createMemoryBackend());
 
-    const step1 = await applyMascotEditProposal({
+    const step1 = await applyMapsetToolsProposal({
       proposal: {
         id: 'p1',
         title: '加口哨音',
@@ -625,7 +625,8 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     expect(beatmap.objects[0].hitSound.whistle).toBe(true);
     const revAfterStep1 = history.revision;
 
-    const noopRes = await applyMascotEditProposal({
+    // 音量原本就是 80（红线初始值），属于空操作，不应误报成功也不得误撤 step1
+    const noopRes = await applyMapsetToolsProposal({
       proposal: {
         id: 'p2',
         title: '红线音量设 80',
@@ -648,10 +649,11 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     expect(history.revision).toBe(revAfterStep1);
     expect(beatmap.objects[0].hitSound.whistle).toBe(true);
 
+    // 跨难度并发修改拦截：loadWorkingDiffs 读取后、apply 写入前被第三方改动
     const other = makeStdBeatmap('Hard');
     let readCount = 0;
     const racingStore = {
-      async loadDifficulty(_pid: string, _id: string) {
+      async loadDifficulty() {
         readCount += 1;
         const copy = structuredClone(other);
         if (readCount >= 2) copy.metadata.tags = 'concurrent-change';
@@ -671,7 +673,7 @@ describe('mascotEditEngine (.osu 多难度安全修改引擎)', () => {
     };
 
     await expect(
-      applyMascotEditProposal({
+      applyMapsetToolsProposal({
         proposal: {
           id: 'p-race',
           title: '同步元数据',
@@ -699,7 +701,7 @@ describe('multi-step working state', () => {
     includeTimingPoints: true, includeObjects: false, overwriteExisting: true,
   } as const;
 
-  async function timingCase(operations: MascotEditProposal['operations']) {
+  async function timingCase(operations: MapsetToolsProposal['operations']) {
     const data = makeStdBeatmap('Hard');
     const red = data.timingPoints[0];
     const green = { ...red, uninherited: false, beatLength: -100, time: 1800 };
@@ -721,10 +723,10 @@ describe('multi-step working state', () => {
       assetStore, projectId: 'pid', formatVersion: 14, sampleMap: {}, selectedIds: [],
       editMode: 'sound' as const, liveReadOnly: false,
     };
-    const preview = await previewMascotEditProposal({ ...opts, beatmap: beatmap.data });
+    const preview = await previewMapsetToolsProposal({ ...opts, beatmap: beatmap.data });
     expect(preview.preview.canApply).toBe(true);
     expect(beatmap.data).toEqual(before);
-    const applied = await applyMascotEditProposal({ ...opts, beatmap, history });
+    const applied = await applyMapsetToolsProposal({ ...opts, beatmap, history });
     expect(applied.result.ok).toBe(true);
     const rows = structuredClone(beatmap.data.timingPoints);
     expect(rows.filter(r => r.uninherited)).toEqual(before.timingPoints.filter(r => r.uninherited));
@@ -778,10 +780,10 @@ describe('multi-step working state', () => {
     const beatmap = new EditorBeatmap(data);
     const before = structuredClone(beatmap.data);
     const history = new EditorHistory(beatmap);
-    const proposal: MascotEditProposal = { id: 'snap', title: 'snap', summary: [],
+    const proposal: MapsetToolsProposal = { id: 'snap', title: 'snap', summary: [],
       operations: [4, 3].map(divisor => ({ op: 'snap_objects', divisors: [divisor],
         includeSpinnerEnds: true, includeSliderTails: true })) };
-    const result = await applyMascotEditProposal({ proposal, beatmap, history, difficultySet: null, projectId: null,
+    const result = await applyMapsetToolsProposal({ proposal, beatmap, history, difficultySet: null, projectId: null,
       assetStore: new ProjectAssetStore(createMemoryBackend()), formatVersion: 14, sampleMap: {},
       selectedIds: [], editMode: 'objects', liveReadOnly: false });
     expect(result.result.ok).toBe(true);
@@ -860,14 +862,14 @@ describe('multi-step working state', () => {
       ],
     };
 
-    const proposal: MascotEditProposal = {
+    const proposal: MapsetToolsProposal = {
       id: 'prop-comma-bg',
       title: '同步含逗号背景图',
       summary: ['从 4K HD 同步背景到全难度'],
       operations: [{ op: 'sync_background', sourceDifficulty: '4K HD', targetDifficulties: 'all' }],
     };
 
-    const { result } = await applyMascotEditProposal({
+    const { result } = await applyMapsetToolsProposal({
       proposal,
       beatmap,
       history,

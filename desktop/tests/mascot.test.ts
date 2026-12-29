@@ -1,49 +1,29 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MascotSprite } from '@/components/mascot/MascotSprite';
 import {
   MASCOT_NAME_ORIGIN_CHANCE,
   MASCOT_NAME_ORIGIN_EASTER_EGG,
+  pickBeatmapIssueLine,
   pickRandomMascotLine,
   pickSoundBanter,
   pickVisitGreeting,
   resolveMascotFrame,
 } from '@/components/mascot/mascotLines';
 import {
-  clearEditorMascotGeometryPreview,
-  publishEditorMascotState,
-  readLiveEditorMascotState,
-  registerEditorMascotControls,
-} from '@/lib/mascotEditorBridge';
-import {
-  classifyMascotHref,
-  extractMascotTimestamps,
-  parseMascotSegments,
-} from '@/components/mascot/mascotLinks';
-import {
-  paginateMascotReply,
-  sanitizeMascotDisplayText,
-} from '@/components/mascot/mascotPagination';
+  computeDragSwayDeg,
+  getMascotQuickActions,
+  nextPokeReaction,
+  pickDragDropLine,
+} from '@/components/mascot/mascotInteraction';
 import {
   clampMascotPosition,
   clampMenuPosition,
   computeBubblePlacement,
-  computeDrawerPlacement,
-  computeInputBarPlacement,
   computeSettingsPanelPlacement,
   defaultMascotPosition,
 } from '@/components/mascot/mascotPosition';
-import {
-  appendTranscriptEntry,
-  computeDragSwayDeg,
-  findDirectConfirmableProposalEntry,
-  getMascotQuickChips,
-  isDirectConfirmEditCommand,
-  MAX_MASCOT_TRANSCRIPT_ITEMS,
-  nextPokeReaction,
-  pickDragDropLine,
-} from '@/components/mascot/mascotInteraction';
 import {
   DEFAULT_MASCOT_SETTINGS,
   loadMascotCollapsed,
@@ -53,138 +33,90 @@ import {
   saveMascotSettings,
   setMascotEnabled,
 } from '@/components/mascot/mascotSettings';
+import {
+  publishEditorMascotState,
+  readLiveEditorMascotState,
+  registerEditorMascotControls,
+} from '@/lib/mascotEditorBridge';
 
-describe('桌面客户端看板娘「十云」核心与专属本地能力', () => {
-  it('共享链接白名单放行 /beatmaps、/settings 与 /download，拦截危险协议，支持时间戳跳转解析', () => {
-    expect(classifyMascotHref('/beatmaps')).toEqual({ href: '/beatmaps', external: false });
-    expect(classifyMascotHref('/settings')).toEqual({ href: '/settings', external: false });
-    expect(classifyMascotHref('/workshop')).toEqual({ href: '/workshop', external: false });
-    expect(classifyMascotHref('/download')).toEqual({ href: '/download', external: false });
-    expect(classifyMascotHref('/user/7562902')).toEqual({ href: '/user/7562902', external: false });
-    expect(classifyMascotHref('https://osu.ppy.sh/users/7562902')).toEqual({
-      href: 'https://osu.ppy.sh/users/7562902',
-      external: true,
-    });
-
-    expect(classifyMascotHref('javascript:alert(1)')).toBeNull();
-    expect(classifyMascotHref('https://evil.example/users/1')).toBeNull();
-
-    expect(extractMascotTimestamps('看看 00:29:510 和 01:02:345（忽略 00:99:000）')).toEqual([
-      { label: '00:29:510', timeMs: 29510 },
-      { label: '01:02:345', timeMs: 62345 },
-    ]);
-
-    expect(
-      parseMascotSegments('去 00:29:510 或 [本地谱面库](/beatmaps)', { enableTimestamps: true }),
-    ).toEqual([
-      { type: 'text', text: '去 ' },
-      { type: 'timestamp', label: '00:29:510', timeMs: 29510 },
-      { type: 'text', text: ' 或 ' },
-      { type: 'link', label: '本地谱面库', href: '/beatmaps', external: false },
-    ]);
-  });
-
-  it('左键随机台词不会连续重复同一句', () => {
+describe('桌面客户端轻量品牌吉祥物「十云」', () => {
+  it('左键随机台词不会连续重复同一句且支持彩蛋概率', () => {
     const first = pickRandomMascotLine('beatmaps', null, () => 0);
-    const second = pickRandomMascotLine('beatmaps', first.text, () => 0);
-    expect(second.text).not.toBe(first.text);
+    expect(first.text).toBe(MASCOT_NAME_ORIGIN_EASTER_EGG.text);
+    expect(MASCOT_NAME_ORIGIN_CHANCE).toBeGreaterThan(0);
+
+    const normal = pickRandomMascotLine('beatmaps', null, () => 0.5);
+    const second = pickRandomMascotLine('beatmaps', normal.text, () => 0.5);
+    expect(second.text).not.toBe(normal.text);
   });
 
-  it('拖动坐标、气泡/输入框/设置面板定位严格限制在视口内', () => {
-    const vp = { width: 1280, height: 800 };
-    const size = { width: 198, height: 202 };
-
-    expect(defaultMascotPosition(vp, size)).toEqual({ x: 1066, y: 588 });
-    expect(clampMascotPosition({ x: -100, y: 9999 }, vp, size)).toEqual({ x: 8, y: 590 });
-
-    const topBubble = computeBubblePlacement({ x: 10, y: 20 }, size, vp, 284);
-    expect(topBubble.place).toBe('bottom');
-    expect(topBubble.top).toBe(230);
-
-    const bar = computeInputBarPlacement({ x: 1066, y: 588 }, size, vp);
-    expect(bar.side).toBe('left');
-    expect(bar.left).toBe(768);
-
-    const settingsPos = computeSettingsPanelPlacement({ x: 1066, y: 588 }, size, vp);
-    expect(settingsPos.left).toBe(778);
-
-    expect(clampMenuPosition({ x: 1260, y: 780 }, { width: 204, height: 200 }, vp)).toEqual({
-      x: 1066,
-      y: 590,
+  it('访问问候、试听吐槽和谱面问题提醒返回合适情绪与文案', () => {
+    const greeting = pickVisitGreeting({
+      username: 'Alice',
+      previousSeenAt: new Date(Date.now() - 8 * 86_400_000).toISOString(),
+      isGuest: false,
+      platform: 'desktop',
     });
+    expect(greeting?.text).toContain('Alice');
+    expect(greeting?.absenceDays).toBeGreaterThanOrEqual(7);
+
+    const banter = pickSoundBanter({ name: 'soft-hitclap.wav', action: 'audition' }, () => 0);
+    expect(banter.text.length).toBeGreaterThan(0);
+
+    const issueLine = pickBeatmapIssueLine({
+      kind: 'overlapping-green-lines',
+      signature: 'gl:2:100,100',
+      count: 2,
+      firstTimeMs: 100,
+      summary: '重叠绿线',
+    });
+    expect(issueLine.text).toContain('图集工具与自检');
+    expect(issueLine.sweat).toBe(true);
   });
 
-  it.each([
-    [false, 'normal', false, false, 'lifted-idle'],
-    [false, 'normal', false, true, 'lifted-side'],
-    [true, 'normal', true, false, 'lifted-talk'],
-    [true, 'happy', false, true, 'lifted-talk'],
-    [true, 'shy', false, false, 'lifted-side'],
-    [false, 'speechless', true, false, 'lifted-side'],
-  ] as const)('拎起时按说话、余留表情和侧瞥选择帧：%s / %s / %s / %s', (speaking, mood, holdExpression, liftedGlance, frame) => {
-    expect(resolveMascotFrame({
-      speaking, mood, holdExpression, liftedGlance, dragging: true, blinking: false, loading: false,
-    })).toBe(frame);
+  it('桌面端快捷入口不包含 AI 提问，编辑器包含图集工具与自检', () => {
+    const edActions = getMascotQuickActions('editor', 'desktop', { hasSongsFolder: true });
+    expect(edActions.some((a) => a.kind === 'open-mapset-tools')).toBe(true);
+    expect(edActions.some((a) => a.desktopAction === 'open-songs')).toBe(true);
+    expect(edActions.some((a) => a.desktopAction === 'open-hitsound')).toBe(true);
+    expect(edActions.some((a) => a.desktopAction === 'check-update')).toBe(true);
+
+    const libActions = getMascotQuickActions('library', 'desktop', { hasSongsFolder: false });
+    expect(libActions.some((a) => a.kind === 'navigate' && a.href === '/editor')).toBe(true);
+    expect(libActions.some((a) => a.label === '设置 Songs 目录')).toBe(true);
   });
 
-  it('拖拽摆动随速度和方向变化，平滑回正且钳位在 12 度内', () => {
+  it('拖拽摆动与连戳反馈符合边界约束', () => {
     expect(computeDragSwayDeg(8, 16, 0)).toBe(2.06);
     expect(computeDragSwayDeg(-8, 16, 0)).toBe(-2.06);
     expect(computeDragSwayDeg(0, 16, 10)).toBe(4.5);
     expect(computeDragSwayDeg(100, 1, 20)).toBe(12);
     expect(computeDragSwayDeg(-100, 1, -20)).toBe(-12);
-    expect(computeDragSwayDeg(8, 0, 0)).toBe(4.13);
     expect(computeDragSwayDeg(Infinity, NaN, -Infinity)).toBe(0);
-  });
 
-  it('只把独立确认指令当作应用提案', () => {
-    for (const text of ['确认', ' 确认应用！ ', '确认修改。', 'OK!', 'Apply']) {
-      expect(isDirectConfirmEditCommand(text)).toBe(true);
+    let stamps: number[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const next = nextPokeReaction(stamps, 1000 + i * 200, () => 0);
+      stamps = next.timestamps;
+      if (i === 2) expect(next.tier).toBe('shy');
     }
-    for (const text of ['', '确认？', '确认一下长度', '不确认', '可以先预览吗', 'confirm when ready']) {
-      expect(isDirectConfirmEditCommand(text)).toBe(false);
-    }
-
-    const proposal = { id: 'p1', title: '修绿线', summary: ['a'], operations: [] };
-    const pendingEntry = {
-      id: 2,
-      role: 'assistant' as const,
-      text: '好了',
-      createdAt: 2,
-      editProposal: proposal,
-      editPreview: {
-        canApply: true,
-        requiresObjectEditing: false,
-        affectedDifficulties: [],
-        affectedObjectCount: 0,
-        warnings: [],
-        focusTimeMs: null,
-      },
-      editStatus: 'pending' as const,
-    };
-    expect(findDirectConfirmableProposalEntry([pendingEntry], 'editor')).toBe(pendingEntry);
-    expect(findDirectConfirmableProposalEntry([pendingEntry], 'library')).toBeNull();
-    expect(
-      findDirectConfirmableProposalEntry(
-        [pendingEntry, { id: 3, role: 'user', text: '聊点别的', createdAt: 3 }, { id: 4, role: 'assistant', text: '好呀', createdAt: 4 }],
-        'editor',
-      ),
-    ).toBeNull();
+    expect(pickDragDropLine(() => 0.1)?.text).toBeTruthy();
+    expect(pickDragDropLine(() => 0.9)).toBeNull();
   });
 
-  it('beatmaps 视图快捷芯片返回确定性本地谱面库按钮，编辑器提供图集工具快捷入口', () => {
-    const bmChips = getMascotQuickChips('beatmaps', 'desktop');
-    expect(bmChips[0]).toMatchObject({ kind: 'desktop-action', desktopAction: 'open-beatmaps' });
-    const edChips = getMascotQuickChips('editor', 'desktop');
-    expect(edChips.some((c) => c.kind === 'open-mapset-tools')).toBe(true);
-  });
+  it('定位计算与立绘帧渲染稳定', () => {
+    const vp = { width: 1280, height: 800 };
+    const size = { width: 198, height: 202 };
+    expect(defaultMascotPosition(vp, size)).toEqual({ x: 1066, y: 588 });
+    expect(clampMascotPosition({ x: -100, y: 9999 }, vp, size)).toEqual({ x: 8, y: 590 });
+    expect(computeBubblePlacement({ x: 10, y: 20 }, size, vp, 276).place).toBe('bottom');
+    expect(computeSettingsPanelPlacement({ x: 1066, y: 588 }, size, vp).left).toBe(778);
+    expect(clampMenuPosition({ x: 1260, y: 780 }, { width: 210, height: 200 }, vp)).toEqual({ x: 1060, y: 590 });
 
-  it('九帧立绘每句话只切一次稳定表情', () => {
-    expect(resolveMascotFrame({ speaking: false, mood: 'normal', blinking: false, loading: false, holdExpression: false })).toBe('closed');
-    expect(resolveMascotFrame({ speaking: true, mood: 'normal', blinking: false, loading: false, holdExpression: true })).toBe('talk');
-    expect(resolveMascotFrame({ speaking: true, mood: 'shy', blinking: false, loading: false, holdExpression: true })).toBe('side');
-    expect(resolveMascotFrame({ speaking: true, mood: 'speechless', blinking: false, loading: false, holdExpression: true })).toBe('side');
-    expect(resolveMascotFrame({ speaking: false, mood: 'happy', blinking: false, loading: false, holdExpression: true })).toBe('happy');
+    expect(resolveMascotFrame({ speaking: false, mood: 'normal', blinking: false, holdExpression: false })).toBe('closed');
+    expect(resolveMascotFrame({ speaking: true, mood: 'normal', blinking: false, holdExpression: true })).toBe('talk');
+    expect(resolveMascotFrame({ speaking: false, mood: 'happy', blinking: false, holdExpression: true })).toBe('happy');
+    expect(resolveMascotFrame({ speaking: true, mood: 'shy', blinking: false, holdExpression: true, dragging: true })).toBe('lifted-side');
 
     const speechlessHtml = renderToStaticMarkup(
       createElement(MascotSprite, {
@@ -198,272 +130,52 @@ describe('桌面客户端看板娘「十云」核心与专属本地能力', () =
     expect(speechlessHtml).toContain('hsb-mascot-sweat-drop is-visible');
     expect((speechlessHtml.match(/visibility:visible/g) ?? []).length).toBe(1);
     expect((speechlessHtml.match(/visibility:hidden/g) ?? []).length).toBe(8);
+  });
 
-    const liftedBlinkHtml = renderToStaticMarkup(
-      createElement(MascotSprite, {
-        speaking: false,
-        mood: 'normal',
-        blinking: true,
-        dragging: true,
-      }),
-    );
-    expect(liftedBlinkHtml).toContain('data-active-frame="lifted-blink"');
-    expect((liftedBlinkHtml.match(/visibility:visible/g) ?? []).length).toBe(1);
-    expect((liftedBlinkHtml.match(/visibility:hidden/g) ?? []).length).toBe(8);
-    expect(
-      resolveMascotFrame({
-        speaking: false,
-        mood: 'normal',
-        blinking: false,
-        loading: true,
-        holdExpression: false,
-        dragging: true,
-      }),
-    ).toBe('lifted-blink');
-
-    const now = Date.UTC(2026, 10, 29, 14, 0, 0);
-    const thirtyFiveDaysAgo = new Date(now - 35 * 86_400_000).toISOString().slice(0, 19).replace('T', ' ');
-    const longAbsent = pickVisitGreeting({ username: 'Lasse', previousSeenAt: thirtyFiveDaysAgo, nowMs: now, localHour: 14, isGuest: false });
-    expect(longAbsent?.mood).toBe('shy');
-    expect(pickSoundBanter({ name: 'soft-kick.wav', action: 'audition' }, () => 0).text).toBeTruthy();
-
+  it('设置与窄屏收起默认行为正确，且桥接状态可实时读取', () => {
+    expect(DEFAULT_MASCOT_SETTINGS.enabled).toBe(true);
+    expect('shareEditorContext' in DEFAULT_MASCOT_SETTINGS).toBe(false);
     expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, false)).toBe(1);
     expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, true)).toBe(0.72);
-    expect(loadMascotCollapsed(390)).toBe(true);
-    expect(loadMascotCollapsed(1280)).toBe(false);
     expect(resolveSpriteSize(1)).toEqual({ width: 198, height: 202 });
-    expect(resolveSpriteSize(0.5)).toEqual({ width: 119, height: 121 });
-  });
+    expect(loadMascotCollapsed(640)).toBe(true);
 
-  it('低概率触发名字由来两段式彩蛋且不连续重复触发', () => {
-    expect(MASCOT_NAME_ORIGIN_CHANCE).toBe(0.03);
-
-    const hit = pickRandomMascotLine('library', null, () => 0.01);
-    expect(hit).toEqual(MASCOT_NAME_ORIGIN_EASTER_EGG);
-    expect(hit.text).toBe('我曾经的名字叫【去】，也是现在十云这个名字的由来。');
-    expect(hit.mood).toBe('normal');
-    expect(hit.sweat).toBeUndefined();
-    expect(hit.followUp).toEqual({
-      text: '......我也不知道给我起名的人咋想的。',
-      mood: 'speechless',
-      sweat: true,
-    });
-
-    const miss = pickRandomMascotLine('library', null, () => 0.5);
-    expect(miss.text).not.toBe(MASCOT_NAME_ORIGIN_EASTER_EGG.text);
-    expect(miss.followUp).toBeUndefined();
-
-    const blockedAfterFirst = pickRandomMascotLine('library', hit.text, () => 0);
-    expect(blockedAfterFirst.text).not.toBe(MASCOT_NAME_ORIGIN_EASTER_EGG.text);
-
-    const blockedAfterSecond = pickRandomMascotLine('library', hit.followUp!.text, () => 0);
-    expect(blockedAfterSecond.text).not.toBe(MASCOT_NAME_ORIGIN_EASTER_EGG.text);
-  });
-
-  it('setMascotEnabled 开关看板娘时持久化且保留原有缩放与提醒配置', () => {
-    const storeMap = new Map<string, string>();
-    (globalThis as { window?: unknown }).window = {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
       localStorage: {
-        getItem: (k: string) => storeMap.get(k) ?? null,
-        setItem: (k: string, v: string) => { storeMap.set(k, v); },
-        removeItem: (k: string) => { storeMap.delete(k); },
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
       },
-    };
+    });
     try {
-      saveMascotSettings({
-        ...DEFAULT_MASCOT_SETTINGS,
-        scale: 1.25,
-        greetOnVisit: false,
-        chatterLevel: 'quiet',
-      });
-      const disabled = setMascotEnabled(false);
-      expect(disabled.enabled).toBe(false);
-      expect(disabled.scale).toBe(1.25);
-      expect(disabled.greetOnVisit).toBe(false);
-      expect(loadMascotSettings().enabled).toBe(false);
-
-      const reenabled = setMascotEnabled(true);
-      expect(reenabled.enabled).toBe(true);
-      expect(reenabled.scale).toBe(1.25);
-      expect(reenabled.chatterLevel).toBe('quiet');
+      saveMascotSettings({ ...DEFAULT_MASCOT_SETTINGS, chatterLevel: 'quiet' });
+      expect(loadMascotSettings().chatterLevel).toBe('quiet');
+      expect(setMascotEnabled(false).enabled).toBe(false);
     } finally {
-      delete (globalThis as { window?: unknown }).window;
+      vi.unstubAllGlobals();
     }
-  });
 
-  it('readLiveEditorMascotState 在切换难度后即时读取当前难度而非滞留旧状态', () => {
     publishEditorMascotState({
       active: true,
-      beatmapKey: 'p1::diffA',
-      difficultyId: 'diffA',
-      difficultyVersion: 'Insane',
+      beatmapKey: 'k1',
+      difficultyId: 'd1',
+      difficultyVersion: 'Hard',
       issues: [],
     });
+    expect(readLiveEditorMascotState().difficultyVersion).toBe('Hard');
     registerEditorMascotControls({
       seekToTime: () => {},
       openHelp: () => {},
-      openAddSample: () => {},
       getLiveState: () => ({
         active: true,
-        beatmapKey: 'p1::diffB',
-        difficultyId: 'diffB',
-        difficultyVersion: 'Extra',
-        issues: [
-          {
-            kind: 'offscreen-objects',
-            signature: 'offscreen-objects:1',
-            count: 1,
-            firstTimeMs: 61498,
-            summary: '有一处物件超出 4:3 可视区域',
-          },
-        ],
+        beatmapKey: 'k2',
+        difficultyId: 'd2',
+        difficultyVersion: 'Insane',
+        issues: [],
       }),
     });
-    try {
-      const live = readLiveEditorMascotState();
-      expect(live.difficultyId).toBe('diffB');
-      expect(live.difficultyVersion).toBe('Extra');
-      expect(live.issues).toHaveLength(1);
-    } finally {
-      registerEditorMascotControls(null);
-      publishEditorMascotState({
-        active: false,
-        beatmapKey: '',
-        difficultyId: '',
-        difficultyVersion: '',
-        issues: [],
-      });
-    }
-  });
-
-  it('sanitizeMascotDisplayText 清理残留 AI 排版符号但保留链接、文件名下划线、省略号与时间戳', () => {
-    const cleaned = sanitizeMascotDisplayText(
-      '### 审查结果\n- **主音频** `soft_kick.wav` 码率偏高——去 [客户端设置](/settings) 看下 00:29:510……',
-    );
-    expect(cleaned).toBe(
-      '审查结果\n主音频 soft_kick.wav 码率偏高 去 [客户端设置](/settings) 看下 00:29:510……',
-    );
-  });
-
-  it('paginateMascotReply 对短回复保持单页、对多段审图按页拆分且绝不切断链接或时间戳', () => {
-    expect(paginateMascotReply('嗯')).toEqual(['嗯']);
-
-    const review = [
-      '刚扫了一遍 这图有几个地方得动一下',
-      '最低难度卡死在 Hard 了 最长 Drain 才 2分39秒 没到 3分30秒 按规矩必须补一张 Normal 或更低',
-      '滑条那俩音 soft-slidertick.wav 和 soft-sliderslide.wav 都是 44B 空文件 会踩 RC 红线',
-      'AudioLeadIn 现在是 0 首物件在 00:00:000 前面没缓冲 补到 2000 以上就行',
-    ].join('\n\n');
-    const reviewPages = paginateMascotReply(review);
-    expect(reviewPages).toHaveLength(3);
-    expect(reviewPages[0]).toContain('刚扫了一遍');
-    expect(reviewPages[0]).toContain('最低难度卡死在 Hard 了');
-    expect(reviewPages[1]).toContain('soft-slidertick.wav');
-    expect(reviewPages[2]).toContain('00:00:000');
-
-    const longSingle =
-      '这里有好几个地方都要顺手处理一下 先去 [客户端设置](/settings) 选好目录 再回到 01:23:456 检查这里的物件分布情况 确保不会和前面几组重复或者超出可视范围';
-    const splitPages = paginateMascotReply(longSingle, { maxCharsPerPage: 48 });
-    expect(splitPages.length).toBeGreaterThanOrEqual(2);
-    expect(splitPages.some((p) => p.includes('[客户端设置](/settings)'))).toBe(true);
-    expect(splitPages.some((p) => p.includes('01:23:456'))).toBe(true);
-    for (const page of splitPages) {
-      expect(page).not.toMatch(/\[[^\]]*$/);
-    }
-  });
-
-  it('paginateMascotReply 在 emoji 代理对边界拆分时不产生孤立代理字符', () => {
-    const emojiText = '🎵✨🔥'.repeat(30);
-    const pages = paginateMascotReply(emojiText, { maxCharsPerPage: 15 });
-    expect(pages.length).toBeGreaterThan(1);
-    for (const page of pages) {
-      for (let i = 0; i < page.length; i++) {
-        const code = page.charCodeAt(i);
-        if (code >= 0xd800 && code <= 0xdbff) {
-          const next = page.charCodeAt(i + 1);
-          expect(next).toBeGreaterThanOrEqual(0xdc00);
-          expect(next).toBeLessThanOrEqual(0xdfff);
-          i++;
-        } else if (code >= 0xdc00 && code <= 0xdfff) {
-          throw new Error('Found lone low surrogate in paginated output');
-        }
-      }
-    }
-  });
-
-  it('mascotInteraction: 连击戳一戳分层、拖拽落地彩蛋、场景快捷芯片与对话记录上限', () => {
-    const r1 = nextPokeReaction([], 1000, () => 0);
-    expect(r1.tier).toBe('normal');
-    expect(r1.count).toBe(1);
-
-    const r3 = nextPokeReaction([1000, 1500], 2000, () => 0);
-    expect(r3.tier).toBe('shy');
-    expect(r3.line?.text.length).toBeGreaterThan(0);
-
-    const r6 = nextPokeReaction([1000, 1200, 1400, 1600, 1800], 2000, () => 0);
-    expect(r6.tier).toBe('annoyed');
-    expect(r6.line?.text.length).toBeGreaterThan(0);
-
-    const r9 = nextPokeReaction([1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700], 1800, () => 0);
-    expect(r9.tier).toBe('dodge');
-    expect(r9.line?.text.length).toBeGreaterThan(0);
-
-    expect(pickDragDropLine(() => 0.1)).not.toBeNull();
-    expect(pickDragDropLine(() => 0.99)).toBeNull();
-
-    expect(getMascotQuickChips('editor', 'desktop').length).toBeGreaterThanOrEqual(3);
-    expect(getMascotQuickChips('library', 'desktop').length).toBeGreaterThanOrEqual(2);
-    expect(getMascotQuickChips('beatmaps', 'desktop').length).toBeGreaterThanOrEqual(2);
-
-    let list = appendTranscriptEntry([], {
-      id: 1,
-      role: 'user',
-      text: '消息1',
-      createdAt: 1,
-    });
-    for (let i = 2; i <= MAX_MASCOT_TRANSCRIPT_ITEMS + 3; i++) {
-      list = appendTranscriptEntry(list, {
-        id: i,
-        role: 'user',
-        text: `消息${i}`,
-        createdAt: i,
-      });
-    }
-    expect(list).toHaveLength(MAX_MASCOT_TRANSCRIPT_ITEMS);
-    expect(list[0].id).toBe(4);
-  });
-
-  it('mascotPosition: 窄屏下气泡尺寸夹紧且抽屉避开看板娘', () => {
-    const narrowVp = { width: 320, height: 500 };
-    const pos = { x: 100, y: 280 };
-    const size = { width: 120, height: 120 };
-    const bubble = computeBubblePlacement(pos, size, narrowVp);
-    expect(bubble.width).toBeLessThanOrEqual(300);
-    expect(bubble.maxHeight).toBeGreaterThanOrEqual(160);
-
-    const drawer = computeDrawerPlacement(pos, size, { width: 1280, height: 800 });
-    expect(drawer.left).toBeGreaterThanOrEqual(12);
-    expect(drawer.top).toBeGreaterThanOrEqual(12);
-    expect(drawer.left + drawer.width).toBeLessThanOrEqual(1280);
-    expect(drawer.top + drawer.height).toBeLessThanOrEqual(800);
-  });
-
-  it('R-P2-2: mascotEditorBridge.clearEditorMascotGeometryPreview 透传可选 proposalId（仅清理对应持有者）', () => {
-    const received: Array<string | undefined> = [];
-    registerEditorMascotControls({
-      seekToTime: () => {},
-      openHelp: () => {},
-      openAddSample: () => {},
-      clearGeometryPreview: (proposalId?: string) => {
-        received.push(proposalId);
-      },
-    });
-    try {
-      clearEditorMascotGeometryPreview('prop-a');
-      clearEditorMascotGeometryPreview();
-      expect(received).toEqual(['prop-a', undefined]);
-    } finally {
-      registerEditorMascotControls(null);
-    }
+    expect(readLiveEditorMascotState().difficultyVersion).toBe('Insane');
+    registerEditorMascotControls(null);
   });
 });

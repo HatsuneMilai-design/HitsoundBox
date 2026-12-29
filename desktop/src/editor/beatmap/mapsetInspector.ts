@@ -2,15 +2,15 @@ import type { OffscreenObjectItem } from '../playfield/offscreenHighlight';
 import { inspectBeatmapSnap } from './snapInspector';
 import type { HitObject, TimingPointRow } from './types';
 
-export type MascotBeatmapIssueKind =
+export type MapsetBeatmapIssueKind =
   | 'overlapping-green-lines'
   | 'offscreen-objects'
   | 'overlapping-objects'
   | 'missing-red-line'
   | 'unsnapped-objects';
 
-export interface MascotBeatmapIssue {
-  kind: MascotBeatmapIssueKind;
+export interface MapsetBeatmapIssue {
+  kind: MapsetBeatmapIssueKind;
   signature: string;
   count: number;
   firstTimeMs: number;
@@ -26,9 +26,9 @@ export function inspectBeatmapIssues(params: {
   objects: readonly HitObject[];
   offscreenObjects: readonly OffscreenObjectItem[];
   sliderMultiplier?: number;
-}): MascotBeatmapIssue[] {
+}): MapsetBeatmapIssue[] {
   const { timingPoints, objects, offscreenObjects, sliderMultiplier } = params;
-  const issues: MascotBeatmapIssue[] = [];
+  const issues: MapsetBeatmapIssue[] = [];
 
   // 1. 绿线重叠：同一时刻（<= 0.5ms）存在 2 条及以上继承控制点
   const greenPoints = timingPoints

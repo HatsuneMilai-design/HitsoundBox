@@ -1034,6 +1034,35 @@ describe('时间轴物件轨道拖尾折返（2026-10-14，lazer DragArea.OnDrag
     expect(f.beatmap.getObject(f.sliderId)).toEqual(before); // 提交经回调，测试夹具不执行历史
   });
 
+  it('尾节点恰在下一条红线上时只能向左减少折返', () => {
+    const f = tailFixture();
+    f.beatmap.setSliderSpanCount(f.sliderId, 2);
+    f.beatmap.addTimingPoint({ ...f.beatmap.controlPoints.rows[0], id: 'boundary', time: 1400 });
+    f.pointer('pointermove', 1300, 145);
+    expect(f.canvas.style.cursor).toBe('ew-resize');
+    f.pointer('pointerdown', 1300, 145);
+    f.pointer('pointermove', 2500, 145);
+    f.pointer('pointerup', 2500, 145);
+    expect(lastPreview(f.onGeometryPreview)).toBeUndefined();
+    expect(f.onSliderTailAdjust).not.toHaveBeenCalled();
+    f.pointer('pointerdown', 1300, 145);
+    f.pointer('pointermove', 1000, 145);
+    f.pointer('pointerup', 1000, 145);
+    expect(f.onSliderTailAdjust).toHaveBeenCalledExactlyOnceWith(f.sliderId, 1);
+  });
+
+  it('拖尾时插入红线使原滑条跨线，指针静止也立即清除预览', () => {
+    const f = tailFixture();
+    f.pointer('pointerdown', 900, 145);
+    f.pointer('pointermove', 1250, 145);
+    expect(lastPreview(f.onGeometryPreview)?.objects[0].spanCount).toBe(2);
+    f.beatmap.addTimingPoint({ ...f.beatmap.controlPoints.rows[0], id: 'inside', time: 1100 });
+    expect(f.onGeometryPreview).toHaveBeenLastCalledWith(null);
+    f.frame();
+    f.pointer('pointerup', 1250, 145);
+    expect(f.onSliderTailAdjust).not.toHaveBeenCalled();
+  });
+
   it('向左拖回收折返：2 段拖回 1250ms = 1 段', () => {
     const f = tailFixture();
     f.beatmap.setSliderSpanCount(f.sliderId, 2); // 尾 time 1400 → x=1300

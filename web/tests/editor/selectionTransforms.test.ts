@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ControlPoints } from '@/editor/beatmap/controlPoints';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
 import { createEmptyBeatmapData, type PathPoint, type Slider } from '@/editor/beatmap/types';
+import { snapSliderLength } from '@/editor/input/sliderConstruction';
 import { TransformObjectsCommand } from '@/editor/playfield/geometryEditing';
 import { PLAYFIELD_HEIGHT, PLAYFIELD_WIDTH } from '@/editor/playfield/PlayfieldCanvas';
 import {
@@ -647,14 +648,26 @@ describe('选区自由变换', () => {
     }
   });
 
+  it.each([75, null])('缩放跨红线双程滑条时按最终尾时吸附，原长 %s', (pixelLength) => {
+    const s = slider([{ x: 100, y: 100, type: 'L' }, { x: 175, y: 100 }], 1000, 2, pixelLength);
+    const cp = new ControlPoints([500, -50, 300].map(beatLength => ({
+      time: beatLength === 300 ? 1400 : 1000, beatLength, meter: 4, sampleSet: 'normal' as const,
+      sampleIndex: 0, volume: 100, uninherited: beatLength > 0, effects: 0,
+    })));
+    const [entry] = buildScaleXYEntries([s], pivot, 2, 2, 14, (distance, time, spanCount) =>
+      snapSliderLength(distance, time, cp, 1.4, 4, { minGridStep: true, spanCount }));
+    expect(entry.after.pixelLength).toBeCloseTo(133);
+    expect(s.time + entry.after.pixelLength! * s.spanCount / sliderVelocityAt(s.time, 1.4, cp)).toBeCloseTo(1475);
+  });
+
   it('传入 snapSliderLength 时等比与非等比缩放及自动长度滑条均按各自时间吸附，圆圈时间不变', () => {
     const s1 = slider(points, 1000, 2, 75);
     const s2 = slider(points, 2000, 1, null);
     const c = circle(40, 60, 1500);
     const snap = vi.fn((distance: number, time: number) => (time === 1000 ? Math.floor(distance / 35) * 35 : 70));
     const uniform = buildScaleXYEntries([s1, s2, c], pivot, 2, 2, 14, snap);
-    expect(snap).toHaveBeenCalledWith(150, 1000);
-    expect(snap).toHaveBeenCalledWith(100, 2000);
+    expect(snap).toHaveBeenCalledWith(150, 1000, 2);
+    expect(snap).toHaveBeenCalledWith(100, 2000, 1);
     expect(uniform.find((e) => e.id === s1.id)?.after.pixelLength).toBe(140);
     expect(uniform.find((e) => e.id === s2.id)?.after.pixelLength).toBe(70);
     expect(uniform.find((e) => e.id === c.id)?.after.time).toBe(1500);
@@ -662,7 +675,7 @@ describe('选区自由变换', () => {
     snap.mockClear();
     const nonUniform = buildScaleXYEntries([s1], pivot, 2, 1, 14, snap);
     const expectedRaw = 75 * Math.hypot(60, 40) / 50;
-    expect(snap).toHaveBeenCalledWith(expect.closeTo(expectedRaw, 6), 1000);
+    expect(snap).toHaveBeenCalledWith(expect.closeTo(expectedRaw, 6), 1000, 2);
     expect(nonUniform[0].after.pixelLength).toBe(105);
 
     snap.mockClear();

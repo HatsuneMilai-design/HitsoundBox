@@ -6,9 +6,8 @@ import { isValidLiveOp, applyLiveOpToData } from '@/editor/live/protocol';
 import { createMemoryBackend, EditorProjectStore, ProjectAssetStore } from '@/editor/persistence/localStore';
 import { discardToSnapshot } from '@/editor/persistence/localCache';
 import { collectBeatmapFileItems, resolveStoredBackground } from '@/editor/persistence/beatmapFiles';
-import { previewMascotEditProposal, applyMascotEditProposal } from '@/editor/beatmap/mascotEditEngine';
+import { previewMapsetToolsProposal, applyMapsetToolsProposal } from '@/editor/beatmap/mapsetToolsEngine';
 import { EditorHistory } from '@/editor/history/history';
-import { inspectWavSample } from '@/editor/beatmap/mascotMapsetReader';
 import { getLocalCachedUserInfo } from '@/lib/localSoundCache';
 import { downloadReceivedMap } from '@/editor/cloud/transferBundle';
 import type { TransferApi } from '@/editor/cloud/transferApi';
@@ -139,7 +138,7 @@ describe('audit fixes regressions', () => {
         { op: 'edit_objects' as const, target: { kind: 'all' as const }, hitSound: { whistle: true } },
       ],
     };
-    const sim = await previewMascotEditProposal({
+    const sim = await previewMapsetToolsProposal({
       proposal,
       beatmap: beatmap.data,
       difficultySet: null,
@@ -153,7 +152,7 @@ describe('audit fixes regressions', () => {
       beatDivisor: 4,
     });
     expect(sim.preview.canApply).toBe(true);
-    const { result } = await applyMascotEditProposal({
+    const { result } = await applyMapsetToolsProposal({
       isCurrent: () => true,
       proposal,
       beatmap,
@@ -202,26 +201,5 @@ describe('audit fixes regressions', () => {
     const api = { accept } as unknown as TransferApi;
     await expect(downloadReceivedMap(api, 'tx-1', controller.signal)).rejects.toThrow();
     expect(accept).toHaveBeenCalledWith('tx-1', controller.signal);
-  });
-
-  it('B18: inspectWavSample detects silent 32-bit signed integer PCM WAV', () => {
-    const buf = new ArrayBuffer(44 + 8);
-    const v = new DataView(buf);
-    // RIFF....WAVEfmt ....data....
-    const writeAscii = (off: number, s: string) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
-    writeAscii(0, 'RIFF');
-    v.setUint32(4, 36 + 8, true);
-    writeAscii(8, 'WAVEfmt ');
-    v.setUint32(16, 16, true);
-    v.setUint16(20, 1, true); // PCM
-    v.setUint16(22, 1, true); // mono
-    v.setUint32(24, 44100, true);
-    v.setUint32(28, 44100 * 4, true);
-    v.setUint16(32, 4, true);
-    v.setUint16(34, 32, true); // 32-bit
-    writeAscii(36, 'data');
-    v.setUint32(40, 8, true);
-    const res = inspectWavSample(new Uint8Array(buf));
-    expect(res?.isSilent).toBe(true);
   });
 });

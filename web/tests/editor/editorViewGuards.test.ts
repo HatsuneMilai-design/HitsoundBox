@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createWindowFileDropGuards,
-  executeApprovedMascotApply,
-  type ApprovedMascotPreview,
+  executeApprovedMapsetToolsApply,
+  type ApprovedMapsetToolsPreview,
 } from '@/editor/editorViewGuards';
 
 describe('Web EditorView window file drag/drop fallback guard (A27)', () => {
@@ -45,7 +45,7 @@ describe('Web EditorView window file drag/drop fallback guard (A27)', () => {
 describe('Web EditorView mascotPreviewRef preservation on applyEdit failure (A15 X02)', () => {
   it('preserves mascotPreviewRef when apply throws or returns ok=false with unchanged context, allowing retry', async () => {
     const proposal = { id: 'p1', title: 'edit', summary: [], operations: [] } as never;
-    const previewRef: { current: ApprovedMascotPreview | null } = {
+    const previewRef: { current: ApprovedMapsetToolsPreview | null } = {
       current: { proposal, context: 'ctx-1' },
     };
     const applyingRef = { current: false };
@@ -53,7 +53,7 @@ describe('Web EditorView mascotPreviewRef preservation on applyEdit failure (A15
 
     // 1) Transient throw -> preview authorization must NOT be cleared
     await expect(
-      executeApprovedMascotApply({
+      executeApprovedMapsetToolsApply({
         proposal,
         previewRef,
         applyingRef,
@@ -68,7 +68,7 @@ describe('Web EditorView mascotPreviewRef preservation on applyEdit failure (A15
     expect(applyingRef.current).toBe(false);
 
     // 2) Returning ok=false while context unchanged -> preview authorization still preserved
-    const failRes = await executeApprovedMascotApply({
+    const failRes = await executeApprovedMapsetToolsApply({
       proposal,
       previewRef,
       applyingRef,
@@ -81,7 +81,7 @@ describe('Web EditorView mascotPreviewRef preservation on applyEdit failure (A15
 
     // 3) Retry succeeds -> consumes previewRef and calls onSuccess
     const onSuccess = vi.fn();
-    const okRes = await executeApprovedMascotApply({
+    const okRes = await executeApprovedMapsetToolsApply({
       proposal,
       previewRef,
       applyingRef,
@@ -97,7 +97,7 @@ describe('Web EditorView mascotPreviewRef preservation on applyEdit failure (A15
     expect(previewRef.current).toBeNull();
 
     // 4) Second click after success is rejected because authorization was consumed
-    const secondClick = await executeApprovedMascotApply({
+    const secondClick = await executeApprovedMapsetToolsApply({
       proposal,
       previewRef,
       applyingRef,
@@ -109,7 +109,7 @@ describe('Web EditorView mascotPreviewRef preservation on applyEdit failure (A15
 
     // 5) Failure when context mutated mid-flight clears stale previewRef
     previewRef.current = { proposal, context: 'ctx-1' };
-    const staleRes = await executeApprovedMascotApply({
+    const staleRes = await executeApprovedMapsetToolsApply({
       proposal,
       previewRef,
       applyingRef,

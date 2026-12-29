@@ -1,7 +1,7 @@
-import type { MascotEditApplyResult, MascotEditProposal } from './beatmap/mascotEditTypes';
+import type { MapsetToolsApplyResult, MapsetToolsProposal } from './beatmap/mapsetToolsTypes';
 
-export interface ApprovedMascotPreview {
-  proposal: MascotEditProposal;
+export interface ApprovedMapsetToolsPreview {
+  proposal: MapsetToolsProposal;
   context: string;
 }
 
@@ -37,17 +37,17 @@ export function createWindowFileDropGuards(clearDrop: () => void): {
  * retry without re-previewing, while still consuming it on success or
  * invalidating it if the beatmap context changed mid-flight.
  */
-export async function executeApprovedMascotApply<TRecord>(opts: {
-  proposal: MascotEditProposal;
-  previewRef: { current: ApprovedMascotPreview | null };
+export async function executeApprovedMapsetToolsApply<TRecord>(opts: {
+  proposal: MapsetToolsProposal;
+  previewRef: { current: ApprovedMapsetToolsPreview | null };
   applyingRef: { current: boolean };
   getCurrentContext: () => string;
   runApply: (isCurrent: () => boolean) => Promise<{
-    result: MascotEditApplyResult;
+    result: MapsetToolsApplyResult;
     rollbackRecord?: TRecord | null;
   }>;
-  onSuccess: (result: Extract<MascotEditApplyResult, { ok: true }>, rollbackRecord?: TRecord | null) => void;
-}): Promise<MascotEditApplyResult> {
+  onSuccess: (result: Extract<MapsetToolsApplyResult, { ok: true }>, rollbackRecord?: TRecord | null) => void;
+}): Promise<MapsetToolsApplyResult> {
   if (opts.applyingRef.current) {
     return { ok: false as const, error: '正在应用修改，请稍候。' };
   }

@@ -108,8 +108,8 @@ describe('desktop lifecycle & auth audit regressions (A07, A08, A15/X02, A20, A2
     expect(flushBlock).toContain('if (!history.dirty && !midiWasDirty) return midiOk;');
 
     // A15(X02): applyEditProposal must NOT clear mascotPreviewRef before applyMascotEditProposal succeeds
-    const applyBlock = src.slice(src.indexOf('applyEditProposal: async (proposal: MascotEditProposal) =>'), src.indexOf('rollbackEdit: async (token: MascotEditRollbackToken) =>'));
-    const callIdx = applyBlock.indexOf('await applyMascotEditProposal(');
+    const applyBlock = src.slice(src.indexOf('applyEditProposal: async (proposal: MapsetToolsProposal) =>'), src.indexOf('rollbackEdit: async (token: MapsetToolsRollbackToken) =>'));
+    const callIdx = applyBlock.indexOf('await applyMapsetToolsProposal(');
     const clearIdx = applyBlock.indexOf('mascotPreviewRef.current = null;');
     expect(callIdx).toBeGreaterThan(-1);
     expect(clearIdx).toBeGreaterThan(callIdx);

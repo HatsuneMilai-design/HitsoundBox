@@ -159,11 +159,12 @@ export function attachPlayfieldInteraction(
   const objectEditing = (): boolean => placement.editMode === 'objects' && !!deps.history;
   const blocked = (): boolean => deps.isInputBlocked?.() ?? false;
   const hostWindow = canvas.ownerDocument?.defaultView ?? (typeof window === 'undefined' ? null : window);
-  const snapGeometry = (geometry: SliderGeometry, time: number): SliderGeometry => ({
+  const snapGeometry = (geometry: SliderGeometry, time: number, spanCount?: number): SliderGeometry => ({
     ...geometry,
     pixelLength: placement.snapSliderLength(
       computeSliderPath(geometry.curvePoints, { formatVersion: derived.formatVersion }).calculatedDistance,
       time,
+      { spanCount },
     ),
   });
 
@@ -361,7 +362,7 @@ export function attachPlayfieldInteraction(
         })
       : {
           entries: buildScaleXYEntries(objects, pivot, sx, sy, derived.formatVersion,
-            (distance, time) => placement.snapSliderLength(distance, time, { minGridStep: true })),
+            (distance, time, spanCount) => placement.snapSliderLength(distance, time, { minGridStep: true, spanCount })),
           timingEdits: [],
         };
     const gx0 = pivot.x + (geometry.minX - pivot.x) * sx;
@@ -509,7 +510,7 @@ export function attachPlayfieldInteraction(
           return;
         }
         anchors.splice(anchor.index, 1);
-        deps.history?.execute(new SetSliderGeometryCommand(anchor.slider, snapGeometry(editedSliderGeometry(anchor.slider, anchors), anchor.slider.time), '删除滑条锚点'));
+        deps.history?.execute(new SetSliderGeometryCommand(anchor.slider, snapGeometry(editedSliderGeometry(anchor.slider, anchors), anchor.slider.time, anchor.slider.spanCount), '删除滑条锚点'));
         return;
       }
       const hit = pickObjectPart(derived, clock.currentTime, p.x, p.y, mode());
@@ -556,7 +557,7 @@ export function attachPlayfieldInteraction(
           // Only internal anchors join two segments; endpoints are never red breakpoints.
           if (anchor.index > 0 && anchor.index < anchors.length - 1) {
             anchors[anchor.index].red = !anchors[anchor.index].red;
-            deps.history?.execute(new SetSliderGeometryCommand(anchor.slider, snapGeometry(editedSliderGeometry(anchor.slider, anchors), anchor.slider.time), '切换滑条红锚点'));
+            deps.history?.execute(new SetSliderGeometryCommand(anchor.slider, snapGeometry(editedSliderGeometry(anchor.slider, anchors), anchor.slider.time, anchor.slider.spanCount), '切换滑条红锚点'));
           }
           return;
         }
@@ -598,7 +599,7 @@ export function attachPlayfieldInteraction(
           const grid = deps.getPositionGrid?.();
           const position = grid ? snapToPositionGrid(free, grid) : free;
           const anchors = insertSliderAnchor(decodeSliderAnchors(item.object.curvePoints), position.x, position.y);
-          deps.history?.execute(new SetSliderGeometryCommand(item.object, snapGeometry(editedSliderGeometry(item.object, anchors), item.object.time), '添加滑条锚点'));
+          deps.history?.execute(new SetSliderGeometryCommand(item.object, snapGeometry(editedSliderGeometry(item.object, anchors), item.object.time, item.object.spanCount), '添加滑条锚点'));
           return;
         }
       }
@@ -639,7 +640,7 @@ export function attachPlayfieldInteraction(
         drag.anchorIndex,
         position.x,
         position.y,
-      ), slider.time);
+      ), slider.time, slider.spanCount);
       slider.curvePoints = geometry.curvePoints;
       slider.pixelLength = geometry.pixelLength;
       slider.x = geometry.curvePoints[0].x;

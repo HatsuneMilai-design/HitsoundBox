@@ -246,7 +246,7 @@ export function buildScaleXYEntries(
   sx: number,
   sy: number,
   formatVersion?: number,
-  snapSliderLength?: (distance: number, time: number) => number,
+  snapSliderLength?: (distance: number, time: number, spanCount?: number) => number,
 ): TransformEntry[] {
   const ax = Math.abs(sx);
   const ay = Math.abs(sy);
@@ -259,7 +259,7 @@ export function buildScaleXYEntries(
       x: pivot.x + (x - pivot.x) * sx,
       y: pivot.y + (y - pivot.y) * sy,
     }));
-    if (before.curvePoints && after.curvePoints) {
+    if (object.kind === 'slider' && before.curvePoints && after.curvePoints) {
       const identityScale = Math.abs(ax - 1) < 1e-6 && Math.abs(ay - 1) < 1e-6;
       if (before.pixelLength != null) {
         let rawLength: number;
@@ -288,13 +288,13 @@ export function buildScaleXYEntries(
         }
         const lengthChanged = !identityScale && Math.abs(rawLength - before.pixelLength) >= 1e-6;
         after.pixelLength = snapSliderLength && lengthChanged
-          ? snapSliderLength(rawLength, object.time)
+          ? snapSliderLength(rawLength, object.time, object.spanCount)
           : rawLength;
       } else if (snapSliderLength && !identityScale && !pointsEqual(before.curvePoints, after.curvePoints)) {
         const beforeCalc = computeSliderPath(before.curvePoints, { formatVersion }).calculatedDistance;
         const afterCalc = computeSliderPath(after.curvePoints, { formatVersion }).calculatedDistance;
         if (Math.abs(afterCalc - beforeCalc) >= 1e-6) {
-          after.pixelLength = snapSliderLength(afterCalc > 1e-6 ? afterCalc : 1, object.time);
+          after.pixelLength = snapSliderLength(afterCalc > 1e-6 ? afterCalc : 1, object.time, object.spanCount);
         }
       }
     }

@@ -1,8 +1,9 @@
 // stable 滑条制作：一条曲线只有一个类型；红锚点用相邻重复坐标保存。
 // 不将 lazer 每段独立 P/B 类型的扩展写入新建滑条。
 import type { PathPoint } from '../beatmap/types';
-import type { ControlPoints } from '../beatmap/controlPoints';
-import { BASE_SCORING_DISTANCE } from '../objects/hitObject';
+import { type ControlPoints, DEFAULT_BEAT_LENGTH, DEFAULT_METER } from '../beatmap/controlPoints';
+import { sliderVelocityAt } from '../objects/hitObject';
+import { activeRedLineIndex, type GridRedLine } from '../timeline/grid';
 
 export interface SliderAnchor {
   x: number;
@@ -12,38 +13,85 @@ export interface SliderAnchor {
 
 export type SliderCurveType = NonNullable<PathPoint['type']>;
 
-/**
- * 新建与编辑锚点共用的拍长吸附。路径长换算成时长后向下取拍网格，
- * 允许 1ms 浮点余量；不足一格则保留真实长度，避免零长度滑条。
- * referenceTime 固定为滑条起点，不跨入后续红线的拍长。
- */
+function gridFloatEps(step: number, time: number, end: number, origin: number): number {
+  const scale = Math.max(1, Math.abs(time), Math.abs(end), Math.abs(origin));
+  return Math.min(step * 1e-3, scale * (16 * Number.EPSILON));
+}
+
+function snapEndTimeToGrid(
+  actualEnd: number,
+  time: number,
+  reds: readonly GridRedLine[],
+  startSeg: number,
+  divisor: number,
+  minGridStep = false,
+): number {
+  const segIdx = activeRedLineIndex(actualEnd, reds);
+  const origin = reds[segIdx].time;
+  const h = reds[segIdx].beatLength / divisor;
+  const boundary = reds[segIdx + 1]?.time ?? Infinity;
+  if (!(h > 0) || !Number.isFinite(h)) return actualEnd;
+  const eps = gridFloatEps(h, time, actualEnd, origin);
+  const k = Math.floor((actualEnd - origin) / h);
+  const prev = origin + k * h;
+  const next = Math.min(prev + h, boundary);
+  const snapped = next - actualEnd <= 1 + eps && next - actualEnd <= actualEnd - prev + eps
+    ? next : prev;
+  if (!minGridStep) return snapped;
+
+  const startTick = reds[startSeg].beatLength / divisor;
+  const minDelta = Math.min(1, startTick * 0.5);
+  const minAllowance = Math.min(startTick * 0.25, 1e-6);
+  const minTarget = time + minDelta - minAllowance;
+  if (snapped >= minTarget) return snapped;
+
+  const targetSeg = activeRedLineIndex(minTarget, reds);
+  const red = reds[targetSeg];
+  const step = red.beatLength / divisor;
+  if (!(step > 0) || !Number.isFinite(step)) return actualEnd;
+  const targetEps = gridFloatEps(step, time, minTarget, red.time);
+  const tick = Math.floor((minTarget - red.time) / step);
+  let candidate = red.time + tick * step;
+  if (candidate < minTarget - targetEps) candidate = red.time + (tick + 1) * step;
+  return Math.min(candidate, reds[targetSeg + 1]?.time ?? Infinity);
+}
+
 export function snapSliderLength(
   distance: number,
   time: number,
   controlPoints: ControlPoints,
   sliderMultiplier: number,
   divisor: number,
-  options?: { minGridStep?: boolean },
+  options?: { minGridStep?: boolean; spanCount?: number },
 ): number {
-  if (!Number.isFinite(distance)) return distance;
-  const beatSnap = (BASE_SCORING_DISTANCE * controlPoints.svAt(time) * sliderMultiplier) / divisor;
-  const point = controlPoints.timingPointAt(time);
-  const tick = point.beatLength / divisor;
-  if (!(beatSnap > 0) || !(tick > 0)) return distance;
-  const actualEnd = time + (distance / beatSnap) * tick;
-  let snapped = options?.minGridStep && actualEnd < 0
-    ? point.time + Math.round((actualEnd - point.time) / tick) * tick
-    : controlPoints.snapTime(actualEnd, divisor, time);
-  if (!Number.isFinite(snapped)) return distance;
-  const eps = Math.min(tick * 0.25, Math.max(1e-6, Math.abs(time) * 1e-12));
-  if (snapped > actualEnd + 1 + (options?.minGridStep ? eps : 0)) snapped -= tick;
-  if (options?.minGridStep) {
-    const minDelta = Math.min(1, tick * 0.5);
-    if (snapped < time + minDelta - eps) {
-      snapped += Math.ceil((time + minDelta - eps - snapped) / tick) * tick;
-    }
+  const velocity = sliderVelocityAt(time, sliderMultiplier, controlPoints);
+  if (!Number.isFinite(distance) || !Number.isFinite(time) || !Number.isFinite(divisor) || divisor < 1
+    || !Number.isFinite(velocity) || !(velocity > 0)) return distance;
+
+  const spans = options?.spanCount !== undefined && Number.isFinite(options.spanCount) && options.spanCount >= 1
+    ? Math.round(options.spanCount) : 1;
+  const reds: GridRedLine[] = controlPoints.rows
+    .filter(row => row.uninherited && Number.isFinite(row.time) && Number.isFinite(row.beatLength) && row.beatLength > 0)
+    .sort((a, b) => a.time - b.time);
+  if (!reds.length) reds.push({ time: 0, beatLength: DEFAULT_BEAT_LENGTH, meter: DEFAULT_METER });
+
+  const startSeg = activeRedLineIndex(time, reds);
+  const totalEnd = time + (distance * spans) / velocity;
+  if (!Number.isFinite(totalEnd)) return distance;
+  const snap = (end: number) => snapEndTimeToGrid(end, time, reds, startSeg, divisor, options?.minGridStep);
+  const startBoundary = reds[startSeg + 1]?.time ?? Infinity;
+  const totalEps = gridFloatEps(reds[startSeg].beatLength / divisor, time, totalEnd, reds[startSeg].time);
+  const crossesBoundary = spans > 1 && totalEnd >= startBoundary - totalEps;
+  const singleSpan = spans > 1 && !crossesBoundary && totalEnd >= time;
+  const actualEnd = singleSpan ? time + distance / velocity : totalEnd;
+  let snapped = snap(crossesBoundary ? Math.max(actualEnd, startBoundary) : actualEnd);
+  let effectiveSpans = singleSpan ? 1 : spans;
+  if (singleSpan && time + (snapped - time) * spans >= startBoundary - totalEps) {
+    snapped = snap(startBoundary);
+    effectiveSpans = spans;
   }
-  const length = ((snapped - time) / tick) * beatSnap;
+  if (!Number.isFinite(snapped)) return distance;
+  const length = ((snapped - time) * velocity) / effectiveSpans;
   return length > 0 && Number.isFinite(length) ? length : distance;
 }
 

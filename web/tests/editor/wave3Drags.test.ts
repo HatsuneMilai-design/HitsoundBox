@@ -67,16 +67,16 @@ it.each(['other', 'target', 'remove'] as const)('playfield drag handles remote %
 function timeline(slider = false, tailOnly = false) {
   const { beatmap, derived, selection, clock, target, remote, pointer } = setup(slider);
   const host = document.createElement('div');
-  const move = vi.fn(), tail = vi.fn(), scrub = vi.fn();
+  const move = vi.fn(), tail = vi.fn(), scrub = vi.fn(), part = vi.fn();
   const view = new TimelineCanvas(host, {
     derived, selection, clock, isObjectEditing: () => true, onObjectTimeMove: tailOnly ? undefined : move,
-    onSliderTailAdjust: tail, onUserScrub: scrub,
+    onSliderTailAdjust: tail, onUserScrub: scrub, onPartHit: part,
     viewport: { setWidth: vi.fn(), followTime: vi.fn(), viewWidth: 1000, pxPerMs: 1, xToTime: (x: number) => x },
   } as unknown as TimelineCanvasOptions);
   const canvas = host.querySelector('canvas')!;
   Object.defineProperty(canvas, 'clientHeight', { value: 160 });
   const fire = (type: string, x: number, y = 150) => pointer(canvas, type, x, y);
-  return { view, canvas, fire, move, tail, scrub, remote, target, beatmap, derived, selection, clock };
+  return { view, canvas, fire, move, tail, scrub, part, remote, target, beatmap, derived, selection, clock };
 }
 
 it('uses the same object-over-playhead priority for cursor and press', () => {
@@ -98,6 +98,117 @@ it('grabs a tail over the playhead even without time move and respects the next 
   fire('up', 705);
   expect(scrub).not.toHaveBeenCalled();
   expect(tail).toHaveBeenCalledWith(target.id, 3);
+  view.dispose();
+});
+
+it.each([
+  { reds: [0, 450], name: 'a later red line' },
+  { reds: [450], name: 'the first red line' },
+])('moves the whole slider or focuses its tail when it crosses $name', ({ reds }) => {
+  const { view, beatmap, target, canvas, fire, part, move, tail } = timeline(true);
+  beatmap.replaceTimingPoints(reds.map(time => ({ ...beatmap.controlPoints.rows[0], id: String(time), time })));
+  fire('move', 500);
+  expect(canvas.style.cursor).toBe('grab');
+  fire('down', 500);
+  fire('up', 500);
+  expect(part).toHaveBeenCalledExactlyOnceWith({ objectId: target.id, part: { kind: 'tail' } }, false);
+  expect(move).not.toHaveBeenCalled();
+  fire('down', 500);
+  expect(view['drag']?.mode).toBe('time');
+  fire('move', 675);
+  fire('up', 675);
+  expect(move).toHaveBeenCalledExactlyOnceWith([{ id: target.id, time: 575 }]);
+  expect(tail).not.toHaveBeenCalled();
+  view.dispose();
+});
+
+it('keeps a crossing single-span tail clickable over the playhead without time movement', () => {
+  const { view, canvas, beatmap, target, fire, scrub, part, tail } = timeline(true, true);
+  beatmap.addTimingPoint({ ...beatmap.controlPoints.rows[0], id: 'inside', time: 450 });
+  fire('move', 500);
+  expect(canvas.style.cursor).toBe('default');
+  fire('down', 500);
+  expect(view['drag']).toBeNull();
+  fire('up', 500);
+  expect(part).toHaveBeenCalledExactlyOnceWith({ objectId: target.id, part: { kind: 'tail' } }, false);
+  expect(scrub).not.toHaveBeenCalled();
+  expect(tail).not.toHaveBeenCalled();
+  view.dispose();
+});
+
+it.each([
+  { reds: [0, 710], limit: 3 },
+  { reds: [710], limit: 3 },
+  { reds: [400, 400, 710, 950], limit: 3 },
+  { reds: [], limit: 8 },
+])('bounds distant tail drags by the first red after the start with $reds', ({ reds, limit }) => {
+  const { view, beatmap, derived, target, fire, tail } = timeline(true);
+  beatmap.replaceTimingPoints(reds.map((time, index) => ({ ...beatmap.controlPoints.rows[0], id: String(index), time })));
+  fire('down', derived.objects[0].endTime);
+  fire('move', 2000);
+  expect(view['drag']).toMatchObject({ mode: 'tail', lastSpan: limit });
+  fire('up', 2000);
+  expect(tail).toHaveBeenCalledExactlyOnceWith(target.id, limit);
+  view.dispose();
+});
+
+it.each([
+  { offset: 0.0000005, cursor: 'ew-resize' },
+  { offset: 0.000002, cursor: 'grab' },
+])('checks the crossing tolerance for a red line $offset ms before the tail', ({ offset, cursor }) => {
+  const { view, beatmap, canvas, fire } = timeline(true);
+  beatmap.addTimingPoint({ ...beatmap.controlPoints.rows[0], id: 'boundary', time: 500 - offset });
+  fire('move', 500);
+  expect(canvas.style.cursor).toBe(cursor);
+  view.dispose();
+});
+
+it.each([
+  { pixelLength: 20.00001, end: 180600.0001, dragTo: 180610, cursor: 'grab' },
+  { pixelLength: 14, end: 180540, dragTo: 180550, cursor: 'ew-resize' },
+])('never shortens a two-span slider when dragging right from $end ms', ({ pixelLength, end, dragTo, cursor }) => {
+  const { view, canvas, fire, tail, beatmap, derived } = timeline();
+  const data = createEmptyBeatmapData();
+  data.difficulty.sliderMultiplier = 1;
+  data.timingPoints = [0, 180600].map(time => ({ ...beatmap.controlPoints.rows[0], id: String(time), time }));
+  data.hitObjects = [createSlider({ time: 180400, x: 100, y: 100, pixelLength, spanCount: 2,
+    curvePoints: [{ x: 100, y: 100, type: 'L' }, { x: 120, y: 100 }] })];
+  beatmap.replaceData(data);
+  expect(derived.objects[0].endTime).toBeCloseTo(end, 6);
+  fire('move', end);
+  const hover = canvas.style.cursor;
+  fire('down', end);
+  fire('move', dragTo);
+  fire('up', dragTo);
+  expect(tail).not.toHaveBeenCalled();
+  expect(hover).toBe(cursor);
+  view.dispose();
+});
+
+it('refreshes a stationary tail cursor when a remote red line crosses the slider', () => {
+  const { view, beatmap, canvas, fire } = timeline(true);
+  fire('move', 500);
+  expect(canvas.style.cursor).toBe('ew-resize');
+  const red = { ...beatmap.controlPoints.rows[0], id: 'remote-red', time: 450 };
+  applyRemoteOpToBeatmap(beatmap, { kind: 'patch-timing-points', patch: { add: [red] } });
+  expect(canvas.style.cursor).toBe('grab');
+  view.dispose();
+});
+
+it.each(['move', 'up'])('cancels a tail drag when a remote red line crosses the slider before pointer%s', event => {
+  const { view, beatmap, fire, tail, move } = timeline(true);
+  fire('down', 500);
+  fire('move', 625);
+  expect(view['drag']).toMatchObject({ mode: 'tail', lastSpan: 2 });
+  const red = { ...beatmap.controlPoints.rows[0], id: 'remote-red', time: 450 };
+  applyRemoteOpToBeatmap(beatmap, { kind: 'patch-timing-points', patch: { add: [red] } });
+  if (event === 'move') {
+    fire('move', 700);
+    expect(view['drag']).toBeNull();
+  }
+  fire('up', 625);
+  expect(tail).not.toHaveBeenCalled();
+  expect(move).not.toHaveBeenCalled();
   view.dispose();
 });
 

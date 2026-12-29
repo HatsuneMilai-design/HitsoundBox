@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatEditorTimestamp, inspectBeatmapIssues } from '@/editor/beatmap/mascotInspector';
+import { formatEditorTimestamp, inspectBeatmapIssues } from '@/editor/beatmap/mapsetInspector';
 import type { HitObject, TimingPointRow } from '@/editor/beatmap/types';
 
 function makeTiming(overrides: Partial<TimingPointRow>): TimingPointRow {

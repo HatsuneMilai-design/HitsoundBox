@@ -23,7 +23,7 @@ export const LEGACY_ANY_BUDGET = {
   'src/search.ts': 8,
   'src/settings.ts': 3,
   'src/uploads.ts': 17,
-  'src/worker.ts': 60,
+  'src/worker.ts': 59,
   'src/zipDownload.ts': 6,
 };
 

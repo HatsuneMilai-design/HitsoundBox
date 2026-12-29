@@ -561,6 +561,21 @@ describe('两点滑条插入第三个普通锚点', () => {
 });
 
 describe('滑条控制点与红锚点', () => {
+  it.each(['切红', '拖动', '删除', '添加'])('%s锚点时按原滑条的折返段数吸附', action => {
+    const s = setup();
+    s.slider.spanCount = 3;
+    s.selection.select(s.slider.id);
+    const snap = vi.spyOn(s.placement, 'snapSliderLength');
+    if (action === '删除') s.right(180, 180);
+    else if (action === '拖动') {
+      s.fire('pointerdown', 180, 180);
+      s.fire('pointermove', 200, 220);
+      s.fire('pointerup', 200, 220);
+    } else if (action === '切红') s.fire('pointerdown', 180, 180, { ctrlKey: true });
+    else s.fire('pointerdown', 200, 250, { ctrlKey: true });
+    expect(snap).toHaveBeenCalledWith(expect.any(Number), 1000, { spanCount: 3 });
+  });
+
   it('拖动滑条锚点接近其它物件时准确吸附，拍长规则与单步撤销保持', () => {
     const s = setup();
     s.selection.select(s.slider.id);
@@ -582,7 +597,7 @@ describe('滑条控制点与红锚点', () => {
     s.fire('pointerdown', 180, 180, { ctrlKey: true });
     expect(s.slider.curvePoints).toHaveLength(4);
     expect(decodeSliderAnchors(s.slider.curvePoints)[1].red).toBe(true);
-    expect(s.slider.pixelLength).toBe(210);
+    expect(s.slider.pixelLength).toBeCloseTo(210, 12);
     s.fire('pointerdown', 180, 180);
     s.fire('pointermove', 200, 220);
     const preview = applyGeometryPreview(s.derived, s.preview).find((item) => item.object.id === s.slider.id)!;
@@ -593,7 +608,7 @@ describe('滑条控制点与红锚点', () => {
     expect(s.slider.hitSample.customIndex).toBe(5);
     s.history.undo();
     expect(s.slider.curvePoints[1]).toMatchObject({ x: 180, y: 180 });
-    expect(s.slider.pixelLength).toBe(210);
+    expect(s.slider.pixelLength).toBeCloseTo(210, 12);
     s.history.undo();
     expect(s.slider.curvePoints).toHaveLength(3);
     expect(s.slider.pixelLength).toBe(240);
@@ -608,7 +623,7 @@ describe('滑条控制点与红锚点', () => {
     s.quick = false;
     s.right(180, 180);
     expect(s.slider.curvePoints).toHaveLength(2);
-    expect(s.slider.pixelLength).toBe(175);
+    expect(s.slider.pixelLength).toBeCloseTo(175, 12);
     s.right(100, 100);
     expect(s.beatmap.getObject(s.slider.id)).toBeUndefined();
     expect(s.beatmap.objects).toHaveLength(1);

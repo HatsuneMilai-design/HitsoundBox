@@ -119,13 +119,13 @@ describe('上方时间轴滑条草稿预览', () => {
     expect(s.history.canUndo).toBe(false);
   });
 
-  it('只使用滑条起点的绿线SV和红线拍长，中途后续控制点不改变整段速度', () => {
+  it('跨红线预览保持起点速度，按尾部所在段的网格吸附', () => {
     const s = setup([row(1000, 500), row(1000, -50), row(1200, -25), row(1400, 300)]);
     s.placement.setTool('slider');
     s.placement.primaryClick(100, 100);
-    s.placement.updateCursor(400, 100); // 300px -> 280px；起点速度0.56px/ms -> 500ms。
+    s.placement.updateCursor(400, 100);
     const preview = s.preview();
-    expect(preview).toMatchObject({ startTime: 1000, endTime: 1500, valid: true });
+    expect(preview).toMatchObject({ startTime: 1000, endTime: 1475, valid: true });
     s.placement.secondaryClick();
     expect(s.committedEnd()).toBeCloseTo(preview!.endTime, 8);
   });
