@@ -3,6 +3,23 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "editor-mapset-tools-live-visual-preview",
+    "title": "修复「图集工具与自检」对齐节拍与清理重叠绿线预览无画面变化的问题，支持实时可视化对比",
+    "items": [
+      "点击「预览对齐」后，时间轴与谱面画布将实时展示对齐后的物件位置与滑条长度，在时间轴叠加原位置半透明虚影与偏移连线，并自动定位到首个变化物件；未点确认应用前不修改谱面、不写入撤销历史。",
+      "点击「预览清理（重叠绿线）」后，时间轴顶部控制条实时预览清理后的绿线状态并自动定位；新增「取消预览」按钮，取消、修改参数、切换选区/模式或关闭窗口均自动还原，双端同步生效。"
+    ],
+    "date": "2026-12-29",
+    "time": "11:36:00",
+    "timeSource": "record",
+    "kind": "fix",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "editor-mapset-tools-modeless-window",
     "title": "「图集工具与自检」升级为可拖拽缩放的非模态浮窗，支持边看谱面边修改",
     "items": [

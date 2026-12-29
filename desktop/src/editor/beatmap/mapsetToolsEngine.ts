@@ -619,6 +619,7 @@ interface SimulationState {
   focusTimeMs: number | null;
   sharedMetadataChanged: boolean;
   backgroundChanged: boolean;
+  currentTimingPointsChanged: boolean;
 }
 
 async function loadWorkingDiffs(params: {
@@ -709,6 +710,7 @@ function simulateOperations(
     focusTimeMs: null,
     sharedMetadataChanged: false,
     backgroundChanged: false,
+    currentTimingPointsChanged: false,
   };
 
   const noteFocus = (t: number) => {
@@ -1108,6 +1110,7 @@ function simulateOperations(
           }
           if (tpChanged > 0) {
             dstBeatmap.timingPoints.sort(compareTimingPoints);
+            if (dst.isCurrent) sim.currentTimingPointsChanged = true;
           }
         }
 
@@ -1212,6 +1215,7 @@ function simulateOperations(
         if (toRemoveIndices.size > 0) {
           data.timingPoints = data.timingPoints.filter((_, idx) => !toRemoveIndices.has(idx));
           currentDiff.dirty = true;
+          sim.currentTimingPointsChanged = true;
           currentDiff.changes.push(`清理 ${toRemoveIndices.size} 条重叠绿线`);
         }
       }
@@ -1445,6 +1449,7 @@ function simulateOperations(
           data.timingPoints = data.timingPoints.filter((tp) => !toRemove.has(tp));
           noteFocus(timeMs);
           currentDiff.dirty = true;
+          sim.currentTimingPointsChanged = true;
           currentDiff.changes.push(`删除 ${toRemove.size} 条时间轴线`);
         }
         continue;
@@ -1479,6 +1484,7 @@ function simulateOperations(
         data.timingPoints[existingIdx] = updated;
         noteFocus(existing.time);
         currentDiff.dirty = true;
+        sim.currentTimingPointsChanged = true;
         currentDiff.changes.push(`更新 ${wantUninherited ? '红线' : '绿线'}（${Math.round(existing.time)}ms）`);
       } else {
         const cp = new ControlPoints(data.timingPoints);
@@ -1502,6 +1508,7 @@ function simulateOperations(
         data.timingPoints.sort(compareTimingPoints);
         noteFocus(timeMs);
         currentDiff.dirty = true;
+        sim.currentTimingPointsChanged = true;
         currentDiff.changes.push(`新增 ${wantUninherited ? '红线' : '绿线'}（${timeMs}ms）`);
       }
       continue;
@@ -1516,6 +1523,8 @@ function simulateOperations(
 export interface MapsetToolsSimulationResult {
   preview: MapsetToolsPreview;
   currentTimingPoints?: readonly TimingPointRow[];
+  currentTimingPointsChanged?: boolean;
+  currentChangedObjects?: readonly HitObject[];
 }
 
 export async function previewMapsetToolsProposal(params: {
@@ -1602,8 +1611,50 @@ export async function previewMapsetToolsProposal(params: {
     };
   }
 
+  const currentBeatmap = sim.diffs.find(d => d.isCurrent)?.beatmap;
+  const timingRowsMatch = (a: readonly TimingPointRow[], b: readonly TimingPointRow[]): boolean => {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const ra = a[i];
+      const rb = b[i];
+      if (
+        ra.time !== rb.time ||
+        ra.beatLength !== rb.beatLength ||
+        ra.meter !== rb.meter ||
+        ra.sampleSet !== rb.sampleSet ||
+        ra.sampleIndex !== rb.sampleIndex ||
+        ra.volume !== rb.volume ||
+        ra.uninherited !== rb.uninherited ||
+        ra.effects !== rb.effects
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const currentTimingPointsChanged = Boolean(
+    sim.currentTimingPointsChanged &&
+      currentBeatmap &&
+      !timingRowsMatch(params.beatmap.timingPoints, currentBeatmap.timingPoints),
+  );
+  const beforeObjectsById =
+    currentBeatmap && sim.affectedObjectIds.size > 0
+      ? new Map(params.beatmap.hitObjects.map((obj) => [obj.id, obj]))
+      : null;
+  const changedObjects =
+    currentBeatmap && beforeObjectsById
+      ? currentBeatmap.hitObjects.filter((obj) => {
+          if (!sim.affectedObjectIds.has(obj.id)) return false;
+          const before = beforeObjectsById.get(obj.id);
+          return !before || JSON.stringify(before) !== JSON.stringify(obj);
+        })
+      : [];
+  const currentChangedObjects = changedObjects.length > 0 ? changedObjects : undefined;
+
   return {
-    currentTimingPoints: sim.diffs.find(d => d.isCurrent)?.beatmap?.timingPoints,
+    currentTimingPoints: currentBeatmap?.timingPoints,
+    currentTimingPointsChanged,
+    currentChangedObjects,
     preview: {
       canApply: true,
       requiresObjectEditing: sim.requiresObjectEditing,

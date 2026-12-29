@@ -2,9 +2,26 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 336,
+  "publicEntries": 337,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-mapset-tools-live-visual-preview",
+      "sources": [
+        "packages/shared/src/editor/MapsetToolsDialog.tsx",
+        "web/src/editor/playfield/geometryEditing.ts",
+        "desktop/src/editor/playfield/geometryEditing.ts",
+        "web/src/editor/beatmap/mapsetToolsEngine.ts",
+        "desktop/src/editor/beatmap/mapsetToolsEngine.ts",
+        "web/src/editor/timeline/TimelineCanvas.ts",
+        "desktop/src/editor/timeline/TimelineCanvas.ts",
+        "web/src/editor/EditorView.tsx",
+        "desktop/src/editor/EditorView.tsx"
+      ],
+      "basis": "Connected MapsetToolsDialog Snap and overlapping green-line cleanup previews to a local non-broadcasting GeometryPreview channel on both web and desktop, rendering original timeline object ghosts with dashed offset lines, previewing cleaned green timing points while clearing stale marker hit caches, auto-seeking to focusTimeMs without altering selection, adding net-change filtering and async preview sequence guards, handling sound-to-objects mode switch re-preview, and adding a cancel preview button with full cleanup on close, tab/parameter change, edit context change, apply, or exit.",
+      "evidence": "修复「图集工具与自检」对齐节拍与清理重叠绿线预览无画面变化的问题，支持实时可视化对比",
+      "sourceTimestamp": "2026-12-29T03:36:00.000Z"
+    },
     {
       "id": "editor-mapset-tools-modeless-window",
       "sources": [

@@ -12,6 +12,8 @@ import { createEmptyBeatmapData, type EditorBeatmapData } from '@/editor/beatmap
 import { EditorHistory } from '@/editor/history/history';
 import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
 import { createMemoryBackend, ProjectAssetStore } from '@/editor/persistence/localStore';
+import { EditorDerivedState } from '@/editor/playfield/derivedState';
+import { applyGeometryPreview } from '@/editor/playfield/geometryEditing';
 
 function makeStdBeatmap(version: string): EditorBeatmapData {
   const data = createEmptyBeatmapData();
@@ -888,5 +890,180 @@ describe('multi-step working state', () => {
     if (updatedRawDst?.kind === 'raw') {
       expect(updatedRawDst.text).toContain('0,0,"bg,night.jpg",5,-8');
     }
+  });
+
+  it('snap_objects preview returns currentChangedObjects without mutating beatmap or derived objects', async () => {
+    const data = makeStdBeatmap('SnapPreview');
+    data.difficulty.sliderMultiplier = 1.4;
+    const origPixelLength = 60;
+    data.hitObjects.push(
+      createCircle({ id: 'p-c-ok', x: 64, y: 64, time: 1000 }),
+      createCircle({ id: 'p-c-off', x: 120, y: 64, time: 1255 }),
+      createSlider({
+        id: 'p-sl-off',
+        x: 200,
+        y: 64,
+        time: 1500,
+        spanCount: 1,
+        pixelLength: origPixelLength,
+        curvePoints: [{ x: 200, y: 64 }, { x: 280, y: 64 }],
+      }),
+    );
+    const beatmap = new EditorBeatmap(data);
+    const derived = new EditorDerivedState(beatmap, { formatVersion: 14 });
+    const store = new ProjectAssetStore(createMemoryBackend());
+    const beforeData = structuredClone(beatmap.data);
+    const beforeDerivedTimes = derived.objects.map((o) => ({ id: o.object.id, time: o.time, endTime: o.endTime }));
+
+    const sim = await previewMapsetToolsProposal({
+      proposal: {
+        id: 'prop-snap-preview',
+        title: 'Preview Snap',
+        summary: [],
+        operations: [{ op: 'snap_objects', divisors: [4], includeSliderTails: true, includeSpinnerEnds: true }],
+      },
+      beatmap: beatmap.data,
+      difficultySet: null,
+      projectId: null,
+      assetStore: store,
+      formatVersion: 14,
+      sampleMap: {},
+      selectedIds: [],
+      editMode: 'objects',
+      liveReadOnly: false,
+      beatDivisor: 4,
+    });
+
+    expect(sim.preview.canApply).toBe(true);
+    expect(sim.preview.focusTimeMs).toBe(1250);
+    expect(sim.currentTimingPointsChanged).toBe(false);
+    expect(sim.currentChangedObjects?.map((o) => o.id).sort()).toEqual(['p-c-off', 'p-sl-off']);
+    expect(sim.currentChangedObjects?.find((o) => o.id === 'p-c-off')?.time).toBe(1250);
+    const previewSlider = sim.currentChangedObjects?.find((o) => o.id === 'p-sl-off');
+    expect(previewSlider?.kind === 'slider' && previewSlider.pixelLength).toBeCloseTo(70, 2);
+    expect(beatmap.data).toEqual(beforeData);
+
+    const previewDerived = applyGeometryPreview(derived, {
+      objects: sim.currentChangedObjects ?? [],
+      showOriginalGhosts: true,
+    });
+    expect(previewDerived.find((o) => o.object.id === 'p-c-off')?.time).toBe(1250);
+    expect(previewDerived.find((o) => o.object.id === 'p-c-ok')?.time).toBe(1000);
+    expect(derived.objects.map((o) => ({ id: o.object.id, time: o.time, endTime: o.endTime }))).toEqual(beforeDerivedTimes);
+  });
+
+  it('fix_issues overlapping_green_lines preview reports currentTimingPointsChanged without mutating beatmap', async () => {
+    const data = makeStdBeatmap('GreenPreview');
+    const baseRed = data.timingPoints[0];
+    data.timingPoints.push(
+      { ...baseRed, uninherited: false, time: 1500, beatLength: -100, volume: 60 },
+      { ...baseRed, uninherited: false, time: 1500.2, beatLength: -50, volume: 90 },
+    );
+    const beatmap = new EditorBeatmap(data);
+    const store = new ProjectAssetStore(createMemoryBackend());
+    const beforeData = structuredClone(beatmap.data);
+
+    const sim = await previewMapsetToolsProposal({
+      proposal: {
+        id: 'prop-green-preview',
+        title: 'Preview Green Cleanup',
+        summary: [],
+        operations: [{ op: 'fix_issues', issueKinds: ['overlapping_green_lines'], targetDifficulties: 'current' }],
+      },
+      beatmap: beatmap.data,
+      difficultySet: null,
+      projectId: null,
+      assetStore: store,
+      formatVersion: 14,
+      sampleMap: {},
+      selectedIds: [],
+      editMode: 'sound',
+      liveReadOnly: false,
+    });
+
+    expect(sim.preview.canApply).toBe(true);
+    expect(sim.currentTimingPointsChanged).toBe(true);
+    expect(sim.currentChangedObjects).toBeUndefined();
+    expect(sim.currentTimingPoints?.length).toBe(2);
+    expect(sim.currentTimingPoints?.[1].volume).toBe(90);
+    expect(sim.preview.focusTimeMs).toBe(1500);
+    expect(beatmap.data).toEqual(beforeData);
+  });
+
+  it('other-difficulty sync preview does not emit currentChangedObjects or currentTimingPointsChanged', async () => {
+    const store = new ProjectAssetStore(createMemoryBackend());
+    const cur = makeStdBeatmap('Current');
+    const other = makeStdBeatmap('Other');
+    other.colours.combo = [[0, 255, 0]];
+    await store.saveDifficulty('proj-other-only', 'd-other', {
+      kind: 'beatmap',
+      beatmap: other,
+      formatVersion: 14,
+      sampleMap: {},
+    });
+    const beatmap = new EditorBeatmap(cur);
+    const difficultySet: DifficultySet = {
+      currentId: 'd-cur',
+      entries: [
+        { id: 'd-cur', filename: 'Current.osu', version: 'Current', mode: 0, objectCount: 0 },
+        { id: 'd-other', filename: 'Other.osu', version: 'Other', mode: 0, objectCount: 0 },
+      ],
+    };
+
+    const sim = await previewMapsetToolsProposal({
+      proposal: {
+        id: 'prop-sync-other',
+        title: 'Sync Other',
+        summary: [],
+        operations: [{ op: 'sync_colours', targetDifficulties: 'other' }],
+      },
+      beatmap: beatmap.data,
+      difficultySet,
+      projectId: 'proj-other-only',
+      assetStore: store,
+      formatVersion: 14,
+      sampleMap: {},
+      selectedIds: [],
+      editMode: 'sound',
+      liveReadOnly: false,
+    });
+
+    expect(sim.preview.canApply).toBe(true);
+    expect(sim.currentTimingPointsChanged).toBe(false);
+    expect(sim.currentChangedObjects).toBeUndefined();
+  });
+
+  it('cancelling combo operations do not report currentTimingPointsChanged or currentChangedObjects', async () => {
+    const data = makeStdBeatmap('CancelOut');
+    data.hitObjects.push(createCircle({ id: 'co-c1', x: 64, y: 64, time: 1000 }));
+    const beatmap = new EditorBeatmap(data);
+    const store = new ProjectAssetStore(createMemoryBackend());
+
+    const sim = await previewMapsetToolsProposal({
+      proposal: {
+        id: 'prop-cancel-out',
+        title: 'Cancel Out',
+        summary: [],
+        operations: [
+          { op: 'edit_timing_points', action: 'upsert_red', timeMs: 1000, volume: 50 },
+          { op: 'edit_timing_points', action: 'upsert_red', timeMs: 1000, volume: 80 },
+          { op: 'edit_objects', target: { kind: 'all' }, hitSound: { whistle: true } },
+          { op: 'edit_objects', target: { kind: 'all' }, hitSound: { whistle: false } },
+        ],
+      },
+      beatmap: beatmap.data,
+      difficultySet: null,
+      projectId: null,
+      assetStore: store,
+      formatVersion: 14,
+      sampleMap: {},
+      selectedIds: [],
+      editMode: 'sound',
+      liveReadOnly: false,
+    });
+
+    expect(sim.preview.canApply).toBe(true);
+    expect(sim.currentTimingPointsChanged).toBe(false);
+    expect(sim.currentChangedObjects).toBeUndefined();
   });
 });

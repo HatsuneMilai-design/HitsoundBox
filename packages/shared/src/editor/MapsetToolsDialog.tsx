@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -59,9 +59,11 @@ export interface MapsetToolsDialogProps {
   editMode: 'sound' | 'objects';
   selectedCount: number;
   liveReadOnly: boolean;
+  editContextSignature?: string;
   onJumpToIssue: (timeMs: number, objectId?: string) => void;
   onSwitchToObjectsMode: () => boolean;
   onPreviewProposal: (proposal: MapsetToolsProposal) => Promise<MapsetToolsPreview>;
+  onClearPreview?: () => void;
   onApplyProposal: (proposal: MapsetToolsProposal) => Promise<MapsetToolsApplyResult>;
   onRollbackEdit: (token: MapsetToolsRollbackToken) => Promise<{ ok: boolean; message: string }>;
 }
@@ -118,9 +120,11 @@ export function MapsetToolsDialog({
   editMode,
   selectedCount,
   liveReadOnly,
+  editContextSignature,
   onJumpToIssue,
   onSwitchToObjectsMode,
   onPreviewProposal,
+  onClearPreview,
   onApplyProposal,
   onRollbackEdit,
 }: MapsetToolsDialogProps) {
@@ -177,28 +181,73 @@ export function MapsetToolsDialog({
 
   const wasOpenRef = useRef(false);
   const prevEditContextRef = useRef('');
-  const editContextKey = `${currentDiff?.id ?? ''}|${currentDifficultyVersion}|${editMode}|${selectedCount}|${liveReadOnly}`;
+  const previewSeqRef = useRef(0);
+  const pendingRepreviewRef = useRef<MapsetToolsProposal | null>(null);
+  const onClearPreviewRef = useRef(onClearPreview);
+  const onPreviewProposalRef = useRef(onPreviewProposal);
+  useEffect(() => {
+    onClearPreviewRef.current = onClearPreview;
+    onPreviewProposalRef.current = onPreviewProposal;
+  }, [onClearPreview, onPreviewProposal]);
+  const runPreview = useCallback(async (proposal: MapsetToolsProposal) => {
+    const seq = ++previewSeqRef.current;
+    setBusy(true);
+    setApplyError(null);
+    setAppliedInfo(null);
+    try {
+      const nextPreview = await onPreviewProposalRef.current(proposal);
+      if (seq !== previewSeqRef.current) return;
+      setActiveProposal(proposal);
+      setPreview(nextPreview);
+    } catch (err) {
+      if (seq !== previewSeqRef.current) return;
+      setApplyError(err instanceof Error ? err.message : '预览失败');
+    } finally {
+      if (seq === previewSeqRef.current) setBusy(false);
+    }
+  }, []);
+  const editContextKey = `${currentDiff?.id ?? ''}|${currentDifficultyVersion}|${editMode}|${selectedCount}|${liveReadOnly}|${editContextSignature ?? ''}`;
   useEffect(() => {
     const opened = open && !wasOpenRef.current;
+    const closed = !open && wasOpenRef.current;
     wasOpenRef.current = open;
+    if (closed) {
+      previewSeqRef.current += 1;
+      pendingRepreviewRef.current = null;
+      setBusy(false);
+      onClearPreviewRef.current?.();
+      return;
+    }
     if (!opened) return;
     prevEditContextRef.current = editContextKey;
+    previewSeqRef.current += 1;
+    pendingRepreviewRef.current = null;
+    setBusy(false);
     setCollapsed(false);
     setSourceDiffId(currentDiff?.id ?? difficulties[0]?.id ?? '');
     setPreview(null);
     setActiveProposal(null);
     setApplyError(null);
     setAppliedInfo(null);
+    onClearPreviewRef.current?.();
   }, [open, currentDiff?.id, difficulties, editContextKey]);
 
   useEffect(() => {
     if (!open) return;
     if (prevEditContextRef.current === editContextKey) return;
     prevEditContextRef.current = editContextKey;
+    previewSeqRef.current += 1;
+    setBusy(false);
     setPreview(null);
     setActiveProposal(null);
     setApplyError(null);
-  }, [open, editContextKey]);
+    onClearPreviewRef.current?.();
+    const pending = pendingRepreviewRef.current;
+    if (editMode === 'objects' && pending) {
+      pendingRepreviewRef.current = null;
+      void runPreview(pending);
+    }
+  }, [open, editMode, editContextKey, runPreview]);
 
   useEffect(() => {
     const onResize = () => {
@@ -221,6 +270,9 @@ export function MapsetToolsDialog({
   useEffect(() => () => {
     pointerCleanupRef.current?.();
     pointerCleanupRef.current = null;
+    previewSeqRef.current += 1;
+    pendingRepreviewRef.current = null;
+    onClearPreviewRef.current?.();
   }, []);
 
   if (!open) return null;
@@ -303,24 +355,13 @@ export function MapsetToolsDialog({
   const hasOverlappingGreenLines = issues.some((i) => i.kind === 'overlapping-green-lines');
 
   const clearPreview = () => {
+    previewSeqRef.current += 1;
+    pendingRepreviewRef.current = null;
+    setBusy(false);
     setPreview(null);
     setActiveProposal(null);
     setApplyError(null);
-  };
-
-  const runPreview = async (proposal: MapsetToolsProposal) => {
-    setBusy(true);
-    setApplyError(null);
-    setAppliedInfo(null);
-    try {
-      const nextPreview = await onPreviewProposal(proposal);
-      setActiveProposal(proposal);
-      setPreview(nextPreview);
-    } catch (err) {
-      setApplyError(err instanceof Error ? err.message : '预览失败');
-    } finally {
-      setBusy(false);
-    }
+    onClearPreviewRef.current?.();
   };
 
   const runApply = async () => {
@@ -333,9 +374,12 @@ export function MapsetToolsDialog({
         setApplyError(res.error);
         return;
       }
+      previewSeqRef.current += 1;
+      pendingRepreviewRef.current = null;
       setAppliedInfo({ summary: res.summary, token: res.rollbackToken });
       setPreview(null);
       setActiveProposal(null);
+      onClearPreviewRef.current?.();
     } catch (err) {
       setApplyError(err instanceof Error ? err.message : '应用失败');
     } finally {
@@ -684,9 +728,10 @@ export function MapsetToolsDialog({
                       variant="outline"
                       disabled={liveReadOnly}
                       onClick={() => {
-                        if (onSwitchToObjectsMode() && activeProposal) {
-                          void runPreview(activeProposal);
+                        if (activeProposal) {
+                          pendingRepreviewRef.current = activeProposal;
                         }
+                        onSwitchToObjectsMode();
                       }}
                     >
                       切到物件编辑模式
@@ -905,7 +950,12 @@ export function MapsetToolsDialog({
                       variant="outline"
                       disabled={liveReadOnly}
                       onClick={() => {
-                        if (onSwitchToObjectsMode()) void runPreview(activeProposal);
+                        if (editMode === 'objects') {
+                          void runPreview(activeProposal);
+                        } else {
+                          pendingRepreviewRef.current = activeProposal;
+                          onSwitchToObjectsMode();
+                        }
                       }}
                     >
                       切到物件编辑模式
@@ -944,6 +994,11 @@ export function MapsetToolsDialog({
                 }}
               >
                 预览变更
+              </Button>
+            )}
+            {preview && activeProposal && (
+              <Button variant="outline" disabled={busy} onClick={clearPreview}>
+                取消预览
               </Button>
             )}
             {preview?.canApply && activeProposal && (

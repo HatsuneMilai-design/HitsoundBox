@@ -279,6 +279,7 @@ import type { MapsetToolsApplyResult, MapsetToolsPreview, MapsetToolsProposal, M
 import { emitMascotSoundEvent, publishEditorMascotState, registerEditorMascotControls } from '@/lib/mascotEditorBridge';
 import { attachPlayfieldInteraction, type BoxSelectRect, type PlayfieldInteraction } from './playfield/interaction';
 import { ObjectSnapProvider, snapToNearbyObject } from './playfield/objectPositionSnap';
+import { ControlPoints } from './beatmap/controlPoints';
 import { resizeSliderSpanArrays, SetSliderSpanStateCommand, snapshotSliderSpans, TransformObjectsCommand, type GeometryPreview } from './playfield/geometryEditing';
 import {
   buildFlipEntries,
@@ -3424,7 +3425,15 @@ export default function EditorView() {
   // 几何预览（滑条锚点/整体拖动与时间轴拖尾折返共用；2026-10-14）：Playfield 与时间轴读同一份，
   // 任一画布拖动中双画布同步；预览只影响绘制，模型提交由各手势的命令负责。
   const geometryPreviewRef = useRef<GeometryPreview | null>(null);
+  const mapsetToolsPreviewRef = useRef<GeometryPreview | null>(null);
+  const setMapsetToolsPreview = useCallback((preview: GeometryPreview | null) => {
+    if (!preview && !mapsetToolsPreviewRef.current) return;
+    mapsetToolsPreviewRef.current = preview;
+    playfieldCanvasRef.current?.invalidate();
+    timelineCanvasRef.current?.invalidate();
+  }, []);
   const setGeometryPreview = (preview: GeometryPreview | null) => {
+    if (preview) mapsetToolsPreviewRef.current = null;
     geometryPreviewRef.current = preview;
     liveSession.sendLocalPreview(preview ? [...preview.objects] : null);
   };
@@ -3496,7 +3505,7 @@ export default function EditorView() {
           }
           return null;
         },
-        getGeometryPreview: () => geometryPreviewRef.current,
+        getGeometryPreview: () => geometryPreviewRef.current ?? mapsetToolsPreviewRef.current,
         getContentEndTime: getContentEnd,
         // 中央框显示谱面背景图时 canvas 透明化（DOM 层 img 在下透出）。
         getBackgroundImageVisible: () => bgUrlRef.current !== null,
@@ -3715,7 +3724,7 @@ export default function EditorView() {
       // 时间轴拖尾折返（2026-10-14，lazer DragArea 语义）：拖动中经共享几何预览双画布同步，
       // 松手一步撤销；音效专注不允许拖尾（与删除同一层门控）。
       onGeometryPreview: setGeometryPreview,
-      getGeometryPreview: () => geometryPreviewRef.current,
+      getGeometryPreview: () => geometryPreviewRef.current ?? mapsetToolsPreviewRef.current,
       isObjectEditing: () => placement.editMode === 'objects' && !placement.isPlacing,
       onObjectTimeMove: (changes) => {
         if (placement.editMode !== 'objects' || placement.isPlacing) return;
@@ -5790,6 +5799,7 @@ export default function EditorView() {
     previewEditProposal: async (proposal: MapsetToolsProposal) => {
       const context = mascotContextRef.current();
       const reqSeq = ++mascotPreviewSeqRef.current;
+      setMapsetToolsPreview(null);
       if (mascotPreviewRef.current?.proposal.id === proposal.id) {
         mascotPreviewRef.current = null;
       }
@@ -5808,13 +5818,36 @@ export default function EditorView() {
       });
       if (context !== mascotContextRef.current()) {
         mascotPreviewRef.current = null;
+        setMapsetToolsPreview(null);
         throw new Error('谱面已变化，请重新预览。');
       }
       if (reqSeq === mascotPreviewSeqRef.current) {
         if (sim.preview.canApply) {
           mascotPreviewRef.current = { proposal, context };
-        } else if (mascotPreviewRef.current?.proposal.id === proposal.id) {
-          mascotPreviewRef.current = null;
+          const hasSnap = proposal.operations.some((op) => op.op === 'snap_objects');
+          const hasFixGreen = proposal.operations.some((op) => op.op === 'fix_issues');
+          const previewObjects = hasSnap ? (sim.currentChangedObjects ?? []) : [];
+          const previewControlPoints =
+            hasFixGreen && sim.currentTimingPointsChanged && sim.currentTimingPoints
+              ? new ControlPoints([...sim.currentTimingPoints])
+              : undefined;
+          if (previewObjects.length > 0 || previewControlPoints) {
+            setMapsetToolsPreview({
+              objects: previewObjects,
+              controlPoints: previewControlPoints,
+              showOriginalGhosts: hasSnap && previewObjects.length > 0,
+            });
+            if (sim.preview.focusTimeMs !== null) {
+              mascotSeekRef.current(sim.preview.focusTimeMs);
+            }
+          } else {
+            setMapsetToolsPreview(null);
+          }
+        } else {
+          setMapsetToolsPreview(null);
+          if (mascotPreviewRef.current?.proposal.id === proposal.id) {
+            mascotPreviewRef.current = null;
+          }
         }
       }
       return sim.preview;
@@ -5844,6 +5877,7 @@ export default function EditorView() {
             onBackgroundRefresh: refreshMascotBackground,
           }),
         onSuccess: (result, rollbackRecord) => {
+          setMapsetToolsPreview(null);
           if (rollbackRecord) {
             mascotRollbackStoreRef.current.set(result.rollbackToken.id, rollbackRecord);
             if (mascotRollbackStoreRef.current.size > 12) {
@@ -5898,10 +5932,18 @@ export default function EditorView() {
     return () => {
       mascotPreviewSeqRef.current += 1;
       mascotPreviewRef.current = null;
+      setMapsetToolsPreview(null);
       registerEditorMascotControls(null);
       publishEditorMascotState({ active: false, beatmapKey: '', difficultyId: '', difficultyVersion: '', issues: [] });
     };
-  }, []);
+  }, [setMapsetToolsPreview]);
+  useEffect(() => {
+    if (!mapsetToolsOpen || !editorActive) {
+      mascotPreviewSeqRef.current += 1;
+      mascotPreviewRef.current = null;
+      setMapsetToolsPreview(null);
+    }
+  }, [mapsetToolsOpen, editorActive, setMapsetToolsPreview]);
   const automaticMascotChecks = useAutomaticMascotChecks();
   const [inspectionRevision, setInspectionRevision] = useState(0);
   useEffect(() => {
@@ -7484,9 +7526,15 @@ export default function EditorView() {
         editMode={editMode}
         selectedCount={selection.size}
         liveReadOnly={liveReadOnlyRef.current}
+        editContextSignature={`${editorActive ? 1 : 0}|${history.revision}|${divisorRef.current}|${[...selection.ids].sort().join(',')}`}
         onJumpToIssue={(ms, objectId) => mascotSeekRef.current(ms, objectId)}
         onSwitchToObjectsMode={() => mascotEditApiRef.current.switchToObjectsMode()}
         onPreviewProposal={(proposal) => mascotEditApiRef.current.previewEditProposal(proposal)}
+        onClearPreview={() => {
+          mascotPreviewSeqRef.current += 1;
+          mascotPreviewRef.current = null;
+          setMapsetToolsPreview(null);
+        }}
         onApplyProposal={(proposal) => mascotEditApiRef.current.applyEditProposal(proposal)}
         onRollbackEdit={(token) => mascotEditApiRef.current.rollbackEdit(token)}
       />
