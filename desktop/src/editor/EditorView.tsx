@@ -6298,7 +6298,6 @@ export default function EditorView() {
             setMapsetToolsPreview({
               objects: previewObjects,
               controlPoints: previewControlPoints,
-              showOriginalGhosts: hasSnap && previewObjects.length > 0,
             });
             if (sim.preview.focusTimeMs !== null) {
               mascotControlsRef.current.seekToTime(sim.preview.focusTimeMs);

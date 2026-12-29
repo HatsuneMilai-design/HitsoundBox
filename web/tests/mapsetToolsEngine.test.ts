@@ -947,7 +947,6 @@ describe('multi-step working state', () => {
 
     const previewDerived = applyGeometryPreview(derived, {
       objects: sim.currentChangedObjects ?? [],
-      showOriginalGhosts: true,
     });
     expect(previewDerived.find((o) => o.object.id === 'p-c-off')?.time).toBe(1250);
     expect(previewDerived.find((o) => o.object.id === 'p-c-ok')?.time).toBe(1000);

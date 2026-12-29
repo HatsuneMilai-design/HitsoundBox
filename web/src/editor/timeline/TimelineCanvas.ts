@@ -268,9 +268,6 @@ export class TimelineCanvas {
   private geometryPreviewVersion = 0;
   private geometryPreviewObjects: readonly DerivedObject[] | null = null;
   private geometryPreviewMaxDuration = 0;
-  private geometryPreviewOriginalGhosts: readonly DerivedObject[] | null = null;
-  private geometryPreviewGhostPairs: readonly { fromTime: number; toTime: number }[] | null = null;
-  private geometryPreviewGhostMaxDuration = 0;
   private releaseDragCursor: (() => void) | null = null;
   private redLinesRevision = -1;
   private cachedRedLines: TimingPointRow[] = [];
@@ -310,41 +307,9 @@ export class TimelineCanvas {
       const objects = applyGeometryPreview(this.derived, preview);
       this.geometryPreviewObjects = objects;
       this.geometryPreviewMaxDuration = objects.reduce((max, item) => Math.max(max, item.endTime - item.object.time), 0);
-      if (preview.showOriginalGhosts && preview.objects.length > 0) {
-        const replacementIds = new Set(preview.objects.map((object) => object.id));
-        const afterById = new Map(objects.map((item) => [item.object.id, item]));
-        const ghosts: DerivedObject[] = [];
-        const pairs: { fromTime: number; toTime: number }[] = [];
-        let ghostMaxDuration = 0;
-        for (const before of this.derived.objects) {
-          if (!replacementIds.has(before.object.id)) continue;
-          const after = afterById.get(before.object.id);
-          if (!after) continue;
-          const startMoved = before.time !== after.time;
-          const endMoved = Math.abs(before.endTime - after.endTime) > 0.5;
-          if (!startMoved && !endMoved) continue;
-          ghosts.push(before);
-          ghostMaxDuration = Math.max(ghostMaxDuration, before.endTime - before.object.time);
-          pairs.push(
-            startMoved
-              ? { fromTime: before.time, toTime: after.time }
-              : { fromTime: before.endTime, toTime: after.endTime },
-          );
-        }
-        this.geometryPreviewOriginalGhosts = ghosts.length > 0 ? ghosts : null;
-        this.geometryPreviewGhostPairs = pairs.length > 0 ? pairs : null;
-        this.geometryPreviewGhostMaxDuration = ghostMaxDuration;
-      } else {
-        this.geometryPreviewOriginalGhosts = null;
-        this.geometryPreviewGhostPairs = null;
-        this.geometryPreviewGhostMaxDuration = 0;
-      }
     } else {
       this.geometryPreviewObjects = null;
       this.geometryPreviewMaxDuration = 0;
-      this.geometryPreviewOriginalGhosts = null;
-      this.geometryPreviewGhostPairs = null;
-      this.geometryPreviewGhostMaxDuration = 0;
     }
   }
 
@@ -1750,80 +1715,23 @@ export class TimelineCanvas {
     const objects = this.geometryPreviewObjects ?? this.derived.objects;
     const maxDuration = this.geometryPreviewObjects ? this.geometryPreviewMaxDuration : this.derived.maxDuration;
     const skin = this.options.getSkin?.() ?? null;
-    const marginMs = OBJECT_ROW_RADIUS / this.viewport.pxPerMs;
-    const drawObjectRowCtx = {
-      skin,
-      ctx,
-      toX,
-      laneCy,
-      radius: OBJECT_ROW_RADIUS,
-      comboColourOf: (obj: HitObject) => {
-        const info = this.beatmap.comboInfoOf(obj);
-        return skin?.config.comboColours.length && info
-          ? comboColourOf(info, skin.config.comboColours)
-          : this.beatmap.comboColourOf(obj);
-      },
-      comboNumberOf: (obj: HitObject) => {
-        const info = this.beatmap.comboInfoOf(obj);
-        return info && obj.kind !== 'spinner' ? info.indexInCurrentCombo + 1 : undefined;
-      },
-      numberFont: this.options.getNumberFont?.() ?? null,
-    };
-    if (this.geometryPreviewOriginalGhosts?.length) {
-      const visibleGhosts = queryObjectsTouchingWindow(
-        this.geometryPreviewOriginalGhosts,
-        t0,
-        t1,
-        this.geometryPreviewGhostMaxDuration,
-        marginMs,
-      );
-      if (visibleGhosts.length > 0) {
-        ctx.save();
-        ctx.globalAlpha = 0.28;
-        drawTimelineObjectRow(
-          {
-            ...drawObjectRowCtx,
-            isSelected: () => false,
-            focusedPart: null,
-          },
-          visibleGhosts,
-        );
-        ctx.restore();
-      }
-      if (this.geometryPreviewGhostPairs?.length) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255, 190, 220, 0.78)';
-        ctx.fillStyle = 'rgba(255, 190, 220, 0.85)';
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 3]);
-        for (const pair of this.geometryPreviewGhostPairs) {
-          if (Math.max(pair.fromTime, pair.toTime) < t0 - marginMs) continue;
-          if (Math.min(pair.fromTime, pair.toTime) > t1 + marginMs) continue;
-          const x1 = toX(pair.fromTime);
-          const x2 = toX(pair.toTime);
-          if (Math.abs(x2 - x1) < 1) continue;
-          ctx.beginPath();
-          ctx.moveTo(x1, laneCy);
-          ctx.lineTo(x2, laneCy);
-          ctx.stroke();
-        }
-        ctx.setLineDash([]);
-        for (const pair of this.geometryPreviewGhostPairs) {
-          if (Math.max(pair.fromTime, pair.toTime) < t0 - marginMs) continue;
-          if (Math.min(pair.fromTime, pair.toTime) > t1 + marginMs) continue;
-          const x1 = toX(pair.fromTime);
-          const x2 = toX(pair.toTime);
-          if (Math.abs(x2 - x1) < 1) continue;
-          ctx.beginPath();
-          ctx.arc(x1, laneCy, 2.5, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-    }
     drawTimelineObjectRow(
       {
-        ...drawObjectRowCtx,
+        skin,
+        ctx,
+        toX,
+        laneCy,
+        radius: OBJECT_ROW_RADIUS,
+        comboColourOf: (obj) => {
+          const info = this.beatmap.comboInfoOf(obj);
+          return skin?.config.comboColours.length && info
+            ? comboColourOf(info, skin.config.comboColours)
+            : this.beatmap.comboColourOf(obj);
+        },
+        comboNumberOf: (obj) => {
+          const info = this.beatmap.comboInfoOf(obj);
+          return info && obj.kind !== 'spinner' ? info.indexInCurrentCombo + 1 : undefined;
+        },
         isSelected: (id) => this.selection.has(id),
         focusedPart:
           partFocus && focusedSliderId !== null
@@ -1831,13 +1739,14 @@ export class TimelineCanvas {
               ? { objectId: focusedSliderId, kind: 'nodes', nodeIndices: partFocus.nodeIndices }
               : { objectId: focusedSliderId, kind: 'body' }
             : null,
+        numberFont: this.options.getNumberFont?.() ?? null,
       },
       queryObjectsTouchingWindow(
         objects,
         t0,
         t1,
         maxDuration,
-        marginMs,
+        OBJECT_ROW_RADIUS / this.viewport.pxPerMs,
       ),
     );
     const placementPreview = this.placementPreview;

@@ -14,7 +14,6 @@ import type { TransformEntry, TransformObjectState } from './selectionTransforms
 export interface GeometryPreview {
   controlPoints?: ControlPoints;
   objects: readonly HitObject[];
-  showOriginalGhosts?: boolean;
   /** Whole-map shifts preserve slider velocity because timing points move with the objects. */
   timeShiftDelta?: number;
   added?: readonly HitObject[];
