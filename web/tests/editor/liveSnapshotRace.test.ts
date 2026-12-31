@@ -22,9 +22,10 @@ import type { LiveMapSnapshot } from '@/editor/live/protocol';
 // Run the editor callback in isolation without starting audio, WebGL or a room.
 function setup() {
   const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
-  const start = source.indexOf('const collectCurrentLiveSnapshotAndAssets = ');
-  const end = source.indexOf('}, [assetStore, beatmap, derived', start);
-  const { outputText } = ts.transpileModule(source.slice(start, end) + '}, []);', {
+  const liveSyncSource = readFileSync(new URL('../../../packages/shared/src/editor/useLiveSessionSync.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const start = liveSyncSource.indexOf('const collectCurrentLiveSnapshotAndAssets = ');
+  const end = liveSyncSource.indexOf('}, [assetStore, beatmap, derived', start);
+  const { outputText } = ts.transpileModule(liveSyncSource.slice(start, end) + '}, []);', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   });
   const beatmap = new EditorBeatmap(createEmptyBeatmapData());
@@ -58,7 +59,7 @@ function setup() {
     ...Object.values(scope),
   ) as () => Promise<{ snapshot: LiveMapSnapshot; assets: Parameters<LiveSession['startHosting']>[1];
     isSameProject: () => boolean; isCurrent: () => boolean } | null>;
-  return { scope, source, collect, projectIdRef, sampleMapRef, beatmap, assetStore, session };
+  return { scope, source, liveSyncSource, collect, projectIdRef, sampleMapRef, beatmap, assetStore, session };
 }
 
 function gate() {
@@ -122,7 +123,7 @@ it.each(['host', 'start', 'superseded'])('blocks stale sample reads after a fail
 });
 
 it.each(['add', 'delete'])('keeps collaborative bindings on failed or superseded sample %s', async action => {
-  const { source, scope, session, assetStore, projectIdRef, beatmap } = setup();
+  const { scope, session, assetStore, projectIdRef, beatmap } = setup();
   const filename = 'kick.wav';
   const original = new Blob(['fallback']);
   scope.liveViewerAssets.setEmbeddedSample(filename, original);
@@ -132,10 +133,12 @@ it.each(['add', 'delete'])('keeps collaborative bindings on failed or superseded
   session.hasIncompleteHostSamples.mockReturnValue(true);
   session.invalidateEmbeddedSample.mockImplementation(() => session.hasIncompleteHostSamples.mockReturnValue(false));
   const env = { ...scope, liveSession: session, liveReadOnlyRef: { current: false }, trackName: null,
-    ensureProjectId: () => projectIdRef.current, MAX_BATCH_ADD_FILES, MAX_SINGLE_ASSET_BYTES, sanitizeUploadedBeatmapFilename };
+    ensureProjectId: () => projectIdRef.current, MAX_BATCH_ADD_FILES, MAX_SINGLE_ASSET_BYTES, sanitizeUploadedBeatmapFilename,
+    helpers: { maxBatchAddFiles: MAX_BATCH_ADD_FILES, maxSingleAssetBytes: MAX_SINGLE_ASSET_BYTES, sanitizeUploadedBeatmapFilename } };
+  const beatmapFileOpsSource = readFileSync(new URL('../../../packages/shared/src/editor/useBeatmapFileOps.ts', import.meta.url), 'utf8');
   const handlers = ['handleAddBeatmapFiles', 'handleDeleteBeatmapFile'].map(name => {
-    const start = source.indexOf('const ' + name + ' = async');
-    return source.slice(start, source.indexOf('\n  };', start) + 5);
+    const start = beatmapFileOpsSource.indexOf('const ' + name + ' = async');
+    return beatmapFileOpsSource.slice(start, beatmapFileOpsSource.indexOf('\n  };', start) + 5);
   }).join('\n');
   const { outputText } = ts.transpileModule(handlers, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
   const { add, remove } = new Function(...Object.keys(env),
@@ -214,7 +217,7 @@ it('only publishes the latest collection and freezes its data before the first a
 
 function broadcastHarness() {
   const setupResult = setup();
-  const { source, scope, collect } = setupResult;
+  const { source, liveSyncSource, scope, collect } = setupResult;
   const env = { ...scope, finalizeLiveExit: vi.fn(), collectCurrentLiveSnapshotAndAssets: collect, cloudUserId: 'user',
     syncLiveHostIfNeeded: vi.fn(), setLiveRoomCode: vi.fn(), setIsLiveViewerMap: vi.fn(),
     setLiveDiffLoadingId: vi.fn(), liveDiffSwitchSeqRef: { current: 0 },
@@ -222,9 +225,9 @@ function broadcastHarness() {
     addEmbeddedSample: vi.fn(), applyRemoteOpToBeatmap, applyingRemoteLiveRef: {},
     prevSampleFilesRef: {}, syncChangedBackground: vi.fn() };
   const reset = source.slice(source.indexOf('\n', source.indexOf('const mirrorOriginRef = ')), source.indexOf('const liveReadOnlyMessage = '));
-  const callbackStart = source.indexOf('onRemoteOp: (op', source.indexOf('onRoomClosed: finalizeLiveExit'));
-  const callbacks = source.slice(callbackStart, source.indexOf('onFollowPlaybackSync:', callbackStart));
-  const broadcast = source.slice(source.indexOf('const startLiveBroadcast = '), source.indexOf('const ensureProjectId = useCallback'));
+  const callbackStart = liveSyncSource.indexOf('onRemoteOp: (op', liveSyncSource.indexOf('onRoomClosed: finalizeLiveExit'));
+  const callbacks = liveSyncSource.slice(callbackStart, liveSyncSource.indexOf('onFollowPlaybackSync:', callbackStart));
+  const broadcast = liveSyncSource.slice(liveSyncSource.indexOf('const startLiveBroadcast = '), liveSyncSource.lastIndexOf('  return {'));
   const { outputText } = ts.transpileModule(reset + broadcast + 'const remote = {' + callbacks + '};', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   });
@@ -446,7 +449,7 @@ it('recollects an ordinary edit made during asset reads before starting the room
 it.each([true, false])('recollects edits during a host switch (remote=%s)', async remote => {
   vi.useFakeTimers();
   try {
-    const { source, scope, beatmap, collect, assetStore } = setup();
+    const { scope, beatmap, collect, assetStore } = setup();
     let notify!: (events: { type: string; objects?: unknown[] }[]) => void;
     const liveSession = { isHost: true, isActive: true, canEdit: remote, sendLocalOp: vi.fn(), beginHostMapSwitch: vi.fn(),
       getSnapshot: () => ({ code: 'room' }), syncHostMapSwitch: vi.fn() };
@@ -455,9 +458,10 @@ it.each([true, false])('recollects edits during a host switch (remote=%s)', asyn
       collectCurrentLiveSnapshotAndAssets: collect, applyingRemoteLiveRef: { current: false }, prevSampleFilesRef: {},
       beatmap: { ...beatmap, subscribeChanges: (fn: typeof notify) => { notify = fn; } },
     };
-    const start = source.indexOf('  // 本地谱面变更 →');
-    const end = source.indexOf('  const joiningRef =', start);
-    const { outputText } = ts.transpileModule(source.slice(start, end), {
+    const liveSyncSource = readFileSync(new URL('../../../packages/shared/src/editor/useLiveSessionSync.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const start = liveSyncSource.indexOf('  const mapSwitchTimer = ');
+    const end = liveSyncSource.indexOf('  const joiningRef =', start);
+    const { outputText } = ts.transpileModule(liveSyncSource.slice(start, end), {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     });
     new Function(...Object.keys(env), outputText)(...Object.values(env));
@@ -521,10 +525,14 @@ async function optimisticSample(previous = false, synchronous = false) {
     setEmbeddedNames: vi.fn(), bumpBeatmapFiles: vi.fn(), syncLiveHostIfNeeded: vi.fn(),
     trackName: null, ensureProjectId: () => 'one', MAX_BATCH_ADD_FILES, MAX_SINGLE_ASSET_BYTES,
     sanitizeUploadedBeatmapFilename, sampleFileKeyOf: () => 'other', cacheNowRef: { current: vi.fn() },
+    helpers: { commitEmbeddedEdit, maxBatchAddFiles: MAX_BATCH_ADD_FILES, maxSingleAssetBytes: MAX_SINGLE_ASSET_BYTES, sanitizeUploadedBeatmapFilename },
   };
+  const beatmapFileOpsSource = readFileSync(new URL('../../../packages/shared/src/editor/useBeatmapFileOps.ts', import.meta.url), 'utf8');
+  const embeddedSampleOpsSource = readFileSync(new URL('../../../packages/shared/src/editor/useEmbeddedSampleOps.ts', import.meta.url), 'utf8');
   const handlers = ['addEmbeddedSample', 'runEmbeddedEdit', 'handleAddBeatmapFiles'].map(name => {
-    const start = source.indexOf('const ' + name + ' = ');
-    return source.slice(start, source.indexOf('\n  };', start) + 5);
+    const src = name === 'runEmbeddedEdit' ? embeddedSampleOpsSource : name === 'handleAddBeatmapFiles' ? beatmapFileOpsSource : source;
+    const start = src.indexOf('const ' + name + ' = ');
+    return src.slice(start, src.indexOf('\n  };', start) + 5);
   }).join('\n');
   const { outputText } = ts.transpileModule(handlers, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
   const { runEmbeddedEdit, handleAddBeatmapFiles } = new Function(...Object.keys(env),
@@ -648,7 +656,7 @@ it.each(['version', 'hash', 'project', 'reset', 'remote', 'upload', 'recased upl
 });
 
 it.each([true, false])('republishes offline sample undo and redo before storage settles (replacement=%s)', async replacement => {
-  const { source, scope, collect, session, assetStore } = setup();
+  const { scope, collect, session, assetStore } = setup();
   const filename = 'kick.wav';
   if (replacement) await assetStore.saveEmbeddedSample('one', filename, new Blob(['old']));
   const liveSession = Object.assign(session, {
@@ -661,9 +669,12 @@ it.each([true, false])('republishes offline sample undo and redo before storage 
     embeddedEditBusy: { current: false }, embeddedEditSerial: { current: 0 }, liveReadOnlyRef: { current: false },
     embeddedNamesRef: { current: [filename] }, embeddedUrlsRef: { current: new Map() }, addSampleLocalUrlRef: {},
     addEmbeddedSample: vi.fn(), setEmbeddedNames: vi.fn(), bumpBeatmapFiles: vi.fn(),
+    helpers: { commitEmbeddedEdit },
   };
-  const schedule = source.slice(source.indexOf('const mapSwitchTimer = '), source.indexOf('  useEffect(', source.indexOf('const mapSwitchTimer = ')));
-  const edit = source.slice(source.indexOf('const runEmbeddedEdit = '), source.indexOf('const isSoundEntryDrag = '));
+  const embeddedSampleOpsSource = readFileSync(new URL('../../../packages/shared/src/editor/useEmbeddedSampleOps.ts', import.meta.url), 'utf8');
+  const liveSyncSource = readFileSync(new URL('../../../packages/shared/src/editor/useLiveSessionSync.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const schedule = liveSyncSource.slice(liveSyncSource.indexOf('const mapSwitchTimer = '), liveSyncSource.indexOf('  useEffect(', liveSyncSource.indexOf('const mapSwitchTimer = ')));
+  const edit = embeddedSampleOpsSource.slice(embeddedSampleOpsSource.indexOf('const runEmbeddedEdit = '), embeddedSampleOpsSource.indexOf('const runEmbeddedDelete = '));
   const { outputText } = ts.transpileModule(schedule + edit, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
   const run = new Function(...Object.keys(env), outputText + 'return runEmbeddedEdit;')(...Object.values(env));
   const next = new Blob(['new']);
@@ -886,7 +897,7 @@ it('invalidates a viewer save on a remote edit', () => {
 });
 
 it.each(['manual', 'closed'])('adopts viewer media and resumes auto-cache after %s exit', async mode => {
-  const { source, scope, assetStore } = setup();
+  const { source, liveSyncSource, scope, assetStore } = setup();
   scope.liveViewerMapRef.current = true;
   scope.liveViewerAssets.setAudio('song.mp3', new ArrayBuffer(8));
   scope.liveViewerAssets.setBackground('image.jpg', new Blob(['bg']));
@@ -895,10 +906,10 @@ it.each(['manual', 'closed'])('adopts viewer media and resumes auto-cache after 
   const env = { ...scope, setLiveRoomCode: vi.fn(), releaseLiveProject: vi.fn(),
     ensureProjectId: () => 'one', setIsLiveViewerMap: vi.fn(), liveDiffSwitchSeqRef: { current: 0 },
     setLiveDiffLoadingId: vi.fn(), setDifficultySet: vi.fn(), autosaveRef: { current: { trigger } } };
-  const start = source.indexOf('const finalizeLiveExit =');
-  const handler = source.slice(start, source.indexOf('const applyLiveDifficultyResult =', start));
+  const start = liveSyncSource.indexOf('const finalizeLiveExit =');
+  const handler = liveSyncSource.slice(start, liveSyncSource.indexOf('const applyLiveDifficultyResult =', start));
   const { outputText } = ts.transpileModule(handler, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
-  expect(source.includes(mode === 'closed' ? 'onRoomClosed: finalizeLiveExit' : 'onAfterStop={finalizeLiveExit}')).toBe(true);
+  expect(mode === 'closed' ? liveSyncSource.includes('onRoomClosed: finalizeLiveExit') : source.includes('onAfterStop={finalizeLiveExit}')).toBe(true);
   await new Function(...Object.keys(env), outputText + 'return finalizeLiveExit();')(...Object.values(env));
   expect(scope.liveViewerMapRef.current).toBe(false);
   expect(trigger).toHaveBeenCalled();
@@ -909,14 +920,14 @@ it.each(['manual', 'closed'])('adopts viewer media and resumes auto-cache after 
 });
 
 it.each(['direct', 'route'])('asks before replacing dirty local edits on %s join', async sourceKind => {
-  const { source, scope, beatmap } = setup();
+  const { liveSyncSource, scope, beatmap } = setup();
   beatmap.replaceData({ ...beatmap.data, timingPoints: [{} as never] });
   scope.history.markUnsaved();
   const setLeavePrompt = vi.fn(), joinRoom = vi.fn().mockResolvedValue(true);
   const env = { ...scope, liveSession: { joinRoom }, setLeavePrompt, joiningRef: { current: null },
-    setLiveRoomCode: vi.fn(), useStore: { getState: () => ({ liveRoomCode: 'abc' }) } };
-  const start = source.indexOf('const requestLiveJoin =');
-  const { outputText } = ts.transpileModule(source.slice(start, source.indexOf('  useEffect(', start)), {
+    setLiveRoomCode: vi.fn(), getStoreLiveRoomCode: () => 'abc' };
+  const start = liveSyncSource.indexOf('const requestLiveJoin =');
+  const { outputText } = ts.transpileModule(liveSyncSource.slice(start, liveSyncSource.indexOf('  useEffect(', start)), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   });
   const request = new Function(...Object.keys(env), outputText + 'return requestLiveJoin;')(...Object.values(env));

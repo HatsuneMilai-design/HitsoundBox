@@ -1,4 +1,4 @@
-import { PANEL_IDS, type EditorLayout, type PanelId, type Rect, type Size } from './panelLayout';
+import type { EditorLayout, Rect, Size } from './panelLayout';
 
 const intersects = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
@@ -27,29 +27,19 @@ export function unobstructedRegion(bounds: Rect, cards: Rect[]): Rect {
 }
 
 export interface WorkspacePresentation {
-  mode: 'desktop' | 'split' | 'stack';
-  open: PanelId[];
+  mode: 'desktop';
   /** Relative to the desktop centre column. */
   safe: Rect;
-  panelWidth: number;
-  stageHeight: number;
 }
 
 /** Presentation only: rotating a device must never overwrite the user's saved dock/floating layout. */
 export function workspacePresentation(layout: EditorLayout, box: Size, sides: Record<'left' | 'right', number>, floats: Rect[], adaptDevice = false): WorkspacePresentation {
-  const open = PANEL_IDS.filter((id) => layout.docks.left.includes(id) || layout.docks.right.includes(id) || layout.floating.includes(id));
   const left = layout.docks.left.length ? sides.left + 6 : 0;
   const right = layout.docks.right.length ? sides.right + 6 : 0;
   const center = { x: left, y: 0, w: Math.max(0, box.width - left - right), h: box.height };
-  const available = adaptDevice ? unobstructedRegion(center, floats) : center;
-  const desktop = !adaptDevice || (box.width >= 1100 && box.height >= 340 && available.w >= 436 && available.h >= 240);
-  return {
-    mode: desktop ? 'desktop' : box.width >= 640 || (box.width >= 540 && box.width > box.height * 1.5) ? 'split' : 'stack',
-    open,
-    safe: { ...available, x: available.x - left },
-    panelWidth: Math.min(300, Math.max(220, Math.round(box.width * .31))),
-    stageHeight: Math.min(Math.max(150, Math.round(box.height * .55)), Math.max(0, box.height - 96)),
-  };
+  let available = adaptDevice ? unobstructedRegion(center, floats) : center;
+  if (available.w < 436 || available.h < 240) available = center;
+  return { mode: 'desktop', safe: { ...available, x: available.x - left } };
 }
 
 /** Leave space for the field on short screens, even when a saved timeline is 300px tall. */

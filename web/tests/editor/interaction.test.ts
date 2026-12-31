@@ -304,10 +304,14 @@ describe('右键不再删除物件（2026-10-08 用户定）', () => {
 describe('右键快速加音效（2026-10-08：右键单击物件 / 按住右键框选 → onQuickHitsound）', () => {
   it.each(['web', 'desktop'])('%s 两个画布与音效写入、试听共用当前模式判断，切换时不写偏好', (client) => {
     const view = readFileSync(new URL(`../../../${client}/src/editor/EditorView.tsx`, import.meta.url), 'utf8');
+    const hitsoundOps = readFileSync(new URL('../../../packages/shared/src/editor/useHitsoundEditOps.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const canvasWheelOps = readFileSync(new URL('../../../packages/shared/src/editor/useEditorCanvasAndWheel.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     expect(view.match(/const isQuickHitsoundActive = (.*);/)?.[1]).toBe("() => editModeRef.current === 'sound' && quickHitsoundEnabledRef.current");
-    expect(view.match(/isQuickHitsoundEnabled: \(\) => isQuickHitsoundActive\(\)/g)).toHaveLength(2);
-    expect(view.match(/if \(!isQuickHitsoundActive\(\)\) return;/g)).toHaveLength(2);
-    expect(view.match(/const toggleQuickHitsound = \(\) => \{\s*(.*)/)?.[1]).toBe("if (editModeRef.current !== 'sound') return;");
+    expect(view).toMatch(/useEditorCanvasAndWheel\(\{[\s\S]*?\n\s+isQuickHitsoundActive,/);
+    expect(view).toMatch(/useHitsoundEditOps\(\{[\s\S]*?\n\s+isQuickHitsoundActive,/);
+    expect(canvasWheelOps.match(/isQuickHitsoundEnabled: \(\) => isQuickHitsoundActive\(\)/g)).toHaveLength(2);
+    expect(hitsoundOps.match(/if \(!isQuickHitsoundActive\(\)\) return;/g)).toHaveLength(2);
+    expect(hitsoundOps.match(/const toggleQuickHitsound = \(\) => \{\s*(.*)/)?.[1]).toBe("if (editModeRef.current !== 'sound') return;");
     const switchMode = view.slice(view.indexOf('const setEditMode ='), view.indexOf('setEditModeState(mode)'));
     expect(switchMode).toContain('cancelPlayfieldGestureRef.current()');
     expect(switchMode).toContain('if (isQuickHitsoundActive()) auditioner.stopUrl();');

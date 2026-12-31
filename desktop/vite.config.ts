@@ -10,6 +10,7 @@ export default defineConfig({
   base: '/',
   clearScreen: false,
   plugins: [resolveSharedBareDeps(__dirname), react()],
+  worker: { plugins: () => [resolveSharedBareDeps(__dirname)] },
   server: {
     fs: { allow: [path.resolve(__dirname, '..')] },
     host: '127.0.0.1',

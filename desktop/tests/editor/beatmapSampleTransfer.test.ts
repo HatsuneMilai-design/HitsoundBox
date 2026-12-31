@@ -10,6 +10,7 @@ import { createCircle } from '@/editor/objects/hitObject';
 import { samplePathKey } from '@/editor/import/fileNames';
 import { parseOsu } from '@/editor/import/osuParser';
 import { parseSampleFileKey, sampleFileKey } from '@/editor/hitsound/beatmapSamples';
+import { useEmbeddedSampleOps } from '@shared/editor/useEmbeddedSampleOps';
 import { sameSampleSource } from '@/editor/hitsound/compositeSamples';
 import { createSampleStashCommands, type StashedSampleEntry, type StashUpdater } from '@/editor/hitsound/sampleGroups';
 import { applyOpsAsTransaction } from '@/editor/hitsound/soundEditOps';
@@ -355,8 +356,8 @@ describe('editor sample removal transactions', () => {
   const entry = { id: 's', groupIndex: 1, originKey: 'drum-hitclap', source };
 
   async function setup(stash: StashedSampleEntry[], mounted = true) {
-    const view = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
-    const code = view.slice(view.indexOf('const doDismissStashedSample = '), view.indexOf('const isSoundEntryDrag = '));
+    const view = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    const code = view.slice(view.indexOf('const doDismissStashedSample = '), view.indexOf('  const {\n    onEditorDragOver,'));
     const beatmap = new EditorBeatmap(createEmptyBeatmapData());
     if (mounted) beatmap.setSampleFile(key, source);
     const history = new EditorHistory(beatmap);
@@ -367,7 +368,7 @@ describe('editor sample removal transactions', () => {
     const scope = {
       beatmap, history, assetStore, stashedSamplesRef, updateStashedSamples, samplePathKey,
       ...createSampleStashCommands(updateStashedSamples, () => 'new'),
-      collectUnreferencedEmbeddedFilenamesForRemoval, commitEmbeddedDelete, parseSampleFileKey, sameSampleSource,
+      collectUnreferencedEmbeddedFilenamesForRemoval, commitEmbeddedDelete, commitEmbeddedEdit, parseSampleFileKey, sameSampleSource,
       canRemoveEmbeddedSampleInSiblings,
       applyOpsAsTransaction, SetSampleFileCommand, useRef: (current: unknown) => ({ current }),
       liveReadOnlyRef: { current: false }, liveSession: {
@@ -379,6 +380,14 @@ describe('editor sample removal transactions', () => {
       embeddedNamesRef: { current: [filename] }, embeddedUrlsRef: { current: new Map() },
       setEmbeddedNames: vi.fn(), addEmbeddedSample: vi.fn(), bumpBeatmapFiles: vi.fn(),
       toast: { info: vi.fn(), error: vi.fn() },
+      useEmbeddedSampleOps,
+      sampleCache: { forget: vi.fn() },
+      createdAtRef: { current: null },
+      addSampleLocalUrlRef: { current: null },
+      optimisticEmbeddedEditsRef: { current: new Map() },
+      liveSnapshotSeqRef: { current: 0 },
+      setCurrentProjectId: vi.fn(),
+      syncLiveHostIfNeeded: vi.fn(),
     };
     const { outputText } = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
     const api = new Function(...Object.keys(scope), outputText +
@@ -517,11 +526,13 @@ describe('library sample embedding', () => {
 
   // Run the actual editor callbacks up to the byte transaction without mounting the editor.
   function editorCallbacks(local = false) {
-    const view = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
+    const embeddedOps = readFileSync(new URL('../../../packages/shared/src/editor/useEmbeddedSampleOps.ts', import.meta.url), 'utf8');
+    const dragOps = readFileSync(new URL('../../../packages/shared/src/editor/useSampleDragAndAdd.ts', import.meta.url), 'utf8');
     const callbacks = ['runEmbeddedEdit', 'replaceAddSampleDialog', 'doConfirmAddSample', 'doTransferSample'];
     const code = callbacks.map(name => {
-      const start = view.indexOf(`const ${name} = `);
-      return view.slice(start, view.indexOf('\n  };', start) + 5);
+      const src = name === 'runEmbeddedEdit' ? embeddedOps : dragOps;
+      const start = src.indexOf(`const ${name} = `);
+      return src.slice(start, src.indexOf('\n  };', start) + 5);
     }).join('\n');
     const commit = vi.fn<typeof commitEmbeddedEdit>().mockResolvedValue(undefined);
     const scope = {
@@ -533,6 +544,14 @@ describe('library sample embedding', () => {
       liveReadOnlyRef: { current: false }, liveSession: { isActive: false, canEdit: true, getSnapshot: () => ({}) },
       projectIdRef: { current: 'p' }, difficultySetRef: { current: null }, mirrorOriginRef: { current: null },
       assetStore: new ProjectAssetStore(createMemoryBackend()), commitEmbeddedEdit: commit,
+      helpers: {
+        commitEmbeddedEdit: commit,
+        commitEmbeddedDelete: vi.fn(),
+        canRemoveEmbeddedSampleInSiblings: vi.fn(),
+        buildCollisionSafeTransferredFilename,
+        buildCompositeTransferOps,
+        resolveSampleTransferTarget,
+      },
       sampleFileKey, samplePathKey, previewSampleFileName, addEmbeddedSampleFileOps,
       buildCollisionSafeTransferredFilename, buildCompositeTransferOps, resolveSampleTransferTarget,
     };

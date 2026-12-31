@@ -24,9 +24,9 @@ describe('物件外观半径', () => {
 
   it('游玩区把外观半径交给渲染（圆、预览），判定仍用标准半径（sliderParts 未改动）', () => {
     const root = resolve(__dirname, '../..');
-    const canvas = readFileSync(resolve(root, 'src/editor/playfield/PlayfieldCanvas.ts'), 'utf8');
+    const canvas = readFileSync(resolve(root, '../packages/shared/src/editor/playfield/PlayfieldCanvas.ts'), 'utf8');
     expect(canvas.match(/visualCircleRadius\(this\.derived\.circleRadius\)/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
-    const parts = readFileSync(resolve(root, 'src/editor/playfield/sliderParts.ts'), 'utf8');
+    const parts = readFileSync(resolve(root, '../packages/shared/src/editor/playfield/sliderParts.ts'), 'utf8');
     expect(parts).not.toContain('visualCircleRadius');
   });
 });

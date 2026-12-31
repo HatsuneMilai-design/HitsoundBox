@@ -8,7 +8,7 @@ vi.mock('react', () => ({
   useCallback: (callback: unknown) => callback,
   useEffect: (effect: () => void | (() => void)) => { const cleanup = effect(); if (cleanup) h.cleanups.push(cleanup); },
 }));
-vi.mock('@/lib/api', () => ({ cancelScanUploadApi: h.cancel }));
+vi.mock('@shared/lib/api', () => ({ cancelScanUploadApi: h.cancel }));
 vi.mock('sonner', () => ({ toast: { error: h.error } }));
 beforeEach(() => { h.cleanups = []; h.cancel.mockReset().mockResolvedValue({ ok: true }); h.error.mockReset(); });
 const close = () => h.cleanups.forEach(cleanup => cleanup());

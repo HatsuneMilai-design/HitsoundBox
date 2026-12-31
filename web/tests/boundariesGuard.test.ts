@@ -195,4 +195,49 @@ describe('P1-2/P1-4 verify-boundaries monotonic ratchet', () => {
     const blocked = runVerifyBoundaries(root, { duplicateBaselinePaths: [], suppressionBudget: { 'web/src': 0 } });
     expect(blocked.errors.some((e) => e.includes('web/src: lint/TS suppressions (2)'))).toBe(true);
   });
+
+  it('rejects runtime circular dependencies inside packages/shared/src', () => {
+    const root = makeTempRoot();
+    writeFileSync(path.join(root, 'packages/shared/src/a.ts'), "import { b } from './b';\nexport const a = () => b();\n");
+    writeFileSync(path.join(root, 'packages/shared/src/b.ts'), "import { a } from './a';\nexport const b = () => a();\n");
+    const res = runVerifyBoundaries(root, { duplicateBaselinePaths: [] });
+    expect(res.sharedCycleCount).toBe(1);
+    expect(res.errors.some((e) => e.includes('runtime circular dependency') && e.includes('a.ts') && e.includes('b.ts'))).toBe(true);
+  });
+
+  it('allows type-only circular dependencies inside packages/shared/src', () => {
+    const root = makeTempRoot();
+    writeFileSync(path.join(root, 'packages/shared/src/a.ts'), "import type { B } from './b';\nexport interface A { b?: B }\nexport const a = 1;\n");
+    writeFileSync(path.join(root, 'packages/shared/src/b.ts'), "import type { A } from './a';\nexport interface B { a?: A }\nexport const b = 2;\n");
+    const res = runVerifyBoundaries(root, { duplicateBaselinePaths: [] });
+    expect(res.sharedCycleCount).toBe(0);
+    expect(res.errors.some((e) => e.includes('runtime circular dependency'))).toBe(false);
+  });
+
+  it('detects circular dependencies resolved via .js specifiers inside packages/shared/src', () => {
+    const root = makeTempRoot();
+    writeFileSync(path.join(root, 'packages/shared/src/a.ts'), "import './b.js';\nexport const a = 1;\n");
+    writeFileSync(path.join(root, 'packages/shared/src/b.ts'), "import './a.js';\nexport const b = 2;\n");
+    const res = runVerifyBoundaries(root, { duplicateBaselinePaths: [] });
+    expect(res.sharedCycleCount).toBe(1);
+    expect(res.errors.some((e) => e.includes('runtime circular dependency') && e.includes('a.ts') && e.includes('b.ts'))).toBe(true);
+  });
+
+  it('ignores non-executing Vite asset query imports in shared cycle detection', () => {
+    const root = makeTempRoot();
+    writeFileSync(path.join(root, 'packages/shared/src/a.ts'), "import text from './b.ts?raw';\nexport { text };\n");
+    writeFileSync(path.join(root, 'packages/shared/src/b.ts'), "import './a';\nexport const b = 2;\n");
+    const res = runVerifyBoundaries(root, { duplicateBaselinePaths: [] });
+    expect(res.sharedCycleCount).toBe(0);
+    expect(res.errors.some((e) => e.includes('runtime circular dependency'))).toBe(false);
+  });
+
+  it('ignores lazy dynamic import() edges in shared cycle detection', () => {
+    const root = makeTempRoot();
+    writeFileSync(path.join(root, 'packages/shared/src/a.ts'), "export const load = () => import('./b');\n");
+    writeFileSync(path.join(root, 'packages/shared/src/b.ts'), "import './a';\nexport const b = 2;\n");
+    const res = runVerifyBoundaries(root, { duplicateBaselinePaths: [] });
+    expect(res.sharedCycleCount).toBe(0);
+    expect(res.errors.some((e) => e.includes('runtime circular dependency'))).toBe(false);
+  });
 });

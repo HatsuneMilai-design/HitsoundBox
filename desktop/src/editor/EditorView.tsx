@@ -35,7 +35,7 @@ import { collectEmbeddedFilenames, layersOfSampleSource, removeCompositeLayer, s
 // Sound Editor 收缩（Phase 2）：距吸/网格按钮、CS·AR 演示按钮、Y/G/nudge 快捷键、
 // 物件拖动改位置手势已删除（CS/AR 数据仍随 .osu 导入供渲染，仅删 dev 切换入口）。
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { EditorToaster } from './EditorToaster';
 import { resetTutorial, TUTORIAL_RESTART_EVENT } from '../lib/tutorial';
@@ -57,7 +57,6 @@ import { EditorWaveform } from './audio/waveform';
 import {
   difficultyDisplayName,
   difficultyMenuGroups,
-  refreshCurrentEntry,
   sourceSaveNames,
   type DifficultySet,
 } from './beatmap/difficultySet';
@@ -76,7 +75,7 @@ import {
   type MapsetToolsRollbackRecord,
 } from './beatmap/mapsetToolsEngine';
 import type { MapsetToolsProposal, MapsetToolsRollbackToken } from './beatmap/mapsetToolsTypes';
-import { createEmptyBeatmapData, type BeatmapSampleSource, type HitObject, type HitSample, type HitSoundFlags, type SampleRef, type SampleSetName, type Slider, type TimingPointRow } from './beatmap/types';
+import { createEmptyBeatmapData, type BeatmapSampleSource, type HitObject, type HitSample, type HitSoundFlags, type SampleRef, type SampleSetName, type TimingPointRow } from './beatmap/types';
 import { formatTime } from './core/formatTime';
 import { EditorSelection } from './core/selection';
 import { beatmapFolderName, buildBeatmapFiles, mergeExportAudio, packStoredZip, type OszExportReport, type OszOtherDifficulty } from './export/oszExport';
@@ -89,7 +88,7 @@ import {
 } from '../desktop/tauriApi';
 import { openableDifficulties, type OszImportReport } from './import/oszImport';
 import type { OsuParseWarning } from './import/osuParser';
-import { baseName as sampleBaseName, samplePathKey } from './import/fileNames';
+import { samplePathKey } from './import/fileNames';
 import { AutosaveScheduler, EditorProjectStore, ProjectAssetStore } from './persistence/localStore';
 import { startupLocalCache, watchHistoryCache } from './persistence/localCache';
 import { createCloudApi, type CloudSaveList } from './cloud/cloudApi';
@@ -109,34 +108,18 @@ import { SaveTargetDialog } from './SaveTargetDialog';
 import type { LocalProjectSummary, LocalSaveTarget } from './useProjectOps';
 import {
   AddObjectCommand,
-  AddTimingPointCommand,
-  CommandGroup,
-  MoveGreenTimingCommand,
   RemoveObjectsCommand,
-  RemoveTimingPointCommand,
-  SetBackgroundCommand,
   SetBookmarksCommand,
-  SetGeneralSettingsCommand,
   SetSampleFileCommand,
-  UpdateTimingPointCommand,
   type EditorCommand,
 } from './history/commands';
 import {
-  buildQuickTimingRow,
-  existingTimingAt,
-  quickTimingState,
   type QuickAddHit,
-  type QuickTimingKind,
 } from './timeline/quickTiming';
 import {
-  markedTimingRows,
-  remapTimingMarks,
   NO_TIMING_MARKS,
-  setTimingMark,
   timingMarkStatus,
-  timingPatchPairs,
   type TimingMarks,
-  type TimingPatch,
 } from './timeline/timingMarks';
 import { QuickTimingAdd } from './QuickTimingAdd';
 import { TutorialCursorDemo } from './TutorialCursorDemo';
@@ -146,27 +129,22 @@ import { EditorHistory } from './history/history';
 import { EditorAuditioner } from './hitsound/audition';
 import { quickHitsoundPreviewSpecs } from './hitsound/quickHitsoundPreview';
 import { CONTROL_POINT_LENIENCY, HitSoundEventTable } from './hitsound/eventTable';
-import { clampPartFocus, cyclePartFocus, resolveBodyEditTarget, resolveNodeEditTarget, type PartFocus } from './hitsound/nodeFocus';
-import { buildPasteHitSoundCommands, copyHitSoundFrom, type HitSoundClipboard } from './hitsound/hitsoundClipboard';
+import { type PartFocus } from './hitsound/nodeFocus';
+import { type HitSoundClipboard } from './hitsound/hitsoundClipboard';
 import {
-  quickHitsoundFocus,
   QuickHitsoundToggle,
   quickHitsoundPresetSummary,
-  resolveQuickHitsoundTargets,
   type QuickHitsoundGesture,
 } from './hitsound/quickHitsound';
-import { loadFeaturePrefs, saveFeaturePrefs, type EditorFeaturePrefs } from './featurePrefs';
+import { loadFeaturePrefs, type EditorFeaturePrefs } from './featurePrefs';
 import { GRID_SPACINGS, loadPositionGrid, savePositionGrid, snapToPositionGrid, type PositionGridPrefs } from './playfield/positionGrid';
 import {
   computeDistanceSnapRing,
-  findDistanceSnapAnchor,
   formatDistanceSpacing,
   loadDistanceSnapEnabled,
   normalizeDistanceSpacing,
   saveDistanceSnapEnabled,
   snapPointToDistanceRing,
-  stepDistanceSpacing,
-  type DistanceSnapOverlay,
 } from './playfield/distanceSnap';
 import {
   attachBrowserShortcutGuard,
@@ -176,20 +154,7 @@ import {
 import { buildBindingUsageIndex, buildRebindCommands, collectReferencedEntryKeys, findMissingRefs } from './hitsound/libraryBinding';
 import { enterRebindMode, exitRebindMode, SOUND_PANEL_MODES_INITIAL, type SoundPanelModes } from './hitsound/rebindMode';
 import {
-  applyBankAuto,
-  applyBankScope,
   applyOpsAsTransaction,
-  setAdditionOps,
-  setBankAutoOps,
-  setBankOps,
-  setNodeFlagOps,
-  setNodesBankAutoOps,
-  setNodesBankOps,
-  toggleAdditionTarget,
-  toggleBodyWhistleOps,
-  uniformSliderBankAutoOps,
-  uniformSliderBankOps,
-  uniformSliderFlagOps,
 } from './hitsound/soundEditOps';
 import { SampleCache } from './hitsound/sampleCache';
 import { SampleResolver } from './hitsound/sampleResolver';
@@ -208,27 +173,19 @@ import { previewSampleIndex } from './hitsound/sampleImpact';
 import type { RangeHighlight } from './timeline/rangeHighlights';
 import { EMPTY_SAVE_STATUS, describeSaveStatus, type SaveStatus } from './persistence/saveStatus';
 import { BeatmapSamplesPanel } from './BeatmapSamplesPanel';
-import { TimingPointsPanel, type AddTimingOptions } from './TimingPointsPanel';
-import { beatLengthFromBpm, buildNewTimingRow, type TimingObjectTimeChange, type TimingPointRowLike } from './timing/timingPanelModel';
+import { TimingPointsPanel } from './TimingPointsPanel';
 import { AddSampleDialog, type AddSampleDialogState } from './AddSampleDialog';
 import { DistanceSnapPopover } from './DistanceSnapPopover';
-import { MoveObjectTimesCommand } from './timeline/objectTimeDrag';
 import {
-  SOUND_ENTRY_DRAG_TYPE,
-  addEmbeddedSampleFileOps,
-  decodeSoundEntryDrag,
-  guessSampleTarget,
   previewSampleFileName,
-  suggestSampleIndex,
   usedSampleIndices,
 } from './hitsound/addSample';
-import { applyDraggedSample, applySampleIndex, type ApplySampleIndexResult } from './hitsound/sampleIndexOps';
+import { type ApplySampleIndexResult } from './hitsound/sampleIndexOps';
 import {
   WHEEL_DEADZONE_RADIUS,
   WHEEL_OUTER_RADIUS,
   buildSampleIndexWheelSlots,
   clampWheelCenter,
-  formatSampleIndexLabel,
   hitTestWheelSector,
 } from './hitsound/sampleIndexWheel';
 import { ArmedSampleIndexBadge, SampleIndexRadialMenu } from './SampleIndexRadialMenu';
@@ -242,10 +199,6 @@ import {
   commitEmbeddedEdit,
   formatEmbeddedDisplayFilename,
   resolveSampleTransferTarget,
-  type SampleDragSource,
-  type SampleTransferAction,
-  type SampleTransferMode,
-  type SampleTransferTarget,
 } from './hitsound/beatmapSampleTransfer';
 import { findSamplePoint } from './hitsound/samplePoints';
 
@@ -284,7 +237,7 @@ import {
   type TransformKind,
 } from './input/shortcutManager';
 import { PlacementController, REPLACE_LENIENCY_MS, type EditorTool, type EditorEditMode } from './input/tools';
-import { routeWheel, seekWheelDelta, WHEEL_STEP_THRESHOLD_PX, WheelStepAccumulator, clampSeekTime, shouldHandleWheel, wheelSnapSeekTime } from './input/wheelSeek';
+import { clampSeekTime } from './input/wheelSeek';
 import { ShortcutsPanel } from './ShortcutsPanel';
 import { defaultHitSample, defaultHitSound } from './objects/hitObject';
 import { adjacentBookmark, withBookmarkAdded, withBookmarkToggled, withClosestBookmarkRemoved } from './beatmap/bookmarks';
@@ -293,61 +246,50 @@ import { PlayfieldCanvas, playfieldTransform } from './playfield/PlayfieldCanvas
 import { isClientPointInPlayfieldInnerRect } from './playfield/playfieldRect';
 import { collectOffscreenObjects, pickNextOffscreenObject, type OffscreenJumpCursor } from './playfield/offscreenHighlight';
 import { OffscreenWarningPopup } from './OffscreenWarningPopup';
-import { attachPlayfieldInteraction, type BoxSelectRect, type PlayfieldInteraction } from './playfield/interaction';
+import { type PlayfieldInteraction } from './playfield/interaction';
 import { ObjectSnapProvider, snapToNearbyObject } from './playfield/objectPositionSnap';
 import { ControlPoints } from './beatmap/controlPoints';
-import { resizeSliderSpanArrays, SetSliderSpanStateCommand, snapshotSliderSpans, TransformObjectsCommand, type GeometryPreview } from './playfield/geometryEditing';
+import { TransformObjectsCommand, type GeometryPreview } from './playfield/geometryEditing';
 import {
   buildFlipEntries,
   buildReverseEntries,
   buildRotate90Entries,
   type TransformEntry,
 } from './playfield/selectionTransforms';
-import type { TransformBoxOverlay } from './playfield/transformBox';
-import { visualCircleRadius } from './playfield/objectSkin';
-import { renderedCircleRadius } from './playfield/circleSize';
-import { selectionBoxCircleRadius } from './playfield/selectionBounds';
 import { loadComboNumberFont, type BitmapNumberFont } from './playfield/numberFont';
 import type { RenderMode } from './playfield/objectRenderer';
-import { coincidentNodeIndices, partToNodeIndex, type PartHit } from './playfield/sliderParts';
+import { type PartHit } from './playfield/sliderParts';
 import { OverviewCanvas } from './timeline/OverviewCanvas';
 import { TimelineCanvas, type TimingAnchor } from './timeline/TimelineCanvas';
 import { useImportExport, type MirrorOriginInfo, type OszDifficultyDialog } from './useImportExport';
+import { useCustomMidiTimbreImport } from './midi/useCustomMidiTimbreImport';
+import { useBeatmapFileOps } from './useBeatmapFileOps';
+import { useEmbeddedSampleOps } from './useEmbeddedSampleOps';
+import { useSampleDragAndAdd } from './useSampleDragAndAdd';
+import { useTimingPointOps } from './useTimingPointOps';
+import { useHitsoundEditOps } from './useHitsoundEditOps';
+import { useLiveSessionSync } from './useLiveSessionSync';
+import { useSongSetupOps } from './useSongSetupOps';
+import { useEditorCanvasAndWheel } from './useEditorCanvasAndWheel';
 import { BeatmapLinkInput } from './BeatmapLinkInput';
 import { canKeepLocal, loadLocalSiblings, useProjectOps } from './useProjectOps';
 import { DEFAULT_VISIBLE_MS, TimelineViewport, visibleMsToZoom } from './timeline/viewport';
-import { generateGridTicks, snapTimeToGridLine, stepDivisor } from './timeline/grid';
+import { generateGridTicks, snapTimeToGridLine } from './timeline/grid';
 import {
   MidiPianoRoll,
-  type CustomTimbreDropTarget,
-  type CustomTimbreImportPayload,
 } from './midi/MidiPianoRoll';
 import { collectObjectSnapTimes } from './midi/pianoRollGeometry';
 import { bakeMultiDifficultyMidi, createMidiBaseSampleLoader } from './midi/midiExport';
 import { renderChordPcm } from './midi/midiRender';
 import { MidiSampler, type MidiSamplerStatus } from './midi/midiSampler';
 import { MidiScheduler } from './midi/midiScheduler';
-import { midiTrackKey, importCustomMidiSample, pruneUnreferencedCustomMidiSamples } from './midi/midiStore';
-import {
-  CUSTOM_MIDI_MAX_BYTES,
-  detectRootNoteFromAudioBuffer,
-  beginCustomTimbreImport,
-  isSupportedCustomAudioFile,
-  stripAudioExtension,
-} from './midi/customTimbre';
-import { decodeAudioDataWithFallback } from '@/lib/audio/wavFallback';
+import { midiTrackKey } from './midi/midiStore';
 import {
   DEFAULT_MIDI_TRACK,
-  MAX_CUSTOM_SAMPLE_NAME_LEN,
-  MAX_SYNTH_CHANNELS,
-  addCustomSynthChannel,
   collectEnabledMidiNotes,
-  createCustomSampleId,
   getActiveMidiChannel,
   isBuiltinMidiTimbre,
-  midiNoteName,
   resolveMidiChannels,
-  setSynthChannelCustomSample,
   type BuiltinMidiTimbreId,
   type MidiCustomSample,
   type MidiTimbreId,
@@ -387,10 +329,7 @@ import { SkinDialog } from './SkinDialog';
 import { SongSetupDialog } from './SongSetupDialog';
 import { MapsetToolsDialog } from './MapsetToolsDialog';
 import { BeatmapFilesWindow } from './BeatmapFilesWindow';
-import { type CreateDifficultyMode, type SongSetupDraft, type SongSetupErrorField, type SongSetupMode } from './beatmap/songSetup';
-import { sampleFileKeyOf } from './hitsound/beatmapSamples';
-import { classifyEditorDroppedFiles, isOsuBackgroundImageFilename, validateOsuBackgroundImage } from './import/createFromAudio';
-import { assertOszAudioWithinBudget } from './import/audioGuard';
+import { type SongSetupMode } from './beatmap/songSetup';
 import {
   collectBeatmapFileItems,
   isPreviewableImageFilename,
@@ -416,9 +355,7 @@ import { readEditorQueuePrefs } from '../lib/editorQueuePrefs';
 import type { BeatmapEditorQueueSource } from '../lib/beatmapLinkIntent';
 import { downloadBeatmapArchive, parseBeatmapDownloadLink } from '../lib/beatmapDownload';
 import { TIMELINE_COMPACT_BELOW, TimelineRow } from './layout/TimelineRow';
-import { objectVolumeCommands } from './hitsound/objectVolumeOps';
-import { TimelineVolumeLane, type VolumeLaneObject } from './layout/TimelineVolumeLane';
-import { createVolumeLaneCache } from './timeline/volumeLaneModel';
+import { TimelineVolumeLane } from './layout/TimelineVolumeLane';
 import { FooterDock } from './layout/FooterDock';
 import { resolveOverviewLength } from './timeline/overviewMapping';
 import './EditorView.css';
@@ -428,19 +365,15 @@ import { EditorAppNavigation } from './ui/EditorAppNavigation';
 import { getDesktopShell, postDesktopMessage, respondToEditorFlush, subscribeDesktopHostMessages } from '../lib/desktopBridge';
 import { queueBeatmapEditorIntent } from '../lib/beatmapLinkIntent';
 import { requestOpenTransfer } from './cloud/transferInbox';
-import { applyRemoteOpToBeatmap, buildLiveOpFromEvents } from './live/beatmapSync';
 import { liveDifficultyDisabledReason } from './live/liveDifficulty';
 import { collectHostEmbeddedSamples, LiveViewerAssetStore } from './live/liveViewerAssets';
 import {
   LiveSession,
-  type LiveDifficultyLoadResult,
-  type LiveLocalAssetsInput,
   type LiveSessionCallbacks,
 } from './live/liveSession';
 import { JoinLiveDialog, LiveTopBarControl } from './live/LiveTopBarControl';
 import { LiveChatOverlay } from './live/LiveChatOverlay';
 import { LiveOverviewPins } from './live/LiveOverviewPins';
-import type { LiveMapSnapshot } from './live/protocol';
 import './ui/EditorTheme.css';
 import { useDeviceAdaptation } from '../lib/useDeviceAdaptation';
 import { createFullscreenOrientationController, type FullscreenOrientationController, type ScreenOrientationLockLike } from './input/fullscreenOrientation';
@@ -532,6 +465,8 @@ const NOOP_LIVE_CALLBACKS: LiveSessionCallbacks = {
   onReadOnlyChange: () => {},
   onToast: () => {},
 };
+
+const getStoreLiveRoomCode = () => useStore.getState().liveRoomCode;
 
 function showHistoryConflicts(result: CommandApplyResult, redo = false) {
   if (!result.skippedConflicts) return;
@@ -657,7 +592,6 @@ export default function EditorView() {
     () => midiSampler.getStatus(),
   );
   const [midiOpen, setMidiOpen] = useState(false);
-  const [importingCustomMidiTimbre, setImportingCustomMidiTimbre] = useState(false);
   const [midiTimbreStates, setMidiTimbreStates] = useState<Record<BuiltinMidiTimbreId, MidiTimbreDownloadState>>(
     () => createInitialTimbreStates(),
   );
@@ -986,145 +920,45 @@ export default function EditorView() {
     },
     [midiSampler],
   );
-  const customImportLock = useRef({ busy: false, serial: 0 });
-  useLayoutEffect(() => {
-    const lock = customImportLock.current;
-    return () => {
-      lock.serial++;
-      if (lock.busy) {
-        lock.busy = false;
-        setImportingCustomMidiTimbre(false);
-      }
-    };
-  }, [midiKey]);
-  const handleImportCustomMidiTimbre = useCallback(
-    async (target: CustomTimbreDropTarget, payload: CustomTimbreImportPayload) => {
-      if (midiMeta.loading || midiKey !== midiTrackKey(projectIdRef.current ?? 'scratch', difficultySetRef.current?.currentId ?? 'main')) return;
-      const channelsNow = resolveMidiChannels(midiTrackRef.current);
-      if (target.mode === 'add' && channelsNow.length >= MAX_SYNTH_CHANNELS) {
-        toast.info(`最多支持 ${MAX_SYNTH_CHANNELS} 个合成器，请拖到左侧已有合成器卡片上替换音色`);
-        return;
-      }
-      const channelId = target.mode === 'replace' ? target.channelId : null;
-      const request = beginCustomTimbreImport(customImportLock.current, channelId, () => ({
-        projectId: projectIdRef.current,
-        midiKey: midiTrackKey(projectIdRef.current ?? 'scratch', difficultySetRef.current?.currentId ?? 'main'),
-        channelIds: resolveMidiChannels(midiTrackRef.current).map(ch => ch.id),
-      }));
-      if (!request) return;
-      setImportingCustomMidiTimbre(true);
-      let claim: Awaited<ReturnType<typeof importCustomMidiSample>> | undefined;
-      let applied = false;
-      try {
-        let bytes: Uint8Array;
-        let mime = 'audio/wav';
-        let rawName: string;
-        let source: 'library' | 'local';
-        let entryKeyValue: string | undefined;
-
-        if (payload.kind === 'library') {
-          const url = entryKeyUrl(payload.entryKey);
-          if (!url) throw new Error('无法解析音效库地址');
-          const blob = await getAudioBlob(url, { maxBytes: CUSTOM_MIDI_MAX_BYTES });
-          if (!request.owns()) return;
-          const ab = await blob.arrayBuffer();
-          if (!request.owns()) return;
-          if (ab.byteLength <= 0) throw new Error('音效文件内容为空');
-          if (ab.byteLength > CUSTOM_MIDI_MAX_BYTES) throw new Error('音效文件不能超过 20 MiB');
-          bytes = new Uint8Array(ab);
-          mime = blob.type || mime;
-          rawName = payload.name;
-          source = 'library';
-          entryKeyValue = payload.entryKey;
-        } else {
-          const check = isSupportedCustomAudioFile(payload.file);
-          if (!check.ok) throw new Error(check.reason);
-          const ab = await payload.file.arrayBuffer();
-          if (!request.owns()) return;
-          if (ab.byteLength <= 0) throw new Error('音频文件内容为空');
-          if (ab.byteLength > CUSTOM_MIDI_MAX_BYTES) throw new Error('音频文件不能超过 20 MiB');
-          bytes = new Uint8Array(ab);
-          mime = payload.file.type || mime;
-          rawName = payload.file.name;
-          source = 'local';
-        }
-
-        const decoded = await decodeAudioDataWithFallback(
-          midiSampler.audioContext as unknown as AudioContext,
-          bytes.slice().buffer,
-          { allowSilentEmpty: false },
-        );
-        if (!request.owns()) return;
-        const { rootNote, detectedPitch } = detectRootNoteFromAudioBuffer(decoded);
-        const cleanName = stripAudioExtension(rawName).slice(0, MAX_CUSTOM_SAMPLE_NAME_LEN);
-        claim = await importCustomMidiSample({ id: createCustomSampleId(), bytes, mime, name: cleanName }, new Set());
-        if (!request.owns()) return;
-        const { id } = claim;
-        midiSampler.invalidateCustomSample(id);
-
-        const customSample: MidiCustomSample = {
-          id,
-          name: cleanName,
-          source,
-          ...(entryKeyValue ? { entryKey: entryKeyValue } : {}),
-          rootNote,
-          detectedPitch,
-          mime,
-        };
-
-        setMidiTrack((prev) => {
-          const channels = resolveMidiChannels(prev);
-          if (channelId !== null) {
-            if (!channels.some(ch => ch.id === channelId)) return prev;
-            applied = true;
-            return setSynthChannelCustomSample(prev, channelId, customSample);
-          }
-          if (channels.length >= MAX_SYNTH_CHANNELS) return prev;
-          applied = true;
-          return addCustomSynthChannel(prev, customSample);
-        });
-        if (!applied) return;
-
-        const rootLabel = midiNoteName(rootNote);
-        toast.success(
-          target.mode === 'replace'
-            ? `已替换为自定义音色「${cleanName}」`
-            : `已添加自定义音色「${cleanName}」`,
-          {
-            description:
-              detectedPitch !== null
-                ? `自动识别基准音高 ${rootLabel}，可在顶部「根音」微调`
-                : `未检出明显音高，默认按 ${rootLabel} 移调，可在顶部「根音」校准`,
-          },
-        );
-
-        await midiSampler.preloadCustomSample(customSample);
-        if (!request.owns()) return;
-        const voice = midiSampler.audition(rootNote, 0.8, channelId, customSample);
-        window.setTimeout(() => voice.release(), 220);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (request.owns()) toast.error('导入自定义 MIDI 音色失败', { description: msg });
-      } finally {
-        claim?.release();
-        if (claim?.created && !applied) void pruneUnreferencedCustomMidiSamples(undefined, new Set([claim.id]));
-        if (request.finish()) setImportingCustomMidiTimbre(false);
-      }
-    },
-    [midiKey, midiMeta.loading, midiSampler, setMidiTrack],
-  );
+  const { importingCustomMidiTimbre, handleImportCustomMidiTimbre } = useCustomMidiTimbreImport({
+    midiKey,
+    midiLoading: midiMeta.loading,
+    midiSampler,
+    projectIdRef,
+    difficultySetRef,
+    midiTrackRef,
+    setMidiTrack,
+  });
   /** 多难度选择弹窗（>1 个 .osu 时；null=关闭）。 */
   const [difficultyDialog, setDifficultyDialog] = useState<OszDifficultyDialog | null>(null);
   const [stashedSamples, setStashedSamples] = useState<StashedSampleEntry[]>([]);
   const stashedSamplesRef = useRef<StashedSampleEntry[]>([]);
   const stashSeqRef = useRef(0);
-  const updateStashedSamples = (updater: StashUpdater) => {
+  const updateStashedSamples = useCallback((updater: StashUpdater) => {
     const next = updater(stashedSamplesRef.current);
     stashedSamplesRef.current = next;
     setStashedSamples(next);
-  };
-  const { makeStashCommand, makeUnstashCommand, makeDismissMatchingStashCommand } =
-    createSampleStashCommands(updateStashedSamples, () => String(++stashSeqRef.current));
+  }, []);
+  const nextStashId = useCallback(() => String(++stashSeqRef.current), []);
+  const getStashCommands = useCallback(
+    () => createSampleStashCommands(updateStashedSamples, nextStashId),
+    [nextStashId, updateStashedSamples],
+  );
+  const makeStashCommand = useCallback(
+    (...args: Parameters<ReturnType<typeof createSampleStashCommands>['makeStashCommand']>) =>
+      getStashCommands().makeStashCommand(...args),
+    [getStashCommands],
+  );
+  const makeUnstashCommand = useCallback(
+    (...args: Parameters<ReturnType<typeof createSampleStashCommands>['makeUnstashCommand']>) =>
+      getStashCommands().makeUnstashCommand(...args),
+    [getStashCommands],
+  );
+  const makeDismissMatchingStashCommand = useCallback(
+    (...args: Parameters<ReturnType<typeof createSampleStashCommands>['makeDismissMatchingStashCommand']>) =>
+      getStashCommands().makeDismissMatchingStashCommand(...args),
+    [getStashCommands],
+  );
 
   /** 2026-10-08 拖入音效浮窗（null = 关闭）；dragOverEditor = 拖动音效经过编辑区时的提示遮罩。 */
   const [addSampleDialog, setAddSampleDialog] = useState<AddSampleDialogState | null>(null);
@@ -1420,17 +1254,11 @@ export default function EditorView() {
    * 底栏自动收起）。模型见 layout/panelLayout.ts；拖动中的逐帧位置只在 DockWorkspace 内部，松手才派发到这里。
    */
   const [layout, dispatchLayout] = useReducer(layoutReducer, undefined, initEditorLayout);
-  const layoutRef = useRef(layout);
-  useLayoutEffect(() => {
-    layoutRef.current = layout;
-  }, [layout]);
   /** 显示用布局：引导临时打开的卡片叠加在保存的布局上（不派发、不保存）。 */
   const shownLayout = useMemo(
     () => tutorialPanels.reduce((l, id) => layoutReducer(l, { type: 'open', id }), layout),
     [layout, tutorialPanels],
   );
-  const [compactPanelRequest, setCompactPanelRequest] = useState<{ id: PanelId; serial: number } | null>(null);
-  const revealPanel = (id: PanelId) => setCompactPanelRequest((previous) => ({ id, serial: (previous?.serial ?? 0) + 1 }));
   const [queueMountRequest, setQueueMountRequest] = useState<{ source: BeatmapEditorQueueSource; serial: number; beatmap: EditorBeatmapIdentity | null } | null>(null);
   const [reviewPanelHost, setReviewPanelHost] = useState<HTMLDivElement | null>(null);
   const startPanelDragRef = useRef<((id: PanelId, clientX: number, clientY: number) => void) | null>(null);
@@ -2176,719 +2004,12 @@ export default function EditorView() {
   useEffect(() => {
     liveSessionRef.current = liveSession;
   }, [liveSession]);
-  const liveSnapshot = useSyncExternalStore(liveSession.subscribe, liveSession.getSnapshot);
-  const [liveChatVisible, setLiveChatVisible] = useState(true);
-  const [liveChatFocusReq, setLiveChatFocusReq] = useState(0);
-  const [lastLiveChatRoom, setLastLiveChatRoom] = useState<string | null>(null);
-  if (liveSnapshot.code !== lastLiveChatRoom) {
-    setLastLiveChatRoom(liveSnapshot.code);
-    if (liveSnapshot.code !== null && !liveChatVisible) {
-      setLiveChatVisible(true);
-    }
-  }
-
-  const liveSnapshotSeqRef = useRef(0);
-  const liveEditRevRef = useRef(0);
-  const collectCurrentLiveSnapshotAndAssets = useCallback(async (): Promise<{
-    snapshot: LiveMapSnapshot; assets: LiveLocalAssetsInput;
-    isSameProject: () => boolean; isCurrent: () => boolean;
-  } | null> => {
-    const seq = ++liveSnapshotSeqRef.current;
-    const editRev = liveEditRevRef.current;
-    const projectInstance = localProjectInstanceRef.current;
-    const pid = projectIdRef.current;
-    // replaceData mutates the existing model, so keeping the reference alone is unsafe.
-    const data = structuredClone(beatmap.data);
-    const set = structuredClone(difficultySetRef.current);
-    const currentSet = set ? refreshCurrentEntry(set, data) : null;
-    const sampleMap = { ...sampleMapRef.current };
-    const formatVersion = derived.formatVersion;
-    const rawMirrorOrigin = structuredClone(mirrorOriginRef.current);
-    const isSameProject = () => editorAliveRef.current && localProjectInstanceRef.current === projectInstance &&
-      (pid === null || projectIdRef.current === pid) && difficultySetRef.current?.currentId === set?.currentId;
-    const isLatestCollection = () => isSameProject() && liveSnapshotSeqRef.current === seq;
-    const isCurrent = () => isLatestCollection() && projectIdRef.current === pid && liveEditRevRef.current === editRev;
-    const audioRecord = pid ? await assetStore.loadAudio(pid).catch(() => null) : null;
-    if (!isLatestCollection()) return null;
-    const bgName = data.events.background;
-    const bgRecord = pid ? await resolveStoredBackground(assetStore, pid, bgName) : null;
-    if (!isLatestCollection()) return null;
-    try {
-      await liveSessionRef.current?.waitForPendingHostSamples({ requireComplete: true });
-    } catch (err) {
-      if (!isLatestCollection()) return null;
-      const msg = err instanceof Error ? err.message : '协作音效尚未同步完成';
-      const session = liveSessionRef.current;
-      if (session?.isHost && session.isActive) session.disconnectHostPreservingLocal(msg);
-      else toast.error(msg);
-      return null;
-    }
-    if (!isLatestCollection()) return null;
-    const embeddedSamples = await collectHostEmbeddedSamples(
-      assetStore, pid, liveViewerAssets, isLatestCollection,
-      Object.values(data.sampleFiles ?? {}).flatMap(collectEmbeddedFilenames),
-    );
-    if (!isLatestCollection()) return null;
-    const difficulties: Array<{ id: string; filename: string; blob: Blob }> = [];
-    const backgroundFiles: Array<{ filename: string; blob: Blob }> = [];
-    if (pid && currentSet) {
-      const siblingBgNames = new Set<string>();
-      for (const entry of currentSet.entries) {
-        if (entry.id === currentSet.currentId || entry.mode !== 0) continue;
-        const stored = await assetStore.loadDifficulty(pid, entry.id).catch(() => null);
-        if (!isLatestCollection()) return null;
-        if (!stored || stored.kind !== 'beatmap') continue;
-        difficulties.push({
-          id: entry.id,
-          filename: entry.filename,
-          blob: new Blob([JSON.stringify(stored)], { type: 'application/json' }),
-        });
-        const siblingBg = stored.beatmap.events.background?.trim();
-        if (siblingBg) siblingBgNames.add(siblingBg.toLowerCase());
-      }
-      if (siblingBgNames.size > 0) {
-        const currentBgLower = bgRecord?.filename.toLowerCase() ?? null;
-        const addedBgKeys = new Set<string>();
-        const mainBg = await assetStore.loadBackground(pid).catch(() => null);
-        if (!isLatestCollection()) return null;
-        const extraBgs = await assetStore.listBackgroundFiles(pid).catch(() => []);
-        if (!isLatestCollection()) return null;
-        const allBgRecords = mainBg ? [mainBg, ...extraBgs] : extraBgs;
-        for (const rec of allBgRecords) {
-          const lower = rec.filename.toLowerCase();
-          if (lower === currentBgLower || addedBgKeys.has(lower)) continue;
-          const baseLower = sampleBaseName(lower).toLowerCase();
-          const matched = siblingBgNames.has(lower)
-            || [...siblingBgNames].some((wanted) => sampleBaseName(wanted).toLowerCase() === baseLower);
-          if (!matched) continue;
-          addedBgKeys.add(lower);
-          backgroundFiles.push({ filename: rec.filename, blob: rec.blob });
-        }
-      }
-    }
-    const snapshot: LiveMapSnapshot = {
-      mapId: `map_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-      rev: 0,
-      formatVersion,
-      beatmap: data,
-      sampleMap,
-      setId: pid,
-      difficultySet: currentSet,
-      assets: { audio: null, background: null, embeddedSamples: {} },
-    };
-    const mirrorOrigin = rawMirrorOrigin && pid && rawMirrorOrigin.projectId === pid
-      ? rawMirrorOrigin
-      : null;
-    const metadataSetId = data.metadata.beatmapSetId;
-    const mirrorSetId = mirrorOrigin?.setId
-      ?? (Number.isSafeInteger(metadataSetId) && metadataSetId > 0 ? metadataSetId : null);
-    return {
-      isSameProject,
-      isCurrent,
-      snapshot,
-      assets: {
-        audio: audioRecord ? { filename: audioRecord.filename, blob: audioRecord.blob } : null,
-        background: bgRecord ? { filename: bgRecord.filename, blob: bgRecord.blob } : null,
-        embeddedSamples,
-        ...(difficulties.length > 0 ? { difficulties } : {}),
-        ...(backgroundFiles.length > 0 ? { backgroundFiles } : {}),
-        ...(mirrorSetId
-          ? {
-              mirrorSetId,
-              mirrorVerified: Boolean(mirrorOrigin),
-              mirrorSampleNames: mirrorOrigin ? new Set(mirrorOrigin.sampleNames) : null,
-            }
-          : {}),
-      },
-    };
-  }, [assetStore, beatmap, derived, liveViewerAssets]);
-
-  const finalizeLiveExit = async () => {
-    const viewer = liveViewerMapRef.current;
-    // Keep fallback reads enabled even if the local store fails or Ctrl+S races this handoff.
-    if (viewer) viewerFallbackRef.current = true;
-    releaseLiveProject();
-    setLiveRoomCode(null);
-    if (viewer) {
-      const pid = ensureProjectId();
-      liveViewerMapRef.current = false;
-      setIsLiveViewerMap(false);
-      liveDiffSwitchSeqRef.current++;
-      setLiveDiffLoadingId(null);
-      setDifficultySet(null);
-      history.markUnsaved();
-      setDirty(true);
-      autosaveRef.current?.trigger();
-      try {
-        await liveViewerAssets.persistToAssetStore(assetStore, pid);
-        if (projectIdRef.current === pid && !liveViewerMapRef.current) viewerFallbackRef.current = false;
-      } catch {
-        toast.error('直播资源暂存失败，已保留内存副本，请重新保存');
-      }
-    } else if (history.dirty) {
-      autosaveRef.current?.trigger();
-    }
-  };
-
-  const applyLiveDifficultyResult = (
-    result: Extract<LiveDifficultyLoadResult, { ok: true }>,
-    opts?: { preserveTime?: boolean },
-  ) => {
-    resetForLiveProject();
-    extraFilesRef.current = [];
-    const seq = ++liveDiffSwitchSeqRef.current;
-    const prevTime = clock.currentTime;
-    const prevBg = beatmap.data.events.background?.trim().toLowerCase() ?? null;
-    const nextBg = result.beatmap.events.background?.trim().toLowerCase() ?? null;
-    applyingRemoteLiveRef.current = true;
-    try {
-      if (clock.isPlaying) player.pause();
-      derived.setFormatVersion(result.formatVersion);
-      beatmap.replaceData(structuredClone(result.beatmap));
-      prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
-      sampleMapRef.current = { ...result.sampleMap };
-      history.clear();
-      stashedSamplesRef.current = [];
-      setStashedSamples([]);
-      selection.clear();
-      setDirty(false);
-      setDivisor(beatmap.data.editor.beatDivisor);
-      syncDistanceSpacingFromBeatmap(beatmap.data.editor.distanceSpacing);
-      viewport.loadTimelineZoom(beatmap.data.editor);
-      setZoom(visibleMsToZoom(viewport.visibleDuration));
-      setTimingMarks(NO_TIMING_MARKS);
-      setArmedSampleIndexSync(null);
-      setDifficultySet(result.difficultySet ? structuredClone(result.difficultySet) : null);
-      if (opts?.preserveTime !== false) {
-        const nextTime = clampSeekTime(prevTime, Math.max(derived.maxEndTime, player.durationMs));
-        clock.seek(nextTime);
-        viewport.followTime(clock.currentTime);
-        lastShownTimeRef.current = clock.currentTime;
-        setTime(clock.currentTime);
-      }
-    } finally {
-      applyingRemoteLiveRef.current = false;
-    }
-
-    if (nextBg !== prevBg || (nextBg && !bgUrlRef.current)) {
-      if (!nextBg || !result.backgroundRef) {
-        liveViewerAssets.setBackground(null, null);
-        setBackgroundBlob(null);
-      } else {
-        const targetBgName = result.beatmap.events.background || result.backgroundRef.filename;
-        void liveSession.fetchRemoteBackgroundBlob(result.backgroundRef).then((blob) => {
-          if (!editorAliveRef.current || liveDiffSwitchSeqRef.current !== seq) return;
-          liveViewerAssets.setBackground(targetBgName, blob);
-          setBackgroundBlob(blob);
-        });
-      }
-    }
-  };
-
-  const returnToHostLiveDifficulty = (preserveTime = true) => {
-    const result = liveSession.returnToHostDifficultySync();
-    if (!result.ok) {
-      if (!result.cancelled && result.reason) toast.error(result.reason);
-      return;
-    }
-    applyLiveDifficultyResult(result, { preserveTime });
-    const version = difficultyDisplayName(result.beatmap.metadata.version);
-    setNotice(`已切回主播当前难度：${version}`);
-    toast.success(`已切回主播当前难度：${version}`);
-  };
-
-  const doSwitchLiveDifficulty = async (targetId: string) => {
-    if (!liveViewerMapRef.current) return;
-    const pid = projectIdRef.current, instance = localProjectInstanceRef.current;
-    const { code, self } = liveSession.getSnapshot();
-    const mapId = liveSession.mapId;
-    const seq = ++liveDiffSwitchSeqRef.current;
-    const current = () => {
-      const ui = liveSession.getSnapshot();
-      return editorAliveRef.current && liveDiffSwitchSeqRef.current === seq &&
-        localProjectInstanceRef.current === instance && projectIdRef.current === pid &&
-        liveSessionRef.current === liveSession && liveSession.isActive && liveViewerMapRef.current &&
-        !liveSession.isHost && ui.phase === 'connected' && !!code && ui.code === code &&
-        !!self && ui.self?.clientId === self.clientId && !!mapId && liveSession.mapId === mapId;
-    };
-    if (!current()) return;
-    // 同房间断线又重连也属于另一次会话，不能仅比较下载前后的房间号。
-    let stale = false;
-    const unsubscribe = liveSession.subscribe(() => { if (!current()) stale = true; });
-    setLiveDiffLoadingId(targetId);
-    try {
-      const result = await liveSession.loadRemoteDifficulty(targetId, () => !stale && current());
-      if (stale || !current()) return;
-      if (!result.ok) {
-        if (!result.cancelled && result.reason) {
-          toast.error(result.reason);
-          setNotice(`切换难度失败：${result.reason}`);
-        }
-        return;
-      }
-      setLiveDiffLoadingId(null);
-      applyLiveDifficultyResult(result, { preserveTime: true });
-      const version = difficultyDisplayName(result.beatmap.metadata.version);
-      const tip = result.isHostDifficulty
-        ? `已切回主播当前难度：${version}`
-        : `正在查看其他难度（只读）：${version}`;
-      setNotice(tip);
-      toast.success(tip);
-    } finally {
-      unsubscribe();
-      if (editorAliveRef.current && liveDiffSwitchSeqRef.current === seq) {
-        setLiveDiffLoadingId((cur) => (cur === targetId ? null : cur));
-      }
-    }
-  };
-
-  useLayoutEffect(() => {
-    const syncChangedBackground = (previousBg: string | undefined) => {
-      const nextBg = beatmap.data.events.background;
-      if (nextBg !== previousBg) {
-        liveViewerAssets.setBackground(null, null);
-        if (!nextBg) {
-          setBackgroundBlob(null);
-        } else {
-          const expectedMap = liveSession.mapId;
-          void liveSession
-            .fetchRemoteBackgroundBlob(liveSession.resolveRemoteBackgroundRefForFilename(nextBg, false))
-            .then((blob) => {
-              if (editorAliveRef.current && liveSession.mapId === expectedMap && beatmap.data.events.background === nextBg) {
-                liveViewerAssets.setBackground(nextBg, blob);
-                setBackgroundBlob(blob);
-              }
-            })
-            .catch(() => {});
-        }
-      }
-    };
-    liveCallbacksRef.current = {
-    onRoomClosed: finalizeLiveExit,
-    onHostRejoin: async (snapshot, context) => {
-      if (!editorAliveRef.current || !context.isCurrent()) return false;
-      const accepted = await restoreLiveHostCopy(snapshot, context, (apply) => {
-        applyingRemoteLiveRef.current = true;
-        try {
-          endVolumeDragsRef.current?.();
-          cancelPlayfieldGestureRef.current?.();
-          cancelTimelineGestureRef.current?.();
-          remoteAudioSeqRef.current++;
-          apply();
-          liveViewerMapRef.current = false;
-          setIsLiveViewerMap(false);
-          viewerFallbackRef.current = false;
-          mirrorOriginRef.current = null;
-          prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
-        } finally {
-          applyingRemoteLiveRef.current = false;
-        }
-      });
-      return accepted && editorAliveRef.current && context.isCurrent();
-    },
-    onReconciledBeatmap: (data, conflictKeys) => {
-      // This is still the same local project (especially for the host). Keep its files,
-      // native save binding, media, difficulty selection and playhead in place.
-      const previousBg = beatmap.data.events.background;
-      applyingRemoteLiveRef.current = true;
-      try {
-        beatmap.replaceData({
-          ...data,
-          // Editor viewport settings, non-background events and raw file data never travel as ops.
-          editor: { ...beatmap.data.editor, bookmarks: data.editor.bookmarks },
-          events: { ...beatmap.data.events, background: data.events.background },
-          sampleGroupNames: beatmap.data.sampleGroupNames ? { ...beatmap.data.sampleGroupNames } : undefined,
-          pinnedSampleIndices: beatmap.data.pinnedSampleIndices ? [...beatmap.data.pinnedSampleIndices] : undefined,
-          raw: beatmap.data.raw,
-        }, { preserveTimingHistory: true });
-        prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
-        syncChangedBackground(previousBg);
-        selection.clear();
-        if (conflictKeys) history.invalidateConflictingCommands(conflictKeys);
-        else history.discardReplacedModelCommands();
-      } finally {
-        applyingRemoteLiveRef.current = false;
-      }
-    },
-    onRemoteMapSnapshot: (snapshot, opts) => {
-      resetForLiveProject();
-      viewerFallbackRef.current = false;
-      liveSessionRef.current?.clearIncompleteHostSamples();
-      localProjectInstanceRef.current++;
-      if (!opts?.preserveAudio) remoteAudioSeqRef.current++;
-      liveDiffSwitchSeqRef.current++;
-      liveViewerMapRef.current = true;
-      setIsLiveViewerMap(true);
-      setLiveDiffLoadingId(null);
-      const prevTime = clock.currentTime;
-      applyingRemoteLiveRef.current = true;
-      try {
-        endVolumeDragsRef.current();
-        cancelPlayfieldGestureRef.current?.();
-        cancelTimelineGestureRef.current?.();
-        derived.setFormatVersion(snapshot.formatVersion);
-        beatmap.replaceData(structuredClone(snapshot.beatmap));
-        prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
-        sampleMapRef.current = { ...(snapshot.sampleMap ?? {}) };
-        extraFilesRef.current = [];
-        liveViewerAssets.resetForSnapshot(opts);
-        history.clear();
-        stashedSamplesRef.current = [];
-        setStashedSamples([]);
-        selection.clear();
-        setDirty(false);
-        setDivisor(beatmap.data.editor.beatDivisor);
-        syncDistanceSpacingFromBeatmap(beatmap.data.editor.distanceSpacing);
-        viewport.loadTimelineZoom(beatmap.data.editor);
-        setZoom(visibleMsToZoom(viewport.visibleDuration));
-        if (!opts?.preserveAudio) {
-          player.unload();
-          setTrackName(snapshot.assets?.audio?.filename ?? snapshot.beatmap.general.audioFilename ?? null);
-        }
-        if (!opts?.preserveBackground) {
-          setBackgroundBlob(null);
-        }
-        if (!opts?.preserveEmbeddedSamples) {
-          clearEmbeddedSamples();
-        }
-        setTimingMarks(NO_TIMING_MARKS);
-        setArmedSampleIndexSync(null);
-        setDifficultySet(snapshot.difficultySet ? structuredClone(snapshot.difficultySet) : null);
-        if (opts?.preserveTime) {
-          const nextTime = clampSeekTime(prevTime, Math.max(derived.maxEndTime, player.durationMs));
-          clock.seek(nextTime);
-          viewport.followTime(clock.currentTime);
-          lastShownTimeRef.current = clock.currentTime;
-          setTime(clock.currentTime);
-        }
-      } finally {
-        applyingRemoteLiveRef.current = false;
-      }
-    },
-    onRemoteDifficultySetUpdate: (nextSet) => {
-      setDifficultySet(structuredClone(nextSet));
-    },
-    onReturnToHostDifficulty: () => {
-      returnToHostLiveDifficulty(true);
-    },
-    onRemoteOp: (op, _actorId, _rev, timingSlots) => {
-      const previousBg = beatmap.data.events.background;
-      applyingRemoteLiveRef.current = true;
-      try {
-        applyRemoteOpToBeatmap(beatmap, op);
-        if (timingSlots?.size) history.invalidateConflictingCommands(timingSlots);
-        else history.markUnsaved();
-        setDirty(true);
-        prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
-        syncChangedBackground(previousBg);
-      } finally {
-        applyingRemoteLiveRef.current = false;
-      }
-    },
-    onRemoteAudio: (filename, bytes) => {
-      const audioSeq = ++remoteAudioSeqRef.current;
-      const expectedMapId = liveSession.mapId;
-      liveViewerAssets.setAudio(filename, bytes);
-      void player.prepareAudio(bytes).then((buffer) => {
-        if (!editorAliveRef.current || remoteAudioSeqRef.current !== audioSeq || liveSession.mapId !== expectedMapId) return;
-        markAudioReplaced();
-        player.loadBuffer(buffer);
-        setTrackName(filename);
-        const followId = liveSession.getSnapshot().followClientId;
-        if (followId) {
-          const target = liveSession.overlay.cursors.get(followId);
-          if (target) liveCallbacksRef.current.onFollowPlaybackSync(target.timeMs, target.isPlaying, target.rate);
-        }
-      }).catch(() => {});
-    },
-    onRemoteBackground: (blob) => {
-      liveViewerAssets.setBackground(beatmap.data.events.background, blob);
-      setBackgroundBlob(blob);
-    },
-    onRejectedEmbeddedSample: (filename, rejectedSha256) => {
-      const entry = optimisticEmbeddedEditsRef.current.get(samplePathKey(filename));
-      if (!entry || entry.projectId !== projectIdRef.current ||
-          (rejectedSha256 && entry.sha256 !== rejectedSha256) ||
-          assetStore.embeddedVersion(entry.projectId, entry.filename) !== entry.version) return;
-      entry.rollback();
-    },
-    onRemoteEmbeddedSample: async (filename, blob, current = () => true) => {
-      if (!current()) return;
-      const session = liveSessionRef.current;
-      const isHostSession = Boolean(!liveViewerMapRef.current && session?.isHost && session?.isActive);
-      if (!liveViewerMapRef.current && !isHostSession) return;
-      const pid = projectIdRef.current;
-      const expectedProjectInstance = localProjectInstanceRef.current;
-      const sameProject = () => current() && projectIdRef.current === pid &&
-        localProjectInstanceRef.current === expectedProjectInstance;
-      const key = samplePathKey(filename);
-      const matches = (name: string) => samplePathKey(name) === key;
-      let canonical = embeddedNamesRef.current.find(matches);
-      let canPersist = true;
-      if (!canonical && isHostSession && pid) {
-        // IndexedDB keys preserve case even when the live binding uses a different spelling.
-        const names = await assetStore.listEmbeddedSamples(pid).catch(() => null);
-        if (!sameProject() || !session?.isActive || !session.isHost || liveViewerMapRef.current) return;
-        canonical = names?.find(matches) ?? embeddedNamesRef.current.find(matches);
-        canPersist = names !== null || canonical !== undefined;
-      }
-      const name = canonical ?? filename;
-      optimisticEmbeddedEditsRef.current.delete(key);
-      liveViewerAssets.setEmbeddedSample(name, blob);
-      addEmbeddedSample(name, blob);
-      if (isHostSession && sameProject()) {
-        // A save may already have captured the sample binding without its bytes.
-        history.markUnsaved();
-        setDirty(true);
-        if (pid && canPersist) {
-          // Keep failed writes available for export and retry on explicit save.
-          return assetStore.saveEmbeddedSample(pid, name, blob).then(() => {
-            if (sameProject()) liveViewerAssets.deleteEmbeddedSample(name, blob);
-          }).catch(() => {});
-        }
-      }
-    },
-    onFollowPlaybackSync: (timeMs, isPlaying, nextRate) => {
-      syncingFollowRef.current = true;
-      try {
-        const safeRate = Math.max(0.25, Math.min(2, nextRate || 1));
-        const rateChanged = Math.abs(player.playbackRate - safeRate) > 0.001;
-        if (rateChanged) {
-          clock.setRate(safeRate);
-          setRateState(safeRate);
-        }
-        const target = clampSeekTime(timeMs, Math.max(derived.maxEndTime, player.durationMs));
-        const now = performance.now();
-        if (isPlaying) {
-          if (!clock.isPlaying) {
-            clock.seek(target);
-            lastFollowSeekAtRef.current = now;
-            player.play();
-          } else {
-            // 平滑优先：直连 300ms / WS 回退 450ms 容差 + 600ms 冷却，避免抖动引发连续硬 seek 卡顿。
-            const driftThreshold = liveSession.isFollowingOverRtc() ? 300 : 450;
-            const cooldownPassed = rateChanged || now - lastFollowSeekAtRef.current >= 600;
-            if (cooldownPassed && Math.abs(clock.currentTime - target) > driftThreshold) {
-              clock.seek(target);
-              lastFollowSeekAtRef.current = now;
-            }
-          }
-          if (player.audioContext?.state === 'suspended') {
-            return false;
-          }
-        } else {
-          if (clock.isPlaying) {
-            clock.pause();
-            lastFollowSeekAtRef.current = 0;
-          }
-          if (Math.abs(clock.currentTime - target) > 8) {
-            clock.seek(target);
-            viewport.followTime(clock.currentTime);
-            // 暂停快速拖动时按帧合并 React setTime，避免单帧多次整页重渲染。
-            if (followTimeRafRef.current === null) {
-              followTimeRafRef.current = requestAnimationFrame(() => {
-                followTimeRafRef.current = null;
-                if (!editorAliveRef.current) return;
-                lastShownTimeRef.current = clock.currentTime;
-                setTime(clock.currentTime);
-              });
-            }
-          }
-        }
-        return true;
-      } finally {
-        syncingFollowRef.current = false;
-      }
-    },
-    onReadOnlyChange: (readOnly) => {
-      history.setReadOnly(readOnly, 'live');
-      if (readOnly || history.readOnly) {
-        endVolumeDragsRef.current();
-        cancelPlayfieldGestureRef.current?.();
-        cancelTimelineGestureRef.current?.();
-        placement.cancel();
-        if (placement.editMode === 'objects') setEditMode('sound');
-      }
-    },
-    onToast: (kind, message) => {
-      if (kind === 'error') toast.error(message);
-      else if (kind === 'warning') toast.warning(message);
-      else if (kind === 'success') toast.success(message);
-      else toast.info(message);
-    },
-    };
-    liveSession.setCallbacks(liveCallbacksRef.current);
-  });
-
-  // 本地谱面变更 → 权威协同原子操作（replaceData 整图替换时改为触发主播切图快照同步）。
-  const mapSwitchTimer = useRef<number | null>(null);
-  const syncLiveHostIfNeeded = useCallback(function schedule() {
-    const session = liveSessionRef.current;
-    if (!session?.isHost || !session.isActive) return;
-    const { code, self } = session.getSnapshot();
-    const clientId = self?.clientId;
-    const seq = ++liveSnapshotSeqRef.current;
-    const active = () => editorAliveRef.current && liveSessionRef.current === session &&
-      session.isHost && session.isActive && session.getSnapshot().code === code &&
-      session.getSnapshot().self?.clientId === clientId;
-    if (mapSwitchTimer.current !== null) window.clearTimeout(mapSwitchTimer.current);
-    mapSwitchTimer.current = window.setTimeout(async () => {
-      mapSwitchTimer.current = null;
-      if (!active() || seq !== liveSnapshotSeqRef.current) return;
-      const instance = localProjectInstanceRef.current;
-      const promoted = await promoteLiveRef.current().catch((err: unknown) => ({
-        ok: false as const, reason: err instanceof Error ? err.message : String(err),
-      }));
-      if (!active() || instance !== localProjectInstanceRef.current || seq !== liveSnapshotSeqRef.current) return;
-      if (!promoted.ok) {
-        // beginHostMapSwitch 已暂停发送旧图操作。断开只清理连接，还要释放本机直播绑定。
-        session.disconnectHostPreservingLocal('直播切图失败，已断开协作并保留本地工程：' + promoted.reason);
-        return;
-      }
-      const result = await collectCurrentLiveSnapshotAndAssets();
-      if (!result?.isSameProject() || !active()) return;
-      if (!result.isCurrent()) {
-        schedule();
-        return;
-      }
-      session.syncHostMapSwitch(result.snapshot, result.assets, result.isCurrent, {
-        isSameProject: result.isSameProject, refresh: schedule,
-      });
-    }, 80);
-  }, [collectCurrentLiveSnapshotAndAssets, promoteLiveRef]);
-
-  useEffect(() => {
-    let suppressingReplace = false;
-    const unsub = beatmap.subscribeChanges((events) => {
-      if (events.some((e) => e.type === 'objects-removed' && e.objects.length === 0)) {
-        // Invalidate immediately, including the debounce window before the next collection.
-        liveSnapshotSeqRef.current++;
-        suppressingReplace = true;
-        queueMicrotask(() => {
-          suppressingReplace = false;
-          prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
-        });
-        if (!applyingRemoteLiveRef.current && liveSession.isHost) {
-          liveSession.beginHostMapSwitch();
-          syncLiveHostIfNeeded();
-        }
-        return;
-      }
-      liveEditRevRef.current++;
-      if (suppressingReplace || applyingRemoteLiveRef.current) {
-        prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
-        return;
-      }
-      if (!liveSession.isActive || !liveSession.canEdit) {
-        prevSampleFilesRef.current = structuredClone(beatmap.data.sampleFiles);
-        return;
-      }
-      const { op, nextSampleFiles } = buildLiveOpFromEvents(
-        events,
-        beatmap,
-        prevSampleFilesRef.current,
-        (filename) => liveSession.resolveUploadedAsset(filename),
-      );
-      prevSampleFilesRef.current = nextSampleFiles;
-      if (op) liveSession.sendLocalOp(op);
-    });
-    return () => {
-      unsub();
-      if (mapSwitchTimer.current !== null) window.clearTimeout(mapSwitchTimer.current);
-    };
-  }, [beatmap, liveSession, syncLiveHostIfNeeded]);
-
-  // Direct entry and short links must pass the same unsaved-project guard.
-  const joiningRef = useRef<string | null>(null);
-  const requestLiveJoin = useCallback((code: string, fromRoute = false) => {
-    if (joiningRef.current === code) return;
-    const proceed = () => {
-      joiningRef.current = code;
-      setLiveRoomCode(code);
-      void liveSession.joinRoom(code).then(ok => {
-        if (!ok && useStore.getState().liveRoomCode === code) setLiveRoomCode(null);
-      }).finally(() => {
-        if (joiningRef.current === code) joiningRef.current = null;
-      });
-    };
-    if (history.dirty && !liveViewerMapRef.current &&
-        (beatmap.objects.length > 0 || beatmap.data.timingPoints.length > 0)) {
-      if (fromRoute) setLiveRoomCode(null);
-      setLeavePrompt({ action: 'join-live', proceed });
-      return;
-    }
-    proceed();
-  }, [beatmap, history, liveSession, setLiveRoomCode]);
-  useEffect(() => {
-    if (!cacheReady || !liveRoomCode) return;
-    if (liveSession.getSnapshot().code === liveRoomCode && liveSession.isActive) return;
-    if (useStore.getState().liveRoomCode === liveRoomCode) requestLiveJoin(liveRoomCode, true);
-  }, [cacheReady, liveRoomCode, liveSession, requestLiveJoin]);
-
-  // 画笔模式时在游玩区切换十字准星光标。
-  useEffect(() => {
-    const host = playfieldHostRef.current;
-    if (!host) return;
-    host.classList.toggle('live-pen-cursor', liveSnapshot.penActive);
-  }, [liveSnapshot.penActive]);
-
-  // 退出编辑器视图时自动结束/退出直播。
-  useEffect(() => () => {
-    if (liveSession.isActive) void liveSession.stop();
-  }, [liveSession]);
-
-  const startLiveBroadcast = useCallback(async () => {
-    const session = liveSessionRef.current;
-    if (!session) return;
-    if (!cloudUserId) {
-      toast.info('请先登录 osu! 账号后再开启直播');
-      return;
-    }
-    // A local host may still have unpersisted samples from the previous broadcast.
-    resetLiveViewerState(liveViewerMapRef.current);
-    const promoted = await promoteLiveRef.current();
-    if (!promoted.ok) { toast.error('未能开启直播：' + promoted.reason); return; }
-    let result = await collectCurrentLiveSnapshotAndAssets();
-    for (let retry = 0; retry < 2 && result?.isSameProject() && !result.isCurrent(); retry++) {
-      result = await collectCurrentLiveSnapshotAndAssets();
-    }
-    if (!result?.isSameProject()) return;
-    // If edits continue, create the room once. The welcome guard refreshes before sending.
-    const { snapshot, assets, isCurrent, isSameProject } = result;
-    const title = snapshot.beatmap.metadata.title
-      ? `${snapshot.beatmap.metadata.artist} - ${snapshot.beatmap.metadata.title} [${snapshot.beatmap.metadata.version}]`
-      : undefined;
-    const shareUrl = await session.startHosting(snapshot, assets, title, isCurrent, {
-      isSameProject, refresh: syncLiveHostIfNeeded,
-    });
-    if (!shareUrl || !isSameProject()) return;
-    const code = session.getSnapshot().code;
-    if (code) setLiveRoomCode(code);
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      toast.success(`已开启直播，短链已复制：${shareUrl}`);
-    } catch {
-      toast.success(`已开启直播：${shareUrl}`);
-    }
-  }, [cloudUserId, promoteLiveRef, collectCurrentLiveSnapshotAndAssets, setLiveRoomCode, resetLiveViewerState, syncLiveHostIfNeeded]);
-
-  const toggleLiveBroadcast = () => {
-    const session = liveSessionRef.current;
-    if (!session) return;
-    if (session.isHost) {
-      void session.stop().then(() => {
-        void finalizeLiveExit();
-        toast.info('直播已结束');
-      });
-      return;
-    }
-    if (session.isActive) {
-      toast.info('你当前正在观看其他直播，请先退出当前直播间');
-      return;
-    }
-    void startLiveBroadcast();
-  };
-
+  const [armedSampleIndex, setArmedSampleIndex] = useState<number | null>(null);
+  const armedSampleIndexRef = useRef<number | null>(null);
+  const setArmedSampleIndexSync = useCallback((next: number | null) => {
+    armedSampleIndexRef.current = next;
+    setArmedSampleIndex(next);
+  }, []);
   const ensureProjectId = useCallback(() => {
     if (!projectIdRef.current) {
       const now = Date.now();
@@ -2898,6 +2019,95 @@ export default function EditorView() {
     }
     return projectIdRef.current;
   }, []);
+
+  const {
+    liveSnapshot,
+    liveChatVisible,
+    setLiveChatVisible,
+    liveChatFocusReq,
+    setLiveChatFocusReq,
+    liveSnapshotSeqRef,
+    finalizeLiveExit,
+    returnToHostLiveDifficulty,
+    doSwitchLiveDifficulty,
+    syncLiveHostIfNeeded,
+    requestLiveJoin,
+    toggleLiveBroadcast,
+  } = useLiveSessionSync({
+    liveSession,
+    liveSessionRef,
+    liveCallbacksRef,
+    liveViewerAssets,
+    assetStore,
+    beatmap,
+    derived,
+    selection,
+    history,
+    viewport,
+    clock,
+    player,
+    placement,
+    setEditMode,
+    editorAliveRef,
+    localProjectInstanceRef,
+    projectIdRef,
+    difficultySetRef,
+    setDifficultySet,
+    sampleMapRef,
+    mirrorOriginRef,
+    liveViewerMapRef,
+    setIsLiveViewerMap,
+    viewerFallbackRef,
+    liveDiffSwitchSeqRef,
+    setLiveDiffLoadingId,
+    autosaveRef,
+    extraFilesRef,
+    applyingRemoteLiveRef,
+    prevSampleFilesRef,
+    stashedSamplesRef,
+    setStashedSamples,
+    setDirty,
+    setDivisor,
+    syncDistanceSpacingFromBeatmap,
+    setZoom,
+    setTimingMarks,
+    setArmedSampleIndexSync,
+    lastShownTimeRef,
+    setTime,
+    bgUrlRef,
+    setBackgroundBlob,
+    setNotice,
+    endVolumeDragsRef,
+    cancelPlayfieldGestureRef,
+    cancelTimelineGestureRef,
+    remoteAudioSeqRef,
+    setTrackName,
+    clearEmbeddedSamples,
+    optimisticEmbeddedEditsRef,
+    embeddedNamesRef,
+    addEmbeddedSample,
+    syncingFollowRef,
+    setRateState,
+    lastFollowSeekAtRef,
+    followTimeRafRef,
+    promoteLiveRef,
+    setLeavePrompt,
+    cacheReady,
+    liveRoomCode,
+    setLiveRoomCode,
+    getStoreLiveRoomCode,
+    playfieldHostRef,
+    cloudUserId,
+    ensureProjectId,
+    resetLiveViewerState,
+    resetForLiveProject,
+    releaseLiveProject,
+    restoreLiveHostCopy,
+    resolveStoredBackground,
+    collectHostEmbeddedSamples,
+    onRemoteAudioPrepared: markAudioReplaced,
+    treatInterruptedAudioContextAsBlocked: false,
+  });
 
   useEffect(() => {
     if (!beatmapFilesOpen) return;
@@ -2939,361 +2149,71 @@ export default function EditorView() {
     liveViewerAssets,
   ]);
 
-  useEffect(() => {
-    if (!songSetupDialog.open) return;
-    let cancelled = false;
-    const pid = projectIdRef.current;
-    const createdUrls: string[] = [];
-    void (async () => {
-      const seen = new Set<string>();
-      const list: string[] = [];
-      const previews: Record<string, string> = {};
-      const addChoice = (name: string | undefined) => {
-        const trimmed = name?.trim() ?? '';
-        if (!trimmed || !isPreviewableImageFilename(trimmed)) return;
-        const lower = trimmed.toLowerCase();
-        if (seen.has(lower)) return;
-        seen.add(lower);
-        list.push(trimmed);
-      };
-      const registerPreview = (name: string | undefined, blob: Blob | null | undefined) => {
-        const lower = name?.trim().toLowerCase() ?? '';
-        if (!lower || !blob || previews[lower]) return;
-        const url = URL.createObjectURL(blob);
-        createdUrls.push(url);
-        previews[lower] = url;
-      };
-      addChoice(beatmap.data.events.background);
-      for (const extra of extraFilesRef.current) addChoice(extra);
-      if (pid && !liveViewerMapRef.current) {
-        const mainBg = await assetStore.loadBackground(pid).catch(() => null);
-        addChoice(mainBg?.filename);
-        registerPreview(mainBg?.filename, mainBg?.blob);
-        const extraBgs = await assetStore.listBackgroundFiles(pid).catch(() => []);
-        for (const bg of extraBgs) {
-          addChoice(bg.filename);
-          registerPreview(bg.filename, bg.blob);
-        }
-        for (const name of list) {
-          if (previews[name.toLowerCase()]) continue;
-          const extraBlob = await assetStore.loadExtraFile(pid, name).catch(() => null);
-          registerPreview(name, extraBlob);
-        }
-      } else if (beatmap.data.events.background) {
-        registerPreview(beatmap.data.events.background, liveViewerAssets.getBackground()?.blob ?? null);
-      }
-      if (bgUrl && beatmap.data.events.background) {
-        const curLower = beatmap.data.events.background.trim().toLowerCase();
-        if (curLower && !previews[curLower]) previews[curLower] = bgUrl;
-      }
-      if (cancelled || !editorAliveRef.current || projectIdRef.current !== pid) {
-        for (const url of createdUrls) URL.revokeObjectURL(url);
-        return;
-      }
-      setSongSetupImageChoices(list);
-      setSongSetupImagePreviews(previews);
-    })();
-    return () => {
-      cancelled = true;
-      for (const url of createdUrls) URL.revokeObjectURL(url);
-    };
-  }, [songSetupDialog.open, beatmap.data.events.background, currentProjectId, assetStore, bgUrl, liveViewerAssets]);
+  const { handleSubmitSongSetup } = useSongSetupOps({
+    songSetupDialog,
+    beatmap,
+    currentProjectId,
+    projectIdRef,
+    extraFilesRef,
+    liveViewerMapRef,
+    editorAliveRef,
+    liveReadOnlyRef,
+    liveReadOnlyMessage,
+    assetStore,
+    liveViewerAssets,
+    bgUrl,
+    isPreviewableImageFilename,
+    setSongSetupImageChoices,
+    setSongSetupImagePreviews,
+    doCreateDifficulty,
+    doApplySongSetup,
+    bumpBeatmapFiles,
+    syncLiveHostIfNeeded,
+  });
 
-  const handleSubmitSongSetup = async (
-    draft: SongSetupDraft,
-    createMode: CreateDifficultyMode,
-  ): Promise<{ ok: true } | { ok: false; error: string; field?: SongSetupErrorField }> => {
-    if (liveReadOnlyRef.current) return { ok: false, error: liveReadOnlyMessage() };
-    const res =
-      songSetupDialog.mode === 'create'
-        ? await doCreateDifficulty(draft, createMode)
-        : await doApplySongSetup(draft);
-    if (!res.ok) return res;
-    bumpBeatmapFiles();
-    syncLiveHostIfNeeded();
-    return { ok: true };
-  };
-
-  const handleAddBeatmapFiles = async (
-    files: File[],
-  ): Promise<{ added: number; skipped: string[]; error?: string }> => {
-    if (liveReadOnlyRef.current) return { added: 0, skipped: [], error: liveReadOnlyMessage() };
-    if (files.length === 0) return { added: 0, skipped: [] };
-    if (files.length > MAX_BATCH_ADD_FILES) {
-      return { added: 0, skipped: [], error: `一次最多添加 ${MAX_BATCH_ADD_FILES} 个文件` };
-    }
-    const pid = ensureProjectId();
-    const mainAudioLower = (trackName ?? beatmap.data.general.audioFilename ?? '').trim().toLowerCase();
-    const skipped: string[] = [];
-    let added = 0;
-
-    for (const file of files) {
-      const checked = sanitizeUploadedBeatmapFilename(file.name);
-      if (!checked.ok) {
-        skipped.push(`${file.name}（${checked.reason}）`);
-        continue;
-      }
-      if (file.size <= 0 || file.size > MAX_SINGLE_ASSET_BYTES) {
-        skipped.push(`${file.name}（文件为空或超过 ${Math.round(MAX_SINGLE_ASSET_BYTES / (1024 * 1024))}MB 限制）`);
-        continue;
-      }
-      try {
-        if (checked.kind === 'sample') {
-          if (mainAudioLower && checked.filename.toLowerCase() === mainAudioLower) {
-            skipped.push(`${file.name}（与主音轨同名，如需更换请使用「替换主音轨」）`);
-            continue;
-          }
-          await liveViewerAssets.writeLocalSample(assetStore, pid, checked.filename, file);
-          if (!editorAliveRef.current || projectIdRef.current !== pid) return { added, skipped };
-          // A file upload may use different casing and leave the old IndexedDB key's version unchanged.
-          optimisticEmbeddedEditsRef.current.delete(samplePathKey(checked.filename));
-          liveSession.invalidateEmbeddedSample(checked.filename);
-          if (liveSession.isActive) liveViewerAssets.setEmbeddedSample(checked.filename, file);
-          else liveViewerAssets.deleteEmbeddedSample(checked.filename);
-          addEmbeddedSample(checked.filename, file);
-          if (mirrorOriginRef.current && mirrorOriginRef.current.projectId === pid) {
-            mirrorOriginRef.current.sampleNames.delete(checked.filename.toLowerCase());
-          }
-          if (liveSession.isActive && liveSession.canEdit) {
-            await liveSession.uploadSingleEmbeddedSample(checked.filename, file);
-            if (!editorAliveRef.current || projectIdRef.current !== pid) return { added, skipped };
-          }
-          beatmap.setSampleFile(sampleFileKeyOf(checked.filename), {
-            kind: 'embedded',
-            filename: checked.filename,
-          });
-        } else if (checked.kind === 'image') {
-          await assetStore.saveBackgroundFile(pid, checked.filename, file);
-          await assetStore.saveExtraFile(pid, checked.filename, file);
-          if (!editorAliveRef.current || projectIdRef.current !== pid) return { added, skipped };
-          if (!extraFilesRef.current.some((n) => n.toLowerCase() === checked.filename.toLowerCase())) {
-            extraFilesRef.current = [...extraFilesRef.current, checked.filename];
-          }
-        } else {
-          await assetStore.saveExtraFile(pid, checked.filename, file);
-          if (!editorAliveRef.current || projectIdRef.current !== pid) return { added, skipped };
-          if (!extraFilesRef.current.some((n) => n.toLowerCase() === checked.filename.toLowerCase())) {
-            extraFilesRef.current = [...extraFilesRef.current, checked.filename];
-          }
-        }
-        added += 1;
-      } catch (err) {
-        skipped.push(`${file.name}（${err instanceof Error ? err.message : '写入失败'}）`);
-      }
-    }
-
-    if (added > 0) {
-      history.markUnsaved();
-      setDirty(true);
-      void cacheNowRef.current();
-      bumpBeatmapFiles();
-      syncLiveHostIfNeeded();
-    }
-    return { added, skipped };
-  };
-
-  const handleReplaceMainAudio = async (
-    file: File,
-  ): Promise<{ ok: true } | { ok: false; error: string }> => {
-    if (liveReadOnlyRef.current) return { ok: false, error: liveReadOnlyMessage() };
-    const checked = validateReplacementAudioFile(file);
-    if (!checked.ok) return { ok: false, error: checked.reason };
-    const prevPid = projectIdRef.current;
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      await assertOszAudioWithinBudget(bytes, player.audioContext?.sampleRate ?? 48000);
-      const prepared = await player.prepareAudio(bytes.slice().buffer);
-      if (!editorAliveRef.current || projectIdRef.current !== prevPid) {
-        return { ok: false, error: '当前工程已切换' };
-      }
-      const pid = ensureProjectId();
-      const result = await replaceMainAudio(pid, checked.filename, file, prepared);
-      if (!result.ok) return result;
-      markAudioReplaced();
-      bumpBeatmapFiles();
-      syncLiveHostIfNeeded();
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : '音频解码或写入失败' };
-    }
-  };
-
-  const lastAppliedBgNameRef = useRef<string | undefined>(beatmap.data.events.background);
-  const bgSyncSeqRef = useRef(0);
-  useEffect(() => beatmap.subscribeChanges(events => {
-    const nextBg = beatmap.data.events.background;
-    if (events.some(e => e.type === 'objects-removed' && e.objects.length === 0)) {
-      lastAppliedBgNameRef.current = nextBg;
-      bgSyncSeqRef.current += 1;
-      return;
-    }
-    if (!events.some(e => e.type === 'background-changed') || nextBg === lastAppliedBgNameRef.current) return;
-    lastAppliedBgNameRef.current = nextBg;
-    const seq = ++bgSyncSeqRef.current;
-    const pid = projectIdRef.current;
-    if (!nextBg || !pid) {
-      setBackgroundBlob(null);
-      bumpBeatmapFiles();
-      return;
-    }
-    void resolveStoredBackground(assetStore, pid, nextBg).then(resolved => {
-      if (!editorAliveRef.current || projectIdRef.current !== pid || bgSyncSeqRef.current !== seq) return;
-      setBackgroundBlob(resolved?.blob ?? null);
-      bumpBeatmapFiles();
-    }).catch(() => {});
-  }), [assetStore, beatmap, bumpBeatmapFiles]);
-
-  const applyBackgroundImage = async (
-    filename: string, blob: Blob | null, addExtra: boolean,
-  ): Promise<{ ok: true } | { ok: false; error: string }> => {
-    const previousPid = projectIdRef.current;
-    const projectChanged = { ok: false, error: '当前工程已切换' } as const;
-    if (!isOsuBackgroundImageFilename(filename)) {
-      return { ok: false, error: '背景图片仅支持 .jpg / .jpeg 格式（osu! 官方要求）' };
-    }
-    try {
-      blob ??= previousPid ? (await resolveStoredBackground(assetStore, previousPid, filename))?.blob ?? null : null;
-      if (blob) {
-        if (blob.size > MAX_SINGLE_ASSET_BYTES) return { ok: false, error: '背景图片不能超过 2.5 MB' };
-        const bytes = new Uint8Array(await blob.arrayBuffer());
-        const validation = validateOsuBackgroundImage({ name: filename, size: blob.size, bytes });
-        if (!validation.ok) return { ok: false, error: validation.reason };
-      }
-      if (!editorAliveRef.current || projectIdRef.current !== previousPid) return projectChanged;
-      if (liveReadOnlyRef.current) return { ok: false, error: liveReadOnlyMessage() };
-      const pid = ensureProjectId();
-      if (blob) {
-        const existingMain = await assetStore.loadBackground(pid).catch(() => null);
-        if (existingMain && existingMain.filename.toLowerCase() !== filename.toLowerCase()) {
-          await assetStore.saveBackgroundFile(pid, existingMain.filename, existingMain.blob);
-        }
-        await assetStore.saveBackgroundFile(pid, filename, blob);
-        if (addExtra) await assetStore.saveExtraFile(pid, filename, blob);
-        await assetStore.saveBackground(pid, filename, blob);
-        if (!editorAliveRef.current || projectIdRef.current !== pid) return projectChanged;
-        if (liveReadOnlyRef.current) return { ok: false, error: liveReadOnlyMessage() };
-      }
-      if (addExtra && !extraFilesRef.current.some(n => n.toLowerCase() === filename.toLowerCase())) {
-        extraFilesRef.current = [...extraFilesRef.current, filename];
-      }
-      lastAppliedBgNameRef.current = filename;
-      bgSyncSeqRef.current += 1;
-      history.execute(new SetBackgroundCommand(beatmap.data.events.background, filename, '设置背景'));
-      setBackgroundBlob(blob);
-      setDirty(true);
-      void cacheNowRef.current();
-      bumpBeatmapFiles();
-      syncLiveHostIfNeeded();
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: `设置背景失败：${String(error)}` };
-    }
-  };
-
-  const handleSetBackground = async (item: BeatmapFileItem) => {
-    if (liveReadOnlyRef.current) return { ok: false as const, error: liveReadOnlyMessage() };
-    return applyBackgroundImage(item.filename, item.blob ?? null, false);
-  };
-
-  const handleDropBackgroundImage = async (file: File) => {
-    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    const checked = sanitizeUploadedBeatmapFilename(file.name);
-    if (!checked.ok) { toast.error(checked.reason); return; }
-    const result = await applyBackgroundImage(checked.filename, file, true);
-    if (!result.ok) { toast.error(result.error); return; }
-    toast.success(`已设为背景：${checked.filename}（Ctrl+Z 撤销）`);
-  };
-
-  const handleDeleteBeatmapFile = async (
-    item: BeatmapFileItem,
-  ): Promise<{ ok: true } | { ok: false; error: string }> => {
-    if (liveReadOnlyRef.current) return { ok: false, error: liveReadOnlyMessage() };
-    if (item.isProtected) return { ok: false, error: item.protectReason ?? '受保护文件不可删除' };
-    const pid = projectIdRef.current;
-
-    if (item.kind === 'osu') {
-      if (!item.difficultyId) return { ok: false, error: '缺少难度标识' };
-      const res = await doDeleteDifficulty(item.difficultyId);
-      if (res.ok) {
-        bumpBeatmapFiles();
-        syncLiveHostIfNeeded();
-      }
-      return res;
-    }
-
-    if (item.kind === 'background' || item.kind === 'extra') {
-      if (pid) {
-        await assetStore.deleteBackgroundFile(pid, item.filename).catch(() => {});
-        const mainBg = await assetStore.loadBackground(pid).catch(() => null);
-        if (mainBg && mainBg.filename.toLowerCase() === item.filename.toLowerCase()) {
-          await assetStore.deleteBackground(pid).catch(() => {});
-        }
-        await assetStore.deleteExtraFile(pid, item.filename).catch(() => {});
-        if (!editorAliveRef.current || projectIdRef.current !== pid) {
-          return { ok: false, error: '当前工程已切换' };
-        }
-      }
-      extraFilesRef.current = extraFilesRef.current.filter(
-        (n) => n.toLowerCase() !== item.filename.toLowerCase(),
-      );
-      if (
-        item.isCurrentBackground ||
-        beatmap.data.events.background?.trim().toLowerCase() === item.filename.toLowerCase()
-      ) {
-        beatmap.setBackgroundFilename(undefined);
-        setBackgroundBlob(null);
-      }
-    } else if (item.kind === 'sample') {
-      if (pid) {
-        try {
-          await liveViewerAssets.writeLocalSample(assetStore, pid, item.filename, null);
-        } catch (err) {
-          return { ok: false, error: err instanceof Error ? err.message : '删除音效失败' };
-        }
-        if (!editorAliveRef.current || projectIdRef.current !== pid) {
-          return { ok: false, error: '当前工程已切换' };
-        }
-      } else {
-        liveViewerAssets.deleteEmbeddedSample(item.filename);
-      }
-      liveSession.invalidateEmbeddedSample(item.filename);
-      const keyLower = samplePathKey(item.filename);
-      const url = embeddedUrlsRef.current.get(keyLower);
-      if (url) {
-        sampleCache.forget(url);
-        URL.revokeObjectURL(url);
-        embeddedUrlsRef.current.delete(keyLower);
-      }
-      embeddedNamesRef.current = embeddedNamesRef.current.filter(
-        (n) => n.toLowerCase() !== item.filename.toLowerCase(),
-      );
-      const sibling = embeddedNamesRef.current.find(
-        (n) => samplePathKey(n) === keyLower,
-      );
-      if (sibling && pid) {
-        const blob = await assetStore.loadEmbeddedSample(pid, sibling);
-        if (blob && editorAliveRef.current && projectIdRef.current === pid) {
-          embeddedUrlsRef.current.set(keyLower, URL.createObjectURL(blob));
-        }
-      }
-      setEmbeddedNames([...embeddedNamesRef.current]);
-      const source = item.sampleKey ? beatmap.data.sampleFiles[item.sampleKey] : undefined;
-      if (
-        item.sampleKey &&
-        source?.kind === 'embedded' &&
-        source.filename.toLowerCase() === item.filename.toLowerCase()
-      ) {
-        beatmap.setSampleFile(item.sampleKey, sibling ? { kind: 'embedded', filename: sibling } : null);
-      }
-    }
-
-    history.markUnsaved();
-    setDirty(true);
-    void cacheNowRef.current();
-    bumpBeatmapFiles();
-    syncLiveHostIfNeeded();
-    return { ok: true };
-  };
+  const {
+    handleAddBeatmapFiles,
+    handleReplaceMainAudio,
+    handleSetBackground,
+    handleDropBackgroundImage,
+    handleDeleteBeatmapFile,
+  } = useBeatmapFileOps({
+    beatmap,
+    history,
+    assetStore,
+    liveSession,
+    liveViewerAssets,
+    sampleCache,
+    player,
+    helpers: {
+      maxBatchAddFiles: MAX_BATCH_ADD_FILES,
+      maxSingleAssetBytes: MAX_SINGLE_ASSET_BYTES,
+      sanitizeUploadedBeatmapFilename,
+      validateReplacementAudioFile,
+      resolveStoredBackground,
+    },
+    trackName,
+    ensureProjectId,
+    projectIdRef,
+    editorAliveRef,
+    liveReadOnlyRef,
+    liveReadOnlyMessage,
+    extraFilesRef,
+    embeddedNamesRef,
+    embeddedUrlsRef,
+    optimisticEmbeddedEditsRef,
+    mirrorOriginRef,
+    cacheNowRef,
+    addEmbeddedSample,
+    setEmbeddedNames,
+    setBackgroundBlob,
+    setDirty,
+    bumpBeatmapFiles,
+    syncLiveHostIfNeeded,
+    replaceMainAudio,
+    doDeleteDifficulty,
+    onAudioReplaced: markAudioReplaced,
+  });
 
   // 自动缓存（2026-10-08：只写本机记录，不算保存）：模型任何变更 600ms 防抖落盘；beforeunload 兜底 flush，
   // 并在有没保存的修改时触发浏览器自带的离开确认（刷新 / 关标签页网页不能自定义弹窗）。
@@ -3539,12 +2459,6 @@ export default function EditorView() {
   const [difficultyRev, setDifficultyRev] = useState(0);
   const lastSliderMultiplierRef = useRef(beatmap.data.difficulty.sliderMultiplier);
   const [timingRows, setTimingRows] = useState(() => [...beatmap.controlPoints.rows]);
-  const [armedSampleIndex, setArmedSampleIndex] = useState<number | null>(null);
-  const armedSampleIndexRef = useRef<number | null>(null);
-  const setArmedSampleIndexSync = useCallback((next: number | null) => {
-    armedSampleIndexRef.current = next;
-    setArmedSampleIndex(next);
-  }, []);
   const [wheelState, setWheelState] = useState<{ open: boolean; x: number; y: number; hoveredSector: number | null }>({
     open: false,
     x: 0,
@@ -3651,474 +2565,78 @@ export default function EditorView() {
     geometryPreviewRef.current = preview;
     liveSession.sendLocalPreview(preview ? [...preview.objects] : null);
   };
-  useEffect(() => {
-    const host = playfieldHostRef.current;
-    if (!host) return;
-    // 框选矩形（interaction onBoxChange 写入，PlayfieldCanvas 每帧读取绘制；quick = 右键加音效的粉色框）。
-    let boxSelectRect: BoxSelectRect | null = null;
-    let transformBoxOverlay: TransformBoxOverlay | null = null;
-    const playfield = new PlayfieldCanvas(
-      host,
-      derived,
-      clock,
-      {
-        onTimeChange: (t) => {
-          // hitsound 排程：每帧把未来 ~250ms 窗口内事件排到 AudioContext 时间线。
-          scheduler.update();
-          // sliderslide 循环声道：每帧从播放头重算活跃区间（sobe，seek 天然安全）。
-          slideLoops.update();
-          midiScheduler.update();
-          // 逐帧回调刷新时间显示：播放中节流 33ms；暂停中（平滑跳转动画）每帧都刷新，落点精确。
-          if (Math.abs(t - lastShownTimeRef.current) >= (clock.isPlaying ? 33 : 0.5)) {
-            lastShownTimeRef.current = t;
-            setTime(t);
-          }
-          if (liveSession.isActive && !syncingFollowRef.current && liveSession.getSnapshot().followClientId === null) {
-            liveSession.updateLocalPresence({ timeMs: t, isPlaying: clock.isPlaying, rate: player.playbackRate });
-          }
-        },
-      },
-      {
-        selection,
-        ghostProvider: () => placement.getGhost(),
-        getEditMode: () => placement.editMode,
-        getPositionGrid: () => positionGridRef.current,
-        getDistanceSnapOverlay: (): DistanceSnapOverlay | null => {
-          if (placement.editMode !== 'objects' || !isEffectiveDistanceSnapEnabled()) return null;
-          const temporary = altDsModeRef.current === 'invert' || altDsModeRef.current === 'adjusting-ds';
-          const dragInfo = dragDistanceInfoRef.current;
-          if (dragInfo) {
-            const ring = computeDistanceSnapRing(derived, dragInfo.time, distanceSpacingRef.current, {
-              excludeIds: dragInfo.excludeIds,
-            });
-            return ring ? { ring, targetPoint: dragInfo.targetPoint, temporary } : null;
-          }
-          const ghost = placement.getGhost();
-          if (ghost && (ghost.kind === 'circle' || (ghost.kind === 'slider' && ghost.anchors.length === 0))) {
-            const ring = computeDistanceSnapRing(derived, ghost.time, distanceSpacingRef.current, {
-              replaceLeniencyMs: REPLACE_LENIENCY_MS,
-            });
-            if (!ring) return null;
-            const targetPoint = ghost.kind === 'circle' ? { x: ghost.x, y: ghost.y } : ghost.cursor;
-            return { ring, targetPoint, temporary };
-          }
-          if (altDsModeRef.current === 'adjusting-ds') {
-            const selectedAnchor =
-              selection.size > 0 ? findDistanceSnapAnchor(beatmap.objects, selection.ids) : null;
-            const ring = selectedAnchor
-              ? computeDistanceSnapRing(derived, selectedAnchor.time, distanceSpacingRef.current, {
-                  excludeIds: new Set(selection.ids),
-                })
-              : computeDistanceSnapRing(
-                  derived,
-                  beatmap.controlPoints.snapTime(Math.max(0, clock.currentTime), divisorRef.current),
-                  distanceSpacingRef.current,
-                  { replaceLeniencyMs: REPLACE_LENIENCY_MS },
-                );
-            return ring ? { ring, targetPoint: null, temporary: true } : null;
-          }
-          return null;
-        },
-        getGeometryPreview: () => geometryPreviewRef.current ?? mapsetToolsPreviewRef.current,
-        getContentEndTime: getContentEnd,
-        // 中央框显示谱面背景图时 canvas 透明化（DOM 层 img 在下透出）。
-        getBackgroundImageVisible: () => bgUrlRef.current !== null,
-        // 直点部位编辑：聚焦部位高亮（节点红环 / body 红边），每帧读 ref。
-        getPartFocus: () => partFocusRef.current,
-        // 渲染模式（gameplay/editor），每帧读 ref（切换无需重建 canvas）。
-        getRenderMode: () => renderModeRef.current,
-        getBoxSelectRect: () => boxSelectRect,
-        getTransformBoxOverlay: () => transformBoxOverlay,
-        getNumberFont: () => numberFontRef.current,
-        getSkin: () => getCustomSkinRuntime()?.renderer ?? null,
-        getLiveOverlay: () => liveSession.overlay,
-        isActive: () => editorActiveRef.current,
-        getOffscreenIds: () => offscreenObjectIdSetRef.current,
-      },
-    );
-    playfieldCanvasRef.current = playfield;
-    const interaction = attachPlayfieldInteraction(playfield.canvasElement, {
-      derived,
-      selection,
-      clock,
-      placement,
-      history,
-      onGeometryPreview: setGeometryPreview,
-      getPartFocus: () => partFocusRef.current,
-      getCircleRadius: () => {
-        const visualRadius = visualCircleRadius(derived.circleRadius);
-        return selectionBoxCircleRadius(visualRadius, renderedCircleRadius(visualRadius, !!getCustomSkinRuntime()?.renderer));
-      },
-      onTransformBoxOverlay: (overlay) => {
-        transformBoxOverlay = overlay;
-        playfield.invalidate();
-      },
-      getPositionGrid: () => positionGridRef.current,
-      getDistanceSnap: () => ({ enabled: isEffectiveDistanceSnapEnabled(), spacing: distanceSpacingRef.current }),
-      onDistanceSnapDrag: (info) => {
-        dragDistanceInfoRef.current = info;
-      },
-      isInputBlocked: () => linkImportBusyRef.current || receivedBusyRef.current || editorInputBlocked(),
-      // 直点部位编辑：点击部位 → 选中（物件级）后写部位聚焦（与 Tab 同一写口）。
-      onPartHit: (hit, wasSoleSelected) => doPartHitRef.current(hit, wasSoleSelected),
-      getRenderMode: () => renderModeRef.current,
-      onBoxChange: (rect) => {
-        boxSelectRect = rect;
-      },
-      // 右键快速加音效（「功能」菜单开关；右键删除物件已删除）。
-      isQuickHitsoundEnabled: () => isQuickHitsoundActive(),
-      onQuickHitsound: (g) => quickHitsoundRef.current(g, 'playfield'),
-    });
-
-    // 协同直播游玩区光标上报 + 画笔模式（捕获阶段优先接管左键落笔，避免误触发物件点选/拖拽）。
-    const pfCanvas = playfield.canvasElement;
-    let activeStrokeId: string | null = null;
-    let activeStrokePointerId = -1;
-    let swallowStrokePointerId = -1;
-    const finishActiveStroke = (swallowRemainingPointer: boolean) => {
-      if (activeStrokeId === null) return;
-      liveSession.endBrushStroke(activeStrokeId);
-      if (swallowRemainingPointer && activeStrokePointerId !== -1) {
-        swallowStrokePointerId = activeStrokePointerId;
-        try { pfCanvas.releasePointerCapture(activeStrokePointerId); } catch { /* ignore */ }
-      }
-      activeStrokeId = null;
-      activeStrokePointerId = -1;
-    };
-    const unsubscribePen = liveSession.subscribe(() => {
-      if (!liveSession.getSnapshot().penActive && activeStrokeId !== null) finishActiveStroke(true);
-    });
-    const toOsuCoords = (e: PointerEvent): { x: number; y: number } | null => {
-      const rect = pfCanvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-      const { scale, ox, oy } = playfieldTransform(rect.width, rect.height);
-      if (scale <= 0) return null;
-      return { x: (e.clientX - rect.left - ox) / scale, y: (e.clientY - rect.top - oy) / scale };
-    };
-    const onLivePointerDown = (e: PointerEvent) => {
-      swallowStrokePointerId = -1;
-      if (!liveSession.getSnapshot().penActive || e.button !== 0 || editorInputBlocked()) return;
-      const pt = toOsuCoords(e);
-      if (!pt) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const id = liveSession.startBrushStroke(pt.x, pt.y, clock.currentTime);
-      if (!id) return;
-      activeStrokeId = id;
-      activeStrokePointerId = e.pointerId;
-      try { pfCanvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    };
-    const onLivePointerMove = (e: PointerEvent) => {
-      if (swallowStrokePointerId !== -1 && e.pointerId === swallowStrokePointerId) {
-        if ((e.buttons & 1) === 0) {
-          // 画布外或窗口失焦期间已松开左键，恢复后续鼠标移动处理。
-          swallowStrokePointerId = -1;
-        } else {
-          e.preventDefault();
-          e.stopPropagation();
-          return;
-        }
-      }
-      if (!liveSession.isActive) return;
-      const pt = toOsuCoords(e);
-      if (!pt) return;
-      liveSession.updateLocalPresence({
-        area: 'playfield',
-        cursor: pt,
-        timeMs: clock.currentTime,
-        isPlaying: clock.isPlaying,
-        rate: player.playbackRate,
-      });
-      if (activeStrokeId !== null && e.pointerId === activeStrokePointerId) {
-        e.preventDefault();
-        e.stopPropagation();
-        liveSession.appendBrushPoint(activeStrokeId, pt.x, pt.y);
-      }
-    };
-    const onLivePointerUp = (e: PointerEvent) => {
-      if (swallowStrokePointerId !== -1 && e.pointerId === swallowStrokePointerId) {
-        // 主动释放捕获会先收到 lostpointercapture，仍需拦截后续抬起或取消。
-        if (e.type === 'lostpointercapture') return;
-        e.preventDefault();
-        e.stopPropagation();
-        swallowStrokePointerId = -1;
-        return;
-      }
-      if (activeStrokeId === null || e.pointerId !== activeStrokePointerId) return;
-      e.stopPropagation();
-      finishActiveStroke(false);
-    };
-    const onWindowLivePointerEnd = (e: PointerEvent) => {
-      if (swallowStrokePointerId === -1 || e.pointerId !== swallowStrokePointerId) return;
-      if (e.target === pfCanvas) return;
-      swallowStrokePointerId = -1;
-    };
-    const onLivePointerLeave = () => {
-      if (!liveSession.isActive) return;
-      liveSession.updateLocalPresence({ area: null, cursor: null }, true);
-    };
-    pfCanvas.addEventListener('pointerdown', onLivePointerDown, true);
-    pfCanvas.addEventListener('pointermove', onLivePointerMove, true);
-    pfCanvas.addEventListener('pointerup', onLivePointerUp, true);
-    pfCanvas.addEventListener('pointercancel', onLivePointerUp, true);
-    pfCanvas.addEventListener('lostpointercapture', onLivePointerUp, true);
-    pfCanvas.addEventListener('pointerleave', onLivePointerLeave);
-    window.addEventListener('pointerup', onWindowLivePointerEnd, true);
-    window.addEventListener('pointercancel', onWindowLivePointerEnd, true);
-
-    playfieldInteractionRef.current = interaction;
-    cancelPlayfieldGestureRef.current = interaction.cancel;
-    return () => {
-      unsubscribePen();
-      finishActiveStroke(true);
-      pfCanvas.removeEventListener('pointerdown', onLivePointerDown, true);
-      pfCanvas.removeEventListener('pointermove', onLivePointerMove, true);
-      pfCanvas.removeEventListener('pointerup', onLivePointerUp, true);
-      pfCanvas.removeEventListener('pointercancel', onLivePointerUp, true);
-      pfCanvas.removeEventListener('lostpointercapture', onLivePointerUp, true);
-      pfCanvas.removeEventListener('pointerleave', onLivePointerLeave);
-      window.removeEventListener('pointerup', onWindowLivePointerEnd, true);
-      window.removeEventListener('pointercancel', onWindowLivePointerEnd, true);
-      playfieldInteractionRef.current = null;
-      dragDistanceInfoRef.current = null;
-      cancelPlayfieldGestureRef.current = () => {};
-      interaction.dispose();
-      playfieldCanvasRef.current = null;
-      playfield.dispose();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [derived, clock, selection, history, beatmap, placement, player, scheduler, slideLoops]);
-
-  // Timeline（滚动范围 = max(谱面内容, 轨长)）。
-  useEffect(() => {
-    const host = timelineHostRef.current;
-    if (!host) return;
-    viewport.setContentRange(0, getContentEnd());
-    const timeline = new TimelineCanvas(host, {
-      derived,
-      clock,
-      viewport,
-      selection,
-      getDivisor: () => divisorRef.current,
-      getRangeHighlights: () => rangeHighlightsRef.current,
-      ghostProvider: () => placement.getGhost(),
-      waveform,
-      getWaveformVisible: () => waveformVisibleRef.current,
-      onZoomChange: setZoom,
-      getPartFocus: () => partFocusRef.current,
-      // 物件轨道部位级点选（2026-10-07）：命中 → 写部位聚焦（单节点/身子；与 Playfield 同一写口）。
-      onPartHit: (hit, wasSole) => doPartHitRef.current(hit, wasSole, 'timeline'),
-      getNumberFont: () => numberFontRef.current,
-      getSkin: () => getCustomSkinRuntime()?.renderer ?? null,
-      // 2026-10-08：点击红 / 绿线标签 → 浮窗（ref 取最新处理器，effect 只建一次）；打开中的线高亮 + 锚点上报。
-      onTimingClick: (hit) => timingClickRef.current(hit),
-      canDragGreenTiming: () => !liveReadOnlyRef.current && !history.readOnly,
-      onGreenTimingMove: (moves, opts) => moveGreenTimingRef.current(moves, opts),
-      getActiveTiming: () => {
-        const key = activeTimingKeyRef.current;
-        return key ? resolveTimingPopover(derived.beatmap, { key, rowId: activeTimingRowIdRef.current }) : null;
-      },
-      onActiveTimingAnchor: (a) => timingAnchorStore.set(a),
-      getTimingMarks: () => timingMarksRef.current,
-      // 细分线快速加红 / 绿线（2026-10-09）：光标停在细分线上 → 时间轴下边缘外出现「+」（QuickTimingAdd）
-      onQuickAddHover: (hit) => quickAddStore.set(hit),
-      // 右键快速加音效：物件轨道单击 = 单个节点 / 拖框 = 时间范围内物件。
-      isQuickHitsoundEnabled: () => isQuickHitsoundActive(),
-      onQuickHitsound: (g) => quickHitsoundRef.current(g, 'timeline'),
-      onSecondaryAction: () => {
-        if (!placement.isPlacing) return false;
-        placement.secondaryClick();
-        return true;
-      },
-      onDeleteObject: (id) => {
-        if (placement.editMode !== 'objects') return;
-        const object = beatmap.getObject(id);
-        if (object) history.execute(new RemoveObjectsCommand([object]));
-      },
-      // 时间轴拖尾折返（2026-10-14，lazer DragArea 语义）：拖动中经共享几何预览双画布同步，
-      // 松手一步撤销；音效专注不允许拖尾（与删除同一层门控）。
-      onGeometryPreview: setGeometryPreview,
-      getGeometryPreview: () => geometryPreviewRef.current ?? mapsetToolsPreviewRef.current,
-      isObjectEditing: () => placement.editMode === 'objects' && !placement.isPlacing,
-      onObjectTimeMove: (changes) => {
-        if (placement.editMode !== 'objects' || placement.isPlacing) return;
-        history.execute(new MoveObjectTimesCommand(beatmap, changes));
-      },
-      onSliderTailAdjust: (id, spanCount) => {
-        if (placement.editMode !== 'objects') return;
-        const object = beatmap.getObject(id);
-        if (!object || object.kind !== 'slider' || object.spanCount === spanCount) return;
-        const updated = structuredClone(object);
-        updated.spanCount = spanCount;
-        resizeSliderSpanArrays(updated, spanCount);
-        history.execute(new SetSliderSpanStateCommand(object, snapshotSliderSpans(updated)));
-      },
-      isInputBlocked: () => linkImportBusyRef.current || receivedBusyRef.current || editorInputBlocked(),
-      getLiveOverlay: () => liveSession.overlay,
-      onPointerPosition: (pos) => {
-        if (!liveSession.isActive) return;
-        liveSession.updateLocalPresence(
-          pos
-            ? {
-                area: 'timeline',
-                cursor: { x: pos.timeMs, y: pos.normY },
-                timeMs: clock.currentTime,
-                isPlaying: clock.isPlaying,
-                rate: player.playbackRate,
-              }
-            : { area: null, cursor: null },
-          pos === null,
-        );
-      },
-      onUserScrub: () => liveSession.breakFollow(),
-      isActive: () => editorActiveRef.current,
-    });
-    timelineCanvasRef.current = timeline;
-    cancelTimelineGestureRef.current = () => timeline.cancelInteraction();
-    const unsub = derived.subscribe(() => viewport.setContentRange(0, getContentEnd()));
-    const unsubPlayer = player.subscribe(() => viewport.setContentRange(0, getContentEnd()));
-    return () => {
-      unsub();
-      unsubPlayer();
-      timelineCanvasRef.current = null;
-      timeline.dispose();
-      cancelTimelineGestureRef.current = () => {};
-      setGeometryPreview(null);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [derived, clock, viewport, selection, history, player, waveform]);
-
-  // 整曲全览轴：kiai/break 带 + 红绿线 + 播放头 + 标准书签蓝线，
-  // 点击/拖动 = 按比例 seek（scrub 既有模式：拖动中暂停、松手按原状态恢复）。
-  useEffect(() => {
-    const host = overviewHostRef.current;
-    if (!host) return;
-    const overview = new OverviewCanvas(host, {
-      derived,
-      clock,
-      getTrackLength: () => player.durationMs,
-      getRangeHighlights: () => rangeHighlightsRef.current,
-      viewport,
-      onScrub: (t) => {
-        viewport.setCenterTime(t); // 详细时间轴跟随播放头
-        lastShownTimeRef.current = t;
-        setTime(t);
-      },
-      getLiveOverlay: () => liveSession.overlay,
-      onUserScrub: () => liveSession.breakFollow(),
-      isActive: () => editorActiveRef.current,
-    });
-    overviewCanvasRef.current = overview;
-    return () => {
-      overviewCanvasRef.current = null;
-      overview.dispose();
-    };
-  }, [derived, clock, viewport, player, setTime, liveSession]);
-
-  // 全局滚轮调时间（布局整改 §4 硬需求）：编辑器根挂 wheel（passive:false）。
-  // 上滚（deltaY<0）= 往前（更早），下滚 = 往后（更晚）——2026-10-06 起滚轮落点
-  // 方向性吸附到网格线上（wheelSnapSeekTime）：**播放中 = 1/1 整拍线**，
-  // **暂停时 = 工具栏当前选择的拍点细分线**（divisorRef，详细时间轴右端下拉；
-  // 线距 = beatLength/divisor，即 60000 ÷ 当前 BPM ÷ 拍点细分数）；
-  // 按住 Shift = 4 倍线距（4 根线一跳）；触摸板小增量累计阈值；播放中 seek 后继续播放。
-  // 排除区（可滚动面板/输入控件）放行原生滚动。修饰键（2026-10-08 用户定，routeWheel）：Ctrl / Cmd+滚轮 =
-  // 节奏细分（全编辑器，上滚 = 更细；拦截浏览器页面缩放）；Alt+滚轮 = 上方时间轴缩放（画布内由 TimelineCanvas
-  // 按固定中央标记缩放，右端控件区同样以中心缩放）/ 中间编辑区音量（VolumeControl 先行）。
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const acc = new WheelStepAccumulator();
-    const divisorAcc = new WheelStepAccumulator();
-    const dsAcc = new WheelStepAccumulator();
-    const applyWheelSeek = (e: WheelEvent) => {
-      if (linkImportBusyRef.current || shortcutsOpenRef.current || editorInputBlocked()) return;
-      e.preventDefault();
-      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? WHEEL_STEP_THRESHOLD_PX : 1;
-      const steps = acc.push(seekWheelDelta(e) * unit); // Shift 时浏览器可能报成横向
-      if (steps === 0) return;
-      // 平滑跳转动画中按目标累加（lazer CurrentTimeAccurate），快速连滚不因动画中间值少走。
-      const cur = clock.targetTime;
-      const { beatLength, time: refTime } = beatmap.controlPoints.timingPointAt(cur);
-      const divisor = clock.isPlaying ? 1 : divisorRef.current; // 播放 1/1；暂停跟随工具栏当前细分
-      const step = (beatLength / divisor) * (e.shiftKey ? 4 : 1);
-      const next = clampSeekTime(wheelSnapSeekTime(cur, steps, step, refTime), getContentEnd());
-      if (next === cur) return;
-      liveSession.breakFollow();
-      // 滚轮跳转时画面以 300ms OutQuint 过渡；播放继续，目标随可闻时钟推进。
-      // 距离 > 5s 保留直接定位，暂停时仍精确落到目标。
-      if (instantTimelineSeekRef.current) {
-        clock.seek(next);
-        viewport.setCenterTime(next);
-      } else {
-        clock.seekSmoothly(next);
-        if (!clock.seekAnimating) viewport.setCenterTime(next);
-      }
-    };
-    wheelSeekRef.current = applyWheelSeek;
-    const onWheel = (e: WheelEvent) => {
-      if (linkImportBusyRef.current) return;
-      if (e.defaultPrevented) return; // 子元素已处理（时间轴画布 Alt 缩放）
-      // 任一弹窗 / 帮助 / 引导 / 快捷键面板开着：滚轮不调时间、不改细分、不缩放（2026-10-11 交互审查）。
-      if (shortcutsOpenRef.current || editorInputBlocked()) return;
-      // 2026-10-08 ppy Alt+滚轮音量：鼠标在中间编辑区（或音量条上）时优先交给音量条，消费了就不调时间。
-      const wrap = playfieldHostRef.current?.parentElement ?? null;
-      const inCentral =
-        !!wrap && e.target instanceof Node && wrap.contains(e.target) && isClientPointInPlayfieldInnerRect(wrap, e.clientX, e.clientY);
-      const timelineRow = timelineHostRef.current?.parentElement ?? null;
-      const inTimeline = (!!timelineRow && e.target instanceof Node && timelineRow.contains(e.target)) ||
-        (e.target instanceof Element && !!e.target.closest('[data-testid="timeline-volume-lane"]'));
-      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? WHEEL_STEP_THRESHOLD_PX : 1;
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && dsButtonRef.current && e.target instanceof Node && dsButtonRef.current.contains(e.target)) {
-        e.preventDefault();
-        const dsSteps = dsAcc.push(e.deltaY * unit);
-        if (dsSteps === 0) return;
-        updateDistanceSpacing(stepDistanceSpacing(distanceSpacingRef.current, -dsSteps));
-        flashDsBadge();
-        return;
-      }
-      const action = routeWheel(e, inCentral ? 'central' : inTimeline ? 'timeline' : 'other', placement.editMode);
-      if (action === 'distance-spacing') {
-        e.preventDefault();
-        const dsSteps = dsAcc.push(e.deltaY * unit);
-        if (dsSteps !== 0) {
-          updateDistanceSpacing(stepDistanceSpacing(distanceSpacingRef.current, -dsSteps));
-        }
-        altDsUsedRef.current = true;
-        setAltDsMode('adjusting-ds');
-        playfieldInteractionRef.current?.refreshDrag();
-        flashDsBadge();
-        return;
-      }
-      if (action === 'divisor') {
-        e.preventDefault();
-        const divSteps = divisorAcc.push(e.deltaY * unit);
-        if (divSteps === 0) return;
-        const next = stepDivisor(divisorRef.current, -divSteps); // 上滚（deltaY<0）= 下一档（更细）
-        if (next === divisorRef.current) return;
-        beatmap.setEditorField('beatDivisor', next);
-        divisorRef.current = next;
-        playfieldInteractionRef.current?.refreshDrag();
-        setDivisor(next);
-        return;
-      }
-      if (action === 'zoom') {
-        e.preventDefault();
-        viewport.zoomBy(Math.pow(1.002, -e.deltaY * unit));
-        viewport.saveTimelineZoom(beatmap.data.editor);
-        setZoom(visibleMsToZoom(viewport.visibleDuration));
-        return;
-      }
-      if (action !== 'seek') return;
-      if (!shouldHandleWheel(e.target)) return;
-      applyWheelSeek(e);
-    };
-    root.addEventListener('wheel', onWheel, { passive: false });
-    return () => {
-      wheelSeekRef.current = () => {};
-      root.removeEventListener('wheel', onWheel);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [beatmap, clock, viewport, player, derived]);
+  useEditorCanvasAndWheel({
+    rootRef,
+    playfieldHostRef,
+    timelineHostRef,
+    overviewHostRef,
+    playfieldCanvasRef,
+    timelineCanvasRef,
+    overviewCanvasRef,
+    playfieldInteractionRef,
+    cancelPlayfieldGestureRef,
+    cancelTimelineGestureRef,
+    dsButtonRef,
+    derived,
+    beatmap,
+    history,
+    selection,
+    placement,
+    viewport,
+    waveform,
+    clock,
+    player,
+    scheduler,
+    slideLoops,
+    midiScheduler,
+    liveSession,
+    syncingFollowRef,
+    lastShownTimeRef,
+    setTime,
+    setZoom,
+    setDivisor,
+    setGeometryPreview,
+    geometryPreviewRef,
+    mapsetToolsPreviewRef,
+    positionGridRef,
+    isEffectiveDistanceSnapEnabled,
+    altDsModeRef,
+    altDsUsedRef,
+    setAltDsMode,
+    dragDistanceInfoRef,
+    distanceSpacingRef,
+    updateDistanceSpacing,
+    flashDsBadge,
+    divisorRef,
+    getContentEnd,
+    bgUrlRef,
+    partFocusRef,
+    renderModeRef,
+    numberFontRef,
+    getCustomSkinRuntime,
+    editorActiveRef,
+    offscreenObjectIdSetRef,
+    linkImportBusyRef,
+    receivedBusyRef,
+    shortcutsOpenRef,
+    editorInputBlocked,
+    onPlayfieldPartHit: (hit, wasSoleSelected) => doPartHitRef.current(hit, wasSoleSelected),
+    onTimelinePartHit: (hit, wasSole) => doPartHitRef.current(hit, wasSole, 'timeline'),
+    isQuickHitsoundActive,
+    quickHitsoundRef,
+    rangeHighlightsRef,
+    waveformVisibleRef,
+    timingClickRef,
+    liveReadOnlyRef,
+    moveGreenTimingRef,
+    activeTimingKeyRef,
+    activeTimingRowIdRef,
+    timingAnchorStore,
+    timingMarksRef,
+    quickAddStore,
+    instantTimelineSeekRef,
+    wheelSeekRef,
+  });
 
   const selectedObjects = (): HitObject[] =>
     [...selection.ids]
@@ -4291,1095 +2809,182 @@ export default function EditorView() {
     return blob;
   };
 
-  const canRemoveEmbeddedInSiblings = (originalPid: string | null, name: string): Promise<boolean> =>
-    canRemoveEmbeddedSampleInSiblings(assetStore, originalPid, difficultySetRef.current, name);
+  const {
+    runEmbeddedEdit,
+    runEmbeddedDelete,
+  } = useEmbeddedSampleOps({
+    beatmap,
+    history,
+    assetStore,
+    liveSession,
+    liveViewerAssets,
+    sampleCache,
+    helpers: {
+      canRemoveEmbeddedSampleInSiblings,
+      commitEmbeddedEdit,
+      commitEmbeddedDelete,
+    },
+    embeddedEditBusy,
+    embeddedEditSerial,
+    liveReadOnlyRef,
+    projectIdRef,
+    createdAtRef,
+    difficultySetRef,
+    editorAliveRef,
+    mirrorOriginRef,
+    addSampleLocalUrlRef,
+    embeddedNamesRef,
+    embeddedUrlsRef,
+    optimisticEmbeddedEditsRef,
+    liveSnapshotSeqRef,
+    setCurrentProjectId,
+    setEmbeddedNames,
+    addEmbeddedSample,
+    bumpBeatmapFiles,
+    syncLiveHostIfNeeded,
+  });
 
-  const makeEmbeddedRemovalPreview = (pid: string | null, targetName: string) => {
-    const live = liveSession.isActive;
-    const mapId = liveSession.mapId;
-    const code = liveSession.getSnapshot().code;
-    const mirror = mirrorOriginRef.current;
-    const wasMirroredRemove = mirror?.projectId === pid && mirror.sampleNames.has(targetName.toLowerCase());
-    return (blob: Blob | null, forward: boolean, rollback = false) => {
-      if (!editorAliveRef.current || projectIdRef.current !== pid) return;
-      const removeLower = targetName.toLowerCase();
-      const removeKey = samplePathKey(targetName);
-      if (wasMirroredRemove && mirror && mirror === mirrorOriginRef.current) {
-        if (forward) mirror.sampleNames.delete(removeLower);
-        else mirror.sampleNames.add(removeLower);
-      }
-      const changedSession = liveSession.isActive &&
-        (!live || liveSession.mapId !== mapId || liveSession.getSnapshot().code !== code);
-      if (forward || !liveSession.isActive || changedSession) liveSession.invalidateEmbeddedSample(targetName);
-      const republish = changedSession && liveSession.isHost;
-      if (blob && (rollback || republish || liveSession.isActive)) {
-        liveViewerAssets.setEmbeddedSample(targetName, blob);
-      } else {
-        liveViewerAssets.deleteEmbeddedSample(targetName);
-      }
-      if (blob) {
-        const hasOtherCase = embeddedNamesRef.current.some(
-          name => samplePathKey(name) === removeKey && name !== targetName,
-        );
-        if (hasOtherCase) {
-          if (!embeddedNamesRef.current.includes(targetName)) {
-            embeddedNamesRef.current = [...embeddedNamesRef.current, targetName].sort();
-            setEmbeddedNames([...embeddedNamesRef.current]);
-          }
-        } else {
-          addEmbeddedSample(targetName, blob);
-        }
-      } else {
-        embeddedNamesRef.current = embeddedNamesRef.current.filter(name => name !== targetName);
-        if (!embeddedNamesRef.current.some(name => samplePathKey(name) === removeKey)) {
-          const url = embeddedUrlsRef.current.get(removeKey);
-          if (url) { sampleCache.forget(url); URL.revokeObjectURL(url); }
-          embeddedUrlsRef.current.delete(removeKey);
-        }
-        setEmbeddedNames([...embeddedNamesRef.current]);
-      }
-      bumpBeatmapFiles();
-      if (republish) {
-        liveSnapshotSeqRef.current++;
-        syncLiveHostIfNeeded();
-      }
-    };
-  };
-
-  const runEmbeddedEdit = (
-    label: string, dstKey: string, requestedName: string,
-    input: { sourceKey?: string; sourceFilename?: string; removeSourceFilename?: string }
-      | { localFile: Blob }
-      | { loadBlob: () => Promise<Blob>; isValid?: () => boolean },
-    commit: (bytes: EditorCommand) => void,
-  ) => {
-    if (embeddedEditBusy.current || liveReadOnlyRef.current || history.readOnly) return;
-    // A failed edit must leave a scratch project (and its MIDI key) untouched.
-    const originalPid = projectIdRef.current;
-    const pid = originalPid ?? `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const revision = history.revision;
-    const live = liveSession.isActive;
-    const code = liveSession.getSnapshot().code;
-    const mapId = liveSession.mapId;
-    const key = samplePathKey(requestedName);
-    const filename = embeddedNamesRef.current.find(name => samplePathKey(name) === key) ?? requestedName;
-    const requestedRemove = 'removeSourceFilename' in input ? input.removeSourceFilename : undefined;
-    const effectiveRemoveFilename =
-      requestedRemove && samplePathKey(requestedRemove) !== key ? requestedRemove : undefined;
-    const mirror = mirrorOriginRef.current;
-    const wasMirrored = mirror?.projectId === pid && mirror.sampleNames.has(filename.toLowerCase());
-    const localUrl = addSampleLocalUrlRef.current;
-    const report = (err: unknown) => {
-      if (editorAliveRef.current && (projectIdRef.current === pid || projectIdRef.current === originalPid)) {
-        toast.error(`${label}失败：${err instanceof Error ? err.message : String(err)}`);
-      }
-    };
-    const previewEmbeddedEdit = (blob: Blob | null, forward: boolean, rollback = false) => {
-      if (!editorAliveRef.current || projectIdRef.current !== pid) return;
-      if (wasMirrored && mirror === mirrorOriginRef.current) {
-        if (forward) mirror.sampleNames.delete(filename.toLowerCase());
-        else mirror.sampleNames.add(filename.toLowerCase());
-      }
-      // Undo/redo can outlive the session that staged the bytes.
-      const changedSession = liveSession.isActive &&
-        (!live || liveSession.mapId !== mapId || liveSession.getSnapshot().code !== code);
-      if (!liveSession.isActive || changedSession) liveSession.invalidateEmbeddedSample(filename);
-      const republish = changedSession && liveSession.isHost;
-      if (rollback || republish || (blob && liveSession.isActive)) liveViewerAssets.setEmbeddedSample(filename, blob);
-      else liveViewerAssets.deleteEmbeddedSample(filename);
-      if (blob) addEmbeddedSample(filename, blob);
-      else {
-        const url = embeddedUrlsRef.current.get(key);
-        if (url) { sampleCache.forget(url); URL.revokeObjectURL(url); }
-        embeddedUrlsRef.current.delete(key);
-        embeddedNamesRef.current = embeddedNamesRef.current.filter(name => samplePathKey(name) !== key);
-        setEmbeddedNames([...embeddedNamesRef.current]);
-      }
-      bumpBeatmapFiles();
-      if (republish) {
-        liveSnapshotSeqRef.current++;
-        syncLiveHostIfNeeded();
-      }
-    };
-    const previewRemoveSource = effectiveRemoveFilename
-      ? makeEmbeddedRemovalPreview(pid, effectiveRemoveFilename)
-      : undefined;
-    embeddedEditBusy.current = true;
-    embeddedEditSerial.current++;
-    void commitEmbeddedEdit({
-      ...input, assets: assetStore, dstKey, filename, report,
-      ...(effectiveRemoveFilename ? { removeSourceFilename: effectiveRemoveFilename, previewRemoveSource } : {}),
-      ...(effectiveRemoveFilename && originalPid && difficultySetRef.current && difficultySetRef.current.entries.length > 1
-        ? { canRemoveSource: (name: string) => canRemoveEmbeddedInSiblings(originalPid, name) }
-        : {}),
-      commit(bytes) {
-        if (!originalPid) {
-          projectIdRef.current = pid;
-          createdAtRef.current ??= Date.now();
-          setCurrentProjectId(pid);
-        }
-        commit(bytes);
-      },
-      current: () => ({
-        data: beatmap.data, projectId: projectIdRef.current ?? pid, difficultyId: difficultySetRef.current?.currentId ?? null,
-        serial: embeddedEditSerial.current,
-        valid: editorAliveRef.current && projectIdRef.current === originalPid && !liveReadOnlyRef.current &&
-          !history.readOnly && history.revision === revision &&
-          live === liveSession.isActive && liveSession.canEdit && liveSession.mapId === mapId &&
-          liveSession.getSnapshot().code === code && (!('localFile' in input) || localUrl === addSampleLocalUrlRef.current) &&
-          (!('isValid' in input) || !input.isValid || input.isValid()),
-      }),
-      urlFor: name => embeddedUrlsRef.current.get(samplePathKey(name)),
-      prepareLive: live ? async (blob, owns) => {
-        const staged = await liveSession.prepareEmbeddedSample(filename, blob, owns);
-        if (!staged || !owns()) return;
-        return (forward, committed) => {
-          if (liveSession.isActive && liveSession.mapId === mapId && liveSession.getSnapshot().code === code) {
-            if (forward) {
-              const { previous, removedSource } = committed;
-              const optimisticEntry = {
-                ...committed, blob, sha256: staged.ref.sha256,
-                rollback: () => {
-                  optimisticEmbeddedEditsRef.current.delete(key);
-                  previewEmbeddedEdit(previous, false, true);
-                  const write = previous ? assetStore.saveEmbeddedSample(pid, filename, previous)
-                    : assetStore.deleteEmbeddedSample(pid, filename);
-                  void write.catch(report);
-                  if (
-                    removedSource &&
-                    assetStore.embeddedVersion(pid, removedSource.filename) === removedSource.version &&
-                    !embeddedUrlsRef.current.has(samplePathKey(removedSource.filename))
-                  ) {
-                    previewRemoveSource?.(removedSource.blob, false, true);
-                    const restoreRemove = removedSource.blob
-                      ? assetStore.saveEmbeddedSample(pid, removedSource.filename, removedSource.blob)
-                      : assetStore.deleteEmbeddedSample(pid, removedSource.filename);
-                    void restoreRemove.catch(report);
-                  }
-                },
-              };
-              optimisticEmbeddedEditsRef.current.set(key, optimisticEntry);
-              committed.onVersionChange?.(nextVer => {
-                if (optimisticEmbeddedEditsRef.current.get(key) === optimisticEntry) {
-                  optimisticEntry.version = nextVer;
-                }
-              });
-            } else optimisticEmbeddedEditsRef.current.delete(key);
-          }
-          staged.publish(forward);
-          const source = beatmap.data.sampleFiles[dstKey];
-          // A same-name byte replacement is invisible to the sample table diff.
-          if (source?.kind === 'embedded' && source.filename === requestedName && liveSession.mapId === mapId &&
-              liveSession.getSnapshot().code === code) {
-            const asset = liveSession.resolveUploadedAsset(filename);
-            if (asset) liveSession.sendLocalOp({ kind: 'set-sample-file', key: dstKey, source, asset });
-          }
-        };
-      } : undefined,
-      preview: previewEmbeddedEdit,
-    }).catch(report).finally(() => { embeddedEditBusy.current = false; });
-  };
-
-  const runEmbeddedDelete = (
-    label: string, dstKey: string | undefined, filenames: readonly string[],
-    commit: (bytes: EditorCommand) => void, isValid?: () => boolean,
-  ) => {
-    if (embeddedEditBusy.current || liveReadOnlyRef.current || history.readOnly) return;
-    const pid = projectIdRef.current;
-    const revision = history.revision;
-    const live = liveSession.isActive;
-    const code = liveSession.getSnapshot().code;
-    const mapId = liveSession.mapId;
-    const previews = new Map(filenames.map(name => [name, makeEmbeddedRemovalPreview(pid, name)]));
-    const report = (err: unknown) => {
-      if (editorAliveRef.current && projectIdRef.current === pid) {
-        toast.error(`${label}失败：${err instanceof Error ? err.message : String(err)}`);
-      }
-    };
-    embeddedEditBusy.current = true;
-    embeddedEditSerial.current++;
-    void commitEmbeddedDelete({
-      assets: assetStore, dstKey, filenames, commit, report,
-      current: () => ({
-        data: beatmap.data, projectId: projectIdRef.current, difficultyId: difficultySetRef.current?.currentId ?? null,
-        serial: embeddedEditSerial.current,
-        valid: editorAliveRef.current && !liveReadOnlyRef.current && !history.readOnly && history.revision === revision &&
-          live === liveSession.isActive && liveSession.canEdit && liveSession.mapId === mapId &&
-          liveSession.getSnapshot().code === code && (!isValid || isValid()),
-      }),
-      canRemoveSource: name => canRemoveEmbeddedInSiblings(pid, name),
-      urlFor: name => embeddedUrlsRef.current.get(samplePathKey(name)),
-      preview: (name, blob, forward) => previews.get(name)?.(blob, forward),
-    }).catch(report).finally(() => { embeddedEditBusy.current = false; });
-  };
-
-  const isSoundEntryDrag = (e: ReactDragEvent) => e.dataTransfer.types.includes(SOUND_ENTRY_DRAG_TYPE);
-  const isBeatmapSampleDrag = (e: ReactDragEvent) => e.dataTransfer.types.includes(BEATMAP_SAMPLE_DRAG_TYPE);
-  const isExternalFileDrag = (e: ReactDragEvent) =>
-    !isSoundEntryDrag(e) && !isBeatmapSampleDrag(e) && (Array.from(e.dataTransfer.types).includes('Files') || e.dataTransfer.files.length > 0);
-  /** 拖回左侧音效库本身不算（只在编辑区松开才加入）；整张卡片都算，含标题条（2026-10-11 交互审查）。 */
-  const isOverLibrary = (e: ReactDragEvent) =>
-    (e.target as Element | null)?.closest?.('[data-sound-library], [data-panel-card="sounds"]') != null;
-  const isOverMidiRoll = (e: ReactDragEvent) =>
-    (e.target as Element | null)?.closest?.('[data-testid="midi-piano-roll"]') != null;
-
-  const onEditorDragOver = (e: ReactDragEvent) => {
-    if (isBeatmapSampleDrag(e)) {
-      if (dragOverEditor) setDragOverEditor(false);
-      if (dragOverFile) setDragOverFile(false);
-      return;
-    }
-    if (isOverMidiRoll(e)) {
-      if (dragOverEditor) setDragOverEditor(false);
-      if (dragOverFile) setDragOverFile(false);
-      return;
-    }
-    if (isExternalFileDrag(e)) {
-      e.preventDefault();
-      if (dragOverEditor) setDragOverEditor(false);
-      if (linkImportBusyRef.current || receivedBusy || editorInputBlocked()) {
-        e.dataTransfer.dropEffect = 'none';
-        if (dragOverFile) setDragOverFile(false);
-        return;
-      }
-      e.dataTransfer.dropEffect = 'copy';
-      if (!dragOverFile) setDragOverFile(true);
-      return;
-    }
-    if (linkImportBusyRef.current) return;
-    if (!isSoundEntryDrag(e) || isOverLibrary(e)) {
-      if (dragOverEditor && isOverLibrary(e)) setDragOverEditor(false);
-      return;
-    }
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-    if (!dragOverEditor) setDragOverEditor(true);
-  };
-
-  const onEditorDragLeave = (e: ReactDragEvent) => {
-    // 离开编辑器根（relatedTarget 不在根内）才收起遮罩。
-    if (!rootRef.current?.contains(e.relatedTarget as Node | null)) {
-      setDragOverEditor(false);
-      setDragOverFile(false);
-    }
-  };
-
-  /** 替换 / 关闭加入浮窗时释放本机试听 URL。 */
-  const replaceAddSampleDialog = (next: AddSampleDialogState | null) => {
-    addSampleDialogSerialRef.current++;
-    const old = addSampleLocalUrlRef.current;
-    addSampleLocalUrlRef.current = next?.localUrl ?? null;
-    if (old && old !== addSampleLocalUrlRef.current) {
-      sampleCache.forget(old);
-      URL.revokeObjectURL(old);
-    }
-    setAddSampleDialog(next);
-  };
-
-  /** 拖入与条目上的「加入谱面音效组」共用同一浮窗；触屏／键盘不再只能依赖 HTML5 拖拽。 */
-  const openAddSample = (entryKeyValue: string, entryName: string) => {
-    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    emitMascotSoundEvent({ name: entryName, action: 'add' });
-    const guess = guessSampleTarget(entryName);
-    replaceAddSampleDialog({
-      entryKey: entryKeyValue,
-      entryName,
-      ...guess,
-      index: suggestSampleIndex(beatmap.data.sampleFiles, guess.bank, guess.name),
-      applyToSelection: selectedObjects().length > 0,
-    });
-  };
-
-  /** 本机 WAV / OGG：先校验，再走同一个加入浮窗；确认时才写入工程资产。 */
-  const doImportLocalSample = (file: File) => {
-    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    if (!/\.(wav|ogg)$/i.test(file.name)) {
-      toast.error('只支持 .wav / .ogg 音效文件（.mp3 仅用于音乐主音轨）');
-      return;
-    }
-    if (file.size > 20 * 1024 * 1024) {
-      toast.error('音效文件不能超过 20 MiB');
-      return;
-    }
-    const guess = guessSampleTarget(file.name);
-    replaceAddSampleDialog({
-      entryKey: `local|${file.name}`,
-      entryName: file.name,
-      ...guess,
-      index: suggestSampleIndex(beatmap.data.sampleFiles, guess.bank, guess.name),
-      applyToSelection: selectedObjects().length > 0,
-      localFile: file,
-      localUrl: URL.createObjectURL(file),
-    });
-  };
-
-  const onEditorDrop = (e: ReactDragEvent) => {
-    setDragOverEditor(false);
-    setDragOverFile(false);
-    if (isExternalFileDrag(e)) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (editorInputBlocked()) return;
-      if (linkImportBusyRef.current || receivedBusy) {
-        toast.info('正在加载谱面，请稍等');
-        return;
-      }
-      const files = Array.from(e.dataTransfer.files);
-      const classified = classifyEditorDroppedFiles(files);
-      switch (classified.kind) {
-        case 'hsb': void doImportHsb(classified.file); return;
-        case 'osz': void doImportOsz(classified.file); return;
-        case 'osu': void doImportOsu(classified.file); return;
-        case 'new-beatmap-audio':
-          if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-          if (classified.rejectedImageFile) toast.warning('背景图片仅支持 .jpg / .jpeg 格式，已跳过非 JPG 图片');
-          void doCreateBeatmapFromAudio(classified.audioFile, {
-            backgroundFile: classified.imageFile,
-            creator: useStore.getState().user?.username ?? '',
-            onCreated: () => setSongSetupDialog({ open: true, mode: 'edit' }),
-          });
-          return;
-        case 'background-image': void handleDropBackgroundImage(classified.imageFile); return;
-        case 'unsupported-background-image':
-          toast.error('背景图片仅支持 .jpg / .jpeg 格式（osu! 官方要求：160×120 ~ 2560×1440，≤ 2.5 MB）');
-          return;
-        case 'local-sample': doImportLocalSample(classified.sampleFile); return;
-        case 'skin':
-          setSkinOpen(true);
-          void skinPrefs.importFile(classified.skinFile);
-          return;
-      }
-      const hasDir = Array.from(e.dataTransfer.items ?? []).some((item) => {
-        const entry = (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }).webkitGetAsEntry?.();
-        return Boolean(entry?.isDirectory);
-      });
-      if (hasDir) {
-        toast.info('暂不支持直接拖入文件夹；请拖入 .osz / .osu 文件，或在「自定义皮肤 → osu! 本地皮肤」中选择文件夹');
-        return;
-      }
-      if (files.length > 0) toast.error('请拖入 .osz / .osu / .hsb 谱面、.mp3 音乐（新建图谱）、.jpg 背景图、.wav / .ogg 音效或 .osk 皮肤文件');
-      return;
-    }
-    if (linkImportBusyRef.current) return;
-    if (!isSoundEntryDrag(e) || isOverLibrary(e)) return;
-    e.preventDefault();
-    const payload = decodeSoundEntryDrag(e.dataTransfer.getData(SOUND_ENTRY_DRAG_TYPE));
-    if (!payload) return;
-    openAddSample(payload.entryKey, payload.name);
-  };
-
-  /** 浮窗选择变化：改组 / 子音效时序号重新取该组合的第一个空位（递进命名）。 */
-  const onAddSampleChange = (
-    patch: Partial<Pick<AddSampleDialogState, 'bank' | 'name' | 'index' | 'applyToSelection'>>,
-  ) => {
-    setAddSampleDialog((cur) => {
-      if (!cur) return cur;
-      const next = { ...cur, ...patch };
-      if ((patch.bank !== undefined || patch.name !== undefined) && patch.index === undefined) {
-        next.index = suggestSampleIndex(beatmap.data.sampleFiles, next.bank, next.name);
-      }
-      return next;
-    });
-  };
-
-  const doConfirmAddSample = () => {
-    const d = addSampleDialog;
-    if (!d || embeddedEditBusy.current) return;
-    if (d.localFile) {
-      const key = sampleFileKey(d.bank, d.name, d.index);
-      const rawFilename = previewSampleFileName(d.bank, d.name, d.index, `local|${d.localFile.name}`);
-      const prev = beatmap.data.sampleFiles[key] ?? null;
-      const filename = buildCollisionSafeTransferredFilename(key, rawFilename, beatmap.data, [
-        ...embeddedNamesRef.current, ...collectStashedEmbeddedNames(), ...(prev ? collectEmbeddedFilenames(prev) : []),
-      ]);
-      const { ops } = addEmbeddedSampleFileOps(beatmap.data, d.bank, d.name, d.index, filename);
-      const targets = d.applyToSelection ? selectedObjects() : [];
-      runEmbeddedEdit('导入本机音效', key, filename, { localFile: d.localFile }, bytes => {
-        let applied: ReturnType<typeof applyDraggedSample> | null = null;
-        history.begin('导入本机音效');
-        try {
-          history.executeBatch([bytes, ...ops, ...(prev ? [makeStashCommand(key, prev)] : [])]);
-          applied = targets.length > 0 ? applyDraggedSample(history, beatmap, targets, d.bank, d.name, d.index) : null;
-        } finally {
-          history.end();
-        }
-        replaceAddSampleDialog(null);
-        const displayFilename = formatEmbeddedDisplayFilename(filename);
-        toast.success(
-          applied
-            ? `已导入 ${displayFilename} 并应用到 ${targets.length} 个物件${describeIndexApply(applied)}（Ctrl+Z 撤销）`
-            : `已导入谱面音效组：${displayFilename}（Ctrl+Z 撤销）`,
-        );
-      });
-      return;
-    }
-    const key = sampleFileKey(d.bank, d.name, d.index);
-    const rawFilename = previewSampleFileName(d.bank, d.name, d.index, d.entryKey);
-    const prev = beatmap.data.sampleFiles[key] ?? null;
-    const filename = buildCollisionSafeTransferredFilename(key, rawFilename, beatmap.data, [
-      ...embeddedNamesRef.current, ...collectStashedEmbeddedNames(), ...(prev ? collectEmbeddedFilenames(prev) : []),
-    ]);
-    const { ops } = addEmbeddedSampleFileOps(beatmap.data, d.bank, d.name, d.index, filename);
-    const targets = d.applyToSelection ? selectedObjects() : [];
-    const dialogSerial = addSampleDialogSerialRef.current;
-    runEmbeddedEdit('加入谱面音效', key, filename, {
-      loadBlob: () => fetchLibrarySampleBlob(d.entryKey),
-      isValid: () => addSampleDialogSerialRef.current === dialogSerial,
-    }, bytes => {
-      let applied: ReturnType<typeof applyDraggedSample> | null = null;
-      history.begin('加入谱面音效');
-      try {
-        history.executeBatch([bytes, ...ops, ...(prev ? [makeStashCommand(key, prev)] : [])]);
-        applied = targets.length > 0 ? applyDraggedSample(history, beatmap, targets, d.bank, d.name, d.index) : null;
-      } finally {
-        history.end();
-      }
-      replaceAddSampleDialog(null);
-      const displayFilename = formatEmbeddedDisplayFilename(filename);
-      toast.success(
-        applied
-          ? `已加入 ${displayFilename} 并应用到 ${targets.length} 个物件${describeIndexApply(applied)}（Ctrl+Z 撤销）`
-          : `已加入谱面音效组：${displayFilename}（Ctrl+Z 撤销）`,
-      );
-    });
-  };
-
-  const doTransferSampleFile = (sourceKey: string, target: SampleTransferTarget, mode: SampleTransferMode) =>
-    doTransferSample({ kind: 'cell-key', sourceKey }, target, mode, 'replace');
-
-  const doTransferSample = (
-    source: SampleDragSource,
-    target: SampleTransferTarget,
-    mode: SampleTransferMode,
-    action: SampleTransferAction,
-  ) => {
-    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    if (embeddedEditBusy.current || history.readOnly) return;
-    const stashed = source.kind === 'stashed'
-      ? stashedSamplesRef.current.find(entry => entry.id === source.stashId)
-      : undefined;
-    if (source.kind === 'stashed' && !stashed) return;
-    const movingStash = mode === 'move' ? stashed : undefined;
-    const extraUsedFilenames = collectStashedEmbeddedNames(movingStash?.id);
-    if (source.kind === 'library') extraUsedFilenames.push(...embeddedNamesRef.current);
-    // 替换后旧目标也会进入未挂载列表，复制字节时就要保护它的文件名。
-    if (action === 'replace') {
-      const originKey = source.kind === 'stashed' ? source.originKey : 'sourceKey' in source ? source.sourceKey : '';
-      const dstKey = resolveSampleTransferTarget(originKey, target, true);
-      const prev = dstKey && beatmap.data.sampleFiles[dstKey];
-      if (prev) extraUsedFilenames.push(...collectEmbeddedFilenames(prev));
-    }
-    const plan = buildCompositeTransferOps(beatmap.data, source, target, mode, action, extraUsedFilenames);
-    if (!plan) return;
-    if (plan.ops.length === 0) {
-      if (plan.truncated) toast.warning('单个组合音效最多叠加 8 个音效');
-      return;
-    }
-    const txLabel = plan.combined ? '叠加组合音效' : mode === 'copy' ? '复制谱面音效' : '转移谱面音效';
-    const commitPlan = (activePlan: typeof plan) => {
-      const stashOps: EditorCommand[] = [];
-      if (activePlan.replacedSource) stashOps.push(makeStashCommand(activePlan.dstKey, activePlan.replacedSource));
-      if (movingStash) stashOps.push(makeUnstashCommand(movingStash));
-      applyOpsAsTransaction(history, txLabel, [...activePlan.ops, ...stashOps]);
-      if (activePlan.truncated) {
-        toast.warning('单个组合音效最多叠加 8 个音效');
-      } else if (activePlan.combined && activePlan.nextSource.kind === 'composite') {
-        toast.success(`已叠加为 ${activePlan.nextSource.layers.length} 层组合音效：${activePlan.dstKey}（Ctrl+Z 撤销）`);
-      } else {
-        const targetLabel = activePlan.nextSource.kind === 'embedded'
-          ? formatEmbeddedDisplayFilename(activePlan.nextSource.filename)
-          : activePlan.dstKey;
-        const actionLabel = mode === 'copy' ? '复制' : activePlan.replaced ? '替换' : '转移';
-        toast.success(`已${actionLabel}为 ${targetLabel}（Ctrl+Z 撤销）`);
-      }
-    };
-    if (plan.needsLibraryEntryKey && plan.libraryEmbeddedFilename) {
-      runEmbeddedEdit(txLabel, plan.dstKey, plan.libraryEmbeddedFilename, {
-        loadBlob: () => fetchLibrarySampleBlob(plan.needsLibraryEntryKey!),
-      }, bytes => {
-        commitPlan({ ...plan, ops: [bytes, ...plan.ops] });
-      });
-      return;
-    }
-    if ((!plan.needsEmbeddedCopyFromKey && !plan.needsEmbeddedCopyFromFilename) || plan.nextSource.kind !== 'embedded') {
-      commitPlan(plan);
-      return;
-    }
-    runEmbeddedEdit(txLabel, plan.dstKey, plan.nextSource.filename, {
-      ...(plan.needsEmbeddedCopyFromKey ? { sourceKey: plan.needsEmbeddedCopyFromKey } : {}),
-      ...(plan.needsEmbeddedCopyFromFilename ? { sourceFilename: plan.needsEmbeddedCopyFromFilename } : {}),
-      ...(plan.deleteEmbeddedSourceFilename ? { removeSourceFilename: plan.deleteEmbeddedSourceFilename } : {}),
-    }, bytes => {
-      commitPlan({ ...plan, ops: [bytes, ...plan.ops] });
-    });
-  };
+  const {
+    onEditorDragOver,
+    onEditorDragLeave,
+    replaceAddSampleDialog,
+    openAddSample,
+    doTransferSampleFile,
+    doTransferSample,
+    onEditorDrop,
+    onAddSampleChange,
+    doConfirmAddSample,
+  } = useSampleDragAndAdd({
+    beatmap,
+    history,
+    helpers: {
+      beatmapSampleDragType: BEATMAP_SAMPLE_DRAG_TYPE,
+      editorInputBlocked,
+      describeIndexApply,
+      formatEmbeddedDisplayFilename,
+      resolveSampleTransferTarget,
+      buildCollisionSafeTransferredFilename,
+      buildCompositeTransferOps,
+    },
+    sampleCache,
+    rootRef,
+    linkImportBusyRef,
+    receivedBusy,
+    dragOverEditor,
+    setDragOverEditor,
+    dragOverFile,
+    setDragOverFile,
+    liveReadOnlyRef,
+    liveReadOnlyMessage,
+    embeddedEditBusy,
+    embeddedNamesRef,
+    stashedSamplesRef,
+    collectStashedEmbeddedNames,
+    makeStashCommand,
+    makeUnstashCommand,
+    selectedObjects,
+    addSampleDialog,
+    setAddSampleDialog,
+    addSampleDialogSerialRef,
+    addSampleLocalUrlRef,
+    fetchLibrarySampleBlob,
+    runEmbeddedEdit,
+    getCreatorName: () => useStore.getState().user?.username ?? '',
+    doImportHsb,
+    doImportOsz,
+    doImportOsu,
+    doCreateBeatmapFromAudio,
+    handleDropBackgroundImage,
+    onAudioBeatmapCreated: () => setSongSetupDialog({ open: true, mode: 'edit' }),
+    onImportSkinFile: (skinFile) => {
+      setSkinOpen(true);
+      void skinPrefs.importFile(skinFile);
+    },
+  });
 
   // ---- 2026-10-08 红 / 绿线浮窗（点击标签打开；再点同一条 / 点外面 / Esc / × 关闭） ----
 
-  const endTimingVolumeDrag = () => {
-    timingVolumeAbortRef.current?.abort();
-    timingVolumeAbortRef.current = null;
-    if (!timingVolumeTxnRef.current) return;
-    timingVolumeTxnRef.current = false;
-    history.end();
-  };
-
-  const closeTimingPopover = (reason?: 'escape') => {
-    if (!activeTimingKeyRef.current) return;
-    const active = document.activeElement;
-    if (reason !== 'escape' && active instanceof HTMLElement && active.closest('[data-testid="timing-popover"]')) {
-      active.blur();
-    }
-    endTimingVolumeDrag();
-    activeTimingKeyRef.current = null;
-    activeTimingRowIdRef.current = null;
-    timingAnchorStore.set(null);
-    setTimingPopover(null);
-  };
-  useLayoutEffect(() => {
-    closeTimingPopoverRef.current = closeTimingPopover;
-  });
-  useLayoutEffect(() => {
-    moveGreenTimingRef.current = (moves, opts) => {
-      if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-      if (!moves.length || history.readOnly) return;
-      endVolumeDragsRef.current();
-      closeTimingPopover();
-      const forwardMap = new Map(moves.map(({ before, after }) => [timingMarkerKey(before), timingMarkerKey(after)]));
-      const reverseMap = new Map(moves.map(({ before, after }) => [timingMarkerKey(after), timingMarkerKey(before)]));
-      const cmd = new MoveGreenTimingCommand(moves, forwardMap, reverseMap, (keyMap) => {
-        setTimingMarks(state => remapTimingMarks(state, keyMap));
-      });
-      const shiftDelta = opts?.shiftObjectsDelta ?? 0;
-      const cmds: EditorCommand[] = [cmd];
-      let label = cmd.label;
-      if (shiftDelta !== 0) {
-        const shiftIdSet = opts?.shiftObjectIds ? new Set(opts.shiftObjectIds) : null;
-        const targetObjects = shiftIdSet ? beatmap.data.hitObjects.filter(o => shiftIdSet.has(o.id)) : beatmap.data.hitObjects;
-        if (targetObjects.length > 0) {
-          const objectChanges = targetObjects.map(object =>
-            object.kind === 'spinner'
-              ? { id: object.id, time: object.time + shiftDelta, endTime: object.endTime + shiftDelta }
-              : { id: object.id, time: object.time + shiftDelta },
-          );
-          cmds.push(new MoveObjectTimesCommand(beatmap, objectChanges));
-          label = shiftIdSet ? '平移红线区间' : '整体平移谱面';
-        }
-      }
-      // 整组校验几何权限，避免禁止移动物件时只挪动红绿线。
-      history.executeBatch([new CommandGroup(label, cmds)]);
-    };
-  });
-  useEffect(() => {
-    timingClickRef.current = (hit) => {
-      if (!hit) {
-        closeTimingPopover(); // 时间轴上按在别处
-        return;
-      }
-      const key = timingMarkerKey(hit.row);
-      const rowId = hit.row.id ?? null;
-      if (rowId != null ? activeTimingRowIdRef.current === rowId : activeTimingKeyRef.current === key) {
-        closeTimingPopover(); // 再点同一条 = 收起
-        return;
-      }
-      endTimingVolumeDrag();
-      activeTimingKeyRef.current = key;
-      activeTimingRowIdRef.current = rowId;
-      timingAnchorStore.set(hit.anchor);
-      setTimingPopover({ key, rowId });
-    };
-  });
-  /**
-   * 细分线快速加红 / 绿线（2026-10-09 用户要求）：按当前位置的设置加一条（一步撤销），然后打开这条线的编辑浮窗
-   * （锚点由时间轴下一帧上报）。这条细分线上（matchMs 范围内）已有同类线 → 不加，直接打开那条（防加出重叠线）。
-   */
-  const doQuickAddTiming = (kind: QuickTimingKind, hit: QuickAddHit) => {
-    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    const row = buildQuickTimingRow(beatmap, kind, hit.time, hit.matchMs);
-    const existing = quickTimingState(beatmap, hit.time, hit.matchMs)[kind] ?? existingTimingAt(beatmap.controlPoints.rows, kind, row.time);
-    if (!existing) applyOpsAsTransaction(history, kind === 'red' ? '添加红线' : '添加绿线', [new AddTimingPointCommand(row)]);
-    endTimingVolumeDrag();
-    const key = timingMarkerKey(existing ?? row);
-    const rowId = (existing ?? row).id ?? null;
-    activeTimingRowIdRef.current = rowId;
-    activeTimingKeyRef.current = key;
-    timingAnchorStore.set(null);
-    setTimingPopover({ key, rowId });
-  };
-  const buildRemoveTimingCommands = (targetRows: readonly TimingPointRow[]): EditorCommand[] =>
-    targetRows.map((r) => new RemoveTimingPointCommand(r));
-  /** 靠近红 / 绿线时的「−」：删掉对准的那条（2026-10-09 用户定只认线本身、不看细分线；一步撤销；打开着它的浮窗随行消失自动关）。 */
-  const doQuickRemoveTiming = (kind: QuickTimingKind, hit: QuickAddHit) => {
-    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    const key = hit.targets[kind];
-    const row = key ? beatmap.controlPoints.rows.find((r) => timingMarkerKey(r) === key) : undefined;
-    if (row) applyOpsAsTransaction(history, kind === 'red' ? '删除红线' : '删除绿线', buildRemoveTimingCommands([row]));
-  };
-
-  // 点击浮窗与时间轴以外 → 收起（时间轴内的按下由 onTimingClick 处理：切换 / 收起）。
-  useEffect(() => {
-    if (!timingPopover) return;
-    const onDown = (e: PointerEvent) => {
-      const t = e.target as Element | null;
-      if (t && (t.closest?.('[data-testid="timing-popover"]') || timelineHostRef.current?.contains(t))) return;
-      closeTimingPopover();
-    };
-    window.addEventListener('pointerdown', onDown, true);
-    return () => window.removeEventListener('pointerdown', onDown, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timingPopover]);
-
-  /**
-   * 改当前线（可撤销；音量拖动中并入拖动事务）。按键现查行：连续拖动时不依赖重渲染。
-   * 2026-10-09：当前线已标记 → 改了的那一项同步到全部已标记的线（一步撤销；BPM / SV 等不动）。
-   */
-  const doChangeTimingPoint = (patch: TimingPatch, targetKey = activeTimingKeyRef.current) => {
-    if (!targetKey) return;
-    const rows = beatmap.controlPoints.rows;
-    const cur = resolveTimingPopover(beatmap, { key: targetKey, rowId: activeTimingRowIdRef.current });
-    if (!cur) return;
-    const key = timingMarkerKey(cur);
-    const marks = timingMarksRef.current;
-    const targets = !cur.uninherited && marks.marked.has(key) ? markedTimingRows(marks, rows) : [cur];
-    const cmds = timingPatchPairs(targets, patch).map(({ before, after }) => new UpdateTimingPointCommand(before, after));
-    if (cmds.length === 0) return;
-    if (timingVolumeTxnRef.current) history.executeBatch(cmds);
-    else {
-      const svOnly = patch.beatLength !== undefined && patch.sampleSet === undefined && patch.sampleIndex === undefined && patch.volume === undefined;
-      const label = svOnly
-        ? (targets.length > 1 ? '修改已标记绿线滑条速度' : '修改绿线滑条速度')
-        : (targets.length > 1 ? '修改已标记线的音效' : cur.uninherited ? '修改红线音效' : '修改绿线音效');
-      applyOpsAsTransaction(history, label, cmds);
-    }
-  };
-  /** 浮窗里勾 / 取消「标记」（第一次勾 = 起点，再勾一条 = 终点，区间内全部标记）。 */
-  const doMarkTiming = (on: boolean) => {
-    const key = timingPopoverRow && timingMarkerKey(timingPopoverRow);
-    if (!key) return;
-    setTimingMarks((m) => setTimingMark(m, beatmap.controlPoints.rows, key, on));
-  };
-
-  const beginTimingVolumeDrag = (label = '修改音量') => {
-    if (liveReadOnlyRef.current || timingVolumeTxnRef.current) return;
-    timingVolumeTxnRef.current = true;
-    history.begin(label);
-    // 在滑条外松手、系统打断或窗口失焦都要收尾，避免事务永久悬挂。
-    const controller = new AbortController();
-    timingVolumeAbortRef.current = controller;
-    const finish = () => endTimingVolumeDrag();
-    window.addEventListener('pointerup', finish, { signal: controller.signal });
-    window.addEventListener('pointercancel', finish, { signal: controller.signal });
-    window.addEventListener('blur', finish, { signal: controller.signal });
-  };
-
-  const endObjectVolumeDrag = () => {
-    objectVolumeAbortRef.current?.abort();
-    objectVolumeAbortRef.current = null;
-    if (!objectVolumeTxnRef.current) return;
-    objectVolumeTxnRef.current = false;
-    history.end();
-  };
-  const beginObjectVolumeDrag = (pointerId?: number): boolean => {
-    if (liveReadOnlyRef.current) {
-      toast.info(liveReadOnlyMessage());
-      return false;
-    }
-    if (objectVolumeTxnRef.current) return true;
-    objectVolumeTxnRef.current = true;
-    history.begin('修改绿线音量');
-    const controller = new AbortController();
-    objectVolumeAbortRef.current = controller;
-    const finish = (e: PointerEvent) => {
-      if (pointerId === undefined || e.pointerId === pointerId) endObjectVolumeDrag();
-    };
-    window.addEventListener('pointerup', finish, { signal: controller.signal });
-    window.addEventListener('pointercancel', finish, { signal: controller.signal });
-    window.addEventListener('blur', () => {
-      endObjectVolumeDrag();
-      cancelVolumeLane();
-    }, { signal: controller.signal });
-    return true;
-  };
-  useLayoutEffect(() => {
-    endVolumeDragsRef.current = () => {
-      endObjectVolumeDrag();
-      endTimingVolumeDrag();
-      cancelVolumeLane();
-    };
-  });
-  const volumeLane = useMemo(() => createVolumeLaneCache(() => ({
-    objects: derived.objects, selected: selection.ids, rows: beatmap.controlPoints.rows,
-  })), [beatmap, derived, selection]);
-  useEffect(() => {
-    const model = beatmap.subscribeChanges(volumeLane.invalidate);
-    const selected = selection.subscribe(volumeLane.invalidateSelection);
-    const geometry = derived.subscribe(volumeLane.invalidate);
-    return () => { model(); selected(); geometry(); };
-  }, [beatmap, derived, selection, volumeLane]);
-
-  const applyObjectVolumes = (targets: readonly VolumeLaneObject[], volumePct: number) => {
-    if (liveReadOnlyRef.current) return;
-    const cmds = objectVolumeCommands(beatmap, targets, volumePct);
-    if (cmds.length === 0) return;
-    if (objectVolumeTxnRef.current) history.executeBatch(cmds);
-    else applyOpsAsTransaction(history, '修改绿线音量', cmds);
-  };
-
-  const doAddTimingFromPanel = (
-    kind: 'red' | 'green',
-    timeMs: number,
-    options?: AddTimingOptions,
-  ): TimingPointRow | null => {
-    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return null; }
-    const cp = beatmap.controlPoints;
-    const red = cp.timingPointAt(timeMs);
-    const activeSv = cp.svAt(timeMs);
-    const sample = cp.samplePointAt(timeMs, {
-      sampleSet: beatmap.data.general.sampleSet,
-      sampleVolume: beatmap.data.general.sampleVolume,
-    });
-    const hasCustomBpm =
-      kind === 'red' &&
-      options?.bpm !== undefined &&
-      Number.isFinite(options.bpm) &&
-      options.bpm >= 1 &&
-      options.bpm <= 10000;
-    const row = buildNewTimingRow(kind, timeMs, {
-      activeRedBeatLength: hasCustomBpm ? beatLengthFromBpm(options!.bpm!) : red.beatLength,
-      activeRedMeter: red.meter,
-      activeSv,
-      sampleSet: sample.sampleSet,
-      sampleIndex: sample.sampleIndex,
-      volume: sample.volume,
-      kiai: cp.kiaiAt(timeMs),
-    }) as TimingPointRow;
-    const ops: EditorCommand[] = [new AddTimingPointCommand(row)];
-    if (
-      kind === 'red' &&
-      options?.preserveSv &&
-      Math.abs(activeSv - 1) > 1e-4 &&
-      !cp.rows.some((r) => !r.uninherited && Math.abs(r.time - row.time) < 0.5)
-    ) {
-      const greenRow = buildNewTimingRow('green', row.time, {
-        activeRedBeatLength: row.beatLength,
-        activeRedMeter: row.meter,
-        activeSv,
-        sampleSet: sample.sampleSet,
-        sampleIndex: sample.sampleIndex,
-        volume: sample.volume,
-        kiai: cp.kiaiAt(timeMs),
-      }) as TimingPointRow;
-      ops.push(new AddTimingPointCommand(greenRow));
-    }
-    applyOpsAsTransaction(history, options?.label ?? (kind === 'red' ? '添加红线' : '添加绿线'), ops);
-    return row;
-  };
-
-  const doRemoveTimingsFromPanel = (rows: readonly TimingPointRowLike[]) => {
-    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    const cmds = buildRemoveTimingCommands(rows as readonly TimingPointRow[]);
-    if (cmds.length > 0) applyOpsAsTransaction(history, rows.length > 1 ? '批量删除时间点' : '删除时间点', cmds);
-  };
-
-  const doUpdateTimingsFromPanel = (
-    updates: readonly { before: TimingPointRowLike; after: TimingPointRowLike }[],
-    label: string,
-    objectChanges?: readonly TimingObjectTimeChange[],
-  ) => {
-    if (liveReadOnlyRef.current) {
-      if (!timingVolumeTxnRef.current) toast.info(liveReadOnlyMessage());
-      return;
-    }
-    const cmds: EditorCommand[] = updates.map(
-      ({ before, after }) => new UpdateTimingPointCommand(before as TimingPointRow, after as TimingPointRow),
-    );
-    if (objectChanges && objectChanges.length > 0) {
-      cmds.push(new MoveObjectTimesCommand(beatmap, objectChanges));
-    }
-    if (cmds.length === 0) return;
-    if (timingVolumeTxnRef.current) history.executeBatch(cmds);
-    else applyOpsAsTransaction(history, label, cmds);
-  };
-
-  const doSetPreviewTime = (timeMs: number) => {
-    if (liveReadOnlyRef.current) { toast.info(liveReadOnlyMessage()); return; }
-    const prev = beatmap.data.general;
-    const nextPreview = timeMs < 0 ? -1 : Math.round(timeMs);
-    if (prev.previewTime === nextPreview) return;
-    const label = nextPreview < 0 ? '清除预览点' : '设置预览点';
-    applyOpsAsTransaction(
-      history,
-      label,
-      [new SetGeneralSettingsCommand(prev, { ...prev, previewTime: nextPreview }, label)],
-    );
-  };
-
-  /** 放置默认值写入（无选中时）。返回写入后的新值。 */
-  const mutatePlacementDefaults = (
-    mutate: (d: { hitSound: HitSoundFlags; hitSample: HitSample }) => { hitSound: HitSoundFlags; hitSample: HitSample },
-  ): { hitSound: HitSoundFlags; hitSample: HitSample } => {
-    const cur = placementDefaultsRef.current ?? { hitSound: defaultHitSound(), hitSample: defaultHitSample() };
-    const next = mutate({ hitSound: { ...cur.hitSound }, hitSample: { ...cur.hitSample } });
-    placementDefaultsRef.current = next;
-    setPlacementDefaults(next);
-    return next;
-  };
-
-  const auditionHitsoundEdit = () => {
-    if (!isQuickHitsoundActive()) return;
-    auditioner.auditionPreviewSpecs(quickHitsoundPreviewSpecs({
-      beatmap,
-      derived,
-      selected: selectedObjects(),
-      focus: partFocusRef.current,
-      preset: placementDefaultsRef.current ?? { hitSound: defaultHitSound(), hitSample: defaultHitSample() },
-      timeMs: clock.currentTime,
-    }));
-  };
-
-  function sliderNodeTimes(slider: Slider, nodeIndices: readonly number[]): number[] {
-    const d = derived.objects.find((item) => item.object.id === slider.id);
-    return nodeIndices.flatMap((i) => {
-      if (i === 0) return [slider.time];
-      if (!d) return [];
-      return [i === slider.spanCount ? d.endTime : slider.time + i * d.spanDuration];
-    });
-  }
-
-  const runHitsoundEditWithArmedIndex = (
-    label: string,
-    targets: readonly HitObject[],
-    runPrimaryOps: () => void,
-    nodeTimesByObjectId?: ReadonlyMap<string, readonly number[]>,
-  ) => {
-    const armed = armedSampleIndexRef.current;
-    if (armed === null || targets.length === 0) {
-      runPrimaryOps();
-      return null;
-    }
-    history.begin(label);
-    try {
-      runPrimaryOps();
-      const applyRes = applySampleIndex(history, beatmap, targets, armed, nodeTimesByObjectId);
-      setArmedSampleIndexSync(null);
-      const indexLabel = formatSampleIndexLabel(armed, beatmap.data.sampleGroupNames);
-      setNotice(applyRes.inserted || applyRes.updated || applyRes.cleared
-        ? `已写入备用音效序号 ${indexLabel}（${describeIndexApply(applyRes).slice(1)}）`
-        : `备用音效序号 ${indexLabel} 已生效（沿用前序绿线，无需新增）`);
-      return { armed, result: applyRes };
-    } finally {
-      history.end();
-    }
-  };
-
-  const editToggleAddition = (flag: keyof HitSoundFlags) => {
-    const targets = selectedObjects();
-    // 2026-10-07 用户定：身子聚焦 + 单选滑条 → W 只切本体 whistle（= sliderwhistle 循环开关，
-    // 不动头/折返/尾）；E/R 不作用于身子（ppy 身子只有 sliderslide / sliderwhistle 两种循环）。
-    const bodyTarget = resolveBodyEditTarget(targets, partFocusRef.current);
-    if (bodyTarget.kind === 'body') {
-      if (flag !== 'whistle') {
-        toast.warning('滑条身子只有 sliderslide / sliderwhistle：Finish / Clap 不作用于身子（请聚焦头 / 折返 / 尾，或整选滑条）');
-        return false;
-      }
-      runHitsoundEditWithArmedIndex('切换身子 Whistle（sliderwhistle）', targets, () => {
-        applyOpsAsTransaction(history, '切换身子 Whistle（sliderwhistle）', toggleBodyWhistleOps(bodyTarget.slider));
-      });
-      return;
-    }
-    // 聚焦节点（点击部位 / ] [）+ 单选同一条滑条 → 节点级命令（作用于全部聚焦节点）；否则物件级。
-    const nodeTarget = resolveNodeEditTarget(targets, focusedNodeIndicesForEdit());
-    if (nodeTarget.kind === 'nodes') {
-      const target = !nodeTarget.nodeIndices.every((i) => nodeTarget.slider.edgeSounds[i]?.[flag]);
-      runHitsoundEditWithArmedIndex('切换节点 Addition', targets, () => {
-        applyOpsAsTransaction(history, '切换节点 Addition', setNodeFlagOps(nodeTarget.slider, nodeTarget.nodeIndices, flag, target));
-      }, new Map([[nodeTarget.slider.id, sliderNodeTimes(nodeTarget.slider, nodeTarget.nodeIndices)]]));
-      return;
-    }
-    if (targets.length === 0) {
-      mutatePlacementDefaults((d) => ({ ...d, hitSound: { ...d.hitSound, [flag]: !d.hitSound[flag] } }));
-      return;
-    }
-    // ppy 全缴（2026-10-08 对齐 lazer AddHitSample/RemoveHitSample）：对整个选择统一判定——
-    // 全部样本组（滑条 = 本体 + 全部节点）都已开 → 全关，否则全开；滑条整条（本体 + 节点）覆盖。
-    const turningOn = toggleAdditionTarget(targets, flag);
-    const cmds: EditorCommand[] = [...setAdditionOps(targets.filter((t) => t.kind !== 'slider'), flag, turningOn)];
-    for (const t of targets) {
-      if (t.kind === 'slider') cmds.push(...uniformSliderFlagOps(t as Slider, flag, turningOn));
-    }
-    runHitsoundEditWithArmedIndex('切换 Addition', targets, () => {
-      applyOpsAsTransaction(history, '切换 Addition', cmds);
-    });
-  };
-
-  const doToggleAddition = (flag: keyof HitSoundFlags) => {
-    if (editToggleAddition(flag) !== false) {
-      auditionHitsoundEdit();
-      emitMascotSoundEvent({ name: flag, action: 'addition' });
-    }
-  };
-
-  /**
-   * scope（ppy 对齐，2026-10-08）：normal = SampleSet（面板下拉 / Shift+Q/W/E/R，只改 hitnormal 侧，
-   * 附加组 Auto 自动跟随、显式附加组不动——lazer SetSampleBank）；addition = Additions。
-   * bank='auto' = 继承（inherit 标记）：normal 侧跟随红/绿线，附加侧跟随 SampleSet。
-   */
-  const editSetBank = (scope: 'normal' | 'addition', bank: SampleSetName | 'auto') => {
-    const targets = selectedObjects();
-    // 聚焦节点 → 节点级（作用于全部聚焦节点）。
-    const nodeTarget = resolveNodeEditTarget(targets, focusedNodeIndicesForEdit());
-    if (nodeTarget.kind === 'nodes') {
-      doSetNodeBank(nodeTarget.nodeIndices, scope, bank);
-      return;
-    }
-    // 聚焦身子（2026-10-08 统一面板）→ 只改滑条本体 bank（sliderslide / sliderwhistle 的来源），
-    // 不动头 / 折返 / 尾的 edgeSets。
-    const bodyTarget = resolveBodyEditTarget(targets, partFocusRef.current);
-    if (bodyTarget.kind === 'body') {
-      const ops =
-        bank === 'auto' ? setBankAutoOps([bodyTarget.slider], scope) : setBankOps([bodyTarget.slider], scope, bank);
-      runHitsoundEditWithArmedIndex('修改身子 SampleSet', targets, () => {
-        applyOpsAsTransaction(history, '修改身子 SampleSet', ops);
-      });
-      return;
-    }
-    if (bank === 'auto') {
-      const autoScope = scope;
-      if (targets.length === 0) {
-        mutatePlacementDefaults((d) => ({ ...d, hitSample: applyBankAuto(d.hitSample, autoScope) }));
-        return;
-      }
-      // 2026-10-07：滑条目标 → 全部 edgeSets 置 inherit（整滑条统一 Auto）。
-      const cmds: EditorCommand[] = [...setBankAutoOps(targets.filter((t) => t.kind !== 'slider'), autoScope)];
-      for (const t of targets) {
-        if (t.kind === 'slider') cmds.push(...uniformSliderBankAutoOps(t as Slider, autoScope));
-      }
-      const label = scope === 'addition' ? 'Additions → Auto' : 'SampleSet → Auto';
-      runHitsoundEditWithArmedIndex(label, targets, () => {
-        applyOpsAsTransaction(history, label, cmds);
-      });
-      return;
-    }
-    if (targets.length === 0) {
-      mutatePlacementDefaults((d) => ({ ...d, hitSample: applyBankScope(d.hitSample, scope, bank) }));
-      return;
-    }
-    // 2026-10-07：滑条目标 → 全部 edgeSets 统一覆盖（整滑条同 bank）。
-    const cmds: EditorCommand[] = [...setBankOps(targets.filter((t) => t.kind !== 'slider'), scope, bank)];
-    for (const t of targets) {
-      if (t.kind === 'slider') cmds.push(...uniformSliderBankOps(t as Slider, scope, bank));
-    }
-    runHitsoundEditWithArmedIndex('修改 SampleSet', targets, () => {
-      applyOpsAsTransaction(history, '修改 SampleSet', cmds);
-    });
-  };
-
-  const doSetBank = (scope: 'normal' | 'addition', bank: SampleSetName | 'auto') => {
-    editSetBank(scope, bank);
-    auditionHitsoundEdit();
-    emitMascotSoundEvent({ name: bank, action: 'bank' });
-  };
-
-  /**
-   * 滑条逐节点 bank（作用于全部传入节点）：scope normal = 节点 SampleSet（附加组 Auto 跟随）/
-   * addition = 节点附加组；'auto' = 继承（lazer SamplePointPiece setBank / setAdditionBank）。
-   */
-  function doSetNodeBank(nodeIndices: number[], scope: 'normal' | 'addition', bank: SampleSetName | 'auto') {
-    const targets = selectedObjects();
-    if (targets.length !== 1 || targets[0].kind !== 'slider') return;
-    const s = targets[0] as Slider;
-    const ops = bank === 'auto' ? setNodesBankAutoOps(s, nodeIndices, scope) : setNodesBankOps(s, nodeIndices, scope, bank);
-    runHitsoundEditWithArmedIndex('修改节点 SampleSet', targets, () => {
-      applyOpsAsTransaction(history, '修改节点 SampleSet', ops);
-    }, new Map([[s.id, sliderNodeTimes(s, nodeIndices)]]));
-  }
-
-  /**
-   * 部位命中（直点部位编辑）：选中已由 interaction/时间轴落定，这里写部位聚焦（与 Tab 同一写口）。
-   * 2026-10-07（用户定）：首次点选 = 整滑条（清部位聚焦）；
-   * 已整选后再点部位 = 聚焦——Playfield 点 = 该位置全部叠层节点（重合集合，另一边不受影响）；
-   * 时间轴物件轨道点 = 该单个节点；点身子（双端）→ body。
-   */
-  const doPartHit = (hit: PartHit, wasSoleSelected: boolean, source: 'playfield' | 'timeline' = 'playfield') => {
-    const targets = selectedObjects();
-    updatePartFocus(() => {
-      if (targets.length === 1 && targets[0].id === hit.objectId && targets[0].kind === 'slider') {
-        if (!wasSoleSelected) return null; // 首次点 = 整滑条，不聚焦部位
-        const slider = targets[0] as Slider;
-        if (hit.part.kind === 'body') return { kind: 'body' };
-        const nodeIndex = partToNodeIndex(hit.part, slider.spanCount);
-        if (nodeIndex === null) return null;
-        if (source === 'timeline') return { kind: 'nodes', nodeIndices: [nodeIndex] };
-        const d = derived.objects.find((o) => o.object.id === slider.id);
-        if (!d) return { kind: 'nodes', nodeIndices: [nodeIndex] };
-        return { kind: 'nodes', nodeIndices: coincidentNodeIndices(d, nodeIndex) };
-      }
-      // Ctrl 加选成多选 / 取消选中 / circle·spinner（whole）→ 清除部位聚焦。
-      return null;
-    });
-  };
-  useLayoutEffect(() => {
-    doPartHitRef.current = doPartHit;
+  const {
+    closeTimingPopover,
+    doQuickAddTiming,
+    doQuickRemoveTiming,
+    doChangeTimingPoint,
+    doMarkTiming,
+    beginTimingVolumeDrag,
+    endTimingVolumeDrag,
+    beginObjectVolumeDrag,
+    endObjectVolumeDrag,
+    volumeLane,
+    applyObjectVolumes,
+    doAddTimingFromPanel,
+    doRemoveTimingsFromPanel,
+    doUpdateTimingsFromPanel,
+    doSetPreviewTime,
+  } = useTimingPointOps({
+    beatmap,
+    derived,
+    selection,
+    history,
+    liveReadOnlyRef,
+    liveReadOnlyMessage,
+    timingPopover,
+    setTimingPopover,
+    timingPopoverRow,
+    activeTimingKeyRef,
+    activeTimingRowIdRef,
+    timingAnchorStore,
+    timingMarksRef,
+    setTimingMarks,
+    timingVolumeTxnRef,
+    timingVolumeAbortRef,
+    objectVolumeTxnRef,
+    objectVolumeAbortRef,
+    timelineHostRef,
+    moveGreenTimingRef,
+    timingClickRef,
+    endVolumeDragsRef,
+    cancelVolumeLane,
+    closeTimingPopoverRef,
   });
 
-  /**
-   * 右键快速加音效（2026-10-08 用户定）：放置默认值（未设置 = 默认值）覆盖到右键单击 / 框选到的物件；
-   * Playfield 点节点 = 该位置重合的全部节点，时间轴点节点 = 单个节点。一次右键 = 一步撤销。
-   * 物件已由手势层选中（2026-10-08 用户要求右键也触发选中效果）；这里写部位聚焦：点滑条节点 = 聚焦这些节点。
-   */
-  const doQuickHitsound = (gesture: QuickHitsoundGesture, source: 'playfield' | 'timeline') => {
-    if (!isQuickHitsoundActive()) return;
-    const targets = resolveQuickHitsoundTargets(gesture, {
-      getObject: (id) => beatmap.getObject(id),
-      coincidentNodes:
-        source === 'playfield'
-          ? (objectId, nodeIndex) => {
-              const d = derived.objects.find((o) => o.object.id === objectId);
-              return d ? coincidentNodeIndices(d, nodeIndex) : [nodeIndex];
-            }
-          : undefined,
-    });
-    if (targets.length === 0) return;
-    const preset = placementDefaultsRef.current ?? { hitSound: defaultHitSound(), hitSample: defaultHitSample() };
-    const wholeObjects = new Set(targets.filter((t) => !t.nodeIndices).map((t) => t.object.id));
-    const nodeTimes = new Map<string, number[]>();
-    for (const { object, nodeIndices } of targets) {
-      if (object.kind === 'slider' && nodeIndices && !wholeObjects.has(object.id)) {
-        nodeTimes.set(object.id, [...(nodeTimes.get(object.id) ?? []), ...sliderNodeTimes(object, nodeIndices)]);
-      }
-    }
-    const applied = runHitsoundEditWithArmedIndex(
-      '右键覆盖／恢复音效',
-      targets.map((t) => t.object),
-      () => applyOpsAsTransaction(history, '右键覆盖／恢复音效', quickHitsoundToggle.ops(targets, preset)),
-      nodeTimes,
-    );
-    updatePartFocus(() => quickHitsoundFocus(gesture, targets));
-    if (!applied) setNotice(`右键覆盖／恢复音效：${targets.length} 个物件`);
-  };
-  useEffect(() => {
-    quickHitsoundRef.current = doQuickHitsound;
+  const {
+    doToggleAddition,
+    doSetBank,
+    toggleQuickHitsound,
+    toggleInstantTimelineSeek,
+    doCycleNodeFocus,
+    reconcileNodeFocus,
+    doCopyHitsound,
+    doPasteHitsound,
+  } = useHitsoundEditOps({
+    beatmap,
+    derived,
+    history,
+    clock,
+    auditioner,
+    buildQuickHitsoundPreviewSpecs: quickHitsoundPreviewSpecs,
+    describeIndexApply,
+    selectedObjects,
+    focusedNodeIndicesForEdit,
+    updatePartFocus,
+    placementDefaultsRef,
+    setPlacementDefaults,
+    partFocusRef,
+    armedSampleIndexRef,
+    setArmedSampleIndexSync,
+    hitsoundClipboardRef,
+    editModeRef,
+    featurePrefs,
+    setFeaturePrefs,
+    quickHitsoundEnabledRef,
+    instantTimelineSeekRef,
+    quickHitsoundToggle,
+    quickHitsoundRef,
+    isQuickHitsoundActive,
+    setNotice,
+    doPartHitRef,
+    formatMascotBankName: (_scope, bank) => bank,
   });
-
-  const toggleQuickHitsound = () => {
-    if (editModeRef.current !== 'sound') return;
-    const next = { ...featurePrefs, quickHitsound: !featurePrefs.quickHitsound };
-    quickHitsoundEnabledRef.current = next.quickHitsound;
-    if (!next.quickHitsound) auditioner.stopUrl();
-    setFeaturePrefs(next);
-    saveFeaturePrefs(next);
-    toast.success(next.quickHitsound ? '已开启鼠标右键快速加音效' : '已关闭鼠标右键快速加音效');
-  };
-
-  const toggleInstantTimelineSeek = () => {
-    const next = { ...featurePrefs, instantTimelineSeek: !instantTimelineSeekRef.current };
-    instantTimelineSeekRef.current = next.instantTimelineSeek;
-    setFeaturePrefs(next);
-    saveFeaturePrefs(next);
-    toast.success(next.instantTimelineSeek
-      ? '已开启时间轴瞬间跳转（无滚动动画）'
-      : '已关闭时间轴瞬间跳转（恢复滚动动画）');
-  };
 
   // ---- 全屏（2026-10-08 用户要求：尝试屏蔽浏览器自带的全部快捷键）----
   // 全屏期间捕获阶段拦浏览器默认动作（编辑器快捷键照常）；退出全屏（按住 Esc / 浏览器）时解除键盘锁定；
@@ -5415,43 +3020,6 @@ export default function EditorView() {
     orientationRef.current?.release();
     if (document.fullscreenElement) void exitEditorFullscreen(document, navigator as unknown as NavigatorWithKeyboard).catch(() => {});
   }, [editorActive, adaptDevice]);
-
-  /** Tab / Shift+Tab 节点循环聚焦。返回 false = 无单选滑条（快捷键层不拦截原生 Tab）。 */
-  const doCycleNodeFocus = (dir: 1 | -1): boolean => {
-    const targets = selectedObjects();
-    if (targets.length !== 1 || targets[0].kind !== 'slider') return false;
-    const count = (targets[0] as Slider).spanCount + 1;
-    updatePartFocus((cur) => cyclePartFocus(cur, count, dir));
-    return true;
-  };
-
-  /** 聚焦收敛：选择不再是单选滑条 → 清除；spanCount 变化 → 钳制（body 在滑条仍在时保持）。 */
-  const reconcileNodeFocus = () => {
-    const targets = selectedObjects();
-    updatePartFocus((cur) => {
-      if (targets.length === 1 && targets[0].kind === 'slider') {
-        return clampPartFocus(cur, (targets[0] as Slider).spanCount + 1);
-      }
-      return null;
-    });
-  };
-
-  const doCopyHitsound = () => {
-    const targets = selectedObjects();
-    if (targets.length === 0) return;
-    hitsoundClipboardRef.current = copyHitSoundFrom(targets[0]);
-    setNotice(`已复制 hitsound（${targets[0].kind}）`);
-  };
-
-  const doPasteHitsound = () => {
-    const clip = hitsoundClipboardRef.current;
-    const targets = selectedObjects();
-    if (!clip || targets.length === 0) return;
-    const applied = runHitsoundEditWithArmedIndex('粘贴 hitsound', targets, () => {
-      applyOpsAsTransaction(history, '粘贴 hitsound', buildPasteHitSoundCommands(targets, clip));
-    });
-    if (!applied) setNotice(`已粘贴 hitsound → ${targets.length} 个物件`);
-  };
 
   const closeRadialWheel = useCallback(() => {
     setWheelStateSync((w) => (w.open ? { ...w, open: false, hoveredSector: null } : w));
@@ -5557,7 +3125,6 @@ export default function EditorView() {
   /** 缺失清单「查找重绑」：展开音效面板 + 搜索该文件名 + 进入重绑模式。 */
   const doLocateMissing = (key: string) => {
     dispatchLayout({ type: 'open', id: 'sounds' });
-    revealPanel('sounds');
     setPanelModes(enterRebindMode(key));
     const base = key.slice(key.indexOf('|') + 1).split('/').pop() ?? key;
     setPanelFocus({ query: base, ts: Date.now() });
@@ -5772,7 +3339,6 @@ export default function EditorView() {
           onOpenShortcuts: () => setShortcutsOpen((o) => !o),
           onOpenDifficulty: () => menuBarRef.current?.open('difficulty', difficultyTriggerRef.current),
           onToggleTimingPanel: () => {
-            if (panelPlace(layoutRef.current, 'timing') === 'closed') revealPanel('timing');
             dispatchLayout({ type: 'toggle', id: 'timing' });
           },
           onCycleNodeFocus: doCycleNodeFocus,
@@ -6429,20 +3995,17 @@ export default function EditorView() {
   const mascotDiffId = difficultySet?.currentId ?? '';
   const mapsetToolsIssues = useMemo(() => {
     if (!mapsetToolsOpen || !editorActive) return [];
-    const _revision = inspectionRevision;
-    void _revision;
+    void inspectionRevision;
+    void currentProjectId;
+    void mascotDiffId;
+    void inspectionVersion;
     return inspectBeatmapIssues({
       timingPoints: beatmap.data.timingPoints,
       objects: beatmap.objects,
       offscreenObjects: collectOffscreenObjects(derived.objects, derived.circleRadius, derived.circleScale),
       sliderMultiplier: beatmap.data.difficulty.sliderMultiplier,
     });
-  }, [mapsetToolsOpen, editorActive, beatmap, derived, inspectionRevision]);
-  useEffect(() => {
-    if (mapsetToolsOpen && editorActive) {
-      setInspectionRevision((n) => n + 1);
-    }
-  }, [mapsetToolsOpen, editorActive, currentProjectId, mascotDiffId, inspectionVersion]);
+  }, [mapsetToolsOpen, editorActive, beatmap, derived, inspectionRevision, currentProjectId, mascotDiffId, inspectionVersion]);
   useEffect(() => {
     mascotPreviewSeqRef.current += 1;
     mascotPreviewRef.current = null;
@@ -6555,12 +4118,12 @@ export default function EditorView() {
     'edit.rotate-cw': () => doTransform('rotate-cw'),
     'edit.rotate-ccw': () => doTransform('rotate-ccw'),
     'difficulty.list': () => {}, // 动态段（谱面集难度列表渲染在菜单内）
-    'view.panel.sounds': () => { if (panelPlace(layout, 'sounds') === 'closed') revealPanel('sounds'); dispatchLayout({ type: 'toggle', id: 'sounds' }); },
-    'view.panel.hitsound': () => { if (panelPlace(layout, 'hitsound') === 'closed') revealPanel('hitsound'); dispatchLayout({ type: 'toggle', id: 'hitsound' }); },
-    'view.panel.samples': () => { if (panelPlace(layout, 'samples') === 'closed') revealPanel('samples'); dispatchLayout({ type: 'toggle', id: 'samples' }); },
-    'view.panel.timing': () => { if (panelPlace(layout, 'timing') === 'closed') revealPanel('timing'); dispatchLayout({ type: 'toggle', id: 'timing' }); },
-    'view.panel.queue': () => { if (panelPlace(layout, 'queue') === 'closed') revealPanel('queue'); dispatchLayout({ type: 'toggle', id: 'queue' }); },
-    'view.panel.review': () => { if (panelPlace(layout, 'review') === 'closed') revealPanel('review'); dispatchLayout({ type: 'toggle', id: 'review' }); },
+    'view.panel.sounds': () => { dispatchLayout({ type: 'toggle', id: 'sounds' }); },
+    'view.panel.hitsound': () => { dispatchLayout({ type: 'toggle', id: 'hitsound' }); },
+    'view.panel.samples': () => { dispatchLayout({ type: 'toggle', id: 'samples' }); },
+    'view.panel.timing': () => { dispatchLayout({ type: 'toggle', id: 'timing' }); },
+    'view.panel.queue': () => { dispatchLayout({ type: 'toggle', id: 'queue' }); },
+    'view.panel.review': () => { dispatchLayout({ type: 'toggle', id: 'review' }); },
     'view.timeline-waveform': () => dispatchLayout({ type: 'timeline', waveform: !layout.timeline.waveform }),
     'view.timeline-volume': () => dispatchLayout({ type: 'timeline', volumeLane: !layout.timeline.volumeLane }),
     'view.timeline-instant-seek': toggleInstantTimelineSeek,
@@ -6988,7 +4551,6 @@ export default function EditorView() {
               const loaded = getLoadedQueueBeatmap();
               setQueueMountRequest({ source: intent.source, serial: intent.id, beatmap: loaded });
               if (readEditorQueuePrefs().autoOpenQueuePanel && panelPlace(layout, 'queue') === 'closed') {
-                revealPanel('queue');
                 dispatchLayout({ type: 'open', id: 'queue' });
               }
             }}
@@ -7184,7 +4746,6 @@ export default function EditorView() {
       <DockWorkspace
         layout={shownLayout}
         dispatch={dispatchLayout}
-        focusPanel={compactPanelRequest}
         startPanelDragRef={startPanelDragRef}
         bodyAttrs={{
           sounds: { 'data-sound-library': '', 'data-tour': 'editor-library' },
@@ -7306,7 +4867,6 @@ export default function EditorView() {
               reviewPanelHost={reviewPanelHost}
               currentBeatmap={currentBeatmapInfo}
               onOpenReviewPanel={(clientX, clientY) => {
-                revealPanel('review');
                 if (clientX !== undefined && clientY !== undefined && startPanelDragRef.current) {
                   startPanelDragRef.current('review', clientX, clientY);
                 } else {
@@ -8004,8 +5564,8 @@ export default function EditorView() {
         issues={mapsetToolsIssues}
         editMode={editMode}
         selectedCount={selection.size}
-        liveReadOnly={liveReadOnlyRef.current}
-        editContextSignature={`${editorActive ? 1 : 0}|${history.revision}|${divisorRef.current}|${[...selection.ids].sort().join(',')}`}
+        liveReadOnly={history.readOnly}
+        editContextSignature={`${editorActive ? 1 : 0}|${history.revision}|${divisor}|${[...selection.ids].sort().join(',')}`}
         onJumpToIssue={(ms, objectId) => mascotControlsRef.current.seekToTime(ms, objectId)}
         onSwitchToObjectsMode={() => mascotControlsRef.current.switchToObjectsMode()}
         onPreviewProposal={(proposal) => mascotControlsRef.current.previewEditProposal(proposal)}

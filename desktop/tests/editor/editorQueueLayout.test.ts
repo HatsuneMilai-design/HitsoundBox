@@ -156,6 +156,7 @@ function extractBlock(css: string, header: string): string {
 }
 
 describe('EditorQueuePanel responsive layout guards (desktop)', () => {
+  const sharedCssPath = path.resolve(process.cwd(), '../packages/shared/src/editor/EditorQueuePanel.css');
   const desktopCssPath = path.resolve(process.cwd(), 'src/editor/EditorQueuePanel.css');
   const webCssPath = path.resolve(process.cwd(), '../web/src/editor/EditorQueuePanel.css');
   let root: Root;
@@ -194,10 +195,12 @@ describe('EditorQueuePanel responsive layout guards (desktop)', () => {
   });
 
   it('defines container queries, single icon-btn rule, wrap guards, and dual-end CSS parity', () => {
-    const desktopCss = readFileSync(desktopCssPath, 'utf8').replace(/\r\n/g, '\n');
-    const webCss = readFileSync(webCssPath, 'utf8').replace(/\r\n/g, '\n');
+    const desktopCss = readFileSync(sharedCssPath, 'utf8').replace(/\r\n/g, '\n');
+    const desktopEntryCss = readFileSync(desktopCssPath, 'utf8').replace(/\r\n/g, '\n');
+    const webEntryCss = readFileSync(webCssPath, 'utf8').replace(/\r\n/g, '\n');
 
-    expect(desktopCss).toBe(webCss);
+    expect(desktopEntryCss).toBe(webEntryCss);
+    expect(desktopEntryCss.trim()).toBe("@import '../../../packages/shared/src/editor/EditorQueuePanel.css';");
     expect(desktopCss).toContain('container: hsb-eqp / inline-size;');
     expect(desktopCss).toContain('container: hsb-eqp-card / inline-size;');
     expect(desktopCss).toContain('container: hsb-eqp-review / inline-size;');

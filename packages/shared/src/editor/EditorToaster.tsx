@@ -14,12 +14,12 @@ function publishPosition(anchor: HTMLElement) {
     return;
   }
   const workspace = anchor.closest<HTMLElement>('[data-testid="dock-workspace"]');
-  const compact = workspace?.dataset.layout !== 'desktop';
-  const panels = workspace?.querySelector<HTMLElement>('[data-testid="compact-panels"]');
-  const target = compact ? panels && !panels.hasAttribute('data-collapsed') ? panels : document.querySelector<HTMLElement>('.editor-main-header') : null;
-  const rect = target?.getBoundingClientRect();
+  const viewer = workspace?.dataset.layout === 'viewer';
+  const target = viewer ? document.querySelector<HTMLElement>('.editor-main-header') : null;
+  const rawRect = target?.getBoundingClientRect();
+  const rect = rawRect && rawRect.width > 0 && rawRect.height > 0 ? rawRect : null;
   const center = anchor.parentElement?.getBoundingClientRect();
-  const top = rect ? rect.top + (target === panels ? 52 : 8) : anchor.getBoundingClientRect().top;
+  const top = rect ? rect.top + 8 : anchor.getBoundingClientRect().top;
   const position = fitEditorToast(rect ? { left: rect.left + 8, top } : anchor.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, rect ? rect.width - 16 : 360);
   const style = document.documentElement.style;
   style.setProperty('--editor-toast-left', `${position.left}px`);
@@ -30,7 +30,7 @@ function publishPosition(anchor: HTMLElement) {
   // Sonner's entrance transform moves the rendered rectangle without resizing it.
   // Reserve the final position and natural height so the canvas stays clear throughout the animation.
   const toastBottom = Math.max(center?.top ?? 0, ...Array.from(document.querySelectorAll<HTMLElement>('[data-sonner-toast][data-visible="true"]')).map((toast) => position.top + toast.offsetHeight));
-  style.setProperty('--editor-toast-reserve', `${compact || !center || toastBottom <= center.top ? 0 : Math.min(Math.max(0, center.height - 160), toastBottom - center.top + 8)}px`);
+  style.setProperty('--editor-toast-reserve', `${!viewer && center && toastBottom > center.top ? Math.min(Math.max(0, center.height - 160), toastBottom - center.top + 8) : 0}px`);
 }
 
 /** 仅发布锚点；App的同一提示容器常驻，懒加载编辑器期间也不会丢失状态提示。 */
@@ -64,7 +64,7 @@ export function EditorToaster() {
     const observer = new ResizeObserver(update);
     observer.observe(workspace);
     const mutationObserver = new MutationObserver(update);
-    mutationObserver.observe(workspace, { attributes: true, attributeFilter: ['data-layout', 'data-collapsed'], subtree: true, childList: true });
+    mutationObserver.observe(workspace, { attributes: true, attributeFilter: ['data-layout'], subtree: true, childList: true });
     const toastObserver = new ResizeObserver(update);
     const observeToasts = () => {
       document.querySelectorAll<HTMLElement>('[data-sonner-toast]').forEach((toast) => toastObserver.observe(toast));

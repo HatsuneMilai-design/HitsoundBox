@@ -5,7 +5,7 @@ const fake = vi.hoisted(() => ({
   metadata: { duration: .1, sampleRate: 48000, numberOfChannels: 1 },
   decode: vi.fn(), imageCount: 0, failedImages: 0,
 }));
-vi.mock('@/editor/audio/trackPlayer', () => ({ getSharedAudioContext: () => ({ sampleRate: 48000, decodeAudioData: fake.decode }) }));
+vi.mock('@shared/editor/audio/trackPlayer', () => ({ getSharedAudioContext: () => ({ sampleRate: 48000, decodeAudioData: fake.decode }) }));
 vi.mock('music-metadata', () => ({ parseBlob: vi.fn(async () => ({ format: fake.metadata })) }));
 
 import { prepareSkinRuntime } from '@/editor/skin/skinRuntime';

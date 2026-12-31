@@ -437,7 +437,7 @@ describe('desktop popup positioning and custom cursor capture regressions', () =
     const layerSrc = readFileSync(resolve(__dirname, '../src/components/CustomCursorLayer.tsx'), 'utf8');
     const cursorLibSrc = readFileSync(resolve(__dirname, '../../packages/shared/src/lib/customCursors.ts'), 'utf8');
     const desktopCss = readFileSync(resolve(__dirname, '../src/desktop/CustomCursor.css'), 'utf8');
-    const sharedCss = readFileSync(resolve(__dirname, '../src/styles/customCursors.css'), 'utf8');
+    const sharedCss = readFileSync(resolve(__dirname, '../../packages/shared/src/styles/customCursors.css'), 'utf8');
     expect(wrapperSrc).toContain('CustomCursorLayer');
     expect(desktopCss).not.toContain('cursor: none');
     expect(sharedCss).not.toContain('cursor: none');

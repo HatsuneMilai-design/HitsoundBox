@@ -111,26 +111,36 @@ it.each(['loadAudio', 'loadBackground', 'loadBackgroundFile', 'listBackgroundFil
 // Exercise the actual EditorView callbacks without mounting the audio and WebGL editor.
 const view = ts.createSourceFile('EditorView.tsx',
   readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest);
+const beatmapFileOpsView = ts.createSourceFile('useBeatmapFileOps.ts',
+  readFileSync(new URL('../../../packages/shared/src/editor/useBeatmapFileOps.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest);
+const embeddedSampleOpsView = ts.createSourceFile('useEmbeddedSampleOps.ts',
+  readFileSync(new URL('../../../packages/shared/src/editor/useEmbeddedSampleOps.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest);
+const liveSessionSyncView = ts.createSourceFile('useLiveSessionSync.ts',
+  readFileSync(new URL('../../../packages/shared/src/editor/useLiveSessionSync.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest);
+const callbackSources = [view, beatmapFileOpsView, embeddedSampleOpsView, liveSessionSyncView];
 
 function callback(name: string, scope: Record<string, unknown>) {
-  function find(node: ts.Node): ts.Expression | undefined {
-    if (ts.isVariableDeclaration(node) && node.name.getText(view) === name && node.initializer &&
-        ts.isCallExpression(node.initializer) && node.initializer.expression.getText(view) === 'useCallback') {
-      return node.initializer.arguments[0];
-    }
-    if ((name.startsWith('handle') || name === 'syncChangedBackground' || name === 'waitForViewerAssets' || name === 'doSwitchLiveDifficulty') && ts.isVariableDeclaration(node) && node.name.getText(view) === name) return node.initializer;
-    if (name === 'preview' && ts.isVariableDeclaration(node) && node.name.getText(view) === 'previewEmbeddedEdit') return node.initializer;
-    if (ts.isPropertyAssignment(node) && node.name.getText(view) === name &&
-        ts.isArrowFunction(node.initializer) &&
-        (!name.startsWith('on') || (ts.isBlock(node.initializer.body) && node.initializer.body.statements.length > 0))) return node.initializer;
-    return ts.forEachChild(node, find);
+  for (const currentSource of callbackSources) {
+    const find = (node: ts.Node): ts.Expression | undefined => {
+      if (ts.isVariableDeclaration(node) && node.name.getText(currentSource) === name && node.initializer &&
+          ts.isCallExpression(node.initializer) && node.initializer.expression.getText(currentSource) === 'useCallback') {
+        return node.initializer.arguments[0];
+      }
+      if ((name.startsWith('handle') || name === 'syncChangedBackground' || name === 'waitForViewerAssets' || name === 'doSwitchLiveDifficulty') && ts.isVariableDeclaration(node) && node.name.getText(currentSource) === name) return node.initializer;
+      if (name === 'preview' && ts.isVariableDeclaration(node) && node.name.getText(currentSource) === 'previewEmbeddedEdit') return node.initializer;
+      if (ts.isPropertyAssignment(node) && node.name.getText(currentSource) === name &&
+          ts.isArrowFunction(node.initializer) &&
+          (!name.startsWith('on') || (ts.isBlock(node.initializer.body) && node.initializer.body.statements.length > 0))) return node.initializer;
+      return ts.forEachChild(node, find);
+    };
+    const expression = find(currentSource);
+    if (!expression) continue;
+    const { outputText } = ts.transpileModule('const fn = ' + expression.getText(currentSource), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    });
+    return new Function(...Object.keys(scope), outputText + 'return fn;')(...Object.values(scope));
   }
-  const expression = find(view);
-  if (!expression) throw new Error(name);
-  const { outputText } = ts.transpileModule('const fn = ' + expression.getText(view), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  });
-  return new Function(...Object.keys(scope), outputText + 'return fn;')(...Object.values(scope));
+  throw new Error(name);
 }
 
 it.each([true, false])('reconciles without importing room sample group settings (local=%s)', local => {
@@ -284,6 +294,7 @@ it('invalidates downloads and replaces or drops stale host bytes on file changes
   const env = { ...scope, liveSession, liveReadOnlyRef: {}, editorAliveRef: { current: true },
     beatmap: new EditorBeatmap(data), trackName: '', ensureProjectId: () => 'host', MAX_BATCH_ADD_FILES: 5,
     MAX_SINGLE_ASSET_BYTES: 500, sanitizeUploadedBeatmapFilename: () => ({ ok: true, kind: 'sample', filename: file.name }),
+    helpers: { maxBatchAddFiles: 5, maxSingleAssetBytes: 500, sanitizeUploadedBeatmapFilename: () => ({ ok: true, kind: 'sample', filename: file.name }) },
     mirrorOriginRef: {}, sampleFileKeyOf: () => 'kick', samplePathKey: (name: string) => name,
     history: { markUnsaved: vi.fn() }, setDirty: vi.fn(), cacheNowRef: { current: vi.fn() },
     bumpBeatmapFiles: vi.fn(), syncLiveHostIfNeeded: vi.fn(), embeddedUrlsRef: { current: new Map() },

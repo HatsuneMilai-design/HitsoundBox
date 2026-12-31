@@ -8,7 +8,7 @@ import { parseWorkspaceDraft } from '@/workshop/storage';
 import { readWavMetadata } from '@/workshop/wavMetadata';
 
 const { render } = vi.hoisted(() => ({ render: vi.fn() }));
-vi.mock('@/workshop/render', async importOriginal => ({ ...await importOriginal<typeof import('@/workshop/render')>(), renderPatch: render }));
+vi.mock('@shared/workshop/render', async importOriginal => ({ ...await importOriginal<typeof import('@shared/workshop/render')>(), renderPatch: render }));
 class FakeAudioBuffer {
   readonly numberOfChannels: number; readonly length: number; readonly sampleRate: number; private channels: Float32Array[];
   constructor(options: AudioBufferOptions) { this.numberOfChannels = options.numberOfChannels ?? 1; this.length = options.length; this.sampleRate = options.sampleRate; this.channels = Array.from({ length: this.numberOfChannels }, () => new Float32Array(this.length)); }

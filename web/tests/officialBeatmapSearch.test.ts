@@ -14,7 +14,7 @@ vi.mock('react', () => ({
   useCallback: (fn: unknown, deps: unknown[]) => { const i = h.memoCursor++; if (!h.memos[i] || deps.some((v, j) => v !== h.memos[i].deps[j])) h.memos[i] = { fn, deps }; return h.memos[i].fn; },
   useEffect: (fn: () => void | (() => void), deps: unknown[]) => { const i = h.effectCursor++, previous = h.effects[i]; if (previous && deps.every((v, j) => v === previous.deps[j])) return; h.jobs.push(() => { previous?.cleanup?.(); const cleanup = fn(); h.effects[i] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }; }); },
 }));
-vi.mock('@/lib/api', () => ({ apiSessionVersion: () => h.session, searchOfficialBeatmapsApi: h.fetch }));
+vi.mock('@shared/lib/api', () => ({ apiSessionVersion: () => h.session, searchOfficialBeatmapsApi: h.fetch }));
 import { useOfficialBeatmapSearch } from '@/components/useOfficialBeatmapSearch';
 
 const page = (ids: number[], nextCursor: string | null = null): OfficialBeatmapSearchPage => ({

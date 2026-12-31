@@ -5,7 +5,7 @@ import { renderCombination, renderTrack, type CollectionInput } from '@/workshop
 import { CombinationRenderCache } from '@/workshop/combinationCache';
 
 const render = vi.hoisted(() => vi.fn());
-vi.mock('@/workshop/render', async original => ({ ...await original<object>(), renderPatch: render }));
+vi.mock('@shared/workshop/render', async original => ({ ...await original<object>(), renderPatch: render }));
 class BufferStub {
   readonly sampleRate = 44100;
   readonly numberOfChannels = 1;

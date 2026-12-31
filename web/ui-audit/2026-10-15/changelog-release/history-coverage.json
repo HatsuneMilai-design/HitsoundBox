@@ -2,9 +2,24 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 337,
+  "publicEntries": 338,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "web-mobile-editor-viewer-mode",
+      "sources": [
+        "web/src/editor/layout/mobileViewer.ts",
+        "web/src/editor/ui/mobileViewer.css",
+        "web/src/editor/layout/DockWorkspace.tsx",
+        "web/src/editor/EditorView.tsx",
+        "web/src/components/tutorial/TutorialGate.tsx",
+        "web/src/lib/tutorial.ts",
+        "web/src/editor/helpContent.ts"
+      ],
+      "basis": "Added a dedicated mobile viewer mode for the web editor on portrait phone viewports and short touch landscape viewports: hides editing panels, dock columns, tool rail, timeline, volume lane, and non-essential header chrome while keeping the rounded stage frame maximized, retaining back and beatmap link input (plus compact multi-difficulty selector), enlarging play/pause and rate controls with a permanently visible footer, suppressing desktop editor tutorials on mobile viewer, and removing obsolete cloud bookmark/comment, public link/mapper permission, and fixed-link copy from web tutorial and help content.",
+      "evidence": "手机端网页编辑器重构为纯看图模式，最大化谱面视野并放大播放与变速控制",
+      "sourceTimestamp": "2026-12-30T12:24:00.000Z"
+    },
     {
       "id": "editor-mapset-tools-live-visual-preview",
       "sources": [

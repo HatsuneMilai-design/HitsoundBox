@@ -15,7 +15,8 @@ import type { TimingPointPopoverProps } from '@/editor/TimingPointPopover';
 // Both clients use the monorepo's web jsdom dev dependency.
 const { JSDOM } = createRequire(new URL('../../../web/package.json', import.meta.url))('jsdom');
 const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
-const handlers = source.slice(source.indexOf('const closeTimingPopover = '), source.indexOf('const doMarkTiming = '));
+const timingSource = readFileSync(new URL('../../../packages/shared/src/editor/useTimingPointOps.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const handlers = timingSource.slice(timingSource.indexOf('const closeTimingPopover = '), timingSource.indexOf('const doMarkTiming = '));
 const change = source.slice(source.indexOf('<AnchoredTimingPointPopover')).match(/onChange=\{(.+)\}/)![1];
 const { outputText } = ts.transpileModule(handlers + '\nconst onChange = ' + change + ';', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },

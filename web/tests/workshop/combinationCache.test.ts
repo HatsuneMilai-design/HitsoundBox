@@ -3,7 +3,7 @@ import { DEFAULT_PATCH, type Patch } from '@/workshop/model';
 import { buildCombinationWav, renderCombination, type CollectionInput } from '@/workshop/combination';
 import { CombinationRenderCache, combinationAudioKey } from '@/workshop/combinationCache';
 const h = vi.hoisted(() => ({ render: vi.fn() }));
-vi.mock('@/workshop/render', async original => ({ ...await original<typeof import('@/workshop/render')>(), renderPatch: h.render }));
+vi.mock('@shared/workshop/render', async original => ({ ...await original<typeof import('@shared/workshop/render')>(), renderPatch: h.render }));
 class TestBuffer {
   readonly length: number; readonly numberOfChannels: number; readonly sampleRate: number; private channels: Float32Array[];
   constructor(options: AudioBufferOptions) { this.length = options.length; this.numberOfChannels = options.numberOfChannels ?? 1; this.sampleRate = options.sampleRate; this.channels = Array.from({ length: this.numberOfChannels }, () => new Float32Array(this.length)); }

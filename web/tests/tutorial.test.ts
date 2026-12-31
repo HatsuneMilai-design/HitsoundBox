@@ -224,7 +224,7 @@ describe('TUTORIAL_STEPS 步骤表（按页分组）', () => {
     expect(targets.has('[data-tour="beatmap-recs"]')).toBe(true);
   });
 
-  it('编辑器介绍站内导航、链接、快捷键差异、红绿线、云端书签与权限、音效组和右键快速加音效', () => {
+  it('编辑器介绍站内导航、链接、快捷键差异、红绿线、音效组和右键快速加音效', () => {
     const editor = TUTORIAL_STEPS.editor;
     expect(editor.map((st) => st.title)).toEqual([
       '和 osu! 编辑器有哪些不同',
@@ -232,8 +232,6 @@ describe('TUTORIAL_STEPS 步骤表（按页分组）', () => {
       '读取谱面链接',
       'Additions 快捷键改用 Alt',
       '快速添加红绿线',
-      '云端书签与评论',
-      '公开链接与图主权限',
       '谱面音效组',
       '本机与云端保存',
       '右键快速加音效 ① 开启',
@@ -246,8 +244,6 @@ describe('TUTORIAL_STEPS 步骤表（按页分组）', () => {
     expect(editor[1].desc).toContain('仅保留本机');
     expect(flatTargets(editor[2])).toEqual(['[data-tour="editor-link"]']);
     expect(editor[3].change).toEqual({ from: 'Ctrl + Q/W/E/R', to: 'Alt + Q/W/E/R' });
-    expect(editor[5].target).toBe('[data-tour="editor-overview"]');
-    expect(editor[5].desc).toContain('底部全览条');
   });
 
   it('只有 Ctrl → Alt 一处写快捷键，其余只讲功能、一两句话', () => {

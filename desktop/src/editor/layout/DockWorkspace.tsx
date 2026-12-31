@@ -8,15 +8,12 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronUp } from 'lucide-react';
 import { PanelHeader as CardHeader } from '../ui/PanelHeader';
 import { workspacePresentation } from './responsiveWorkspace';
-import { TUTORIAL_FOCUS_EVENT, tutorialPanelsOf, type TutorialFocusDetail } from '../../lib/tutorial';
 import { useDeviceAdaptation } from '../../lib/useDeviceAdaptation';
 import {
   DEFAULT_LAYOUT,
   PANEL_IDS,
-  PANEL_TITLES,
   SIDE_WIDTH,
   clampRect,
   dividerWeights,
@@ -41,8 +38,6 @@ export interface DockWorkspaceProps {
   panels: Record<PanelId, ReactNode>;
   /** 卡片主体额外的 data-* 属性（如音效库的 data-sound-library）。 */
   bodyAttrs?: Partial<Record<PanelId, Record<string, string>>>;
-  /** Explicit commands such as locating a missing sample must reveal the corresponding compact tab. */
-  focusPanel?: { id: PanelId; serial: number } | null;
   startPanelDragRef?: { current: ((id: PanelId, clientX: number, clientY: number) => void) | null };
   /** 中央区（工具竖排 + 编辑区）。 */
   children: ReactNode;
@@ -190,17 +185,10 @@ function DockColumn({
 
 export function DockWorkspace(props: DockWorkspaceProps) {
   const adaptDevice = useDeviceAdaptation();
-  const { layout, dispatch, focusPanel, startPanelDragRef } = props;
+  const { layout, dispatch, startPanelDragRef } = props;
   const rootRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<Size>({ width: 0, height: 0 });
   const [session, setSessionState] = useState<Session | null>(null);
-  const [activePanel, setActivePanel] = useState<PanelId>('hitsound');
-  const [panelsCollapsed, setPanelsCollapsed] = useState(false);
-  const [lastFocus, setLastFocus] = useState(focusPanel);
-  if (focusPanel !== lastFocus) {
-    setLastFocus(focusPanel);
-    if (focusPanel) { setActivePanel(focusPanel.id); setPanelsCollapsed(false); }
-  }
   const sessionRef = useRef<Session | null>(null);
   const dragCancelRef = useRef<(() => void) | null>(null);
   const setSession = (s: Session | null) => {
@@ -236,16 +224,6 @@ export function DockWorkspace(props: DockWorkspaceProps) {
     queue: createHost('queue'),
     review: createHost('review'),
   }));
-
-  useEffect(() => {
-    const focus = (event: Event) => {
-      const targets = (event as CustomEvent<TutorialFocusDetail>).detail?.targets ?? [];
-      const id = tutorialPanelsOf(targets)[0] ?? null;
-      if (id) { setActivePanel(id); setPanelsCollapsed(false); }
-    };
-    window.addEventListener(TUTORIAL_FOCUS_EVENT, focus);
-    return () => window.removeEventListener(TUTORIAL_FOCUS_EVENT, focus);
-  }, []);
 
   useLayoutEffect(() => {
     const el = rootRef.current;
@@ -315,7 +293,6 @@ export function DockWorkspace(props: DockWorkspaceProps) {
           const offX = Math.min(s.x0 - s.card.x, w - 40);
           const offY = s.y0 - s.card.y;
           const rect = { x: q.x - offX, y: q.y - offY, w, h };
-          setActivePanel(s.id);
           dispatch({ type: 'float', id: s.id, rect, container: sizeNow() });
           setSession({ kind: 'move', id: s.id, offX, offY, rect, snap: null });
           return;
@@ -349,7 +326,6 @@ export function DockWorkspace(props: DockWorkspaceProps) {
       const offX = Math.round(w / 2);
       const offY = 16;
       const rect = { x: p.x - offX, y: p.y - offY, w, h };
-      setActivePanel(id);
       dispatch({ type: 'float', id, rect, container: sizeNow() });
       setSession({ kind: 'move', id, offX, offY, rect, snap: null });
       startTrack(
@@ -482,8 +458,6 @@ export function DockWorkspace(props: DockWorkspaceProps) {
       : clampRect(layout.floatRects[id], box);
   const snap = session?.kind === 'move' ? session.snap : null;
   const presentation = workspacePresentation(layout, box, { left: widthOf('left'), right: widthOf('right') }, layout.floating.map(floatRectOf), adaptDevice);
-  const compact = presentation.mode !== 'desktop';
-  const selectedPanel = presentation.open.includes(activePanel) ? activePanel : presentation.open[0];
 
   const body = (id: PanelId) => (
     <div className="relative min-h-0 flex-1" data-wheel-scroll {...props.bodyAttrs?.[id]}>
@@ -526,63 +500,38 @@ export function DockWorkspace(props: DockWorkspaceProps) {
   };
 
   return (
-    <div ref={rootRef} className={adaptDevice ? `editor-workspace relative flex min-h-0 min-w-0 flex-1 ${presentation.mode === 'stack' ? 'flex-col' : ''}` : 'relative flex min-h-0 flex-1'} data-testid="dock-workspace" data-layout={presentation.mode}>
-      {!compact && (
-        <DockColumn
-          side="left"
-          ids={layout.docks.left}
-          width={widthOf('left')}
-          weightOf={weightOf}
-          hosts={hosts}
-          bodyAttrs={props.bodyAttrs}
-          onHeaderDown={onHeaderDown}
-          onDividerDown={onDividerDown}
-          onWidthDown={onWidthDown}
-          dispatch={dispatch}
-        />
-      )}
-      <div key="center" className={adaptDevice ? 'relative min-h-0 min-w-0 flex-1' : 'relative flex min-w-0 flex-1'} style={presentation.mode === 'stack' && selectedPanel && !panelsCollapsed ? { flex: `0 0 ${presentation.stageHeight}px` } : undefined} data-testid="editor-stage">
-        {adaptDevice ? <div className="absolute flex" style={compact ? { inset: 0 } : { left: presentation.safe.x, top: presentation.safe.y, width: presentation.safe.w, height: presentation.safe.h }}>
+    <div ref={rootRef} className={adaptDevice ? 'editor-workspace relative flex min-h-0 min-w-0 flex-1' : 'relative flex min-h-0 flex-1'} data-testid="dock-workspace" data-layout="desktop">
+      <DockColumn
+        side="left"
+        ids={layout.docks.left}
+        width={widthOf('left')}
+        weightOf={weightOf}
+        hosts={hosts}
+        bodyAttrs={props.bodyAttrs}
+        onHeaderDown={onHeaderDown}
+        onDividerDown={onDividerDown}
+        onWidthDown={onWidthDown}
+        dispatch={dispatch}
+      />
+      <div key="center" className={adaptDevice ? 'relative min-h-0 min-w-0 flex-1' : 'relative flex min-w-0 flex-1'} data-testid="editor-stage">
+        {adaptDevice ? <div className="absolute flex" style={{ left: presentation.safe.x, top: presentation.safe.y, width: presentation.safe.w, height: presentation.safe.h }}>
           {props.children}
         </div> : props.children}
       </div>
-      {!compact && (
-        <DockColumn
-          side="right"
-          ids={layout.docks.right}
-          width={widthOf('right')}
-          weightOf={weightOf}
-          hosts={hosts}
-          bodyAttrs={props.bodyAttrs}
-          onHeaderDown={onHeaderDown}
-          onDividerDown={onDividerDown}
-          onWidthDown={onWidthDown}
-          dispatch={dispatch}
-        />
-      )}
-      {!compact && snapHint()}
-      {compact && selectedPanel && (
-        <aside key="compact-panels" className="editor-compact-panels flex min-h-0 min-w-0 shrink-0 flex-col border-[#28243c] bg-[#101018]" style={presentation.mode === 'split' ? { width: panelsCollapsed ? 44 : presentation.panelWidth, borderLeftWidth: 1 } : { flex: panelsCollapsed ? '0 0 44px' : '1 1 0', borderTopWidth: 1 }} data-testid="compact-panels" data-collapsed={panelsCollapsed ? '' : undefined}>
-          <div className={`flex shrink-0 ${presentation.mode === 'split' && panelsCollapsed ? 'flex-col' : ''}`} role="tablist" aria-label="编辑面板">
-            {!panelsCollapsed && presentation.open.map((id) => (
-              <button key={id} type="button" role="tab" id={`compact-tab-${id}`} aria-selected={selectedPanel === id} aria-controls={`compact-panel-${id}`} tabIndex={selectedPanel === id ? 0 : -1} className={`min-h-11 min-w-0 flex-1 truncate border-b-2 px-1 text-[11px] transition-colors ${selectedPanel === id ? 'border-[#ff66ab] bg-[#ff66ab]/8 text-[#ff91c5]' : 'border-transparent text-zinc-400 hover:bg-[#28243c] hover:text-white'}`} onClick={() => setActivePanel(id)} onKeyDown={(event) => {
-                const ids = presentation.open;
-                const index = ids.indexOf(id);
-                const next = event.key === 'Home' ? ids[0] : event.key === 'End' ? ids.at(-1) : event.key === 'ArrowRight' ? ids[(index + 1) % ids.length] : event.key === 'ArrowLeft' ? ids[(index + ids.length - 1) % ids.length] : null;
-                if (!next) return;
-                event.preventDefault(); event.stopPropagation(); setActivePanel(next);
-                document.getElementById(`compact-tab-${next}`)?.focus();
-              }} data-testid={`compact-tab-${id}`}>{PANEL_TITLES[id]}</button>
-            ))}
-            <button type="button" className="flex h-11 w-11 shrink-0 items-center justify-center text-zinc-400 hover:bg-[#28243c] hover:text-white" aria-label={panelsCollapsed ? '展开编辑面板' : '收起编辑面板'} title={panelsCollapsed ? '展开编辑面板' : '收起编辑面板'} aria-expanded={!panelsCollapsed} onClick={() => setPanelsCollapsed((v) => !v)} data-testid="compact-panels-toggle">{panelsCollapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</button>
-          </div>
-          {!panelsCollapsed && <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" role="tabpanel" id={`compact-panel-${selectedPanel}`} aria-labelledby={`compact-tab-${selectedPanel}`} data-panel-card={selectedPanel} data-testid={`panel-card-${selectedPanel}`}>
-            {box.width >= 1100 && box.height >= 340 && <CardHeader id={selectedPanel} onPointerDown={(e) => onHeaderDown(selectedPanel, layout.floating.includes(selectedPanel), e)} onClose={() => dispatch({ type: 'close', id: selectedPanel })} />}
-            {body(selectedPanel)}
-          </section>}
-        </aside>
-      )}
-      {!compact && layout.floating.map((id, z) => {
+      <DockColumn
+        side="right"
+        ids={layout.docks.right}
+        width={widthOf('right')}
+        weightOf={weightOf}
+        hosts={hosts}
+        bodyAttrs={props.bodyAttrs}
+        onHeaderDown={onHeaderDown}
+        onDividerDown={onDividerDown}
+        onWidthDown={onWidthDown}
+        dispatch={dispatch}
+      />
+      {snapHint()}
+      {layout.floating.map((id, z) => {
         const r = floatRectOf(id);
         const dragging = session?.kind === 'move' && session.id === id;
         return (

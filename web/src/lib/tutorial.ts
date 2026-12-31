@@ -172,17 +172,6 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
       demo: 'quick-timing',
     },
     {
-      target: '[data-tour="editor-overview"]',
-      title: '云端书签与评论',
-      desc: '云端图的蓝色书签位于底部全览条。悬停预览最新评语，点击跳转、高亮绑定物件，并在上方展开评论和回复。',
-      demo: 'footer-reveal',
-    },
-    {
-      target: '[data-tour="editor-menu-feature"]',
-      title: '公开链接与图主权限',
-      desc: '云端图默认公开并获得固定链接。官网图主经核验、登录本站后可设为私人；保留官网身份的副本沿用该设置。',
-    },
-    {
       target: ['[data-tour="editor-library"]', '[data-tour="editor-playfield"]'],
       title: '谱面音效组',
       desc: '拖入音效或点条目旁「+」加入自定义音效。应用序号从此处持续生效，可先查看高亮范围。',

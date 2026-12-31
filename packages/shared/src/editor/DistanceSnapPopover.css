@@ -1,0 +1,180 @@
+.editor-ds-popover {
+  position: fixed;
+  z-index: 50;
+  width: 248px;
+  padding: 12px;
+  border: 1px solid #443f68;
+  border-radius: 12px;
+  background: rgba(26, 24, 44, 0.98);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.54);
+  color: #ececf4;
+  user-select: none;
+}
+
+.editor-ds-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.editor-ds-popover__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ececf4;
+}
+
+.editor-ds-popover__value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ff8bbf;
+}
+
+.editor-ds-popover__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.editor-ds-popover__range {
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.editor-ds-popover__input-wrap {
+  display: flex;
+  align-items: center;
+  width: 62px;
+  height: 28px;
+  padding: 0 7px;
+  gap: 2px;
+  border: 1px solid #3e3960;
+  border-radius: 7px;
+  background: #12131e;
+  box-sizing: border-box;
+}
+
+.editor-ds-popover__input-wrap:focus-within {
+  border-color: #ff66ab;
+}
+
+.editor-ds-popover__input-wrap > input {
+  appearance: textfield;
+  width: 36px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #ececf4;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.editor-ds-popover__input-wrap > input::-webkit-inner-spin-button,
+.editor-ds-popover__input-wrap > input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.editor-ds-popover__input-wrap > span {
+  font-size: 11px;
+  color: #938eb4;
+}
+
+.editor-ds-popover__presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.editor-ds-popover__preset {
+  height: 26px;
+  border: 1px solid #353051;
+  border-radius: 6px;
+  background: #141520;
+  color: #ccc9e3;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+
+.editor-ds-popover__preset:hover {
+  background: #29263f;
+  color: #ffffff;
+}
+
+.editor-ds-popover__preset:active:not(:disabled) {
+  transform: scale(0.95);
+  filter: brightness(0.94);
+}
+
+.editor-ds-popover__preset.is-active {
+  border-color: rgba(255, 102, 171, 0.7);
+  background: rgba(255, 102, 171, 0.16);
+  color: #ff99c7;
+}
+
+.editor-ds-popover__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.editor-ds-popover__hint {
+  font-size: 10px;
+  color: #938eb4;
+}
+
+.editor-ds-popover__reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid #353051;
+  border-radius: 6px;
+  background: transparent;
+  color: #ccc9e3;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 100ms ease;
+}
+
+.editor-ds-popover__reset:hover:not(:disabled) {
+  background: #29263f;
+  color: #ffffff;
+}
+
+.editor-ds-popover__reset:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.editor-ds-popover__reset:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ── lazer 视觉（2026-11-25）：磨砂弹层、发光滑杆与渐变预设 ───────────────── */
+.editor-ds-popover { border-color: var(--hsb-line-glass, rgb(200 190 255 / 12%)); border-radius: 14px; background: var(--hsb-glass-strong, rgb(20 18 34 / 92%)); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); box-shadow: var(--hsb-shadow-pop); }
+.editor-ds-popover__input-wrap { border-color: var(--hsb-line-glass, rgb(200 190 255 / 11%)); background: rgb(10 9 20 / 55%); }
+.editor-ds-popover__input-wrap:focus-within { border-color: rgb(255 102 171 / 60%); box-shadow: var(--hsb-ring); }
+.editor-ds-popover__preset { border-color: var(--hsb-line-glass, rgb(200 190 255 / 10%)); background: rgb(255 255 255 / 4%); }
+.editor-ds-popover__preset:hover { background: rgb(255 255 255 / 8%); }
+.editor-ds-popover__preset.is-active { border-color: rgb(255 102 171 / 48%); background: var(--hsb-grad-soft, rgb(255 102 171 / 18%)); color: #ffc2de; box-shadow: 0 4px 14px -8px rgb(255 102 171 / 70%); }
+.editor-ds-popover__reset { border-color: var(--hsb-line-glass, rgb(200 190 255 / 10%)); background: rgb(255 255 255 / 4%); }
+@media (prefers-reduced-transparency: reduce) { .editor-ds-popover { background: #1a172b; -webkit-backdrop-filter: none; backdrop-filter: none; } }

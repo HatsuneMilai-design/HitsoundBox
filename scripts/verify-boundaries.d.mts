@@ -12,6 +12,7 @@ export interface VerifyBoundariesResult {
   suppressionTotal: number;
   testSuppressionTotal: number;
   rustAllowTotal: number;
+  sharedCycleCount: number;
 }
 
 export function countRustAllowAttributes(text: string): number;

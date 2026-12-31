@@ -19,6 +19,7 @@ export default defineConfig({
   // 由 cloud/ Worker 的 assets 绑定托管；本地 API 由 npm run dev 起的 wrangler dev（8787）提供。
   // emitHeadersFile（2026-10-09 省额度）：静态资源不再经过 Worker，安全头与长缓存写进 dist/_headers（cloud/src/securityHeaders.ts）
   plugins: [resolveSharedBareDeps(__dirname), react(), excludeDevOnlyAssets(), emitHeadersFile(), verifyProductionArtifacts()],
+  worker: { plugins: () => [resolveSharedBareDeps(__dirname)] },
   server: {
     fs: { allow: [path.resolve(__dirname, '..')] },
     port: 3000,

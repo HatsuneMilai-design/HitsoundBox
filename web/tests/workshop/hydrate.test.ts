@@ -3,7 +3,7 @@ import { DEFAULT_PATCH } from '@/workshop/model';
 import { hydrateWorkspace } from '@/workshop/hydrate';
 import type { WorkspaceDraft } from '@/workshop/storage';
 const decode = vi.hoisted(() => vi.fn());
-vi.mock('@/workshop/render', () => ({ decodeSample: decode }));
+vi.mock('@shared/workshop/render', () => ({ decodeSample: decode }));
 const context = {} as BaseAudioContext;
 const buffer = (length = 4410): AudioBuffer => ({ length, numberOfChannels: 2, duration: length / 44100 } as AudioBuffer);
 const makeDraft = (shared = true): WorkspaceDraft => {

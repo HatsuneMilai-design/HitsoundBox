@@ -27,7 +27,7 @@ afterAll(async () => {
 });
 
 it.each(['pointerup', 'pointercancel'])('ignores pointer 2 %s until pointer 1 ends the transaction', type => {
-  const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../../../packages/shared/src/editor/useTimingPointOps.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const start = source.indexOf('const endObjectVolumeDrag = ');
   const handlers = source.slice(start, source.indexOf('  useLayoutEffect(', start));
   const { outputText } = ts.transpileModule(handlers, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
@@ -62,7 +62,7 @@ it.each(['pointerup', 'pointercancel'])('ignores pointer 2 %s until pointer 1 en
 });
 
 it('releases volume lane capture on window blur and accepts a fresh pointer', () => {
-  const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../../../packages/shared/src/editor/useTimingPointOps.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const start = source.indexOf('const endObjectVolumeDrag = ');
   const handlers = source.slice(start, source.indexOf('  useLayoutEffect(', start));
   const { outputText } = ts.transpileModule(handlers, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
@@ -106,8 +106,9 @@ it('releases volume lane capture on window blur and accepts a fresh pointer', ()
 
 it.each(['onUndo', 'onRedo', 'undo-btn', 'redo-btn'] as const)('ends a held volume drag before %s', action => {
   const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
-  const start = source.indexOf('const endObjectVolumeDrag = ');
-  const drag = source.slice(start, source.indexOf('const volumeLane = useMemo', start));
+  const timingSource = readFileSync(new URL('../../../packages/shared/src/editor/useTimingPointOps.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const start = timingSource.indexOf('const endObjectVolumeDrag = ');
+  const drag = timingSource.slice(start, timingSource.indexOf('const volumeLane = useMemo', start));
   const shortcuts = source.slice(source.indexOf('onUndo: () =>'), source.indexOf('onSave: () => void saveNowRef'));
   const button = source.slice(source.indexOf("data-testid={a.id === 'undo'")).match(/onClick=\{([\s\S]*?)\}\}/)![1] + '}';
   const { outputText } = ts.transpileModule(drag + 'const handlers = { ' + shortcuts + 'click: ' + button + ' };',
@@ -153,11 +154,12 @@ it.each(['onUndo', 'onRedo', 'undo-btn', 'redo-btn'] as const)('ends a held volu
 
 it.each(['empty lane', 'timing slider'])('ends a held %s drag before applyBeatmapData replaces the model', target => {
   const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
-  const start = source.indexOf('const endObjectVolumeDrag = ');
-  const drag = source.slice(start, source.indexOf('const volumeLane = useMemo', start));
+  const timingSource = readFileSync(new URL('../../../packages/shared/src/editor/useTimingPointOps.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const start = timingSource.indexOf('const endObjectVolumeDrag = ');
+  const drag = timingSource.slice(start, timingSource.indexOf('const volumeLane = useMemo', start));
   const timing = ['beginTimingVolumeDrag', 'endTimingVolumeDrag'].map(name => {
-    const pos = source.indexOf('const ' + name + ' = ');
-    return source.slice(pos, source.indexOf('\n  };', pos) + 5);
+    const pos = timingSource.indexOf('const ' + name + ' = ');
+    return timingSource.slice(pos, timingSource.indexOf('\n  };', pos) + 5);
   }).join('\n');
   const project = source.indexOf('useProjectOps({') + 'useProjectOps('.length;
   const callbacks = source.slice(project, source.indexOf('\n    beatmap,', project));
@@ -335,7 +337,9 @@ it('passes plain wheel seeks through and leaves modified wheel events to the roo
 });
 
 it.each(['web', 'desktop'])('routes nested lane targets to the %s timeline wheel zone', client => {
-  const source = readFileSync(fileURLToPath(new URL('../../../' + client + '/src/editor/EditorView.tsx', import.meta.url)), 'utf8');
+  const editorView = readFileSync(fileURLToPath(new URL('../../../' + client + '/src/editor/EditorView.tsx', import.meta.url)), 'utf8');
+  expect(editorView).toMatch(/useEditorCanvasAndWheel\(\{[\s\S]*?\n\s+rootRef,[\s\S]*?\n\s+timelineHostRef,/);
+  const source = readFileSync(fileURLToPath(new URL('../../../packages/shared/src/editor/useEditorCanvasAndWheel.ts', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
   const expression = source.match(/const inTimeline = ([^;]+);/)![1];
   const inTimeline = new Function('e', 'timelineRow', 'return (' + expression + ')');
   const lane = document.createElement('div');

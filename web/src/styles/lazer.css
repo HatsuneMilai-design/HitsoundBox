@@ -403,3 +403,23 @@ html:not([data-desktop-shell='true']) body .editor-view {
     justify-content: center;
   }
 }
+
+@media (hover: none) and (pointer: coarse) and (max-height: 500px) {
+  :root .hsb-mascot-stage,
+  :root .hsb-mascot-collapsed-pill,
+  :root .hsb-mascot-drawer,
+  :root .hsb-mascot-bubble,
+  :root .hsb-mascot-menu,
+  :root .hsb-mascot-settings {
+    display: none !important;
+  }
+}
+
+:root:has(.editor-view[data-mobile-viewer][data-mobile-landscape]) .hsb-mascot-stage,
+:root:has(.editor-view[data-mobile-viewer][data-mobile-landscape]) .hsb-mascot-collapsed-pill,
+:root:has(.editor-view[data-mobile-viewer][data-mobile-landscape]) .hsb-mascot-drawer,
+:root:has(.editor-view[data-mobile-viewer][data-mobile-landscape]) .hsb-mascot-bubble,
+:root:has(.editor-view[data-mobile-viewer][data-mobile-landscape]) .hsb-mascot-menu,
+:root:has(.editor-view[data-mobile-viewer][data-mobile-landscape]) .hsb-mascot-settings {
+  display: none !important;
+}

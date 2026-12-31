@@ -1,0 +1,18 @@
+.beatmap-link-field { flex-basis: 280px; max-width: 460px; min-width: 180px; }
+.editor-main-header { flex-wrap: wrap; row-gap: 8px; }
+.editor-main-header [data-testid="editor-menubar"] { flex-wrap: wrap; }
+@media (max-width: 1150px) { .beatmap-link-field { order: 4; flex-basis: 100%; max-width: none; margin-left: 0; } }
+@media (hover: none) and (pointer: coarse) and (max-height: 540px) and (min-width: 560px) {
+  .beatmap-link-field { order: 0; flex-basis: 160px; min-width: 140px; max-width: none; }
+  .editor-main-header [data-testid="editor-menubar"] { flex-wrap: nowrap; }
+}
+@media (hover: none) and (pointer: coarse) {
+  .editor-viewport-popup.beatmap-link-history { display: flex; flex-direction: column; overflow: hidden; }
+  .beatmap-link-history > div:first-child { flex-shrink: 0; }
+  .beatmap-link-box { min-height: 40px; }
+  .beatmap-link-box input { font-size: 16px; }
+  .beatmap-link-box button { min-height: 32px; min-width: 32px; }
+  .beatmap-link-history button[aria-label^="删除历史记录"] { min-width: 40px; }
+  .beatmap-link-history [data-testid="beatmap-link-history-clear"] { padding-inline: 8px; }
+}
+@media (prefers-reduced-motion: reduce) { .beatmap-link-field .animate-spin { animation: none; } }

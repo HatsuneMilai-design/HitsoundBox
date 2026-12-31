@@ -61,44 +61,48 @@ describe('物件区域不被浮卡覆盖', () => {
 
 describe('不同尺寸的呈现不会改写保存布局', () => {
   it.each([
-    [320, 568, 'stack'],
-    [844, 390, 'split'],
-    [1366, 768, 'desktop'],
-  ])('%i×%i按可用区域选择%s', (width, height, mode) => {
+    [320, 568],
+    [844, 390],
+    [1366, 768],
+    [0, 0],
+  ])('%i×%i保持桌面布局，中心区域尺寸非负', (width, height) => {
     const current = layout();
-    const before = JSON.stringify(current);
+    const before = structuredClone(current);
     const result = workspacePresentation(current, { width, height }, current.sideWidth, [], true);
-    expect(result.mode).toBe(mode);
-    expect(result.open).toEqual(['sounds', 'hitsound', 'samples']);
-    expect(result.stageHeight).toBeGreaterThan(0);
-    expect(result.stageHeight).toBeLessThanOrEqual(height);
-    expect(JSON.stringify(current)).toBe(before);
+    expect(result).toEqual({
+      mode: 'desktop',
+      safe: { x: 0, y: 0, w: Math.max(0, width - current.sideWidth.left - current.sideWidth.right - 12), h: height },
+    });
+    expect(current).toEqual(before);
   });
 
-  it('触控大屏1366px两侧各480px时回退至独立面板，不保留被挤成394px的物件区', () => {
+  it.each([
+    [200, 204, 596],
+    [360, 364, 436],
+    [361, 0, 800],
+    [800, 0, 800],
+  ])('浮卡宽度为%i时按中心列相对坐标避让，剩余不足436px时回退', (w, x, width) => {
     const current = layout();
-    current.sideWidth = { left: 480, right: 480 };
-    const result = workspacePresentation(current, { width: 1366, height: 768 }, current.sideWidth, [], true);
-    expect(result.mode).toBe('split');
-    expect(result.panelWidth).toBeLessThanOrEqual(300);
-    expect(1366 - result.panelWidth - 76).toBeGreaterThan(436);
-    expect(current.sideWidth).toEqual({ left: 480, right: 480 });
+    current.docks = { left: ['sounds'], right: ['samples'] };
+    current.floating = ['hitsound'];
+    const sides = { left: 224, right: 224 };
+    const cards = [{ x: 230, y: 0, w, h: 500 }];
+    expect(workspacePresentation(current, { width: 1260, height: 500 }, sides, cards, true)).toEqual({
+      mode: 'desktop', safe: { x, y: 0, w: width, h: 500 },
+    });
   });
 
-  it('触控大屏三个浮卡覆盖整个区域时回退，全部已开启面板仍可通过选项卡到达', () => {
+  it.each([
+    [256, 260, 240],
+    [257, 0, 500],
+  ])('浮卡高度为%i时避让，剩余不足240px时回退', (h, y, height) => {
     const current = layout();
     current.docks = { left: [], right: [] };
-    current.floating = ['sounds', 'hitsound', 'samples'];
-    const cards = [
-      { x: 0, y: 0, w: 460, h: 768 },
-      { x: 460, y: 0, w: 460, h: 768 },
-      { x: 920, y: 0, w: 446, h: 768 },
-    ];
-    const result = workspacePresentation(current, { width: 1366, height: 768 }, current.sideWidth, cards, true);
-    expect(result.mode).toBe('split');
-    expect(result.safe.w * result.safe.h).toBe(0);
-    expect(result.open).toEqual(['sounds', 'hitsound', 'samples']);
-    expect(current.floating).toEqual(['sounds', 'hitsound', 'samples']);
+    current.floating = ['hitsound'];
+    const cards = [{ x: 0, y: 0, w: 800, h }];
+    expect(workspacePresentation(current, { width: 800, height: 500 }, current.sideWidth, cards, true)).toEqual({
+      mode: 'desktop', safe: { x: 0, y, w: 800, h: height },
+    });
   });
 
   it('旋转后回到桌面，停靠、浮卡坐标、时间轴和底栏偏好完整保留', () => {
@@ -114,17 +118,6 @@ describe('不同尺寸的呈现不会改写保存布局', () => {
     }
     expect(JSON.stringify(current)).toBe(before);
     expect(workspacePresentation(current, { width: 1366, height: 768 }, current.sideWidth, [], true)).toEqual(desktop);
-  });
-
-  it('已关闭面板不因旋转重新出现；零尺寸初始化不产生负数', () => {
-    const current = layout();
-    current.docks = { left: [], right: [] };
-    current.floating = [];
-    const result = workspacePresentation(current, { width: 0, height: 0 }, current.sideWidth, [], true);
-    expect(result.open).toEqual([]);
-    expect(result.stageHeight).toBe(0);
-    expect(result.safe.w).toBeGreaterThanOrEqual(0);
-    expect(result.safe.h).toBeGreaterThanOrEqual(0);
   });
 });
 

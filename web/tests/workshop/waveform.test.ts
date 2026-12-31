@@ -8,7 +8,7 @@ import { trackWaveformKey, type TrackWaveformState } from '@/workshop/waveform';
 
 const h = vi.hoisted(() => ({ cursor: 0, values: [] as unknown[], refs: [] as { current: unknown }[], refCursor: 0, effectCursor: 0,
   effects: [] as { deps?: readonly unknown[]; cleanup?: () => void }[], pending: [] as (() => void)[], render: vi.fn() }));
-vi.mock('@/workshop/combination', async original => ({ ...await original<typeof import('@/workshop/combination')>(), renderTrack: h.render }));
+vi.mock('@shared/workshop/combination', async original => ({ ...await original<typeof import('@shared/workshop/combination')>(), renderTrack: h.render }));
 vi.mock('react', async original => ({ ...await original<typeof import('react')>(),
   useState: (initial: unknown) => { const i = h.cursor++; if (!(i in h.values)) h.values[i] = typeof initial === 'function' ? (initial as () => unknown)() : initial;
     return [h.values[i], (value: unknown) => { h.values[i] = typeof value === 'function' ? (value as (old: unknown) => unknown)(h.values[i]) : value; }]; },

@@ -7,16 +7,19 @@ import { EditorHistory } from '@/editor/history/history';
 import { applyMapsetToolsProposal } from '@/editor/beatmap/mapsetToolsEngine';
 
 const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
+const liveSyncSource = readFileSync(new URL('../../../packages/shared/src/editor/useLiveSessionSync.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const canvasWheelSource = readFileSync(new URL('../../../packages/shared/src/editor/useEditorCanvasAndWheel.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 afterEach(() => { vi.useRealTimers(); });
 
 it('suppresses clock, background and frame broadcasts while following', () => {
-  const guards = source.match(/if \([^\n]*liveSession\.isActive && !syncingFollowRef\.current[^\n]+/g);
+  expect(source).toMatch(/useEditorCanvasAndWheel\(\{[\s\S]*?\n\s+liveSession,[\s\S]*?\n\s+syncingFollowRef,/);
+  const guards = (source + '\n' + canvasWheelSource).match(/if \([^\n]*liveSession\.isActive && !syncingFollowRef\.current[^\n]+/g);
   expect(guards).toHaveLength(3);
   for (const guard of guards!) expect(guard).toContain('liveSession.getSnapshot().followClientId === null');
 });
 
 it('applies RTC and WS drift thresholds, cooldown and one paused frame', () => {
-  const code = source.split('onFollowPlaybackSync: (timeMs, isPlaying, nextRate) => ')[1].split(/,\s*onReadOnlyChange:/)[0];
+  const code = liveSyncSource.split('onFollowPlaybackSync: (timeMs, isPlaying, nextRate) => ')[1].split(/,\s*onReadOnlyChange:/)[0];
   let now = 1000, rtc = false;
   const clock = { isPlaying: true, currentTime: 0, seek: vi.fn(), setRate: vi.fn() };
   const frame = vi.fn(() => 1);
@@ -24,7 +27,7 @@ it('applies RTC and WS drift thresholds, cooldown and one paused frame', () => {
     syncingFollowRef: {}, lastFollowSeekAtRef: { current: 0 }, followTimeRafRef: { current: null },
     performance: { now: () => now }, liveSession: { isFollowingOverRtc: () => rtc },
     setRateState: vi.fn(), viewport: { followTime: vi.fn() }, requestAnimationFrame: frame,
-    clampSeekTime: (t: number) => t, lastShownTimeRef: {}, setTime: vi.fn() };
+    clampSeekTime: (t: number) => t, lastShownTimeRef: {}, setTime: vi.fn(), treatInterruptedAudioContextAsBlocked: true };
   const sync = new Function(...Object.keys(deps), 'return (timeMs, isPlaying, nextRate) => ' + code)(...Object.values(deps));
   sync(400, true, 1);
   expect(clock.seek).not.toHaveBeenCalled();
@@ -61,7 +64,7 @@ it('releases stretch after 30s at 1x and cancels on direct clock reuse', () => {
 it.each([true, false])('restores local read-only %s after Live releases its lock', local => {
   const history = new EditorHistory(new EditorBeatmap(createEmptyBeatmapData()));
   history.setReadOnly(local);
-  const body = source.split('onReadOnlyChange: (readOnly) => {')[1].split(/,\s*onToast:/)[0];
+  const body = liveSyncSource.split('onReadOnlyChange: (readOnly) => {')[1].split(/,\s*onToast:/)[0];
   const deps = { history, setLiveReadOnly: vi.fn(), liveReadOnlyRef: {}, endVolumeDragsRef: { current: vi.fn() },
     cancelPlayfieldGestureRef: {}, cancelTimelineGestureRef: {}, placement: { cancel: vi.fn() } };
   const update = new Function(...Object.keys(deps), 'return readOnly => {' + body)(...Object.values(deps));
@@ -134,7 +137,7 @@ it('clears both editor read-only gates when the project unlocks after Live', () 
     setDirty: vi.fn(), endVolumeDragsRef: { current: vi.fn() }, cancelPlayfieldGestureRef: {},
     cancelTimelineGestureRef: {}, placement: { cancel: vi.fn() } };
   const subscription = source.match(/history\.subscribe\(\(\) => \{[^{}]*setDirty\(history\.dirty\);[^{}]*\}\)/)![0];
-  const body = source.split('onReadOnlyChange: (readOnly) => {')[1].split(/,\s*onToast:/)[0];
+  const body = liveSyncSource.split('onReadOnlyChange: (readOnly) => {')[1].split(/,\s*onToast:/)[0];
   const [unsubscribe, update] = new Function(...Object.keys(deps),
     'return [' + subscription + ', readOnly => {' + body + ']')(...Object.values(deps));
   try {

@@ -6,7 +6,7 @@ import { readWavMetadata } from '@/workshop/wavMetadata';
 import { buildCombinationWav, buildCombinationZip, buildTrackWav, decodedCollectionBytes, gainAudio, MAX_COMBINATION_DECODED_BYTES, MAX_COMBINATION_SECONDS, renderCombination, renderTrack, uniqueTrackFilenames, type CollectionInput } from '@/workshop/combination';
 
 const { render } = vi.hoisted(() => ({ render: vi.fn() }));
-vi.mock('@/workshop/render', async importOriginal => ({ ...await importOriginal<typeof import('@/workshop/render')>(), renderPatch: render }));
+vi.mock('@shared/workshop/render', async importOriginal => ({ ...await importOriginal<typeof import('@shared/workshop/render')>(), renderPatch: render }));
 class FakeAudioBuffer {
   readonly numberOfChannels: number;
   readonly length: number;

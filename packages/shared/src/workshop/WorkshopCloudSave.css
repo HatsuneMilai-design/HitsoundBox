@@ -1,0 +1,40 @@
+.workshop-cloud-trigger { display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; }
+.workshop-cloud-dialog { color: #eeeaf2; background: #161424; border-color: #34304f; max-width: 540px; max-height: min(90dvh, 850px); overflow-y: auto; }
+.workshop-cloud-dialog [data-slot="dialog-title"] { display: flex; align-items: center; gap: 10px; }
+.workshop-cloud-dialog [data-slot="dialog-title"] svg { color: #ff81b7; }
+.workshop-cloud-dialog [data-slot="dialog-description"] { color: #9e99bb; font-size: 12px; }
+.workshop-cloud-form { display: grid; gap: 14px; min-width: 0; }
+.workshop-cloud-form label { display: grid; gap: 7px; color: #cac7e2; font-size: 12px; }
+.workshop-cloud-form input,.workshop-cloud-form select,.workshop-cloud-form textarea { display: block; width: 100%; min-width: 0; border: 1px solid #363253; border-radius: 8px; background: #0f0d19; color: #eeeaf2; padding: 10px 12px; font: inherit; }
+.workshop-cloud-form input:focus,.workshop-cloud-form select:focus,.workshop-cloud-form textarea:focus { outline: 2px solid #d9689a; outline-offset: 2px; }
+.workshop-cloud-form :disabled { opacity: .6; }
+.workshop-cloud-source { display: grid; gap: 12px; padding: 14px; border: 1px solid #34304f; border-radius: 10px; }
+.workshop-cloud-note { display: flex; gap: 6px; align-items: flex-start; color: #a39ebf; font-size: 11px; line-height: 1.7; }
+.workshop-cloud-note svg { flex-shrink: 0; margin-top: 3px; }
+.workshop-cloud-progress { display: flex; align-items: center; gap: 8px; color: #efa3c6; font-size: 12px; }
+.workshop-cloud-progress svg { animation: workshop-cloud-spin 1s linear infinite; }
+.workshop-cloud-error { color: #ffa1a8; font-size: 12px; line-height: 1.65; }
+.workshop-cloud-error button { margin-left: 8px; text-decoration: underline; }
+.workshop-cloud-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+.workshop-cloud-actions button,.workshop-cloud-success button { border: 1px solid #403b62; background: #222035; border-radius: 8px; padding: 10px 16px; font-size: 12px; cursor: pointer; }
+.workshop-cloud-actions .workshop-cloud-confirm { color: #221018; border-color: #ff86bb; background: #ff86bb; font-weight: 650; }
+.workshop-cloud-actions button:disabled { cursor: default; }
+.workshop-cloud-success { display: grid; justify-items: center; gap: 12px; padding: 24px 0 8px; text-align: center; }
+.workshop-cloud-success svg { color: #a9d6bc; }
+.workshop-cloud-success p { color: #a39ebf; font-size: 12px; }
+@keyframes workshop-cloud-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .workshop-cloud-progress svg { animation: none; } }
+
+/* ── lazer 视觉（2026-11-25）：磨砂弹窗、暗色输入框、渐变主按钮 ───────────────── */
+:root .workshop-cloud-dialog { border-color: var(--hsb-line-glass, rgb(200 190 255 / 11%)); border-radius: 16px; background: var(--hsb-glass-strong, rgb(20 18 34 / 92%)); -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); box-shadow: var(--hsb-shadow-pop); }
+:root .workshop-cloud-form :is(input, select, textarea, .hsb-select-trigger) { border-color: var(--hsb-line-glass, rgb(200 190 255 / 11%)); background: rgb(10 9 20 / 55%); transition: border-color 160ms ease, box-shadow 160ms ease; }
+:root .workshop-cloud-form :is(input, select, textarea, .hsb-select-trigger):hover { border-color: rgb(255 102 171 / 28%); }
+:root .workshop-cloud-form :is(input, select, textarea):focus, :root .workshop-cloud-form .hsb-select-trigger:focus-visible, :root .workshop-cloud-form .hsb-select-trigger[data-state='open'] { outline: none; border-color: rgb(255 102 171 / 60%); box-shadow: var(--hsb-ring); }
+:root .workshop-cloud-source { border-color: var(--hsb-line-glass, rgb(200 190 255 / 11%)); background: rgb(255 255 255 / 2.5%); }
+.workshop-cloud-actions button, .workshop-cloud-success button { border-color: transparent; background: rgb(255 255 255 / 5%); box-shadow: inset 0 0 0 1px var(--hsb-line-glass, rgb(200 190 255 / 11%)); transition: background-color 150ms ease, box-shadow 150ms ease, filter 150ms ease, transform 100ms ease; }
+.workshop-cloud-actions button:hover:not(:disabled), .workshop-cloud-success button:hover:not(:disabled) { background: rgb(255 255 255 / 9%); box-shadow: inset 0 0 0 1px rgb(255 102 171 / 30%); }
+.workshop-cloud-actions button:active:not(:disabled), .workshop-cloud-success button:active:not(:disabled) { transform: scale(0.97); filter: brightness(0.94); }
+.workshop-cloud-actions .workshop-cloud-confirm { border-color: transparent; background: var(--hsb-grad, #ff66ab); color: var(--hsb-on-accent, #2a0f1f); box-shadow: var(--hsb-glow); }
+.workshop-cloud-actions .workshop-cloud-confirm:hover:not(:disabled) { background: var(--hsb-grad, #ff66ab); filter: brightness(1.08); box-shadow: var(--hsb-glow); }
+.workshop-cloud-actions .workshop-cloud-confirm:active:not(:disabled) { transform: scale(0.97); filter: brightness(0.94); }
+@media (prefers-reduced-transparency: reduce) { :root .workshop-cloud-dialog { background: #1a172b; -webkit-backdrop-filter: none; backdrop-filter: none; } }

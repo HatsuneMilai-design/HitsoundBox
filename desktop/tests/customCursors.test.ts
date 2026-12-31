@@ -123,7 +123,7 @@ describe('customCursors', () => {
   });
 
   it('guards native resize fallbacks so custom drag cursors work independently of the main cursor toggle', () => {
-    const css = readFileSync(new URL('../src/styles/customCursors.css', import.meta.url), 'utf8');
+    const css = readFileSync(new URL('../../packages/shared/src/styles/customCursors.css', import.meta.url), 'utf8');
     for (const kind of ['ew-resize', 'ns-resize', 'nwse-resize', 'nesw-resize']) {
       expect(css).toContain(
         `html:not([data-custom-cursor="true"]):not([data-custom-drag-cursor="true"]) [data-hsb-cursor="${kind}"]`,

@@ -3,6 +3,22 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "web-mobile-editor-viewer-mode",
+    "title": "手机端网页编辑器重构为纯看图模式，最大化谱面视野并放大播放与变速控制",
+    "items": [
+      "手机竖屏及触控横屏打开网页编辑器时自动进入纯看图模式：隐藏作图工具栏、时间轴、编辑面板与无关菜单，保留圆角画布外框并将谱面视野放到最大。",
+      "顶栏精简为返回与谱面链接输入框（多难度谱面自动显示轻量难度切换），底部放大「播放/暂停」与变速分段按钮，同时清理引导中已下线功能的旧文案。"
+    ],
+    "date": "2026-12-30",
+    "time": "20:24:00",
+    "timeSource": "record",
+    "kind": "improvement",
+    "areas": [
+      "编辑器",
+      "网页端"
+    ]
+  },
+  {
     "id": "editor-mapset-tools-live-visual-preview",
     "title": "修复「图集工具与自检」对齐节拍与清理重叠绿线预览无画面变化的问题，支持实时可视化对比",
     "items": [

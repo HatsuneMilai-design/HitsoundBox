@@ -50,8 +50,8 @@ it.each(['rejection', 'timeout'])('allows the host to restart after snapshot %s'
   const { session, publish, receive } = host(true);
   const stop = vi.spyOn(session, 'stop').mockResolvedValue();
   const start = vi.fn();
-  const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
-  const toggle = source.slice(source.indexOf('const toggleLiveBroadcast = '), source.indexOf('const ensureProjectId = useCallback'));
+  const source = readFileSync(new URL('../../../packages/shared/src/editor/useLiveSessionSync.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const toggle = source.slice(source.indexOf('const toggleLiveBroadcast = '), source.lastIndexOf('  return {'));
   const { outputText } = ts.transpileModule(toggle, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
   const run = new Function('liveSessionRef', 'startLiveBroadcast', 'useCallback', 'setLiveRoomCode', 'toast',
     outputText + 'toggleLiveBroadcast();');
@@ -1434,4 +1434,13 @@ it('rejects oversized or corrupt R2 backgrounds and caches only verified bytes',
   expect(await session.fetchRemoteBackgroundBlob(ref)).toBe(first);
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(fetch).toHaveBeenCalledWith('/api/live/rooms/room/blobs/' + sha256, expect.any(Object));
+});
+
+it('passes a stable module-level getStoreLiveRoomCode getter to useLiveSessionSync', () => {
+  const editorView = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  expect(editorView).not.toContain('getStoreLiveRoomCode: () =>');
+  expect(editorView).toMatch(/^const getStoreLiveRoomCode = \(\) => useStore\.getState\(\)\.liveRoomCode;$/m);
+  const callIdx = editorView.indexOf('useLiveSessionSync({');
+  expect(callIdx).toBeGreaterThan(-1);
+  expect(editorView.slice(callIdx, editorView.indexOf('});', callIdx))).toMatch(/\bgetStoreLiveRoomCode,/);
 });

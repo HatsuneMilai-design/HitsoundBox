@@ -76,7 +76,7 @@ function timingMoveHandler(beatmap: EditorBeatmap, history: EditorHistory, overr
     liveReadOnlyRef: { current: false }, closeTimingPopover: vi.fn(), endVolumeDragsRef: { current: vi.fn() },
     setTimingMarks: vi.fn(), ...overrides,
   };
-  const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../../../packages/shared/src/editor/useTimingPointOps.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const start = source.indexOf('moveGreenTimingRef.current = ');
   const handler = source.slice(start, source.indexOf('\n    };', start) + 7);
   const { outputText } = ts.transpileModule(handler, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });

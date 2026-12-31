@@ -705,9 +705,14 @@ describe('拖动变换框', () => {
 
 it.each(['web', 'desktop'])('%s 编辑器不再引入或渲染 TransformPopover 且切换细分刷新拖拽预览', client => {
   const source = readFileSync(new URL('../../../' + client + '/src/editor/EditorView.tsx', import.meta.url), 'utf8');
+  const canvasWheelSource = readFileSync(new URL('../../../packages/shared/src/editor/useEditorCanvasAndWheel.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   expect(source).not.toMatch(/TransformPopover|transformPopover|rotate-popover|scale-popover|tfInteractingRef|tfBoundsStore/);
   expect(source).toMatch(/useEffect\(\(\) => \{\s*divisorRef\.current = divisor;\s*playfieldInteractionRef\.current\?\.refreshDrag\(\);\s*\}, \[divisor\]\);/);
-  expect(source).toMatch(/beatmap\.setEditorField\('beatDivisor', next\);\s*divisorRef\.current = next;\s*playfieldInteractionRef\.current\?\.refreshDrag\(\);\s*setDivisor\(next\);/);
+  const canvasCall = source.match(/useEditorCanvasAndWheel\(\{[\s\S]*?\n {2}\}\);/)?.[0] ?? '';
+  expect(canvasCall).toMatch(/\n\s+playfieldInteractionRef,/);
+  expect(canvasCall).toMatch(/\n\s+setDivisor,/);
+  expect(canvasCall).toMatch(/\n\s+divisorRef,/);
+  expect(canvasWheelSource).toMatch(/beatmap\.setEditorField\('beatDivisor', next\);\s*divisorRef\.current = next;\s*playfieldInteractionRef\.current\?\.refreshDrag\(\);\s*setDivisor\(next\);/);
   if (client === 'desktop') {
     expect(source).toMatch(/placement\.setHooks\(\{\s*getDivisor:\s*\(\)\s*=>\s*divisorRef\.current/);
   } else {

@@ -60,13 +60,6 @@
 .editor-view [data-testid="playfield-wrap"] [data-testid="editor-empty-hint"] > div { max-width: calc(100% - 24px); max-height: calc(100% - 16px); padding: 16px; overflow-y: auto; }
 .editor-view [data-testid="playfield-wrap"] canvas { touch-action: none; }
 .editor-view [data-testid="timing-popover"] { max-width: calc(100vw - 16px); max-height: calc(100dvh - var(--timing-popover-top, 0px) - 8px); overflow-y: auto; overscroll-behavior: contain; }
-.editor-view [data-layout="split"] [data-testid="tool-rail"],
-.editor-view [data-layout="stack"] [data-testid="tool-rail"] { width: 56px; padding: 4px; gap: 4px; }
-.editor-view [data-layout="split"] [data-testid="tool-rail"] > button,
-.editor-view [data-layout="stack"] [data-testid="tool-rail"] > button { width: 44px; height: 44px; min-height: 44px; gap: 2px; font-size: 10px; }
-.editor-view [data-layout="split"] [data-testid="tool-rail"] > button > svg,
-.editor-view [data-layout="stack"] [data-testid="tool-rail"] > button > svg { width: 16px; height: 16px; }
-.editor-compact-panels [data-panel-host] { min-width: 0; overflow: hidden; }
 .editor-footer-dock[data-autohide][data-revealed] .editor-transport { padding-right: 56px; }
 @media (max-width: 1100px) {
   .editor-transport { grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 4px 8px; }
@@ -105,8 +98,6 @@
   .editor-view [data-testid="timeline-controls"][data-compact] { width: 104px; }
   .editor-view [data-testid="divisor-select"] { min-height: 32px; font-size: 16px; }
   .editor-footer-dock[data-autohide]:not([data-revealed]) { height: 32px; }
-  .editor-compact-panels input, .editor-compact-panels select { min-height: 36px; font-size: 16px; }
-  .editor-compact-panels input[type="checkbox"], .editor-compact-panels input[type="range"] { min-height: auto; }
 }
 }
 

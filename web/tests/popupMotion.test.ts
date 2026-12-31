@@ -71,8 +71,8 @@ describe('动画类与覆盖面', () => {
       '../packages/shared/src/components/HelpDialog.tsx': ['anim-overlay', 'anim-dialog'],
       'src/editor/ShortcutsPanel.tsx': ['anim-overlay', 'anim-dialog'],
       'src/editor/AddSampleDialog.tsx': ['anim-overlay', 'anim-dialog'],
-      'src/editor/TimingPointPopover.tsx': ['anim-popover'],
-      'src/editor/QuickTimingAdd.tsx': ['anim-pop', 'anim-menu'],
+      '../packages/shared/src/editor/TimingPointPopover.tsx': ['anim-popover'],
+      '../packages/shared/src/editor/QuickTimingAdd.tsx': ['anim-pop', 'anim-menu'],
       'src/editor/BeatmapLinkInput.tsx': ['anim-menu'],
     };
     for (const [file, classes] of Object.entries(files)) {

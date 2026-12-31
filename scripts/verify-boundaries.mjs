@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,9 +22,9 @@ export const DUPLICATE_BASELINE_PATHS = JSON.parse(
 export const EXACT_DUPLICATE_BASELINE = DUPLICATE_BASELINE_PATHS.length;
 
 export const LEGACY_SUPPRESSION_BUDGET = {
-  'packages/shared/src': 6,
-  'desktop/src': 20,
-  'web/src': 22,
+  'packages/shared/src': 11,
+  'desktop/src': 15,
+  'web/src': 17,
   'web/cloud/src': 9,
 };
 
@@ -293,7 +293,7 @@ function analyzeFile(file, text) {
       node.arguments.length >= 1
     ) {
       const arg = unwrapExpr(node.arguments[0]);
-      if (arg && ts.isStringLiteralLike(arg)) imports.push({ spec: arg.text, isTypeOnly: false });
+      if (arg && ts.isStringLiteralLike(arg)) imports.push({ spec: arg.text, isTypeOnly: false, isDynamic: true });
     } else if (
       !nextShadowed &&
       ts.isCallExpression(node) &&
@@ -551,7 +551,80 @@ export function runVerifyBoundaries(root = repoRoot, options = {}) {
     }
   }
 
-  return { errors, cloudTotal, exactDupCount, suppressionTotal, testSuppressionTotal, rustAllowTotal };
+  let sharedCycleCount = 0;
+  if (existsSync(sharedSrcRoot)) {
+    const sharedFiles = walk(sharedSrcRoot, ['.ts', '.tsx']).sort();
+    const resolveSharedModule = (target) => {
+      if (!target || !isInsideDir(target, sharedSrcRoot)) return null;
+      const candidates = [
+        target,
+        `${target}.ts`,
+        `${target}.tsx`,
+        path.join(target, 'index.ts'),
+        path.join(target, 'index.tsx'),
+      ];
+      if (/\.(?:js|jsx|mjs|cjs)$/.test(target)) {
+        const stem = target.replace(/\.(?:js|jsx|mjs|cjs)$/, '');
+        candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.cts`);
+      }
+      return candidates.find((candidate) => statSync(candidate, { throwIfNoEntry: false })?.isFile()) ?? null;
+    };
+    const isNonExecutingAssetQuery = (spec) => {
+      const qIdx = spec.indexOf('?');
+      if (qIdx === -1) return false;
+      const hIdx = spec.indexOf('#', qIdx);
+      const query = spec.slice(qIdx + 1, hIdx === -1 ? undefined : hIdx);
+      const params = new URLSearchParams(query);
+      return params.has('raw') || params.has('url') || params.has('worker') || params.has('inline');
+    };
+    const graph = new Map();
+    for (const file of sharedFiles) {
+      const rel = path.relative(sharedSrcRoot, file).replace(/\\/g, '/');
+      const edges = new Set();
+      const text = readFileSync(file, 'utf8');
+      for (const { spec, isTypeOnly, isDynamic } of analyzeFile(file, text).imports) {
+        if (isTypeOnly || isDynamic || isNonExecutingAssetQuery(spec)) continue;
+        const resolved = resolveSharedModule(resolveTarget(root, file, spec));
+        if (!resolved) continue;
+        edges.add(path.relative(sharedSrcRoot, resolved).replace(/\\/g, '/'));
+      }
+      graph.set(rel, [...edges].sort());
+    }
+    const visited = new Set();
+    const active = new Set();
+    const seenCycles = new Set();
+    const canonicalCycle = (nodes) => {
+      let minIdx = 0;
+      for (let i = 1; i < nodes.length; i += 1) {
+        if (nodes[i] < nodes[minIdx]) minIdx = i;
+      }
+      const rotated = [...nodes.slice(minIdx), ...nodes.slice(0, minIdx)];
+      return [...rotated, rotated[0]].join(' -> ');
+    };
+    const dfs = (node, trail) => {
+      visited.add(node);
+      active.add(node);
+      for (const next of graph.get(node) ?? []) {
+        if (active.has(next)) {
+          const startIdx = trail.indexOf(next);
+          if (startIdx !== -1) seenCycles.add(canonicalCycle(trail.slice(startIdx)));
+        } else if (!visited.has(next)) {
+          dfs(next, [...trail, next]);
+        }
+      }
+      active.delete(node);
+    };
+    for (const node of [...graph.keys()].sort()) {
+      if (!visited.has(node)) dfs(node, [node]);
+    }
+    const sortedCycles = [...seenCycles].sort();
+    sharedCycleCount = sortedCycles.length;
+    for (const cycle of sortedCycles) {
+      errors.push(`packages/shared/src: runtime circular dependency detected: ${cycle}`);
+    }
+  }
+
+  return { errors, cloudTotal, exactDupCount, suppressionTotal, testSuppressionTotal, rustAllowTotal, sharedCycleCount };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
@@ -565,7 +638,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const testSuppressionBudget = Object.values(LEGACY_TEST_SUPPRESSION_BUDGET).reduce((a, b) => a + b, 0);
     const rustAllowBudget = Object.values(LEGACY_RUST_ALLOW_BUDGET).reduce((a, b) => a + b, 0);
     console.log(
-      `Verified boundaries (cloud-web-imports ${result.cloudTotal}/${cloudBudget}, exact-dups ${result.exactDupCount}/${EXACT_DUPLICATE_BASELINE}, suppressions ${result.suppressionTotal}/${suppressionBudget}, test-suppressions ${result.testSuppressionTotal}/${testSuppressionBudget}, rust-allows ${result.rustAllowTotal}/${rustAllowBudget}).`,
+      `Verified boundaries (cloud-web-imports ${result.cloudTotal}/${cloudBudget}, exact-dups ${result.exactDupCount}/${EXACT_DUPLICATE_BASELINE}, suppressions ${result.suppressionTotal}/${suppressionBudget}, test-suppressions ${result.testSuppressionTotal}/${testSuppressionBudget}, rust-allows ${result.rustAllowTotal}/${rustAllowBudget}, shared-cycles ${result.sharedCycleCount}/0).`,
     );
   }
 }

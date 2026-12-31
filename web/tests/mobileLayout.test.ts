@@ -84,9 +84,13 @@ describe('网页端移动端（M3 Compact <600px）第一期改造', () => {
     expect(css).toContain('--hsb-mobile-nav-height');
   });
 
-  it('第二期：DockWorkspace 与编辑器 CSS 在 <600px 直接激活 compact 模式', () => {
+  it('编辑器在 <600px 由 mobileViewer 控制面板隐藏并保留移动端样式', () => {
     const dock = readFileSync('src/editor/layout/DockWorkspace.tsx', 'utf8');
-    expect(dock).toContain('const mobileCompact = adaptDevice || (box.width > 0 && box.width < 600);');
+    expect(dock).not.toContain('mobileCompact');
+    expect(dock).not.toContain('compact-panels');
+    const editor = readFileSync('src/editor/EditorView.tsx', 'utf8');
+    expect(editor).toContain('useMobileEditorViewer()');
+    expect(editor).toContain('hidePanels={mobileViewer}');
 
     const editorCss = readFileSync('src/editor/EditorView.css', 'utf8');
     expect(editorCss).toContain('@media (max-width: 599px)');

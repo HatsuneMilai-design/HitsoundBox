@@ -35,6 +35,6 @@ description: "HitsoundBox 代码改动后的分层自验证闭环、回归测试
 
 ## 5. 交付前收尾核对
 
-- 涉及页面布局、弹窗、动效或实时协作交互的实质性改动，必要时做本地运行态 / 控制台抽检（确认无运行时报错与明显视觉回归）。
+- **界面改动自动拉起内置浏览器预览**：凡涉及界面、布局、样式、弹窗、动效或交互改动（`packages/shared/**`、`web/src/**`、`desktop/src/**`）且验证门禁通过后，自动在后台启动 `npm.cmd run dev:web`（`IsDaemon: true`，端口 `3000`，若已启动则复用；若本地 `wrangler`/`workerd` 因环境权限等原因启动失败如 Windows `miniflare-email-store` 拒绝访问，则回退为在 `web/` 目录运行纯前端 Vite（`Set-Location web; npx.cmd vite`，端口 `3000`）），并立即通过内置 `browser` subagent 打开 `http://localhost:3000`（尽量直接导航到本次改动对应的页面或视图并保持标签页打开），同时顺手抽检控制台无运行时报错，让用户直接在内置浏览器看到实时效果。纯后端、脚本、配置或仅测试改动不自动拉起；若为纯桌面原生层（`desktop/src-tauri/**`）无法在 Web 预览的改动，则提示用户按需运行 `npm.cmd run tauri:dev`。
 - 执行 `git status` / `git diff` 复核：未误覆盖平台差异入口文件（`DesktopShell`、`desktopBridge`、Web `EditorView.tsx`、`public/sw.js`），无临时调试残留。
 - 若改动了 AOCI 受管对象，在最终稳定态按 `AGENTS.md` 决定并执行收尾 `aoci_maintain`。

@@ -11,6 +11,8 @@ import { audioDebug } from './debugAudio';
 
 export const MIN_PLAYBACK_RATE = 0.25;
 export const MAX_PLAYBACK_RATE = 2;
+export const TRACK_FADE_TIME_CONSTANT_S = 0.002;
+export const TRACK_STOP_DELAY_S = 0.01;
 
 /** 一次性音源句柄（AudioBufferSourceNode 的最小面；stop 必须静默——不触发 onEnded）。 */
 export interface AudioSourceHandle {

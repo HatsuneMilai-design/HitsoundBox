@@ -3,8 +3,8 @@ import '../src/platformAdapter';
 import { LazySoundAudio } from '@/lib/audio/lazySoundAudio';
 
 const h = vi.hoisted(() => ({ audio: vi.fn(), peaks: vi.fn(), decode: vi.fn(), put: vi.fn() }));
-vi.mock('@/lib/audioCache', () => ({ getAudioBlob: h.audio }));
-vi.mock('@/lib/audio/peaksCache', () => ({ getPeaks: h.peaks, decodePeaks: h.decode, putPeaks: h.put }));
+vi.mock('@shared/lib/audioCache', () => ({ getAudioBlob: h.audio }));
+vi.mock('@shared/lib/audio/peaksCache', () => ({ getPeaks: h.peaks, decodePeaks: h.decode, putPeaks: h.put }));
 const url = '/community/5/clap.wav';
 const record = { peaks: [[.2, -.6]], duration: .5, normGain: .7, ts: 1 };
 const ticks = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };

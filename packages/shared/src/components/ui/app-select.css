@@ -321,6 +321,3 @@ html[data-custom-cursor='true'] .hsb-select-item * {
   box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 20%));
 }
 :root .editor-view .hsb-select-trigger:focus-visible { outline: 2px solid var(--ed-accent); outline-offset: 2px; }
-@media (pointer: coarse) {
-  :root .editor-compact-panels .hsb-select-trigger { min-height: 36px; font-size: 16px; }
-}
