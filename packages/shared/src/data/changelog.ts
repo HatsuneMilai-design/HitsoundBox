@@ -3,6 +3,24 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "editor-persistent-grid-and-discard-leave",
+    "title": "编辑器位置网格改为常驻显示、离开弹窗新增「不保存」彻底丢弃选项，顶栏补充谱师主页入口",
+    "items": [
+      "编辑区位置网格在物件模式与音效模式下均常驻显示；左侧「网格」按钮、功能菜单「网格吸附」与 Shift+G 快捷键现在仅用于开关是否对齐网格。",
+      "有未保存修改时离开编辑器，中间按钮改为「不保存」：已保存过的谱面会退回上次保存点（含 MIDI 轨道与自定义音色），首次打开且从未保存过的谱面会同步清除本机缓存，不留本地。",
+      "编辑器顶栏曲目信息旁补充显示谱师名称，点击可直接打开对应的 osu! 个人主页。"
+    ],
+    "date": "2027-01-01",
+    "time": "01:15:00",
+    "timeSource": "record",
+    "kind": "improvement",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "web-mobile-editor-viewer-mode",
     "title": "手机端网页编辑器重构为纯看图模式，最大化谱面视野并放大播放与变速控制",
     "items": [

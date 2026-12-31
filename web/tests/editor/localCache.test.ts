@@ -153,6 +153,51 @@ describe('快照 / 云端同步标记 / 不保存', () => {
     expect(await store.load('b')).toBeNull();
     expect(await assets.loadAudio('b')).toBeNull();
   });
+
+  it('首次打开从未保存（neverSaved 快照）：不保存会彻底删除缓存、快照、资产与最后打开指针', async () => {
+    const { store, assets } = stores();
+    const initial: StoredProject = { ...project('first', 100), neverSaved: true };
+    await store.replaceWithAssets(initial, {
+      audio: { filename: 'first.mp3', blob: new Blob(['audio']) },
+      background: null,
+      backgroundFiles: [],
+      embeddedSamples: [],
+      difficulties: [],
+      extraFiles: [],
+    });
+    await store.save({ ...initial, updatedAt: 200 });
+    expect(await store.lastOpenedId()).toBe('first');
+    expect(await discardToSnapshot(store, assets, 'first')).toBe('deleted');
+    expect(await store.load('first')).toBeNull();
+    expect(await store.loadSnapshot('first')).toBeNull();
+    expect(await assets.loadAudio('first')).toBeNull();
+    expect(await store.lastOpenedId()).toBe('');
+  });
+
+  it('markCloudSynced 清除 neverSaved，之后不保存只退回云端保存快照', async () => {
+    const { store, assets } = stores();
+    const initial: StoredProject = { ...project('cloud-first', 100), neverSaved: true };
+    await store.save(initial);
+    await store.saveSnapshot(initial);
+    await store.markCloudSynced('cloud-first', 100);
+    expect((await store.load('cloud-first'))?.neverSaved).toBeUndefined();
+    expect((await store.loadSnapshot('cloud-first'))?.neverSaved).toBeUndefined();
+    await store.save({ ...project('cloud-first', 200) });
+    expect(await discardToSnapshot(store, assets, 'cloud-first')).toBe('reverted');
+    expect((await store.load('cloud-first'))?.updatedAt).toBe(100);
+  });
+
+  it('写空白草稿遇到 neverSaved 快照时同样整份删除', async () => {
+    const { store, assets } = stores();
+    const initial: StoredProject = { ...project('blank-first', 100), neverSaved: true };
+    await store.save(initial);
+    await store.saveSnapshot(initial);
+    await assets.saveAudio('blank-first', 'a.mp3', new Blob(['a']));
+    expect(await writeLocalCache(store, assets, { ...project('blank-first', 200), neverSaved: true })).toBe('dropped');
+    expect(await store.load('blank-first')).toBeNull();
+    expect(await store.loadSnapshot('blank-first')).toBeNull();
+    expect(await assets.loadAudio('blank-first')).toBeNull();
+  });
 });
 
 describe('ProjectAssetStore.listBackgroundFiles', () => {
@@ -216,11 +261,15 @@ describe('删到完全空白（2026-10-09 修：原先谱面空白时自动缓�
 
 import {
   clearMidiMemoryStore,
+  deleteCustomMidiSample,
+  loadCustomMidiSample,
   loadMidiTrack,
   midiTrackKey,
+  saveCustomMidiSample,
   saveMidiTrack,
+  snapshotProjectMidi,
 } from '@/editor/midi/midiStore';
-import { addNote, DEFAULT_MIDI_TRACK } from '@/editor/midi/midiTrack';
+import { addNote, DEFAULT_MIDI_TRACK, resolveMidiChannels } from '@/editor/midi/midiTrack';
 
 it('startup reads one full project and only keys for drafts, snapshots and cleanup', async () => {
   const { backend, store, assets } = stores();
@@ -266,4 +315,66 @@ it('keeps MIDI projects during automatic cleanup and removes them only on explic
   await saveMidiTrack(midiTrackKey('no-snap', 'main')!, trackWithNote);
   expect(await discardToSnapshot(store, assets, 'no-snap')).toBe('deleted');
   expect(await loadMidiTrack(midiTrackKey('no-snap', 'main')!)).toBeNull();
+});
+
+it('restores snapshot MIDI tracks, custom samples, and removes extra tracks added after save', async () => {
+  clearMidiMemoryStore();
+  const { store, assets } = stores();
+  const sampleId = 'cs_0123456789abcdef';
+  await saveCustomMidiSample({
+    id: sampleId,
+    name: 'kick.wav',
+    mime: 'audio/wav',
+    bytes: new Uint8Array([1, 2, 3, 4]),
+  });
+  const baseTrack = addNote(DEFAULT_MIDI_TRACK, {
+    id: 'saved-n1',
+    time: 250,
+    length: 100,
+    pitch: 64,
+    velocity: 0.7,
+  });
+  const baseChannels = resolveMidiChannels(baseTrack);
+  const savedTrack = {
+    ...baseTrack,
+    timbre: 'custom' as const,
+    channels: [{
+      ...baseChannels[0],
+      timbre: 'custom' as const,
+      customSample: { id: sampleId, name: 'kick.wav', source: 'local' as const, mime: 'audio/wav', rootNote: 60 },
+    }],
+  };
+  const editedTrack = addNote(savedTrack, {
+    id: 'edited-n2',
+    time: 750,
+    length: 100,
+    pitch: 67,
+    velocity: 0.9,
+  });
+  const mainKey = midiTrackKey('midi-saved', 'main')!;
+  const extraKey = midiTrackKey('midi-saved', 'extra')!;
+  await store.save(project('midi-saved', 100));
+  await saveMidiTrack(mainKey, savedTrack);
+  const snapAssets = {
+    ...(await assets.snapshotAllFor('midi-saved')),
+    ...(await snapshotProjectMidi('midi-saved')),
+  };
+  expect(Object.keys(snapAssets.midiTracks)).toEqual(['main']);
+  expect(snapAssets.midiSamples).toHaveLength(1);
+  await store.saveSnapshotWithAssets(project('midi-saved', 100), snapAssets);
+  await store.save(project('midi-saved', 200));
+  await saveMidiTrack(mainKey, editedTrack);
+  await saveMidiTrack(extraKey, editedTrack);
+  await deleteCustomMidiSample(sampleId);
+  expect(await discardToSnapshot(store, assets, 'midi-saved')).toBe('reverted');
+  expect((await loadMidiTrack(mainKey))?.notes.map((n) => n.id)).toEqual(['saved-n1']);
+  expect(await loadMidiTrack(extraKey)).toBeNull();
+  expect(Array.from((await loadCustomMidiSample(sampleId))?.bytes ?? [])).toEqual([1, 2, 3, 4]);
+});
+
+it('does not read snapshots during non-blank autosave writes', async () => {
+  const { store, assets } = stores();
+  const spy = vi.spyOn(store, 'loadSnapshot');
+  expect(await writeLocalCache(store, assets, { ...project('non-blank', 100), audioRef: { filename: 'song.mp3' } })).toBe('saved');
+  expect(spy).not.toHaveBeenCalled();
 });

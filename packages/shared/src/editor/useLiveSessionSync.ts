@@ -239,7 +239,7 @@ export interface UseLiveSessionSyncParams<
   lastFollowSeekAtRef: MutableRefObject<number>;
   followTimeRafRef: MutableRefObject<number | null>;
   promoteLiveRef: MutableRefObject<() => Promise<{ ok: true } | { ok: false; reason: string }>>;
-  setLeavePrompt: Dispatch<SetStateAction<{ proceed: () => void; action?: 'join-live' } | null>>;
+  setLeavePrompt: Dispatch<SetStateAction<{ proceed: (hooks?: { commit: () => void; cancel: () => void }) => void | Promise<boolean>; action?: 'join-live' } | null>>;
   cacheReady: boolean;
   liveRoomCode: string | null;
   setLiveRoomCode: (code: string | null) => void;
@@ -485,6 +485,9 @@ export function useLiveSessionSync<
   }, [assetStore, beatmap, derived, liveViewerAssets, collectHostEmbeddedSamples, difficultySetRef, editorAliveRef, liveSessionRef, localProjectInstanceRef, mirrorOriginRef, projectIdRef, resolveStoredBackground, sampleMapRef]);
 
   const finalizeLiveExit = async () => {
+    const pendingDiscard = pendingJoinDiscardRef.current;
+    pendingJoinDiscardRef.current = null;
+    pendingDiscard?.cancel();
     const viewer = liveViewerMapRef.current;
     if (viewer) viewerFallbackRef.current = true;
     releaseLiveProject();
@@ -663,7 +666,13 @@ export function useLiveSessionSync<
           applyingRemoteLiveRef.current = false;
         }
       });
-      return accepted && editorAliveRef.current && context.isCurrent();
+      const ok = accepted && editorAliveRef.current && context.isCurrent();
+      if (ok) {
+        const pendingDiscard = pendingJoinDiscardRef.current;
+        pendingJoinDiscardRef.current = null;
+        pendingDiscard?.commit();
+      }
+      return ok;
     },
     onReconciledBeatmap: (data, conflictKeys) => {
       const previousBg = beatmap.data.events.background;
@@ -737,6 +746,9 @@ export function useLiveSessionSync<
           lastShownTimeRef.current = clock.currentTime;
           setTime(clock.currentTime);
         }
+        const pendingDiscard = pendingJoinDiscardRef.current;
+        pendingJoinDiscardRef.current = null;
+        pendingDiscard?.commit();
       } finally {
         applyingRemoteLiveRef.current = false;
       }
@@ -967,13 +979,21 @@ export function useLiveSessionSync<
   }, [applyingRemoteLiveRef, beatmap, liveSession, prevSampleFilesRef, syncLiveHostIfNeeded]);
 
   const joiningRef = useRef<string | null>(null);
+  const pendingJoinDiscardRef = useRef<{ commit: () => void; cancel: () => void } | null>(null);
   const requestLiveJoin = useCallback((code: string, fromRoute = false) => {
     if (joiningRef.current === code) return;
-    const proceed = () => {
+    const proceed = (hooks?: { commit: () => void; cancel: () => void }) => {
       joiningRef.current = code;
+      pendingJoinDiscardRef.current = hooks ?? null;
       setLiveRoomCode(code);
-      void liveSession.joinRoom(code).then(ok => {
-        if (!ok && getStoreLiveRoomCode() === code) setLiveRoomCode(null);
+      return liveSession.joinRoom(code).then(ok => {
+        if (!ok) {
+          const pendingDiscard = pendingJoinDiscardRef.current;
+          pendingJoinDiscardRef.current = null;
+          pendingDiscard?.cancel();
+          if (getStoreLiveRoomCode() === code) setLiveRoomCode(null);
+        }
+        return ok;
       }).finally(() => {
         if (joiningRef.current === code) joiningRef.current = null;
       });

@@ -59,7 +59,7 @@ import { PROJECT_FILE_VERSION, projectNameOf } from './persistence/projectFile';
 import { buildSampleMap } from './persistence/sampleMap';
 import { visibleMsToZoom, type TimelineViewport } from './timeline/viewport';
 import { EMPTY_SAVE_STATUS, type SaveStatus } from './persistence/saveStatus';
-import { copyMidiTrack, deleteMidiTrack, deleteMidiTracksByPrefix, loadMidiTrackForBackup, saveMidiTrack, midiTrackKey, migrateMidiTrackKey } from './midi/midiStore';
+import { copyMidiTrack, deleteMidiTrack, deleteMidiTracksByPrefix, loadMidiTrackForBackup, saveMidiTrack, midiTrackKey, migrateMidiTrackKey, snapshotProjectMidi } from './midi/midiStore';
 
 const FILE_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -257,6 +257,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   const sourceGenerationRef = useRef<number | undefined>(undefined);
   const audioReplacedRef = useRef(false);
   const rememberedSaveTargetRef = useRef<LocalSaveTarget | null>(null);
+  const neverSavedRef = useRef(false);
   const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   useEffect(() => {
     aliveRef.current = true;
@@ -302,6 +303,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     }
     projectIdRef.current = null;
     createdAtRef.current = null;
+    neverSavedRef.current = false;
     localSourceFolderRef.current = null;
     sourceGenerationRef.current = undefined;
     localFolderPathRef.current = null;
@@ -370,13 +372,14 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     return { record, files, assets };
   };
 
-  const buildRecord = (now: number): StoredProject | null => {
+  const buildRecord = (now: number, explicitSave = false): StoredProject | null => {
     const hadProjectId = projectIdRef.current !== null;
     if (!projectIdRef.current && beatmap.objects.length === 0 && beatmap.data.timingPoints.length === 0) return null;
     if (!projectIdRef.current) {
       const pending = pendingScratchIdRef.current;
       projectIdRef.current = pending?.generation === modelGeneration.current
         ? pending.id : `p_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      if (!explicitSave) neverSavedRef.current = true;
     }
     if (createdAtRef.current === null) createdAtRef.current = now;
     sampleMapRef.current = buildSampleMap(collectReferencedEntryKeys(beatmap.data), sampleMapRef.current);
@@ -400,6 +403,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       createdAt: createdAtRef.current,
       updatedAt: lastRecordTime.current,
       unsavedChanges: history.dirty,
+      ...(!explicitSave && neverSavedRef.current ? { neverSaved: true } : {}),
       ...(isLiveCopyRef.current ? { isLiveCopy: true } : {}),
       ...(localFolderPathRef.current ? { localFolderPath: localFolderPathRef.current } :
         legacyFolderNameRef.current ? { localFolderName: legacyFolderNameRef.current } : {}),
@@ -408,7 +412,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   };
 
   /** 自动缓存：只写本机记录（不清 dirty）。删到完全空白且从没保存过 → 本机这份整份删掉，下次有内容时另起一份。 */
-  const cacheWithRevision = async (context = saveContext()) => {
+  const cacheWithRevision = async (context = saveContext(), explicitSave = false) => {
     if (blocked() || !context.current()) return null;
     const revision = history.revision, generation = modelGeneration.current;
     const hadProjectId = projectIdRef.current !== null;
@@ -422,7 +426,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       }
     }
     let scratchPending = !hadProjectId;
-    const record = buildRecord(Date.now());
+    const record = buildRecord(Date.now(), explicitSave);
     if (!record) return null;
     context.projectId = record.id;
     const valid = () => context.current() && !blocked();
@@ -474,13 +478,15 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   };
 
   /** 保存点：缓存 + 快照（导入后的基线 / 显式保存）。 */
-  const snapshotWithRevision = async (context = saveContext()) => {
+  const snapshotWithRevision = async (context = saveContext(), explicitSave = false) => {
     const generation = modelGeneration.current;
-    const saved = await cacheWithRevision(context);
+    const saved = await cacheWithRevision(context, explicitSave);
     if (!saved || !context.current()) return null;
     const { record, revision } = saved;
     try {
+      const midiSnap = explicitSave ? await snapshotProjectMidi(record.id) : null;
       const snapAssets = await assetStore.snapshotAllFor(record.id);
+      if (midiSnap) Object.assign(snapAssets, midiSnap);
       if (!context.current()) return null;
       await enqueueLocalWrite(async () => {
         if (context.current() && !blocked()) await projectStore.saveSnapshotWithAssets(record, snapAssets);
@@ -552,7 +558,15 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         if (!folder) pendingCloudCache.current = { current: () => valid() && history.revision === revision, write };
         const saved = await write;
         if (!saved || !valid()) return null;
-        const snapAssets = await assetStore.snapshotAllFor(saved.record.id);
+        let snapAssets: StoredProjectAssets;
+        try {
+          const midiSnap = await snapshotProjectMidi(saved.record.id);
+          snapAssets = await assetStore.snapshotAllFor(saved.record.id);
+          Object.assign(snapAssets, midiSnap);
+        } catch (err) {
+          toast.error(`保存点准备失败：${errMsg(err)}`);
+          return null;
+        }
         if (!valid()) return null;
         const publish = async () => {
           if (!folder && !valid()) return false;
@@ -566,7 +580,17 @@ export function useProjectOps(deps: ProjectOpsDeps) {
                 if (!latest || latest.createdAt !== record.createdAt || latest.updatedAt < record.updatedAt ||
                     (await projectStore.snapshotTime(record.id) ?? 0) > record.updatedAt) return false;
               } else if (!valid()) return false;
-              await projectStore.saveSnapshotWithAssets(record, snapAssets);
+              const cleanRecord = { ...record };
+              delete cleanRecord.neverSaved;
+              await projectStore.saveSnapshotWithAssets(cleanRecord, snapAssets);
+              if (folder) {
+                const currentRecord = await projectStore.load(record.id);
+                if (currentRecord?.neverSaved && currentRecord.createdAt === record.createdAt) {
+                  const cleanCurrent = { ...currentRecord };
+                  delete cleanCurrent.neverSaved;
+                  await projectStore.save(cleanCurrent, { updateLastOpened: valid() });
+                }
+              }
               return valid();
             });
           } catch (err) {
@@ -576,7 +600,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         };
         return { ...saved, assets: assetStore, publish };
       }
-      const saved = valid() ? await snapshotWithRevision(context) : null;
+      const saved = valid() ? await snapshotWithRevision(context, true) : null;
       return saved && valid() ? { ...saved, assets: assetStore, publish: async () => valid() } : null;
     };
     if (!valid()) return null;
@@ -745,7 +769,9 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         }
       }
       // 新副本的 MIDI 独立存储，全部同步成功后再标记工程和快照。
-      await projectStore.replaceWithAssets(alreadyCloudBacked ? { ...record, cloudSyncedAt: record.updatedAt } : record, files);
+      const midiSnap = await snapshotProjectMidi(alreadyCloudBacked ? id : (currentId ?? 'scratch'));
+      check();
+      await projectStore.replaceWithAssets(alreadyCloudBacked ? { ...record, cloudSyncedAt: record.updatedAt } : record, { ...files, ...midiSnap });
       check();
       if (!alreadyCloudBacked) {
         for (const diff of record.difficultySet?.entries.map(e => e.id) ?? ['main']) {
@@ -904,6 +930,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
           record.localFolderPath = savedFolder.folderPath;
         }
         if (!await saved.publish() || !sameModel()) return false;
+        neverSavedRef.current = false;
         if (current()) {
           history.markSaved(revision);
           setDirty(history.dirty);
@@ -930,6 +957,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
       }
 
       if (!await saved.publish() || !sameModel()) return false;
+      neverSavedRef.current = false;
       if (current()) {
         history.markSaved(revision);
         setDirty(history.dirty);
@@ -996,6 +1024,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
             if (current() && sameUser()) await projectStore.markCloudSynced(record.id, record.updatedAt);
           });
           if (current() && sameUser()) {
+            neverSavedRef.current = false;
             lastCloudSyncedRef.current = { projectId: record.id, revision, userId };
             history.markSaved(revision);
             setDirty(history.dirty);
@@ -1025,9 +1054,30 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   };
 
   /** 替换为收到的地图／公开讨论图时放弃旧修改；桌面关闭选择「不保存退出」也复用此路径回滚到上次保存点。 */
-  const discardUnsaved = async (pid = projectIdRef.current) => {
-    if (!pid) return;
-    await enqueueLocalWrite(() => discardToSnapshot(projectStore, assetStore, pid)).catch(() => {});
+  const discardUnsaved = async (pid = projectIdRef.current, opts?: { preserveLastOpened?: boolean }): Promise<boolean> => {
+    if (!pid) return true;
+    try {
+      const result = await enqueueLocalWrite(async () => {
+        const prevLastOpened = opts?.preserveLastOpened ? await projectStore.lastOpenedId() : undefined;
+        const outcome = await discardToSnapshot(projectStore, assetStore, pid);
+        if (prevLastOpened && prevLastOpened !== pid && (await projectStore.lastOpenedId()) !== prevLastOpened) {
+          const kept = await projectStore.load(prevLastOpened);
+          if (kept) await projectStore.save(kept);
+        }
+        return outcome;
+      });
+      if (result === 'deleted' && projectIdRef.current === pid) {
+        pendingScratchIdRef.current = null;
+        projectIdRef.current = null;
+        createdAtRef.current = null;
+        neverSavedRef.current = false;
+        setCurrentProjectId(null);
+      }
+      return true;
+    } catch (err) {
+      toast.error(`放弃修改失败：${errMsg(err)}`);
+      return false;
+    }
   };
 
   const promoteLiveRef = useRef(promoteLocalMapToLiveCloudCopy);
@@ -1035,7 +1085,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
   const saveCloudNowRef = useRef(saveCloudNow);
   const cacheNowRef = useRef(cacheNow);
   const baselineRef = useRef(snapshotNow);
-  const discardUnsavedRef = useRef<(pid?: string | null) => Promise<void>>(discardUnsaved);
+  const discardUnsavedRef = useRef<(pid?: string | null) => Promise<boolean>>(discardUnsaved);
   useEffect(() => {
     promoteLiveRef.current = promoteLocalMapToLiveCloudCopy;
     saveNowRef.current = saveNow;
@@ -1159,6 +1209,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     deps.onLocalProjectLoaded?.();
     projectIdRef.current = record.id;
     createdAtRef.current = record.createdAt;
+    neverSavedRef.current = Boolean(record.neverSaved);
     sampleMapRef.current = { ...record.sampleMap };
     // 立即同步 audioRef，避免音频异步解码完成前自动保存把 audioRef 覆盖为 null 或上一工程的音频名。
     updateTrackName(record.audioRef?.filename ?? null);
@@ -2230,6 +2281,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
     doClearOtherLocalProjects,
     discardUnsaved,
     discardUnsavedRef,
+    setNeverSaved: (next: boolean) => { neverSavedRef.current = next; },
     doSwitchDifficulty,
     doCreateDifficulty,
     doApplySongSetup,

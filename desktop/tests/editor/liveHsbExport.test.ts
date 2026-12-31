@@ -327,7 +327,7 @@ it.each(['onRemoteMapSnapshot', 'onReadOnlyChange'])('ends all editor gestures b
     liveSessionRef: { current: { clearIncompleteHostSamples } },
     endVolumeDragsRef: ref('volume'), cancelPlayfieldGestureRef: ref('field'), cancelTimelineGestureRef: ref('timeline'),
     liveReadOnlyRef: {}, setLiveReadOnly: vi.fn(), history: { setReadOnly: vi.fn() }, placement: { cancel: vi.fn() },
-    resetForLiveProject: vi.fn(), viewerFallbackRef: { current: false },
+    resetForLiveProject: vi.fn(), pendingJoinDiscardRef: { current: null }, viewerFallbackRef: { current: false },
     localProjectInstanceRef: { current: 0 }, remoteAudioSeqRef: {}, liveDiffSwitchSeqRef: {}, liveViewerMapRef: {}, setIsLiveViewerMap: vi.fn(),
     setLiveDiffLoadingId: vi.fn(), clock: {}, applyingRemoteLiveRef: {}, derived: { setFormatVersion: vi.fn() },
     beatmap: { replaceData() { order.push('replace'); throw new Error('stop at replace'); } },
@@ -799,7 +799,7 @@ it('routes both host rejoin and top-bar reclaim through guarded editor entry poi
     liveViewerMapRef, restoreLiveHostCopy, editorAliveRef: { current: true }, applyingRemoteLiveRef: { current: false },
     remoteAudioSeqRef: { current: 0 }, setIsLiveViewerMap: vi.fn(), endVolumeDragsRef: {}, cancelPlayfieldGestureRef: {},
     cancelTimelineGestureRef: {}, prevSampleFilesRef: {}, beatmap: { data: createEmptyBeatmapData() },
-    setLiveRoomCode: vi.fn(), viewerFallbackRef: {}, mirrorOriginRef: {},
+    setLiveRoomCode: vi.fn(), pendingJoinDiscardRef: { current: null }, viewerFallbackRef: {}, mirrorOriginRef: {},
   });
   expect(await rejoin({}, { isCurrent: () => false })).toBe(false);
   expect(restoreLiveHostCopy).not.toHaveBeenCalled();
@@ -991,7 +991,7 @@ it('keeps imported project and snapshot independent across startup cleanup', asy
   await reopened.save({ ...portable, id: 'other' });
   await startupLocalCache(reopened, assetStore);
   for (const record of [await reopened.load(id), await reopened.loadSnapshot(id)]) {
-    expect(record).toEqual({ ...portable, id, updatedAt: expect.any(Number), unsavedChanges: false, extraFiles: [] });
+    expect(record).toEqual({ ...portable, id, updatedAt: expect.any(Number), unsavedChanges: false, neverSaved: true, extraFiles: [] });
   }
   expect(deps.setDifficultySet).toHaveBeenCalledWith(portable.difficultySet);
 });

@@ -25,6 +25,12 @@
 .editor-track-identity strong, .editor-track-identity span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .editor-track-identity strong { font-size: 13px; font-weight: 600; color: var(--ed-text); }
 .editor-track-identity span { margin-top: 2px; color: var(--ed-muted); font-size: 10px; }
+.editor-track-identity .editor-track-meta { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.editor-track-identity .editor-track-meta > span { margin-top: 0; }
+.editor-track-artist { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-track-sep, .editor-track-creator-label { flex-shrink: 0; opacity: 0.72; }
+.editor-track-creator { display: inline-block; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ed-muted); text-decoration: none; cursor: pointer; transition: color 140ms ease; }
+.editor-track-creator:hover, .editor-track-creator:focus-visible { color: var(--ed-accent-text, var(--ed-accent, #ff66ab)); text-decoration: underline; text-underline-offset: 2px; outline: none; }
 .editor-view .editor-current-difficulty { display: flex; align-items: center; gap: 8px; max-width: 190px; padding: 7px 9px; border: 1px solid var(--ed-line); border-radius: var(--ed-radius-control); background: var(--ed-raised); color: var(--ed-text); cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease, transform 100ms ease; }
 .editor-view .editor-current-difficulty:active:not(:disabled) { transform: scale(0.97); }
 .editor-current-difficulty > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

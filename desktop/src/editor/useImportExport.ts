@@ -268,7 +268,7 @@ export function useImportExport(deps: ImportExportDeps) {
       const record: StoredProject = {
         id: pid, version: PROJECT_FILE_VERSION, name: projectNameOf(data.metadata), beatmap: data, formatVersion: 14,
         sampleMap: {}, audioRef: { filename: checkedAudio.filename }, embeddedSamples: [], extraFiles,
-        difficultySet: null, createdAt: now, updatedAt: now,
+        difficultySet: null, createdAt: now, updatedAt: now, neverSaved: true,
       };
       const removeStaged = async () => {
         await projectStore.delete(pid).catch(() => {});
@@ -559,7 +559,7 @@ export function useImportExport(deps: ImportExportDeps) {
       const sampleMap = buildSampleMap(collectReferencedEntryKeys(result.data), {});
       const record: StoredProject = { id: pid, version: PROJECT_FILE_VERSION, name: projectNameOf(result.data.metadata), beatmap: result.data, formatVersion: result.formatVersion,
         sampleMap, audioRef: result.audio ? { filename: result.audio.filename } : null, embeddedSamples: result.embeddedSampleFiles.map((f) => f.filename),
-        extraFiles: result.extraFiles.map((f) => f.filename), difficultySet: result.difficultySet, createdAt: now, updatedAt: now };
+        extraFiles: result.extraFiles.map((f) => f.filename), difficultySet: result.difficultySet, createdAt: now, updatedAt: now, neverSaved: true };
       const removeStaged = async () => { await projectStore.delete(pid).catch(() => {}); await assetStore.deleteAllFor(pid).catch(() => {}); };
       let preparedAudio: AudioBufferLike | null = null;
       try {
@@ -1204,6 +1204,7 @@ export function useImportExport(deps: ImportExportDeps) {
         createdAt: parsedProject.createdAt || now,
         updatedAt: now,
         unsavedChanges: false,
+        neverSaved: true,
       };
       const assets: StoredProjectAssets = {
         audio: bundle.audio ? toStoredBlob(bundle.audio) : null,

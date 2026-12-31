@@ -2,9 +2,36 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 338,
+  "publicEntries": 339,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-persistent-grid-and-discard-leave",
+      "sources": [
+        "packages/shared/src/editor/playfield/positionGrid.ts",
+        "packages/shared/src/editor/playfield/PlayfieldCanvas.ts",
+        "packages/shared/src/editor/ui/EditorModeBar.tsx",
+        "packages/shared/src/editor/midi/midiStore.ts",
+        "packages/shared/src/editor/midi/useMidiTrack.ts",
+        "packages/shared/src/editor/midi/cloudMidi.ts",
+        "packages/shared/src/editor/useLiveSessionSync.ts",
+        "web/src/editor/LeaveDialog.tsx",
+        "desktop/src/editor/LeaveDialog.tsx",
+        "web/src/editor/EditorView.tsx",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/editor/persistence/localCache.ts",
+        "desktop/src/editor/persistence/localCache.ts",
+        "web/src/editor/persistence/localStore.ts",
+        "desktop/src/editor/persistence/localStore.ts",
+        "web/src/editor/useProjectOps.ts",
+        "desktop/src/editor/useProjectOps.ts",
+        "web/src/editor/useImportExport.ts",
+        "desktop/src/editor/useImportExport.ts"
+      ],
+      "basis": "Made the editor square position grid always visible in both objects and sound modes while repurposing the grid button, menu item, and Shift+G strictly as a snap toggle; changed the leave dialog middle button from keep-local to discard (reverting saved projects including MIDI tracks and custom samples, and fully deleting cache/assets/MIDI for never-saved first-time projects) with reversible MIDI suspend and deferred live-join cleanup; added mapper attribution with osu! user profile link to the editor top bar.",
+      "evidence": "编辑器位置网格改为常驻显示、离开弹窗新增「不保存」彻底丢弃选项，顶栏补充谱师主页入口",
+      "sourceTimestamp": "2026-12-31T17:15:00.000Z"
+    },
     {
       "id": "web-mobile-editor-viewer-mode",
       "sources": [

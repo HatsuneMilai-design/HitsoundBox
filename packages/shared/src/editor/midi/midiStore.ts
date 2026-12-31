@@ -396,3 +396,99 @@ export function migrateMidiTrackKey(from: string, to: string): Promise<boolean> 
 export function copyMidiTrack(from: string, to: string): Promise<boolean> {
   return transferTrack(from, to, false);
 }
+
+export async function restoreProjectMidiSnapshot(
+  projectId: string,
+  midiTracks: Record<string, MidiTrack>,
+  midiSamples: readonly StoredCustomMidiSample[],
+  commit: (remapped: { midiTracks: Record<string, MidiTrack>; midiSamples: StoredCustomMidiSample[] }) => Promise<void>,
+): Promise<void> {
+  const reserved = new Set(midiSamples.map(sample => sample.id));
+  const claims = new Map<string, Awaited<ReturnType<typeof importCustomMidiSample>>>();
+  const created = new Set<string>();
+  const remappedSamples: StoredCustomMidiSample[] = [];
+  const seenSamples = new Set<string>();
+  let committed = false;
+  const prefix = projectId + ':';
+  try {
+    for (const sample of midiSamples) {
+      const bytes = sample.bytes.slice();
+      const claim = await importCustomMidiSample({ ...sample, bytes }, reserved);
+      claims.set(sample.id, claim);
+      reserved.add(claim.id);
+      if (claim.created) created.add(claim.id);
+      if (!seenSamples.has(claim.id)) {
+        seenSamples.add(claim.id);
+        remappedSamples.push({ ...sample, id: claim.id, bytes: bytes.slice() });
+      }
+    }
+    const nextTracks = new Map<string, MidiTrack>();
+    const remappedTracks: Record<string, MidiTrack> = {};
+    for (const [diffId, track] of Object.entries(midiTracks)) {
+      const copy = parseMidiTrack(track);
+      for (const ch of copy.channels ?? []) {
+        if (ch.customSample) {
+          ch.customSample.id = claims.get(ch.customSample.id)?.id ?? ch.customSample.id;
+        }
+      }
+      const key = midiTrackKey(projectId, diffId);
+      if (!key) continue;
+      nextTracks.set(key, copy);
+      remappedTracks[diffId] = structuredClone(copy);
+    }
+    const existingKeys = (await listMidiTrackKeys()).filter(key => key.startsWith(prefix));
+    const allKeys = [...new Set([...existingKeys, ...nextTracks.keys()])];
+    await serialize(allKeys, async () => {
+      const previousTracks = new Map<string, MidiTrack>();
+      for (const key of existingKeys) {
+        const prev = await readTrackStrict(key);
+        if (prev) previousTracks.set(key, prev);
+      }
+      const writtenKeys: string[] = [];
+      try {
+        for (const [key, track] of nextTracks) {
+          writtenKeys.push(key);
+          await writeTrack(key, track);
+        }
+        for (const key of existingKeys) {
+          if (!nextTracks.has(key)) await removeTrack(key);
+        }
+        await commit({ midiTracks: remappedTracks, midiSamples: remappedSamples });
+        committed = true;
+      } catch (error) {
+        for (const [key, prev] of previousTracks) {
+          await writeTrack(key, prev).catch(() => {});
+        }
+        for (const key of writtenKeys) {
+          if (!previousTracks.has(key)) await removeTrack(key).catch(() => {});
+        }
+        throw error;
+      }
+    });
+  } finally {
+    for (const claim of claims.values()) claim.release();
+    if (!committed && created.size) await pruneUnreferencedCustomMidiSamples(undefined, created);
+  }
+}
+
+export async function snapshotProjectMidi(projectId: string): Promise<{ midiTracks: Record<string, MidiTrack>; midiSamples: StoredCustomMidiSample[] }> {
+  const keys = await listMidiTrackKeys();
+  const prefix = projectId + ':';
+  const midiTracks: Record<string, MidiTrack> = {};
+  const sampleIds = new Set<string>();
+  for (const key of keys) {
+    if (!key.startsWith(prefix)) continue;
+    const diffId = key.slice(prefix.length);
+    const track = await loadMidiTrackForBackup(key);
+    if (!track) throw new Error('本机 MIDI 轨道读取失败');
+    const copy = structuredClone(track);
+    midiTracks[diffId] = copy;
+    for (const sampleId of collectReferencedCustomSampleIds(copy)) sampleIds.add(sampleId);
+  }
+  const midiSamples: StoredCustomMidiSample[] = [];
+  for (const sampleId of sampleIds) {
+    const sample = await loadCustomMidiSample(sampleId);
+    if (sample) midiSamples.push({ ...sample, bytes: sample.bytes.slice() });
+  }
+  return { midiTracks, midiSamples };
+}

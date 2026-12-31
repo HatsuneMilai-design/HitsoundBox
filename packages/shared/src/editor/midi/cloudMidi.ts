@@ -120,13 +120,20 @@ export async function unpackCloudMidi(
 }
 
 /** Reserve imported samples through publication, remapping local collisions exactly once per sample. */
+export interface CommittedMidiSnapshot {
+  midiTracks: Record<string, MidiTrack>;
+  midiSamples: StoredCustomMidiSample[];
+}
+
 export async function publishWithCloudMidi(
-  projectId: string, midi: RestoredMidi | undefined, publish: () => Promise<void>, signal?: AbortSignal,
+  projectId: string, midi: RestoredMidi | undefined, publish: (committed?: CommittedMidiSnapshot) => Promise<void>, signal?: AbortSignal,
 ): Promise<void> {
-  if (!midi) return publish();
+  if (!midi) return publish({ midiTracks: {}, midiSamples: [] });
   const reserved = new Set(midi.samples.map(sample => sample.id));
   const claims = new Map<string, Awaited<ReturnType<typeof importCustomMidiSample>>>();
   const created = new Set<string>();
+  const committedSamples: StoredCustomMidiSample[] = [];
+  const seenSamples = new Set<string>();
   let committed = false;
   try {
     for (const { id, name, mime, blob } of midi.samples) {
@@ -136,8 +143,13 @@ export async function publishWithCloudMidi(
       claims.set(id, claim);
       reserved.add(claim.id);
       if (claim.created) created.add(claim.id);
+      if (!seenSamples.has(claim.id)) {
+        seenSamples.add(claim.id);
+        committedSamples.push({ id: claim.id, name, mime, bytes: bytes.slice() });
+      }
     }
     const tracks = new Map<string, MidiTrack>();
+    const committedTracks: Record<string, MidiTrack> = {};
     for (const { id, track } of midi.tracks) {
       signal?.throwIfAborted();
       const copy = parseMidiTrack(track);
@@ -145,8 +157,10 @@ export async function publishWithCloudMidi(
         if (customSample) customSample.id = claims.get(customSample.id)!.id;
       }
       tracks.set(midiTrackKey(projectId, id)!, copy);
+      committedTracks[id] = structuredClone(copy);
     }
-    await publishWithNewMidiTracks(tracks, publish);
+    const committedSnapshot: CommittedMidiSnapshot = { midiTracks: committedTracks, midiSamples: committedSamples };
+    await publishWithNewMidiTracks(tracks, () => publish(committedSnapshot));
     committed = true;
   } finally {
     for (const claim of claims.values()) claim.release();

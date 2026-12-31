@@ -315,7 +315,7 @@ export async function writeRestoredFile(
   if (!copy) {
     const changed = new Error('本机工程在读取期间已变化');
     try {
-      await publishWithCloudMidi(id, midi, () => store.replaceWithAssets(target, assets, opts?.isCurrent, (current, saved) => {
+      await publishWithCloudMidi(id, midi, (committedMidi) => store.replaceWithAssets(target, { ...assets, ...committedMidi }, opts?.isCurrent, (current, saved) => {
         if (!sameLocalVersion(local, current) || !sameLocalVersion(snapshot, saved) ||
             hasLocalUnsynced(current, saved?.updatedAt)) throw changed;
       }));
@@ -328,6 +328,6 @@ export async function writeRestoredFile(
   }
   const independent = { ...target, id: 'p_' + crypto.randomUUID() };
   delete independent.cloudSyncedAt;
-  await publishWithCloudMidi(independent.id, midi, () => store.replaceWithAssets(independent, assets, opts?.isCurrent));
+  await publishWithCloudMidi(independent.id, midi, (committedMidi) => store.replaceWithAssets(independent, { ...assets, ...committedMidi }, opts?.isCurrent));
   r.record = independent;
 }

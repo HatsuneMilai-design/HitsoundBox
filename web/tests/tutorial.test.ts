@@ -241,7 +241,7 @@ describe('TUTORIAL_STEPS 步骤表（按页分组）', () => {
     ]);
     expect(editor[0].target).toBeNull();
     expect(flatTargets(editor[1])).toEqual(['[data-tour="editor-navigation"]']);
-    expect(editor[1].desc).toContain('仅保留本机');
+    expect(editor[1].desc).toContain('未保存');
     expect(flatTargets(editor[2])).toEqual(['[data-tour="editor-link"]']);
     expect(editor[3].change).toEqual({ from: 'Ctrl + Q/W/E/R', to: 'Alt + Q/W/E/R' });
   });

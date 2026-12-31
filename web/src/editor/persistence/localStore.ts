@@ -12,14 +12,16 @@
 
 import { openDB, type IDBPDatabase } from 'idb';
 import type { StoredDifficulty } from '../beatmap/difficultySet';
+import type { StoredCustomMidiSample } from '../midi/midiStore';
+import type { MidiTrack } from '../midi/midiTrack';
 import type { EditorProjectFile } from './projectFile';
 
 export interface StoredProject extends EditorProjectFile {
   id: string;
   /** 最近一次存进云端时的 updatedAt；只清理其它已同步旧缓存，保留最后打开的谱面。 */
   cloudSyncedAt?: number;
-  /** 本机草稿是否有未保存修改；切换难度等单纯浏览不会被误标为新修改。 */
   unsavedChanges?: boolean;
+  neverSaved?: boolean;
   /** 桌面客户端本地 Songs 目录下的绑定文件夹名；同一工程再次 Ctrl+S 原地覆写该目录。 */
   localFolderName?: string;
   /** 观众副本可能持有普通 p_ ID，跨端恢复时仍需隔离本机写回。 */
@@ -79,6 +81,8 @@ export interface StoredProjectAssets {
   embeddedSamples: StoredBlob[];
   difficulties: { id: string; stored: StoredDifficulty }[];
   extraFiles: StoredBlob[];
+  midiTracks?: Record<string, MidiTrack>;
+  midiSamples?: StoredCustomMidiSample[];
 }
 
 function projectAssetEntries(project: StoredProject, files: StoredProjectAssets): [AssetStoreName, string, unknown][] {
@@ -126,8 +130,14 @@ export function createMemoryBackend(): ProjectStoreBackend {
       if (snapshot) assets.snapshots.set(id, snapshot);
     },
     async markCloudSynced(id, updatedAt) {
-      const p = projects.get(id); if (p?.updatedAt === updatedAt) projects.set(id, { ...p, cloudSyncedAt: updatedAt, unsavedChanges: false });
-      const snap = assets.snapshots.get(id) as StoredProject | undefined; if (snap?.updatedAt === updatedAt) assets.snapshots.set(id, { ...snap, cloudSyncedAt: updatedAt, unsavedChanges: false });
+      const clear = (item: StoredProject | undefined) => {
+        if (item?.updatedAt !== updatedAt) return;
+        const copy: StoredProject = { ...item, cloudSyncedAt: updatedAt, unsavedChanges: false };
+        delete copy.neverSaved;
+        return copy;
+      };
+      const p = clear(projects.get(id)); if (p) projects.set(id, p);
+      const snap = clear(assets.snapshots.get(id) as StoredProject | undefined); if (snap) assets.snapshots.set(id, snap);
     },
     async saveSnapshotWithAssets(project, files) { const p = structuredClone(project); const a = structuredClone(files); assets.snapshots.set(p.id, p); assets.snapshots.set(fileKey(p.id, 'assets'), a); },
     async getProjectSummaries() {
@@ -276,10 +286,16 @@ function createIdbBackend(): ProjectStoreBackend {
       await tx.done;
     },
     async markCloudSynced(id, updatedAt) {
+      const clear = (item: StoredProject | undefined) => {
+        if (item?.updatedAt !== updatedAt) return;
+        const copy: StoredProject = { ...item, cloudSyncedAt: updatedAt, unsavedChanges: false };
+        delete copy.neverSaved;
+        return copy;
+      };
       const db = await editorDb(); const tx = db.transaction([PROJECTS_STORE, SNAPSHOTS_STORE], 'readwrite');
       const ps = tx.objectStore(PROJECTS_STORE), ss = tx.objectStore(SNAPSHOTS_STORE);
-      const p = await ps.get(id) as StoredProject | undefined; if (p?.updatedAt === updatedAt) await ps.put({ ...p, cloudSyncedAt: updatedAt, unsavedChanges: false });
-      const snap = await ss.get(id) as StoredProject | undefined; if (snap?.updatedAt === updatedAt) await ss.put({ ...snap, cloudSyncedAt: updatedAt, unsavedChanges: false }, id);
+      const p = clear(await ps.get(id) as StoredProject | undefined); if (p) await ps.put(p);
+      const snap = clear(await ss.get(id) as StoredProject | undefined); if (snap) await ss.put(snap, id);
       await tx.done;
     },
     async saveSnapshotWithAssets(project, files) {

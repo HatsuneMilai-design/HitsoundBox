@@ -164,7 +164,7 @@ export const EDITOR_MENUS: EditorMenuDef[] = [
     items: [
       // 用法写在帮助里（helpContent.ts），菜单不挂长说明（用户定）。
       { id: 'feature.quick-hitsound', label: '鼠标右键快速加音效', checkable: true },
-      { id: 'feature.position-grid', label: '位置网格与吸附', checkable: true, separatorBefore: true },
+      { id: 'feature.position-grid', label: '网格吸附', checkable: true, separatorBefore: true },
       { id: 'feature.grid-spacing', label: '切换网格间距' },
       { id: 'feature.distance-snap', label: '固定间距吸附（DS）', checkable: true },
       { id: 'feature.bookmark-toggle', label: '添加/移除当前书签', separatorBefore: true },

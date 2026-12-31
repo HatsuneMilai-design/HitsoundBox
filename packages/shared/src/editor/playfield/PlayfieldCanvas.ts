@@ -97,7 +97,7 @@ function partFocusSignature(focus: PartFocus | null | undefined): string {
 }
 
 function positionGridSignature(grid: PositionGridPrefs | null | undefined): string {
-  return grid ? `${grid.enabled ? 1 : 0}:${grid.spacing}` : '';
+  return grid ? String(grid.spacing) : '';
 }
 
 function distanceSnapOverlaySignature(ds: DistanceSnapOverlay | null | undefined): string {
@@ -438,7 +438,7 @@ export class PlayfieldCanvas {
     ctx.strokeRect(0, 0, PLAYFIELD_WIDTH, PLAYFIELD_HEIGHT);
 
     const grid = this.options.getPositionGrid?.();
-    if (grid && this.options.getEditMode?.() === 'objects') drawPositionGrid(ctx, scale, grid);
+    if (grid) drawPositionGrid(ctx, scale, grid);
 
     const beatmap = this.derived.beatmap;
     const skin = this.options.getSkin?.() ?? null;

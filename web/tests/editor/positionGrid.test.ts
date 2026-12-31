@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_POSITION_GRID, GRID_SPACINGS, drawPositionGrid, loadPositionGrid, savePositionGrid, snapToPositionGrid } from '@/editor/playfield/positionGrid';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EditorClock } from '@/editor/core/editorClock';
+import { EditorDerivedState } from '@/editor/playfield/derivedState';
+import { PlayfieldCanvas } from '@/editor/playfield/PlayfieldCanvas';
+import * as positionGridModule from '@shared/editor/playfield/positionGrid';
+import { DEFAULT_POSITION_GRID, GRID_SPACINGS, drawPositionGrid, loadPositionGrid, savePositionGrid, snapToPositionGrid, type PositionGridPrefs } from '@/editor/playfield/positionGrid';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
 import { createEmptyBeatmapData } from '@/editor/beatmap/types';
 import { EditorHistory } from '@/editor/history/history';
@@ -32,15 +36,35 @@ describe('ppy square position grid', () => {
     expect(loadPositionGrid({ getItem: () => setItem.mock.calls[0][1] })).toEqual({ enabled: true, spacing: 8 });
     expect(() => savePositionGrid(DEFAULT_POSITION_GRID, { setItem: () => { throw Error(); } })).not.toThrow();
   });
-  it('draws below objects at constant CSS line width; disabled draws nothing', () => {
-    const ctx = Object.fromEntries(['save', 'restore', 'beginPath', 'moveTo', 'lineTo', 'stroke'].map(key => [key, vi.fn()])) as unknown as CanvasRenderingContext2D;
-    drawPositionGrid(ctx, 2, DEFAULT_POSITION_GRID);
-    expect(ctx.save).not.toHaveBeenCalled();
-    drawPositionGrid(ctx, 2, { enabled: true, spacing: 16 });
-    expect(ctx.lineWidth).toBe(.5);
-    expect(ctx.moveTo).toHaveBeenCalledWith(256, 0);
-    expect(ctx.moveTo).toHaveBeenCalledWith(0, 192);
-    expect(ctx.restore).toHaveBeenCalledOnce();
+  it('always draws identically regardless of snap toggle at constant CSS line width', () => {
+    const makeCtx = () => {
+      const styles: string[] = [];
+      let strokeStyle = '';
+      const ctx = {
+        save: vi.fn(),
+        restore: vi.fn(),
+        beginPath: vi.fn(),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        stroke: vi.fn(() => { styles.push(strokeStyle); }),
+        lineWidth: 0,
+        get strokeStyle() { return strokeStyle; },
+        set strokeStyle(value: string) { strokeStyle = value; },
+      };
+      return { ctx, styles };
+    };
+    const disabled = makeCtx();
+    drawPositionGrid(disabled.ctx as unknown as CanvasRenderingContext2D, 2, DEFAULT_POSITION_GRID);
+    const enabled = makeCtx();
+    drawPositionGrid(enabled.ctx as unknown as CanvasRenderingContext2D, 2, { enabled: true, spacing: 16 });
+    expect(disabled.ctx.lineWidth).toBe(.5);
+    expect(disabled.ctx.moveTo).toHaveBeenCalledWith(256, 0);
+    expect(disabled.ctx.moveTo).toHaveBeenCalledWith(0, 192);
+    expect(disabled.ctx.restore).toHaveBeenCalledOnce();
+    expect(disabled.ctx.moveTo.mock.calls).toEqual(enabled.ctx.moveTo.mock.calls);
+    expect(disabled.ctx.lineTo.mock.calls).toEqual(enabled.ctx.lineTo.mock.calls);
+    expect(disabled.styles).toEqual(enabled.styles);
+    expect(snapToPositionGrid({ x: 112.7, y: 23.1 }, DEFAULT_POSITION_GRID)).toEqual({ x: 112.7, y: 23.1 });
   });
   it('placement ghost and committed circle use the same position; no change in sound mode', () => {
     const beatmap = new EditorBeatmap(createEmptyBeatmapData());
@@ -58,5 +82,87 @@ describe('ppy square position grid', () => {
     placement.setEditMode('sound');
     placement.primaryClick(117, 231);
     expect(beatmap.objects).toHaveLength(0);
+  });
+});
+
+describe('PlayfieldCanvas position grid visibility', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function makeCanvasHost() {
+    const ctx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 0,
+    };
+    const host = { clientWidth: 800, clientHeight: 600, appendChild: vi.fn() };
+    vi.stubGlobal('window', { devicePixelRatio: 1 });
+    vi.stubGlobal('document', { createElement: () => ({ style: {}, parentElement: host, getContext: () => ctx, remove: vi.fn() }) });
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('requestAnimationFrame', vi.fn());
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    return { host, ctx };
+  }
+
+  it('draws grid in both sound and objects modes and only invalidates signature on spacing change', () => {
+    const { host } = makeCanvasHost();
+    const beatmap = new EditorBeatmap(createEmptyBeatmapData());
+    const derived = new EditorDerivedState(beatmap);
+    const drawSpy = vi.spyOn(positionGridModule, 'drawPositionGrid');
+    let editMode: 'sound' | 'objects' = 'sound';
+    let grid: PositionGridPrefs = { enabled: false, spacing: 16 };
+    const canvas = new PlayfieldCanvas(host as unknown as HTMLElement, derived, new EditorClock(), {}, {
+      getEditMode: () => editMode,
+      getPositionGrid: () => grid,
+    });
+    try {
+      const soundSig = canvas['frameSignature']();
+      canvas['render']();
+      expect(drawSpy).toHaveBeenLastCalledWith(expect.any(Object), expect.any(Number), { enabled: false, spacing: 16 });
+
+      grid = { enabled: true, spacing: 16 };
+      expect(canvas['frameSignature']()).toBe(soundSig);
+
+      grid = { enabled: true, spacing: 8 };
+      expect(canvas['frameSignature']()).not.toBe(soundSig);
+
+      editMode = 'objects';
+      grid = { enabled: false, spacing: 16 };
+      canvas['render']();
+      expect(drawSpy).toHaveBeenCalledTimes(2);
+      expect(drawSpy).toHaveBeenLastCalledWith(expect.any(Object), expect.any(Number), { enabled: false, spacing: 16 });
+    } finally {
+      canvas.dispose();
+      derived.dispose();
+    }
+  });
+
+  it('omits grid when getPositionGrid is not provided', () => {
+    const { host } = makeCanvasHost();
+    const beatmap = new EditorBeatmap(createEmptyBeatmapData());
+    const derived = new EditorDerivedState(beatmap);
+    const drawSpy = vi.spyOn(positionGridModule, 'drawPositionGrid');
+    const canvas = new PlayfieldCanvas(host as unknown as HTMLElement, derived, new EditorClock(), {}, {
+      getEditMode: () => 'objects',
+    });
+    try {
+      canvas['render']();
+      expect(drawSpy).not.toHaveBeenCalled();
+    } finally {
+      canvas.dispose();
+      derived.dispose();
+    }
   });
 });

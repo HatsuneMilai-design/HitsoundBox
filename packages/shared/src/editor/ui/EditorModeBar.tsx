@@ -3,6 +3,22 @@ import { ChevronDown, CircleCheck, CloudUpload, Disc3, LoaderCircle, Pencil, Rep
 
 type EditMode = 'sound' | 'objects';
 
+function toDisplayText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+function creatorProfileUrl(creatorName: string): string | null {
+  if (!creatorName) return null;
+  try {
+    const encoded = encodeURIComponent(creatorName);
+    return `https://osu.ppy.sh/users/${encoded}${/^\d+$/.test(creatorName) ? '?key=username' : ''}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Display-only workspace identity. The editor retains ownership of saving and mode changes. */
 export function EditorModeBar({ difficultyRef, ...props }: {
   mode: EditMode;
@@ -10,6 +26,7 @@ export function EditorModeBar({ difficultyRef, ...props }: {
   hasContent: boolean;
   title: string;
   artist: string;
+  creator?: string;
   difficulty: string;
   onDifficulty: () => void;
   difficultyRef: Ref<HTMLButtonElement>;
@@ -21,6 +38,11 @@ export function EditorModeBar({ difficultyRef, ...props }: {
   hideSaveStatus?: boolean;
 }) {
   const SaveIcon = props.saving ? LoaderCircle : props.save.tone === 'saved' ? CircleCheck : CloudUpload;
+  const titleText = toDisplayText(props.title);
+  const artistRaw = toDisplayText(props.artist);
+  const artistName = artistRaw.trim();
+  const creatorName = toDisplayText(props.creator).trim();
+  const creatorUrl = creatorProfileUrl(creatorName);
   return (
     <div className="editor-mode-row">
       <div className="editor-mode-tabs" role="tablist" aria-label="编辑模式" data-tour="editor-mode" data-testid="edit-mode-tabs">
@@ -41,9 +63,33 @@ export function EditorModeBar({ difficultyRef, ...props }: {
         ))}
       </div>
       <div className="editor-file-status" data-testid="editor-file-status">
-        {props.hasContent ? <div className="editor-track-identity" title={`${props.artist} - ${props.title}`}>
+        {props.hasContent ? <div className="editor-track-identity" title={`${artistRaw} - ${titleText}${creatorName ? ` (${creatorName})` : ''}`}>
           <Disc3 size={18} aria-hidden="true" />
-          <div><strong>{props.title}</strong><span>{props.artist}</span></div>
+          <div>
+            <strong>{titleText}</strong>
+            <span className="editor-track-meta">
+              {artistName && <span className="editor-track-artist">{artistRaw}</span>}
+              {creatorName && (
+                <>
+                  {artistName && <span className="editor-track-sep" aria-hidden="true">·</span>}
+                  <span className="editor-track-creator-label">谱师</span>
+                  {creatorUrl ? (
+                    <a
+                      className="editor-track-creator"
+                      href={creatorUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="editor-track-creator"
+                      title={`在 osu! 打开 ${creatorName} 的主页`}
+                      onKeyDown={(event) => { if (event.key === ' ' || event.key === 'Enter') event.stopPropagation(); }}
+                    >{creatorName}</a>
+                  ) : (
+                    <span className="editor-track-artist" data-testid="editor-track-creator">{creatorName}</span>
+                  )}
+                </>
+              )}
+            </span>
+          </div>
         </div> : <span className="editor-workspace-label">谱面编辑器</span>}
         <button ref={difficultyRef} type="button" className="editor-current-difficulty" onClick={props.onDifficulty}
           title={'切换难度（' + props.difficultyHotkey + '）：' + props.difficulty} data-testid="editor-current-difficulty"

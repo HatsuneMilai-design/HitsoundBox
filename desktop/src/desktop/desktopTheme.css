@@ -210,6 +210,12 @@ html[data-desktop-no-editor-nav="true"] .editor-view .editor-header-mode-slot .e
   font-size: 10.5px;
   line-height: 1.2;
 }
+html[data-desktop-no-editor-nav="true"] .editor-view .editor-header-mode-slot .editor-track-identity .editor-track-meta {
+  max-width: 34vw;
+}
+html[data-desktop-no-editor-nav="true"] .editor-view .editor-header-mode-slot .editor-track-identity .editor-track-meta > span {
+  margin-top: 0;
+}
 html[data-desktop-no-editor-nav="true"] .editor-view .editor-header-mode-slot .editor-workspace-label {
   margin: 0;
   padding: 0;
@@ -265,7 +271,8 @@ html[data-desktop-no-editor-nav="true"] .editor-view .editor-main-header .beatma
   html[data-desktop-no-editor-nav="true"] .editor-view .editor-header-mode-slot .editor-mode-tabs > button {
     padding: 0 9px;
   }
-  html[data-desktop-no-editor-nav="true"] .editor-view .editor-header-mode-slot .editor-track-identity span {
+  html[data-desktop-no-editor-nav="true"] .editor-view .editor-header-mode-slot .editor-track-identity span,
+  html[data-desktop-no-editor-nav="true"] .editor-view .editor-header-mode-slot .editor-track-identity .editor-track-meta {
     display: none;
   }
 }

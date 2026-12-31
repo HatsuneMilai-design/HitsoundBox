@@ -32,7 +32,7 @@ describe('接收固定快照并作为独立本机文件', () => {
       const restored = await downloadReceivedMap(f.api, 't1');
       const key = restored.record.id + ':main';
       const controller = new AbortController();
-      vi.spyOn(f.store, 'saveSnapshot').mockImplementationOnce(async () => { controller.abort(); });
+      vi.spyOn(f.store, 'saveSnapshotWithAssets').mockImplementationOnce(async () => { controller.abort(); });
       await expect(writeReceivedMap(f.store, f.assets, restored, controller.signal)).rejects.toThrow();
       expect(await loadMidiTrack(key)).toBeNull();
       await writeReceivedMap(f.store, f.assets, restored);

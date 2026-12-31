@@ -24,7 +24,7 @@ function applyEdit(track: MidiTrack, edit: MidiTrackUpdater) {
 }
 
 export function useMidiTrack(key: string | null):
-    readonly [MidiTrack, (edit: MidiTrackUpdater) => void, () => Promise<boolean>, TrackMeta] {
+    readonly [MidiTrack, (edit: MidiTrackUpdater) => void, () => Promise<boolean>, TrackMeta, () => (commit: boolean) => void] {
   const current = useRef<Session | null>(null);
   const previousFlush = useRef(Promise.resolve(true));
   const failedKeys = useRef(new Map<string, string>());
@@ -92,6 +92,28 @@ export function useMidiTrack(key: string | null):
     publish(s);
   }, [persist, publish]);
 
+  const suspend = useCallback(() => {
+    const s = current.current;
+    if (s) clearTimeout(s.timer);
+    return (commit: boolean) => {
+      if (!s) return;
+      if (commit) {
+        clearTimeout(s.timer);
+        s.dirty = false;
+        s.pendingEdits.length = 0;
+        s.saveError = null;
+        s.sequence++;
+        if (s.key) failedKeys.current.delete(s.key);
+        publish(s);
+        return;
+      }
+      if (s.dirty && s.key) {
+        clearTimeout(s.timer);
+        s.timer = setTimeout(() => { void persist(s); }, SAVE_DEBOUNCE_MS);
+      }
+    };
+  }, [persist, publish]);
+
   const flush = useCallback(() => current.current ? persist(current.current) : previousFlush.current, [persist]);
-  return [track, update, flush, meta];
+  return [track, update, flush, meta, suspend];
 }

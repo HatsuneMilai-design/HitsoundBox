@@ -81,7 +81,7 @@ it('preserves scratch MIDI if the editor cannot install the parsed chart', async
   expect(deleteMidiTrack).not.toHaveBeenCalled();
 });
 
-it('discards to the complete first .osz snapshot, including the original audio bytes', async () => {
+it('deletes the first .osz cache when discarded before an explicit save', async () => {
   const s = setup();
   const bytes = zipSync({
     'main.osu': strToU8(osu), 'other.osu': strToU8(osu.replace('Mode:0', 'Mode:1')),
@@ -89,6 +89,28 @@ it('discards to the complete first .osz snapshot, including the original audio b
   });
   expect(await s.ops.doImportOsz(new File([bytes.slice().buffer], 'archive.osz'))).toBe('loaded');
   const id = s.projectIdRef.current!;
+  await s.assetStore.saveAudio(id, 'changed.mp3', new Blob(['replacement']));
+  await s.assetStore.saveEmbeddedSample(id, 'kick.wav', new Blob(['other']));
+  expect(await discardToSnapshot(s.projectStore, s.assetStore, id)).toBe('deleted');
+  expect(await s.projectStore.load(id)).toBeNull();
+  expect(await s.projectStore.loadSnapshot(id)).toBeNull();
+  expect(await s.assetStore.loadAudio(id)).toBeNull();
+  expect(await s.assetStore.listEmbeddedSamples(id)).toEqual([]);
+});
+
+it('discards to the complete saved .osz snapshot, including the original audio bytes', async () => {
+  const s = setup();
+  const bytes = zipSync({
+    'main.osu': strToU8(osu), 'other.osu': strToU8(osu.replace('Mode:0', 'Mode:1')),
+    'song.mp3': strToU8('original'), 'kick.wav': strToU8('kick'), 'story.osb': strToU8('[Events]'),
+  });
+  expect(await s.ops.doImportOsz(new File([bytes.slice().buffer], 'archive.osz'))).toBe('loaded');
+  const id = s.projectIdRef.current!;
+  const loaded = (await s.projectStore.load(id))!;
+  const saved = { ...loaded };
+  delete saved.neverSaved;
+  await s.projectStore.save(saved);
+  await s.projectStore.saveSnapshotWithAssets(saved, await s.assetStore.snapshotAllFor(id));
   await s.assetStore.saveAudio(id, 'changed.mp3', new Blob(['replacement']));
   await s.assetStore.saveEmbeddedSample(id, 'kick.wav', new Blob(['other']));
   expect(await discardToSnapshot(s.projectStore, s.assetStore, id)).toBe('reverted');

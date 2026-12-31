@@ -903,7 +903,7 @@ it.each(['manual', 'closed'])('adopts viewer media and resumes auto-cache after 
   scope.liveViewerAssets.setBackground('image.jpg', new Blob(['bg']));
   scope.liveViewerAssets.setEmbeddedSample('kick.wav', new Blob(['sample']));
   const trigger = vi.fn();
-  const env = { ...scope, setLiveRoomCode: vi.fn(), releaseLiveProject: vi.fn(),
+  const env = { ...scope, setLiveRoomCode: vi.fn(), releaseLiveProject: vi.fn(), pendingJoinDiscardRef: { current: null },
     ensureProjectId: () => 'one', setIsLiveViewerMap: vi.fn(), liveDiffSwitchSeqRef: { current: 0 },
     setLiveDiffLoadingId: vi.fn(), setDifficultySet: vi.fn(), autosaveRef: { current: { trigger } } };
   const start = liveSyncSource.indexOf('const finalizeLiveExit =');
@@ -924,7 +924,7 @@ it.each(['direct', 'route'])('asks before replacing dirty local edits on %s join
   beatmap.replaceData({ ...beatmap.data, timingPoints: [{} as never] });
   scope.history.markUnsaved();
   const setLeavePrompt = vi.fn(), joinRoom = vi.fn().mockResolvedValue(true);
-  const env = { ...scope, liveSession: { joinRoom }, setLeavePrompt, joiningRef: { current: null },
+  const env = { ...scope, liveSession: { joinRoom }, setLeavePrompt, joiningRef: { current: null }, pendingJoinDiscardRef: { current: null },
     setLiveRoomCode: vi.fn(), getStoreLiveRoomCode: () => 'abc' };
   const start = liveSyncSource.indexOf('const requestLiveJoin =');
   const { outputText } = ts.transpileModule(liveSyncSource.slice(start, liveSyncSource.indexOf('  useEffect(', start)), {

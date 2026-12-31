@@ -7,7 +7,7 @@
 
 import type { EditorProjectStore, ProjectAssetStore, ProjectCacheSummary, StoredProject, AutosaveScheduler } from './localStore';
 import type { EditorHistory } from '../history/history';
-import { deleteMidiTracksByPrefix, listMidiTrackKeys } from '../midi/midiStore';
+import { deleteMidiTracksByPrefix, listMidiTrackKeys, restoreProjectMidiSnapshot } from '../midi/midiStore';
 
 /** 命令落定后再读 dirty：模型事件发生于 command.do 内，首次编辑时 dirty 尚未设置。 */
 export function watchHistoryCache(history: EditorHistory, autosave: AutosaveScheduler): () => void {
@@ -78,11 +78,14 @@ export async function writeLocalCache(
   assets: ProjectAssetStore,
   record: StoredProject,
 ): Promise<'saved' | 'dropped'> {
-  if (isBlankProject(record) && !(await store.loadSnapshot(record.id)) &&
-      !(await listMidiTrackKeys().then(keys => keys.some(key => key.startsWith(record.id + ':')), () => true))) {
-    await store.delete(record.id);
-    await assets.deleteAllFor(record.id);
-    return 'dropped';
+  if (isBlankProject(record)) {
+    const snap = await store.loadSnapshot(record.id);
+    if ((!snap || snap.neverSaved) &&
+        !(await listMidiTrackKeys().then(keys => keys.some(key => key.startsWith(record.id + ':')), () => true))) {
+      await store.delete(record.id);
+      await assets.deleteAllFor(record.id);
+      return 'dropped';
+    }
   }
   await store.save(record);
   return 'saved';
@@ -95,10 +98,19 @@ export async function discardToSnapshot(
   id: string,
 ): Promise<'reverted' | 'deleted'> {
   const snap = await store.loadSnapshot(id);
-  if (snap) {
+  if (snap && !snap.neverSaved) {
     const snapAssets = await store.loadSnapshotAssets(id);
     if (snapAssets) {
-      await store.replaceWithAssets(snap, snapAssets);
+      if (snapAssets.midiTracks) {
+        await restoreProjectMidiSnapshot(
+          id,
+          snapAssets.midiTracks,
+          snapAssets.midiSamples ?? [],
+          (remapped) => store.replaceWithAssets(snap, { ...snapAssets, ...remapped }),
+        );
+      } else {
+        await store.replaceWithAssets(snap, snapAssets);
+      }
     } else {
       await store.save(snap);
     }

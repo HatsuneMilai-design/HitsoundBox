@@ -135,7 +135,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutActionDef[] = [
   { id: 'tool-slider', label: '物件模式：滑条（Slider）', keywords: 'tool slider 滑条 物件', category: '工具', defaults: [{ key: '3' }] },
   { id: 'tool-spinner', label: '物件模式：转盘（Spinner）', keywords: 'tool spinner 转盘 物件', category: '工具', defaults: [{ key: '4' }] },
   { id: 'new-combo', label: '物件模式：切换 New Combo', keywords: 'new combo nc 新连击 颜色', category: '工具', defaults: [{ key: 'q' }] },
-  { id: 'toggle-position-grid', label: '开关网格', keywords: 'grid snap toggle 网格 开关 吸附', category: '工具', defaults: [{ key: 'g', shift: true }] },
+  { id: 'toggle-position-grid', label: '开关网格吸附', keywords: 'grid snap toggle 网格 开关 吸附 对齐', category: '工具', defaults: [{ key: 'g', shift: true }] },
   { id: 'cycle-grid-spacing', label: '切换网格大小', keywords: 'grid spacing size 网格 间距 大小', category: '工具', defaults: [{ key: 'g' }] },
   { id: 'toggle-distance-snap', label: '开关固定间距（DS）', keywords: 'distance snap ds toggle 固定间距 间距 吸附', category: '工具', defaults: [{ key: 't' }] },
   { id: 'live-pen', label: '直播画笔（按住临时画画，自动淡出）', keywords: 'live pen brush draw 直播 画笔 涂鸦', category: '工具', defaults: [{ key: 'b' }] },

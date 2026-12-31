@@ -43,5 +43,7 @@ describe('editorModal', () => {
     expect(view).toContain('editorInputBlocked()');
     for (const f of ['AddSampleDialog.tsx', 'LeaveDialog.tsx']) expect(read(f), f).toContain('EDITOR_MODAL_ATTR');
     expect(read('LeaveDialog.tsx')).toContain('useModalEscape(');
+    expect(read('LeaveDialog.tsx')).toContain("'离开前要保存吗？'");
+    expect(read('LeaveDialog.tsx')).toContain("'放弃并加载' : '不保存'");
   });
 });

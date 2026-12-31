@@ -4,7 +4,7 @@ import { downloadCloudSave, type CloudManifest, type RestoredFile } from './clou
 import type { TransferApi } from './transferApi';
 import { parseProjectFile } from '../persistence/projectFile';
 import type { EditorBeatmapData } from '../beatmap/types';
-import type { EditorProjectStore, ProjectAssetStore } from '../persistence/localStore';
+import type { EditorProjectStore, ProjectAssetStore, StoredProjectAssets } from '../persistence/localStore';
 import { validateCloudManifest } from './cloudManifestPolicy';
 import { publishWithCloudMidi } from '../midi/cloudMidi';
 
@@ -162,8 +162,17 @@ export async function writeReceivedMap(store: EditorProjectStore, assets: Projec
     for (const d of r.difficulties) await write(() => assets.saveDifficulty(id, d.id, d.stored));
     for (const f of r.extraFiles) await write(() => assets.saveExtraFile(id, f.filename, f.blob));
     signal?.throwIfAborted();
-    await publishWithCloudMidi(id, r.midi, async () => {
-      await write(() => store.saveSnapshot(r.record));
+    await publishWithCloudMidi(id, r.midi, async (committedMidi) => {
+      const snapAssets: StoredProjectAssets = {
+        audio: r.audio ?? null,
+        background: r.background ?? null,
+        backgroundFiles: r.backgroundFiles,
+        embeddedSamples: r.embeddedSamples,
+        difficulties: r.difficulties,
+        extraFiles: r.extraFiles,
+        ...committedMidi,
+      };
+      await write(() => store.saveSnapshotWithAssets(r.record, snapAssets));
       await write(() => store.save(r.record));
     }, signal);
   } catch (error) {

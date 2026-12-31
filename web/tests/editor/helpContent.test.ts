@@ -115,7 +115,7 @@ describe('编辑器帮助内容', () => {
 
   it('文件保存与恢复：显式保存才写云端，最后打开的谱面和未保存修改可仅留本机', () => {
     const t = sectionText('files');
-    for (const word of ['Ctrl+S', '本机', '云端', '历史记录', '20', '离开', '最后打开', '仍标为未保存', '放弃并加载']) expect(t).toContain(word);
+    for (const word of ['Ctrl+S', '本机', '云端', '历史记录', '20', '离开', '最后打开', '不保存', '放弃并加载']) expect(t).toContain(word);
   });
 
   it('时间轴框选帮助说明指针不动仍更新、松手前实时选中及外缘接触判据', () => {

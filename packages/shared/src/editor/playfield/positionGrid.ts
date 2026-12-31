@@ -35,7 +35,6 @@ export function snapToPositionGrid(p: { x: number; y: number }, prefs: PositionG
 }
 
 export function drawPositionGrid(ctx: CanvasRenderingContext2D, scale: number, prefs: PositionGridPrefs): void {
-  if (!prefs.enabled) return;
   ctx.save();
   ctx.lineWidth = 1 / scale;
   ctx.strokeStyle = 'rgba(255,255,255,0.1)';

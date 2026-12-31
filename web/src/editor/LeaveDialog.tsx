@@ -1,5 +1,4 @@
 // 离开编辑器确认（2026-10-08 用户要求：编辑过但没保存就换页面 / 后退时先问）。
-// 保存并离开 = 显式保存；仅保留本机 = 暂存当前内容后离开，不清未保存状态、不上传；取消 / Esc = 留下。
 // 上传进行中按钮禁用并显示进度（busy）。
 
 import type { PresenceState } from '../lib/usePresence';
@@ -47,13 +46,13 @@ export function LeaveDialog(props: LeaveDialogProps) {
       >
         <h2 className="text-[15px] font-semibold text-zinc-100">有没保存的修改</h2>
         <p className="mt-2 truncate text-[13px] leading-6 text-zinc-400">{props.name}</p>
-        <p className="text-[13px] leading-6 text-zinc-400">{props.action === 'join-live' ? '加入直播前，要保存当前内容吗？' : props.action === 'receive' ? '加载收到的地图前，要保存当前内容吗？' : '离开前要保存吗？也可以仅保留在本机，返回时继续编辑，不会上传云端。'}</p>
+        <p className="text-[13px] leading-6 text-zinc-400">{props.action === 'join-live' ? '加入直播前，要保存当前内容吗？' : props.action === 'receive' ? '加载收到的地图前，要保存当前内容吗？' : '离开前要保存吗？'}</p>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <button className={ghost} disabled={!!busy} onClick={onCancel} data-testid="leave-cancel">
             取消
           </button>
           <button className={`${ghost} text-[#ff8866]`} disabled={!!busy} onClick={props.onDiscard} data-testid="leave-discard">
-            {props.action === 'join-live' ? '不保存' : props.action === 'receive' ? '放弃并加载' : '仅保留本机'}
+            {props.action === 'receive' ? '放弃并加载' : '不保存'}
           </button>
           <button className={primary} disabled={!!busy} onClick={props.onSave} data-testid="leave-save">
             {busy ?? (props.action === 'join-live' ? '保存' : props.action === 'receive' ? '保存并加载' : '保存并离开')}

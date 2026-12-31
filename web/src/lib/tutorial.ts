@@ -152,7 +152,7 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
     {
       target: '[data-tour="editor-navigation"]',
       title: '随时切换工作空间',
-      desc: '左上角导航可前往首页、工坊、队列、日志与客户端。「返回」回原页；离开时选「仅保留本机」，回来继续编辑。',
+      desc: '左上角导航可前往首页、工坊、队列、日志与客户端。「返回」回原页；有未保存修改时离开会先提示保存或放弃。',
     },
     {
       target: '[data-tour="editor-link"]',

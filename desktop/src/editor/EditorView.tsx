@@ -272,7 +272,7 @@ import { useLiveSessionSync } from './useLiveSessionSync';
 import { useSongSetupOps } from './useSongSetupOps';
 import { useEditorCanvasAndWheel } from './useEditorCanvasAndWheel';
 import { BeatmapLinkInput } from './BeatmapLinkInput';
-import { canKeepLocal, loadLocalSiblings, useProjectOps } from './useProjectOps';
+import { loadLocalSiblings, useProjectOps } from './useProjectOps';
 import { DEFAULT_VISIBLE_MS, TimelineViewport, visibleMsToZoom } from './timeline/viewport';
 import { generateGridTicks, snapTimeToGridLine } from './timeline/grid';
 import {
@@ -769,12 +769,13 @@ export default function EditorView() {
     setDifficultySetState(v);
   };
   const midiKey = midiTrackKey(currentProjectId ?? 'scratch', difficultySet?.currentId ?? 'main');
-  const [midiTrack, updateMidiTrack, flushMidiTrack, midiMeta] = useMidiTrack(midiKey);
+  const [midiTrack, updateMidiTrack, flushMidiTrack, midiMeta, suspendMidiTrack] = useMidiTrack(midiKey);
   const setMidiTrack = useCallback((edit: Parameters<typeof updateMidiTrack>[0]) => {
     updateMidiTrack(edit);
     history.markUnsaved();
   }, [history, updateMidiTrack]);
   const flushMidiTrackRef = useRef(flushMidiTrack);
+  const suspendMidiTrackRef = useRef(suspendMidiTrack);
   const midiDirtyRef = useRef(false);
   const midiMaxEndTimeRef = useRef(0);
   const wasMidiOpenRef = useRef(false);
@@ -789,10 +790,11 @@ export default function EditorView() {
   const activeMidiCustomSampleRef = useRef<MidiCustomSample | null>(activeMidiCustomSample);
   useLayoutEffect(() => {
     flushMidiTrackRef.current = flushMidiTrack;
+    suspendMidiTrackRef.current = suspendMidiTrack;
     midiDirtyRef.current = midiMeta.dirty;
     activeMidiTimbreRef.current = activeMidiTimbre;
     activeMidiCustomSampleRef.current = activeMidiCustomSample;
-  }, [flushMidiTrack, midiMeta.dirty, activeMidiTimbre, activeMidiCustomSample]);
+  }, [flushMidiTrack, suspendMidiTrack, midiMeta.dirty, activeMidiTimbre, activeMidiCustomSample]);
   useLayoutEffect(() => { midiTrackRef.current = midiTrack; }, [midiTrack]);
   useEffect(() => {
     const enabledNotes = collectEnabledMidiNotes(midiTrack);
@@ -1032,7 +1034,7 @@ export default function EditorView() {
   const [cloudBusy, setCloudBusy] = useState<string | null>(null);
   const [localProjects, setLocalProjects] = useState<LocalProjectSummary[] | null>(null);
   const [localProjectsError, setLocalProjectsError] = useState<string | null>(null);
-  const [leavePrompt, setLeavePrompt] = useState<{ proceed: () => void; action?: 'join-live' } | null>(null);
+  const [leavePrompt, setLeavePrompt] = useState<{ proceed: (hooks?: { commit: () => void; cancel: () => void }) => void | Promise<boolean>; action?: 'join-live' } | null>(null);
   const [saveTargetPrompt, setSaveTargetPrompt] = useState<{
     sourceFolderPath: string;
     mapName: string;
@@ -1643,6 +1645,7 @@ export default function EditorView() {
     doClearOtherLocalProjects,
     discardUnsaved,
     discardUnsavedRef,
+    setNeverSaved,
     doSwitchDifficulty,
     doCreateDifficulty,
     doApplySongSetup,
@@ -1897,7 +1900,7 @@ export default function EditorView() {
     prepareProject: prepareReceivedProject,
     getCurrentProjectId: () => projectIdRef.current,
     saveCurrent: () => saveNowRef.current(),
-    getDiscardCurrent: () => { const id = projectIdRef.current; return () => discardUnsaved(id); },
+    getDiscardCurrent: () => { const id = projectIdRef.current; return async () => { await discardUnsaved(id); }; },
     isBusy: () => linkImportBusyRef.current || receivedBusyRef.current || !!cloudBusy,
     setBusy: onReceivedBusyChange,
   });
@@ -1949,7 +1952,10 @@ export default function EditorView() {
     projectStore,
     // 导入完成 = 保存点基线（缓存 + 快照；不算显式保存、不上传云端）
     saveNowRef: baselineRef,
-    onLocalPersisted: record => setSaveStatus({ local: { projectId: record.id, revision: history.revision, at: record.updatedAt }, cloud: null }),
+    onLocalPersisted: record => {
+      setNeverSaved(Boolean(record.neverSaved));
+      setSaveStatus({ local: { projectId: record.id, revision: history.revision, at: record.updatedAt }, cloud: null });
+    },
     projectIdRef,
     createdAtRef,
     sampleMapRef,
@@ -3575,7 +3581,13 @@ export default function EditorView() {
                 if (closeSaveRef.current === request) closeSaveRef.current = null;
               }
             }
-            await discardUnsavedRef.current();
+            const finishMidi = suspendMidiTrackRef.current();
+            const ok = await discardUnsavedRef.current();
+            finishMidi(ok);
+            if (!ok) {
+              if (history.dirty) autosaveRef.current?.trigger();
+              return false;
+            }
             history.markSaved(history.revision);
             setDirty(false);
             return true;
@@ -4409,6 +4421,7 @@ export default function EditorView() {
   const editorModeBar = (
     <EditorModeBar mode={editMode} onMode={setEditMode} hasContent={hasContent}
       title={beatmap.data.metadata.title} artist={beatmap.data.metadata.artist}
+      creator={beatmap.data.metadata.creator}
       difficulty={difficultyDisplayName(beatmap.data.metadata.version)}
       difficultyRef={difficultyTriggerRef} difficultyOpen={openMenu === 'difficulty'}
       difficultyHotkey={formatBindings(shortcutManager.getBindings('open-difficulty'))}
@@ -4929,8 +4942,8 @@ export default function EditorView() {
                   ? 'border-[#ff66ab] bg-[#ff66ab] text-black'
                   : 'border-[#28243c] bg-[#1b192e] text-zinc-300 hover:bg-[#28243c]'
               }`}
-              aria-label="位置网格"
-              title={`开关网格（${formatBindings(shortcutManager.getBindings('toggle-position-grid'))}）`}
+              aria-label="网格吸附"
+              title={`开关网格吸附（${formatBindings(shortcutManager.getBindings('toggle-position-grid'))}）`}
               aria-pressed={positionGrid.enabled}
               data-testid="position-grid-toggle"
               onKeyDown={(event) => {
@@ -5495,28 +5508,44 @@ export default function EditorView() {
           action={leaveShown.action}
           presence={leaveP.state}
           name={hasContent ? `${beatmap.data.metadata.artist} - ${beatmap.data.metadata.title} [${beatmap.data.metadata.version}]` : '当前文件'}
-          busy={cloudBusy ?? (localLeaveBusy ? '正在暂存本机…' : null)}
+          busy={cloudBusy ?? (localLeaveBusy ? '正在处理…' : null)}
           onCancel={() => setLeavePrompt(null)}
           onDiscard={() => {
             if (retainingForLeaveRef.current) return;
+            const proceed = leaveShown.proceed;
             if (leaveShown.action === 'join-live') {
+              const targetPid = projectIdRef.current;
+              const finishMidi = suspendMidiTrackRef.current();
+              setLeavePrompt(null);
               retainingForLeaveRef.current = true;
               setLocalLeaveBusy(true);
-              autosaveRef.current?.cancel();
-              const revision = history.revision;
-              void discardUnsaved().then(() => {
-                if (revision !== history.revision) return;
-                setLeavePrompt(null);
-                leaveShown.proceed();
-              }).finally(() => { retainingForLeaveRef.current = false; setLocalLeaveBusy(false); });
+              void Promise.resolve(proceed({
+                commit: () => {
+                  autosaveRef.current?.cancel();
+                  finishMidi(true);
+                  void discardUnsaved(targetPid, { preserveLastOpened: true });
+                },
+                cancel: () => {
+                  finishMidi(false);
+                  if (history.dirty) autosaveRef.current?.trigger();
+                },
+              })).finally(() => { retainingForLeaveRef.current = false; setLocalLeaveBusy(false); });
               return;
             }
             retainingForLeaveRef.current = true;
             setLocalLeaveBusy(true);
-            const proceed = leaveShown.proceed;
-            void canKeepLocal(cacheNowRef.current(), flushMidiTrackRef.current(), hasContent).then(ok => {
-              if (ok) { setLeavePrompt(null); proceed(); }
-              else toast.error('工程或 MIDI 轨道未能保存到本机，请检查存储后重试');
+            autosaveRef.current?.cancel();
+            const finishMidi = suspendMidiTrackRef.current();
+            const revision = history.revision;
+            void discardUnsaved().then((ok) => {
+              finishMidi(ok);
+              if (!ok) {
+                if (history.dirty) autosaveRef.current?.trigger();
+                return;
+              }
+              if (revision !== history.revision) return;
+              setLeavePrompt(null);
+              void proceed();
             }).finally(() => { retainingForLeaveRef.current = false; setLocalLeaveBusy(false); });
           }}
           onSave={() => {
