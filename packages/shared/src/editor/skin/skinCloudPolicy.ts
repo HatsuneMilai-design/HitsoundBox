@@ -30,7 +30,8 @@ export function validateSkinConfig(raw: unknown): asserts raw is SkinConfig {
     || (c.legacyVersion !== undefined && (typeof c.legacyVersion !== 'number' || !Number.isFinite(c.legacyVersion) || c.legacyVersion < 0))
     || !Array.isArray(c.comboColours) || c.comboColours.length > 8 || !c.comboColours.every(rgb)
     || (c.sliderBorder !== undefined && !rgb(c.sliderBorder))
-    || (c.sliderTrackOverride !== undefined && !rgb(c.sliderTrackOverride))) throw invalid();
+    || (c.sliderTrackOverride !== undefined && !rgb(c.sliderTrackOverride))
+    || (c.sliderBallColour !== undefined && !rgb(c.sliderBallColour))) throw invalid();
 }
 export function parseSkinManifest(source: string): CloudSkinManifest {
   if (new TextEncoder().encode(source).length > SKIN_MANIFEST_MAX) throw invalid();

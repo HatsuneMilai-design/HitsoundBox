@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, Cloud, Download, Image as ImageIcon, Plus, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import type { PresenceState } from '../lib/usePresence';
 import { EDITOR_MODAL_ATTR, editorModalAttr, useModalEscape } from './editorModal';
+import { BUILTIN_SKINS, type BuiltinSkinDescriptor } from './skin/builtinSkins';
 import type { ImportedSkin } from './skin/types';
 import { useCustomSkin } from './skin/useCustomSkin';
 import { useCloudSkins } from './skin/useCloudSkins';
@@ -37,6 +38,14 @@ function SkinPreview({ skin }: { skin?: ImportedSkin }) {
     {circle ? <PreviewImage blob={circle} /> : <span className="skin-preview-circle" />}
     <span className="skin-preview-number">1</span>
     {overlay && <PreviewImage blob={overlay} />}
+  </div>;
+}
+
+function BuiltinSkinPreview({ skin }: { skin: BuiltinSkinDescriptor }) {
+  return <div className="skin-preview" aria-hidden="true">
+    <img src={skin.previewCircleUrl} alt="" draggable={false} />
+    <img src={skin.previewDigitUrl} alt="" draggable={false} style={{ width: '39%', height: '39%' }} />
+    <img src={skin.previewOverlayUrl} alt="" draggable={false} />
   </div>;
 }
 
@@ -120,6 +129,14 @@ export function SkinDialog({ presence = 'open', onClose }: SkinDialogProps) {
           <div className="skin-info"><h3>HitsoundBox 默认</h3></div>
           <button type="button" className="skin-button skin-use" disabled={disabled || selectedId === null} aria-pressed={selectedId === null} onClick={() => { setDeleting(null); void select(null); }} data-testid="skin-use-default">{selectedId === null ? <><Check size={14} />使用中</> : '使用'}</button>
         </div>
+        {BUILTIN_SKINS.map(builtin => {
+          const selected = selectedId === builtin.id;
+          return <div className={`skin-row ${selected ? 'skin-row-selected' : ''}`} key={builtin.id} data-testid="skin-builtin-row" data-skin-id={builtin.id}>
+            <BuiltinSkinPreview skin={builtin} />
+            <div className="skin-info"><h3 title={builtin.name}>{builtin.name}</h3><p title={builtin.author}>{builtin.author}</p></div>
+            <button type="button" className="skin-button skin-use" disabled={disabled || selected} aria-pressed={selected} onClick={() => { setDeleting(null); void select(builtin.id); }} data-testid={`skin-use-${builtin.id}`}>{selected ? <><Check size={14} />使用中</> : '使用'}</button>
+          </div>;
+        })}
         {skins.map(skin => {
           const selected = skin.id === selectedId;
           return <div className={`skin-row-wrap ${selected ? 'skin-row-wrap-selected' : ''}`} key={skin.id} data-testid="skin-row" data-skin-id={skin.id}>

@@ -3,6 +3,23 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "editor-builtin-osu-stable-skin",
+    "title": "编辑器内置皮肤新增「osu!stable 默认」，支持与「HitsoundBox 默认」随时切换",
+    "items": [
+      "在皮肤窗口「本机皮肤」顶部并列新增「osu!stable 默认」（作者 ppy）内置皮肤，离线内置标准物件贴图、官方 Combo 配色与滑条球默认蓝色，无需手动导入皮肤包即可选用。",
+      "保持「HitsoundBox 默认」为初始默认与「恢复默认」目标；内置皮肤不占用 12 套自定义皮肤容量上限，双端同步支持。"
+    ],
+    "date": "2027-01-01",
+    "time": "01:37:00",
+    "timeSource": "record",
+    "kind": "feature",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "editor-persistent-grid-and-discard-leave",
     "title": "编辑器位置网格改为常驻显示、离开弹窗新增「不保存」彻底丢弃选项，顶栏补充谱师主页入口",
     "items": [

@@ -24,11 +24,21 @@ export const PRODUCTION_MIDI_FILES = Object.freeze([
   'midi/piano/LICENSE.txt',
   ...midiPianoManifest.samples.map(sample => `midi/piano/${sample.file}`),
 ]);
+export const PRODUCTION_BUILTIN_SKIN_FILES = Object.freeze([
+  'hitcircle@2x.png',
+  'hitcircleoverlay@2x.png',
+  'approachcircle@2x.png',
+  'reversearrow@2x.png',
+  'sliderb0@2x.png',
+  'sliderfollowcircle@2x.png',
+  'sliderscorepoint@2x.png',
+  ...Array.from({ length: 10 }, (_, digit) => `default-${digit}@2x.png`),
+].map(file => `skins/osu-stable/${file}`));
 const hitFiles = ['hitnormal', 'hitwhistle', 'hitfinish', 'hitclap'];
 const bankFiles = [...hitFiles, 'sliderslide', 'slidertick', 'sliderwhistle'];
 export const PRODUCTION_PUBLIC_FILES = Object.freeze([
   'favicon.svg', 'official-library-badge.svg', 'site-library-badge.svg', 'manifest.webmanifest', 'sw.js', 'THIRD-PARTY-NOTICES.txt', 'icons/pwa-192.png', 'icons/pwa-512.png',
-  ...PRODUCTION_DRUM_FILES, ...PRODUCTION_INSTRUMENT_FILES, ...PRODUCTION_MIDI_FILES,
+  ...PRODUCTION_DRUM_FILES, ...PRODUCTION_INSTRUMENT_FILES, ...PRODUCTION_MIDI_FILES, ...PRODUCTION_BUILTIN_SKIN_FILES,
   'fonts/combo/ComboNumerals-Bold.bin', 'fonts/combo/ComboNumerals-Bold_0.png',
   'fonts/lazer/FontAwesome-Solid_7.png', 'fonts/lazer/FontAwesome-LICENSE.txt',
   'fonts/lazer/osu-framework-LICENCE.txt', 'fonts/lazer/SOURCES.txt',

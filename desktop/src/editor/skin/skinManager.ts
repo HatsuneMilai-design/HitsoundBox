@@ -1,3 +1,4 @@
+import { getBuiltinSkin, loadBuiltinSkin } from './builtinSkins';
 import { importSkin } from './skinImport';
 import { prepareSkinRuntime, type CustomSkinRuntime } from './skinRuntime';
 import { deleteSkin, getSelectedSkinId, getUseSkinSounds, listSkins, saveSkin, selectSkinId, setUseSkinSounds as persistUseSkinSounds } from './skinStore';
@@ -68,6 +69,17 @@ function operation(task: () => Promise<void>, loading = false, rethrow = false):
   return result;
 }
 
+async function prepareBuiltinSkin(id: string): Promise<Awaited<ReturnType<typeof prepareSkinRuntime>>> {
+  const descriptor = getBuiltinSkin(id);
+  if (!descriptor) throw new Error('内置皮肤不存在');
+  const prepared = await prepareSkinRuntime(await loadBuiltinSkin(id));
+  if (Object.keys(prepared.skin.files).length !== descriptor.files.length) {
+    prepared.runtime.dispose();
+    throw new Error('内置皮肤资源不完整，请重试');
+  }
+  return prepared;
+}
+
 async function readSaved(): Promise<void> {
   const [skins, selectedId, useSkinSounds] = await Promise.all([listSkins(), getSelectedSkinId(), getUseSkinSounds()]);
   const soundPreferenceChanged = state.useSkinSounds !== useSkinSounds;
@@ -85,6 +97,30 @@ async function readSaved(): Promise<void> {
     activate(prepared.runtime);
     currentSignature = signature(prepared.skin);
     update({ skins: skins.map(skin => skin.id === selectedId ? prepared.skin : skin), selectedId, activeLocalSkin: null });
+  } else if (selectedId && getBuiltinSkin(selectedId)) {
+    const builtinSignature = `builtin:${selectedId}`;
+    if (current && state.selectedId === selectedId && currentSignature === builtinSignature) {
+      if (soundPreferenceChanged) notifySoundPreference();
+      return;
+    }
+    let prepared: Awaited<ReturnType<typeof prepareSkinRuntime>>;
+    try { prepared = await prepareBuiltinSkin(selectedId); }
+    catch (error) {
+      const hadRuntime = current !== null;
+      let persistFailed = false;
+      try { await selectSkinId(null, selectedId); }
+      catch { persistFailed = true; }
+      clearActiveLocalSkinRef();
+      activate(null);
+      currentSignature = null;
+      update({ skins, selectedId: persistFailed ? selectedId : null, activeLocalSkin: null });
+      if (soundPreferenceChanged && !hadRuntime) notifySoundPreference();
+      throw error;
+    }
+    clearActiveLocalSkinRef();
+    activate(prepared.runtime);
+    currentSignature = builtinSignature;
+    update({ skins, selectedId, activeLocalSkin: null });
   } else {
     const savedLocal = isDesktopLocalSkinsEnabled() ? loadActiveLocalSkinRef() : null;
     if (savedLocal) {
@@ -154,6 +190,17 @@ export const customSkinActions = {
       if (id === null) {
         clearActiveLocalSkinRef();
         await selectSkinId(null); activate(null); currentSignature = null; update({ selectedId: null, activeLocalSkin: null, notice: '已恢复默认皮肤' }); return;
+      }
+      const builtin = getBuiltinSkin(id);
+      if (builtin) {
+        const prepared = await prepareBuiltinSkin(builtin.id);
+        try { await selectSkinId(builtin.id); }
+        catch (error) { prepared.runtime.dispose(); throw error; }
+        clearActiveLocalSkinRef();
+        activate(prepared.runtime);
+        currentSignature = `builtin:${builtin.id}`;
+        update({ selectedId: builtin.id, activeLocalSkin: null, notice: `已使用「${builtin.name}」` });
+        return;
       }
       const skin = (await listSkins()).find(value => value.id === id);
       if (!skin) throw new Error('所选皮肤已不存在，请重新读取');

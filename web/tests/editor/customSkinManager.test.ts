@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { BUILTIN_SKINS, getBuiltinSkin, OSU_STABLE_SKIN_ID } from '@/editor/skin/builtinSkins';
 import { DEFAULT_SKIN_CONFIG, type ImportedSkin } from '@/editor/skin/types';
 
 const fake = vi.hoisted(() => ({
-  skins: [] as ImportedSkin[], selected: null as string | null, failSave: false, useSkinSounds: true, failSoundPreference: false,
-  prepare: vi.fn(), saves: vi.fn(),
+  skins: [] as ImportedSkin[], selected: null as string | null, failSave: false, failSelect: false, useSkinSounds: true, failSoundPreference: false,
+  prepare: vi.fn(), saves: vi.fn(), loadBuiltin: vi.fn(),
 }));
 vi.mock('@/editor/skin/skinStore', () => ({
   listSkins: async () => fake.skins,
@@ -13,7 +14,12 @@ vi.mock('@/editor/skin/skinStore', () => ({
     if (fake.failSoundPreference) throw new Error('preference save failed');
     fake.useSkinSounds = enabled;
   },
-  selectSkinId: async (id: string | null) => { fake.selected = id; },
+  selectSkinId: async (id: string | null, expectedCurrent?: string | null) => {
+    if (expectedCurrent !== undefined && fake.selected !== expectedCurrent) return false;
+    if (fake.failSelect) throw new Error('select failed');
+    fake.selected = id;
+    return true;
+  },
   deleteSkin: async (id: string) => { fake.skins = fake.skins.filter(skin => skin.id !== id); if (fake.selected === id) fake.selected = null; },
   saveSkin: async (skin: ImportedSkin, activate: boolean, assertCurrent?: () => void) => {
     fake.saves(skin, activate); assertCurrent?.();
@@ -22,13 +28,23 @@ vi.mock('@/editor/skin/skinStore', () => ({
   },
 }));
 vi.mock('@/editor/skin/skinRuntime', () => ({ prepareSkinRuntime: fake.prepare }));
+vi.mock('@/editor/skin/builtinSkins', async () => {
+  const actual = await vi.importActual<typeof import('@/editor/skin/builtinSkins')>('@/editor/skin/builtinSkins');
+  return { ...actual, loadBuiltinSkin: fake.loadBuiltin };
+});
 
 function skin(id: string): ImportedSkin { return { id, name: id, author: '', importedAt: 1, config: { ...DEFAULT_SKIN_CONFIG, comboColours: [] }, files: { 'hitcircle.png': new Blob(['x']) }, warnings: [] }; }
 function prepared(skin: ImportedSkin) { return { skin, runtime: { renderer: { revision: 1 }, sampleUrl: (bank: string, name: string) => `${skin.id}:${bank}-${name}`, decoded: new Map(), dispose: vi.fn() } }; }
 
+function builtinFiles(id: string): Record<string, Blob> {
+  const descriptor = getBuiltinSkin(id)!;
+  return Object.fromEntries(descriptor.files.map(file => [file.toLowerCase(), new Blob(['x'])]));
+}
+
 beforeEach(() => {
-  vi.resetModules(); fake.skins = []; fake.selected = null; fake.failSave = false; fake.useSkinSounds = true; fake.failSoundPreference = false; fake.saves.mockReset();
+  vi.resetModules(); fake.skins = []; fake.selected = null; fake.failSave = false; fake.failSelect = false; fake.useSkinSounds = true; fake.failSoundPreference = false; fake.saves.mockReset();
   fake.prepare.mockReset().mockImplementation(async (skin: ImportedSkin) => prepared(skin));
+  fake.loadBuiltin.mockReset().mockImplementation(async (id: string) => ({ ...skin(id), name: 'osu!stable 默认', author: 'ppy', importedAt: 0, files: builtinFiles(id) }));
 });
 
 describe('custom skin manager lifecycle', () => {
@@ -149,5 +165,117 @@ describe('custom skin manager lifecycle', () => {
     expect(listener).toHaveBeenCalledWith(null, runtime);
     expect(fake.prepare).toHaveBeenCalledTimes(1);
     expect(runtime.dispose).not.toHaveBeenCalled();
+  });
+
+  it('selects, preserves across reload, and clears a built-in skin', async () => {
+    const { OSU_STABLE_SKIN_ID } = await import('@/editor/skin/builtinSkins');
+    const manager = await import('@/editor/skin/skinManager');
+    await manager.customSkinActions.select(OSU_STABLE_SKIN_ID);
+    const runtime = manager.getCustomSkinRuntime()!;
+    expect(fake.loadBuiltin).toHaveBeenCalledWith(OSU_STABLE_SKIN_ID);
+    expect(fake.selected).toBe(OSU_STABLE_SKIN_ID);
+    expect(manager.getCustomSkinState().selectedId).toBe(OSU_STABLE_SKIN_ID);
+    expect(manager.getCustomSkinState().notice).toContain('osu!stable 默认');
+    expect(fake.saves).not.toHaveBeenCalled();
+
+    const prepares = fake.prepare.mock.calls.length;
+    await manager.customSkinActions.reload();
+    expect(fake.prepare).toHaveBeenCalledTimes(prepares);
+    expect(manager.getCustomSkinRuntime()).toBe(runtime);
+
+    await manager.customSkinActions.select(null);
+    expect(manager.getCustomSkinRuntime()).toBeNull();
+    expect(runtime.dispose).toHaveBeenCalledOnce();
+    expect(fake.selected).toBeNull();
+  });
+
+  it('restores a persisted built-in skin on initialize and disposes on failed select persist', async () => {
+    const { OSU_STABLE_SKIN_ID } = await import('@/editor/skin/builtinSkins');
+    fake.selected = OSU_STABLE_SKIN_ID;
+    const manager = await import('@/editor/skin/skinManager');
+    await manager.initializeCustomSkins();
+    expect(fake.loadBuiltin).toHaveBeenCalledWith(OSU_STABLE_SKIN_ID);
+    expect(manager.getCustomSkinState().selectedId).toBe(OSU_STABLE_SKIN_ID);
+    const initialRuntime = manager.getCustomSkinRuntime()!;
+
+    await manager.customSkinActions.select(null);
+    expect(initialRuntime.dispose).toHaveBeenCalledOnce();
+
+    const failedRuntime = prepared({ ...skin(OSU_STABLE_SKIN_ID), files: builtinFiles(OSU_STABLE_SKIN_ID) });
+    fake.prepare.mockResolvedValueOnce(failedRuntime);
+    fake.failSelect = true;
+    await manager.customSkinActions.select(OSU_STABLE_SKIN_ID);
+    expect(failedRuntime.runtime.dispose).toHaveBeenCalledOnce();
+    expect(manager.getCustomSkinRuntime()).toBeNull();
+    expect(manager.getCustomSkinState().error).toContain('select failed');
+  });
+
+  it('rejects partial built-in skins and clears persisted selection when restore fails', async () => {
+    const partialRuntime = prepared(skin(OSU_STABLE_SKIN_ID));
+    fake.prepare.mockResolvedValueOnce(partialRuntime);
+    const manager = await import('@/editor/skin/skinManager');
+    await manager.customSkinActions.select(OSU_STABLE_SKIN_ID);
+    expect(partialRuntime.runtime.dispose).toHaveBeenCalledOnce();
+    expect(manager.getCustomSkinRuntime()).toBeNull();
+    expect(manager.getCustomSkinState().selectedId).toBeNull();
+    expect(manager.getCustomSkinState().error).toContain('不完整');
+
+    fake.selected = OSU_STABLE_SKIN_ID;
+    fake.loadBuiltin.mockRejectedValueOnce(new Error('无法加载内置皮肤资源「hitcircle@2x.png」'));
+    await manager.customSkinActions.reload();
+    expect(fake.selected).toBeNull();
+    expect(manager.getCustomSkinState().selectedId).toBeNull();
+    expect(manager.getCustomSkinRuntime()).toBeNull();
+    expect(manager.getCustomSkinState().error).toContain('无法加载内置皮肤资源');
+
+    await manager.customSkinActions.reload();
+    expect(manager.getCustomSkinRuntime()).toBeNull();
+    expect(manager.getCustomSkinState().selectedId).toBeNull();
+  });
+
+  it('does not overwrite a newer selection, preserves selectedId on failed reset write, and avoids duplicate notifications', async () => {
+    const manager = await import('@/editor/skin/skinManager');
+    await manager.customSkinActions.install(skin('imported'));
+    const events: Array<[boolean, boolean]> = [];
+    manager.subscribeSkinRuntime((old, next) => events.push([Boolean(old), Boolean(next)]));
+
+    fake.selected = OSU_STABLE_SKIN_ID;
+    fake.useSkinSounds = false;
+    fake.loadBuiltin.mockImplementationOnce(async () => {
+      fake.selected = 'imported';
+      throw new Error('offline');
+    });
+    await manager.customSkinActions.reload();
+    expect(fake.selected).toBe('imported');
+    expect(events).toEqual([[true, false]]);
+
+    fake.selected = OSU_STABLE_SKIN_ID;
+    fake.failSelect = true;
+    fake.loadBuiltin.mockRejectedValueOnce(new Error('offline'));
+    await manager.customSkinActions.reload();
+    expect(fake.selected).toBe(OSU_STABLE_SKIN_ID);
+    expect(manager.getCustomSkinState().selectedId).toBe(OSU_STABLE_SKIN_ID);
+    fake.failSelect = false;
+    await manager.customSkinActions.select(null);
+    expect(fake.selected).toBeNull();
+    expect(manager.getCustomSkinState().selectedId).toBeNull();
+  });
+
+  it('defines authentic osu!stable combo colours and slider ball colour and validates PNG headers', async () => {
+    const stable = BUILTIN_SKINS[0];
+    expect(stable.config.comboColours).toEqual([
+      [255, 192, 0],
+      [0, 202, 0],
+      [18, 124, 255],
+      [242, 24, 57],
+    ]);
+    expect(stable.config.sliderBallColour).toEqual([2, 170, 255]);
+    const actual = await vi.importActual<typeof import('@/editor/skin/builtinSkins')>('@/editor/skin/builtinSkins');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<!doctype html>', { status: 200, headers: { 'content-type': 'text/html' } }));
+    try {
+      await expect(actual.loadBuiltinSkin(OSU_STABLE_SKIN_ID)).rejects.toThrow('格式无效');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

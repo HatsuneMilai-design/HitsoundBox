@@ -6,7 +6,7 @@
 const VERSION = 'osl-pwa-v81';
 const SHELL = ['/', '/manifest.webmanifest', '/favicon.svg', '/official-library-badge.svg', '/site-library-badge.svg'];
 const HASHED_PREFIX = '/assets/';
-const STATIC_PREFIXES = ['/fonts/', '/icons/'];
+const STATIC_PREFIXES = ['/fonts/', '/icons/', '/skins/'];
 const STATIC_FILES = new Set(['/favicon.svg', '/official-library-badge.svg', '/site-library-badge.svg', '/manifest.webmanifest', '/THIRD-PARTY-NOTICES.txt']);
 const BYPASS_PREFIXES = ['/api/', '/community/', '/sounds/', '/sounds-extra/', '/samples/'];
 

@@ -2,9 +2,29 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 339,
+  "publicEntries": 340,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-builtin-osu-stable-skin",
+      "sources": [
+        "packages/shared/src/editor/skin/builtinSkins.ts",
+        "packages/shared/src/editor/skin/skinStore.ts",
+        "packages/shared/src/editor/skin/types.ts",
+        "packages/shared/src/editor/skin/skinCloudPolicy.ts",
+        "packages/shared/src/editor/playfield/objectRenderer.ts",
+        "desktop/src/editor/skin/skinManager.ts",
+        "web/src/editor/skin/skinManager.ts",
+        "desktop/src/editor/SkinDialog.tsx",
+        "web/src/editor/SkinDialog.tsx",
+        "web/scripts/productionArtifacts.mjs",
+        "web/cloud/src/securityHeaders.ts",
+        "web/public/sw.js"
+      ],
+      "basis": "Added the official osu!stable default skin (ppy) as a bundled built-in skin across desktop and web alongside HitsoundBox Default, with 17 @2x standard textures, official Combo1-4 colours, default blue slider ball colour (#02AAFF), PNG header and full-asset activation validation, atomic expectedCurrent restoration guard, storage ID isolation, and proportional preview digit sizing without counting toward custom skin quotas.",
+      "evidence": "编辑器内置皮肤新增「osu!stable 默认」，支持与「HitsoundBox 默认」随时切换",
+      "sourceTimestamp": "2026-12-31T17:37:00.000Z"
+    },
     {
       "id": "editor-persistent-grid-and-discard-leave",
       "sources": [

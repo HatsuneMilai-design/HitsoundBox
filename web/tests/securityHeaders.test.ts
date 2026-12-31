@@ -68,6 +68,7 @@ describe('renderHeadersFile（dist/_headers）', () => {
     expect(block('/assets/*')).toContain('Cache-Control: public, max-age=31536000, immutable');
     expect(block('/fonts/*')).toContain('Cache-Control: public, max-age=86400');
     expect(block('/samples/*')).toContain('Cache-Control: public, max-age=86400');
+    expect(block('/skins/*')).toContain('Cache-Control: public, max-age=86400');
     expect(block('/sw.js')).toContain('Cache-Control: no-cache');
     expect(text).not.toMatch(/Set-Cookie/i);
     expect(text.endsWith('\n')).toBe(true);

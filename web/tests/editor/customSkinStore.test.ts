@@ -34,6 +34,7 @@ vi.mock('idb', () => ({
   })),
 }));
 
+import { OSU_STABLE_SKIN_ID } from '@/editor/skin/builtinSkins';
 import { deleteSkin, getSelectedSkinId, getUseSkinSounds, listSkins, saveSkin, selectSkinId, setUseSkinSounds } from '@/editor/skin/skinStore';
 
 function skin(id: string, importedAt = 1): ImportedSkin {
@@ -136,5 +137,21 @@ describe('custom skin local storage (transaction stub)', () => {
     await expect(setUseSkinSounds(true)).rejects.toThrow('quota failure');
     expect(await getUseSkinSounds()).toBe(false);
     expect(fake.aborted).toBe(1);
+  });
+
+  it('allows selecting and reading a built-in skin id without storing it in skins or counting toward custom limits', async () => {
+    await selectSkinId(OSU_STABLE_SKIN_ID);
+    expect(await getSelectedSkinId()).toBe(OSU_STABLE_SKIN_ID);
+    expect(await listSkins()).toEqual([]);
+    await expect(saveSkin(skin(OSU_STABLE_SKIN_ID))).rejects.toThrow('不能覆盖内置皮肤');
+    await expect(deleteSkin(OSU_STABLE_SKIN_ID)).rejects.toThrow('内置皮肤不能删除');
+    expect(await getSelectedSkinId()).toBe(OSU_STABLE_SKIN_ID);
+    for (let index = 0; index < SKIN_LIMITS.maxSavedSkins; index++) await saveSkin(skin(String(index)));
+    expect(await getSelectedSkinId()).toBe(OSU_STABLE_SKIN_ID);
+    expect(await listSkins()).toHaveLength(SKIN_LIMITS.maxSavedSkins);
+    expect(await selectSkinId(null, 'other')).toBe(false);
+    expect(await getSelectedSkinId()).toBe(OSU_STABLE_SKIN_ID);
+    expect(await selectSkinId(null, OSU_STABLE_SKIN_ID)).toBe(true);
+    expect(await getSelectedSkinId()).toBeNull();
   });
 });

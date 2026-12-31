@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { isBuiltinSkinId } from './builtinSkins';
 import { SKIN_LIMITS, type ImportedSkin } from './types';
 
 interface SkinDatabase extends DBSchema {
@@ -29,6 +30,7 @@ export function skinByteSize(skin: ImportedSkin): number {
 
 function validateSkin(skin: ImportedSkin): void {
   if (!skin.id || skin.id.length > 128 || !skin.name || skin.name.length > 120 || skin.author.length > 120 || !Number.isFinite(skin.importedAt)) throw new Error('皮肤记录无效');
+  if (isBuiltinSkinId(skin.id)) throw new Error('不能覆盖内置皮肤');
   const files = Object.entries(skin.files);
   if (!files.length || files.length > SKIN_LIMITS.maxFiles || files.some(([name, blob]) => !name || name !== name.toLowerCase() || name.startsWith('/') || name.split('/').includes('..') || !(blob instanceof Blob) || blob.size > SKIN_LIMITS.maxFileBytes) || skinByteSize(skin) > SKIN_LIMITS.maxSkinBytes) {
     throw new Error('皮肤资源超过容量限制或文件记录无效');
@@ -65,6 +67,7 @@ export async function saveSkin(skin: ImportedSkin, activate = false, assertCurre
 }
 
 export async function deleteSkin(id: string): Promise<void> {
+  if (isBuiltinSkinId(id)) throw new Error('内置皮肤不能删除');
   const database = await db();
   const tx = database.transaction(['skins', 'preferences'], 'readwrite');
   try {
@@ -83,6 +86,10 @@ export async function getSelectedSkinId(): Promise<string | null> {
   const database = await db();
   const tx = database.transaction(['skins', 'preferences'], 'readonly');
   const selected = await tx.objectStore('preferences').get(SELECTED);
+  if (selected && isBuiltinSkinId(selected)) {
+    await tx.done;
+    return selected;
+  }
   const exists = selected ? await tx.objectStore('skins').getKey(selected) : undefined;
   await tx.done;
   return exists ? selected! : null;
@@ -111,13 +118,19 @@ export async function setUseSkinSounds(enabled: boolean): Promise<void> {
   }
 }
 
-export async function selectSkinId(id: string | null): Promise<void> {
+export async function selectSkinId(id: string | null, expectedCurrent?: string | null): Promise<boolean> {
   const database = await db();
   const tx = database.transaction(['skins', 'preferences'], 'readwrite');
   try {
-    if (id !== null && await tx.objectStore('skins').getKey(id) === undefined) throw new Error('所选皮肤已不存在，请重新导入');
-    await tx.objectStore('preferences').put(id, SELECTED);
+    const preferences = tx.objectStore('preferences');
+    if (expectedCurrent !== undefined && (await preferences.get(SELECTED) ?? null) !== expectedCurrent) {
+      await tx.done;
+      return false;
+    }
+    if (id !== null && !isBuiltinSkinId(id) && await tx.objectStore('skins').getKey(id) === undefined) throw new Error('所选皮肤已不存在，请重新导入');
+    await preferences.put(id, SELECTED);
     await tx.done;
+    return true;
   } catch (error) {
     try { tx.abort(); } catch { /* The browser may already have aborted. */ }
     await tx.done.catch(() => undefined);

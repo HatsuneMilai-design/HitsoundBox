@@ -14,6 +14,7 @@ export interface SkinConfig {
   sliderBorder?: SkinRgb;
   sliderTrackOverride?: SkinRgb;
   sliderBallTint: boolean;
+  sliderBallColour?: SkinRgb;
 }
 
 export interface ImportedSkin {

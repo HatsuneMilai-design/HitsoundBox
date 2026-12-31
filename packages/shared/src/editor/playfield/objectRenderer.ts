@@ -528,7 +528,7 @@ function drawSlider(p: DrawParams, d: DerivedObject, alpha: number): void {
     // 两模式继续使用 0.9R 实心白球，跟随圈在其下方，轨迹与折返共用同一计算。
     ctx.globalAlpha = 1;
     const ballKey = p.skin?.has('sliderb0') ? 'sliderb0' : p.skin?.has('sliderb-0') ? 'sliderb-0' : 'sliderb';
-    if (p.skin?.draw(ctx, ballKey, ballPos.x, ballPos.y, p.radius, p.skin.config.sliderBallTint ? combo : undefined)) return;
+    if (p.skin?.draw(ctx, ballKey, ballPos.x, ballPos.y, p.radius, p.skin.config.sliderBallTint ? combo : p.skin.config.sliderBallColour)) return;
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.arc(ballPos.x, ballPos.y, p.radius * SLIDER_BODY_RADIUS_FACTOR, 0, Math.PI * 2);
