@@ -122,6 +122,7 @@ export default defineConfig({
           if (
             norm.endsWith('/src/editor/BeatmapFilesWindow.tsx') ||
             norm.endsWith('/src/editor/BeatmapSamplesPanel.tsx') ||
+            norm.endsWith('/src/editor/EditorQueuePanel.tsx') ||
             norm.endsWith('/src/editor/TimingPointsPanel.tsx') ||
             norm.endsWith('/src/editor/SongSetupDialog.tsx') ||
             norm.includes('/packages/shared/src/editor/TimingPointsPanel.tsx') ||

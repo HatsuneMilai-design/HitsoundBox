@@ -1,5 +1,5 @@
 import type { BeatmapLinkImportResult } from './beatmapLinkCache';
-import { clearEditorQueueContext, findMatchingSubmission, matchesBeatmapIdentity, resolveQueueSubmissionOfficialUrl, sameQueueDifficulty, readEditorQueueContext,
+import { clearEditorQueueContext, findMatchingSubmission, matchesBeatmapIdentity, matchesQueueSubmissionSearch, resolveQueueSubmissionOfficialUrl, sameQueueDifficulty, readEditorQueueContext,
   writeEditorQueueContext, type EditorBeatmapIdentity, type PersistedQueueTarget } from '../lib/editorQueueContext';
 import { startNoteDrag } from './noteDrag';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
@@ -16,6 +16,7 @@ import {
   Minimize2,
   Music2,
   RefreshCw,
+  Search,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -84,6 +85,8 @@ const EVENT_VOTE_LABELS: Record<EventReviewVote, string> = {
   reject: '未通过',
 };
 
+const MAX_SEARCH_AUTO_LOAD_PAGES = 10;
+
 export function AccountQueuePanel({ accountId, ...props }: EditorQueuePanelProps & { accountId: number | null }) {
   const request = props.mountRequest;
   return <EditorQueuePanel {...props} key={accountId ?? 'guest'}
@@ -130,6 +133,8 @@ export function EditorQueuePanel({
 
   const [modFilter, setModFilter] = useState<ModQueueFilter>('all');
   const [eventFilter, setEventFilter] = useState<EventReviewFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchAutoLoadCountRef = useRef(0);
 
   const [loadingSubId, setLoadingSubId] = useState<string | null>(null);
   const [busySubId, setBusySubId] = useState<string | null>(null);
@@ -261,23 +266,37 @@ export function EditorQueuePanel({
 
   const detailRequest = useRef(0);
   const [paging, setPaging] = useState(false);
-  async function loadMore() {
-    if (paging || !mounted) return;
+  const loadMoreRef = useRef<() => Promise<'loaded' | 'failed' | 'stale'>>(async () => 'stale');
+  async function loadMore(): Promise<'loaded' | 'failed' | 'stale'> {
+    if (paging || !mounted) return 'stale';
     setPaging(true);
     const generation = detailRequest.current;
     try {
       if (mounted.kind === 'mod_queue' && modDetail?.nextCursor) {
         const page = await fetchModQueueByUserApi(mounted.ownerOsuId,modDetail.nextCursor);
-        if (generation === detailRequest.current) setModDetail(old => old === modDetail ? { ...page, submissions:
+        if (generation !== detailRequest.current) return 'stale';
+        setModDetail(old => old === modDetail ? { ...page, submissions:
           page.listHidden !== old.listHidden || page.viewerRole !== old.viewerRole ? page.submissions : appendUniqueItems(old.submissions,page.submissions) } : old);
+        return 'loaded';
       } else if (mounted.kind === 'event_review' && eventDetail?.review.nextCursor) {
         const page = await fetchEventReviewsPage(mounted.postId,eventDetail.review.nextCursor);
-        if (generation === detailRequest.current) setEventDetail(old => old === eventDetail && old.postId === mounted.postId ? { ...old, review: { ...page,
+        if (generation !== detailRequest.current) return 'stale';
+        setEventDetail(old => old === eventDetail && old.postId === mounted.postId ? { ...old, review: { ...page,
           submissions: old.review.viewer.canReview === page.viewer.canReview ? appendUniqueItems(old.review.submissions,page.submissions) : page.submissions } } : old);
+        return 'loaded';
       }
-    } catch (e) { toast.error(e instanceof Error ? e.message : '加载下一页失败'); }
-    finally { setPaging(false); }
+      return 'stale';
+    } catch (e) {
+      if (generation !== detailRequest.current) return 'stale';
+      toast.error(e instanceof Error ? e.message : '加载下一页失败');
+      return 'failed';
+    } finally {
+      setPaging(false);
+    }
   }
+  useEffect(() => {
+    loadMoreRef.current = loadMore;
+  });
 
   useEffect(() => () => { ++detailRequest.current; mountedRef.current = null; }, []);
   const loadDetail = useCallback(
@@ -357,6 +376,8 @@ export function EditorQueuePanel({
       setDetachedNote(null);
       setModFilter('all');
       setEventFilter('all');
+      setSearchQuery('');
+      searchAutoLoadCountRef.current = 0;
       void loadDetail(target, false);
     });
     return () => {
@@ -380,6 +401,8 @@ export function EditorQueuePanel({
       setMounted(saved.target);
       setActiveSubmissionId(exact ? saved.submissionId : null);
       setReviewTargetSubId(exact && saved.target.kind === 'event_review' ? saved.submissionId : null);
+      setSearchQuery('');
+      searchAutoLoadCountRef.current = 0;
       void loadDetail(saved.target, false);
     });
     return () => {
@@ -415,6 +438,8 @@ export function EditorQueuePanel({
     setDetachedNote(null);
     setModFilter('all');
     setEventFilter('all');
+    setSearchQuery('');
+    searchAutoLoadCountRef.current = 0;
     void loadDetail(target, false);
   };
 
@@ -680,18 +705,53 @@ export function EditorQueuePanel({
     }
   };
 
+  const nextCursor = mounted?.kind === 'mod_queue'
+    ? modDetail?.nextCursor ?? null
+    : mounted?.kind === 'event_review'
+      ? eventDetail?.review.nextCursor ?? null
+      : null;
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      searchAutoLoadCountRef.current = 0;
+      return;
+    }
+    if (!mounted || detailLoading || paging || !nextCursor) return;
+    if (searchAutoLoadCountRef.current >= MAX_SEARCH_AUTO_LOAD_PAGES) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      searchAutoLoadCountRef.current += 1;
+      void loadMoreRef.current().then((result) => {
+        if (cancelled) return;
+        if (result === 'failed') {
+          searchAutoLoadCountRef.current = MAX_SEARCH_AUTO_LOAD_PAGES;
+        }
+      });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mounted, searchQuery, detailLoading, paging, nextCursor]);
+
   const filteredModSubs = useMemo(() => {
     const subs = modDetail?.submissions ?? [];
-    if (modFilter === 'all') return subs;
-    return subs.filter((s) => s.status === modFilter);
-  }, [modDetail, modFilter]);
+    const byStatus = modFilter === 'all' ? subs : subs.filter((s) => s.status === modFilter);
+    return byStatus.filter((s) => matchesQueueSubmissionSearch(s, searchQuery));
+  }, [modDetail, modFilter, searchQuery]);
 
   const filteredEventSubs = useMemo(() => {
     const subs = eventDetail?.review.submissions ?? [];
-    if (eventFilter === 'all') return subs;
-    if (eventFilter === 'mine') return subs.filter((s) => s.isMine);
-    return subs.filter((s) => s.status === eventFilter);
-  }, [eventDetail, eventFilter]);
+    const byStatus =
+      eventFilter === 'all'
+        ? subs
+        : eventFilter === 'mine'
+          ? subs.filter((s) => s.isMine)
+          : subs.filter((s) => s.status === eventFilter);
+    return byStatus.filter((s) => matchesQueueSubmissionSearch(s, searchQuery));
+  }, [eventDetail, eventFilter, searchQuery]);
 
   const isOwnModQueue = mounted?.kind === 'mod_queue' &&
     Boolean(user && modDetail && modDetail.queue.owner.osuId === user.osu_id);
@@ -807,6 +867,8 @@ export function EditorQueuePanel({
             setDetachedNote(null);
             setMounted(null);
             setExpandedNoteId(null);
+            setSearchQuery('');
+            searchAutoLoadCountRef.current = 0;
           }}
         >
           <ArrowLeft size={13} />
@@ -874,6 +936,38 @@ export function EditorQueuePanel({
             {user && <option value="mine">我的投稿</option>}
           </AppSelect>
         )}
+        <div className="hsb-eqp-search-wrap">
+          <Search size={13} className="hsb-eqp-search-icon" aria-hidden="true" />
+          <input
+            type="text"
+            className="hsb-eqp-search-input"
+            value={searchQuery}
+            onChange={(e) => {
+              searchAutoLoadCountRef.current = 0;
+              setSearchQuery(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && searchQuery) {
+                e.stopPropagation();
+                searchAutoLoadCountRef.current = 0;
+                setSearchQuery('');
+              }
+            }}
+            placeholder="搜索歌名、用户名或 ID…"
+            aria-label="搜索投稿队列"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="hsb-eqp-search-clear"
+              title="清空搜索"
+              aria-label="清空搜索"
+              onClick={() => setSearchQuery('')}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="hsb-eqp-body osu-scroll">
@@ -884,7 +978,13 @@ export function EditorQueuePanel({
           </div>
         ) : mounted.kind === 'mod_queue' ? (
           filteredModSubs.length === 0 ? (
-            <div className="hsb-eqp-empty">当前筛选下暂无谱面</div>
+            <div className="hsb-eqp-empty">
+              {searchQuery.trim()
+                ? paging
+                  ? '正在加载更多投稿以完成搜索…'
+                  : '未找到匹配的投稿'
+                : '当前筛选下暂无谱面'}
+            </div>
           ) : (
             filteredModSubs.map((sub) => {
               const isActive = sub.id === activeSubmissionId;
@@ -956,25 +1056,35 @@ export function EditorQueuePanel({
 
                   {sub.canManage && (
                     <div className="hsb-eqp-card-actions">
-                      <div className="hsb-eqp-seg" role="group" aria-label="队列状态">
+                      <div className="hsb-eqp-status-compact">
                         <button
                           type="button"
-                          className={`hsb-eqp-seg-btn is-unread ${sub.status === 'unread' ? 'is-on' : ''}`}
-                          aria-pressed={sub.status === 'unread'}
-                          disabled={busySubId === sub.id || sub.status === 'unread'}
-                          onClick={() => void handleModStatusChange(sub, 'unread')}
+                          className={`hsb-eqp-status-dot is-${sub.status}`}
+                          aria-label={`队列状态：${sub.status === 'unread' ? '未读' : '已读'}`}
+                          title={`队列状态：${sub.status === 'unread' ? '未读' : '已读'}`}
                         >
-                          未读
+                          <span className="hsb-eqp-status-dot-core" aria-hidden="true" />
                         </button>
-                        <button
-                          type="button"
-                          className={`hsb-eqp-seg-btn is-read ${sub.status === 'read' ? 'is-on' : ''}`}
-                          aria-pressed={sub.status === 'read'}
-                          disabled={busySubId === sub.id || sub.status === 'read'}
-                          onClick={() => void handleModStatusChange(sub, 'read')}
-                        >
-                          已读
-                        </button>
+                        <div className="hsb-eqp-seg" role="group" aria-label="队列状态">
+                          <button
+                            type="button"
+                            className={`hsb-eqp-seg-btn is-unread ${sub.status === 'unread' ? 'is-on' : ''}`}
+                            aria-pressed={sub.status === 'unread'}
+                            disabled={busySubId === sub.id || sub.status === 'unread'}
+                            onClick={() => void handleModStatusChange(sub, 'unread')}
+                          >
+                            未读
+                          </button>
+                          <button
+                            type="button"
+                            className={`hsb-eqp-seg-btn is-read ${sub.status === 'read' ? 'is-on' : ''}`}
+                            aria-pressed={sub.status === 'read'}
+                            disabled={busySubId === sub.id || sub.status === 'read'}
+                            onClick={() => void handleModStatusChange(sub, 'read')}
+                          >
+                            已读
+                          </button>
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -1031,7 +1141,13 @@ export function EditorQueuePanel({
             })
           )
         ) : filteredEventSubs.length === 0 ? (
-          <div className="hsb-eqp-empty">当前筛选下暂无谱面</div>
+          <div className="hsb-eqp-empty">
+            {searchQuery.trim()
+              ? paging
+                ? '正在加载更多投稿以完成搜索…'
+                : '未找到匹配的投稿'
+              : '当前筛选下暂无谱面'}
+          </div>
         ) : (
           filteredEventSubs.map((sub) => {
             const isActive = sub.id === activeSubmissionId;
@@ -1142,37 +1258,57 @@ export function EditorQueuePanel({
                     {canFinalize ? (
                       <>
                         <span className="hsb-eqp-footer-label">终审</span>
-                        <div className="hsb-eqp-vote-pills" role="group" aria-label="最终审核状态">
-                          {(['pending', 'approved', 'rejected'] as const).map((st) => (
-                            <button
-                              key={st}
-                              type="button"
-                              className={`hsb-eqp-vote-pill-btn is-${st} ${sub.status === st ? 'is-on' : ''}`}
-                              aria-pressed={sub.status === st}
-                              disabled={busySubId === sub.id || sub.status === st}
-                              onClick={() => void handleEventStatusChange(mounted.postId, sub, st)}
-                            >
-                              {EVENT_STATUS_LABELS[st]}
-                            </button>
-                          ))}
+                        <div className="hsb-eqp-status-compact">
+                          <button
+                            type="button"
+                            className={`hsb-eqp-status-dot is-${sub.status}`}
+                            aria-label={`最终审核状态：${EVENT_STATUS_LABELS[sub.status]}`}
+                            title={`终审：${EVENT_STATUS_LABELS[sub.status]}`}
+                          >
+                            <span className="hsb-eqp-status-dot-core" aria-hidden="true" />
+                          </button>
+                          <div className="hsb-eqp-vote-pills" role="group" aria-label="最终审核状态">
+                            {(['pending', 'approved', 'rejected'] as const).map((st) => (
+                              <button
+                                key={st}
+                                type="button"
+                                className={`hsb-eqp-vote-pill-btn is-${st} ${sub.status === st ? 'is-on' : ''}`}
+                                aria-pressed={sub.status === st}
+                                disabled={busySubId === sub.id || sub.status === st}
+                                onClick={() => void handleEventStatusChange(mounted.postId, sub, st)}
+                              >
+                                {EVENT_STATUS_LABELS[st]}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </>
                     ) : (
                       <>
                         <span className="hsb-eqp-footer-label">表决</span>
-                        <div className="hsb-eqp-vote-pills" role="group" aria-label="个人表决">
-                          {(['comment', 'approve', 'reject'] as const).map((vt) => (
-                            <button
-                              key={vt}
-                              type="button"
-                              className={`hsb-eqp-vote-pill-btn is-vote-${vt} ${myVote === vt ? 'is-on' : ''}`}
-                              aria-pressed={myVote === vt}
-                              disabled={busySubId === sub.id || myVote === vt}
-                              onClick={() => void handleEventVoteChange(mounted.postId, sub, vt)}
-                            >
-                              {EVENT_VOTE_LABELS[vt]}
-                            </button>
-                          ))}
+                        <div className="hsb-eqp-status-compact">
+                          <button
+                            type="button"
+                            className={`hsb-eqp-status-dot is-vote-${myVote}`}
+                            aria-label={`个人表决：${EVENT_VOTE_LABELS[myVote]}`}
+                            title={`表决：${EVENT_VOTE_LABELS[myVote]}`}
+                          >
+                            <span className="hsb-eqp-status-dot-core" aria-hidden="true" />
+                          </button>
+                          <div className="hsb-eqp-vote-pills" role="group" aria-label="个人表决">
+                            {(['comment', 'approve', 'reject'] as const).map((vt) => (
+                              <button
+                                key={vt}
+                                type="button"
+                                className={`hsb-eqp-vote-pill-btn is-vote-${vt} ${myVote === vt ? 'is-on' : ''}`}
+                                aria-pressed={myVote === vt}
+                                disabled={busySubId === sub.id || myVote === vt}
+                                onClick={() => void handleEventVoteChange(mounted.postId, sub, vt)}
+                              >
+                                {EVENT_VOTE_LABELS[vt]}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </>
                     )}

@@ -142,3 +142,36 @@ export function queueBeatmapIdentity(meta: { beatmapId: number; beatmapSetId: nu
   return { beatmapId: normalizePositiveId(beatmapId), beatmapSetId: normalizePositiveId(beatmapSetId),
     title: title || null, sourceKey: JSON.stringify([projectId, beatmapId, beatmapSetId, title, version]) };
 }
+
+export interface SearchableQueueSubmission {
+  id: string;
+  title?: string | null;
+  artist?: string | null;
+  mapper?: string | null;
+  difficulty?: string | null;
+  oszFilename?: string | null;
+  beatmapId?: number | null;
+  beatmapsetId?: number | null;
+  submitter?: { osuId?: number | null; username?: string | null } | null;
+}
+
+export function matchesQueueSubmissionSearch(sub: SearchableQueueSubmission, rawQuery: string): boolean {
+  const tokens = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack = [
+    sub.id,
+    sub.title,
+    sub.artist,
+    sub.mapper,
+    sub.difficulty,
+    sub.oszFilename,
+    sub.beatmapId != null ? String(sub.beatmapId) : '',
+    sub.beatmapsetId != null ? String(sub.beatmapsetId) : '',
+    sub.submitter?.username,
+    sub.submitter?.osuId != null ? String(sub.submitter.osuId) : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
