@@ -239,6 +239,20 @@ export default function EventBeatmapReviewModule({
     return () => document.removeEventListener('pointerdown', onDocPointerDown);
   }, [activeCardId]);
 
+  const [isSingleCol, setIsSingleCol] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 1024px)').matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(max-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsSingleCol(e.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+
   const { config, viewer } = data;
   const hasCustomSchema = Boolean(config.formSchema);
   const effectiveSchema = useMemo(
@@ -642,27 +656,41 @@ export default function EventBeatmapReviewModule({
     if (entries.length === 0) return null;
     const inlineEntries = entries.filter((e) => !e.fullWidth);
     const fullWidthEntries = entries.filter((e) => e.fullWidth);
-    const renderAnswerItem = (entry: (typeof entries)[number]) => (
-      <div key={entry.key} className={`ef-answer-item${entry.fullWidth ? ' is-full-width' : ''}`}>
-        <span className="ef-answer-label">{entry.label}</span>
-        {entry.copyable ? (
-          <div className="ef-answer-value-row">
+    const renderAnswerItem = (entry: (typeof entries)[number]) => {
+      const hideLabel =
+        entry.fullWidth &&
+        (entry.key === 'legacy_note' || /^(备注说明|备注)[:：]?$/.test(entry.label.trim()));
+      return (
+        <div
+          key={entry.key}
+          className={`ef-answer-item${entry.fullWidth ? ' is-full-width' : ''}`}
+          aria-label={hideLabel ? entry.label : undefined}
+          title={hideLabel ? entry.label : undefined}
+        >
+          {!hideLabel && (
+            <span className="ef-answer-label">
+              {/[:：]\s*$/.test(entry.label) ? entry.label : `${entry.label}：`}
+            </span>
+          )}
+          {entry.copyable ? (
+            <div className="ef-answer-value-row">
+              <span className="ef-answer-value">{entry.value}</span>
+              <button
+                type="button"
+                className="ef-answer-copy-btn"
+                onClick={() => copyText(entry.value, `已复制 ${entry.label.replace(/[:：]\s*$/, '')}：${entry.value}`)}
+                title={`复制${entry.label}`}
+                aria-label={`复制${entry.label}`}
+              >
+                <Copy className="h-3 w-3 text-[#FF66AB]" />
+              </button>
+            </div>
+          ) : (
             <span className="ef-answer-value">{entry.value}</span>
-            <button
-              type="button"
-              className="ef-answer-copy-btn"
-              onClick={() => copyText(entry.value, `已复制 ${entry.label}：${entry.value}`)}
-              title={`复制${entry.label}`}
-              aria-label={`复制${entry.label}`}
-            >
-              <Copy className="h-3 w-3 text-[#FF66AB]" />
-            </button>
-          </div>
-        ) : (
-          <span className="ef-answer-value">{entry.value}</span>
-        )}
-      </div>
-    );
+          )}
+        </div>
+      );
+    };
     return (
       <div className="ef-answers-grid">
         {inlineEntries.length > 0 && (
@@ -1427,6 +1455,17 @@ export default function EventBeatmapReviewModule({
             </article>
           );
         };
+
+        if (!isSingleCol && filteredSubmissions.length > 1) {
+          const leftCol = filteredSubmissions.filter((_, idx) => idx % 2 === 0);
+          const rightCol = filteredSubmissions.filter((_, idx) => idx % 2 === 1);
+          return (
+            <div className="ne-list">
+              <div className="ne-list-col">{leftCol.map(renderSubmissionCard)}</div>
+              <div className="ne-list-col">{rightCol.map(renderSubmissionCard)}</div>
+            </div>
+          );
+        }
 
         return <div className="ne-list">{filteredSubmissions.map(renderSubmissionCard)}</div>;
       })()}

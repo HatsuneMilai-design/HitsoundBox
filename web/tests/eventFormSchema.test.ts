@@ -213,7 +213,7 @@ describe('eventFormSchema', () => {
     ]);
   });
 
-  it('keeps formAnswers order and marks copyable and fullWidth flags accurately', () => {
+  it('keeps formAnswers order, omits checked required checkbox_confirm, and marks flags accurately', () => {
     const schema = legacyConfigToFormSchema({ qqGroup: '876806164', requireQq: true });
     const items = buildSubmissionAnswerItems(schema.blocks, {
       formAnswers: { legacy_confirm: true, legacy_qq: '2031258169', legacy_note: '测试备注' },
@@ -221,9 +221,15 @@ describe('eventFormSchema', () => {
       note: '',
     });
     expect(items).toEqual([
-      { key: 'legacy_confirm', label: '参与确认', value: '已确认', copyable: false, fullWidth: false },
       { key: 'legacy_qq', label: '群内联系账号（QQ）', value: '2031258169', copyable: true, fullWidth: false },
       { key: 'legacy_note', label: '备注说明', value: '测试备注', copyable: false, fullWidth: true },
+    ]);
+
+    const optionalConfirmBlocks: EventFormSchema['blocks'] = [
+      { id: 'opt_confirm', type: 'checkbox_confirm', title: '可选确认', description: '', checkLabel: '愿意参与交流', required: false },
+    ];
+    expect(buildSubmissionAnswerItems(optionalConfirmBlocks, { formAnswers: { opt_confirm: true } })).toEqual([
+      { key: 'opt_confirm', label: '可选确认', value: '已确认', copyable: false, fullWidth: false },
     ]);
   });
 

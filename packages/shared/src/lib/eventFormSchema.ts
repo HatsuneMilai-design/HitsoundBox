@@ -730,6 +730,10 @@ export function buildSubmissionAnswerItems(
     for (const block of inputBlocks) {
       const raw = answers[block.id];
       if (raw === undefined || raw === '' || (Array.isArray(raw) && raw.length === 0)) continue;
+      if (block.type === 'checkbox_confirm' && block.required && raw === true) {
+        seen.add(block.id);
+        continue;
+      }
       const value = formatFormAnswerValue(raw);
       if (!value) continue;
       seen.add(block.id);

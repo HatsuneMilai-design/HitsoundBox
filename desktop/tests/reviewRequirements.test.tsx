@@ -387,7 +387,73 @@ it('renders legacy and new submissions in unified answer grid with copy button a
   expect(copyButtons).toHaveLength(2);
   const fullWidthItems = document.querySelectorAll('.ef-answer-item.is-full-width');
   expect(fullWidthItems).toHaveLength(1);
-  expect(fullWidthItems[0].textContent).toContain('备注说明');
+  expect(fullWidthItems[0].textContent).not.toContain('备注说明');
+  expect(fullWidthItems[0].getAttribute('aria-label')).toBe('备注说明');
   expect(fullWidthItems[0].textContent).toContain('还没好');
+  expect(grids[0].textContent).not.toContain('参与确认');
   expect(grids[1].textContent).not.toContain('参与确认');
+  const labels = Array.from(document.querySelectorAll('.ef-answer-label')).map((el) => el.textContent);
+  expect(labels).toContain('群内联系账号（QQ）：');
+  expect(labels).not.toContain('备注说明：');
+});
+
+it('does not append a duplicate colon when custom field labels already end with a colon', async () => {
+  const schema: EventFormSchema = {
+    version: 1,
+    enableReview: true,
+    hasDeadline: false,
+    hasLimit: true,
+    blocks: [
+      { id: 'c_zh', type: 'short_text', title: '备注：', description: '', placeholder: '', required: false, maxLength: 32 },
+      { id: 'c_en', type: 'short_text', title: 'Note:', description: '', placeholder: '', required: false, maxLength: 32 },
+    ],
+  };
+  const data = {
+    config: { ...config, qqGroup: '', formSchema: schema },
+    viewer: { canReview: true, myActiveCount: 0 },
+    submissions: [
+      {
+        id: 'sub-colon',
+        sourceType: 'link',
+        osuUrl: url,
+        beatmapsetId: 123,
+        beatmapId: 456,
+        title: 'Map',
+        artist: 'Artist',
+        mapper: 'Mapper',
+        difficulty: 'Normal',
+        difficultyCount: 1,
+        stars: 4,
+        bpm: 180,
+        background: null,
+        previewUrl: null,
+        oszFilename: null,
+        oszSize: null,
+        oszExpiresAt: null,
+        oszExpired: false,
+        canAccessOsz: false,
+        reviewNote: '',
+        reviewNotes: [],
+        status: 'pending',
+        reviewedAt: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        voteCounts: { approve: 0, reject: 0 },
+        canFinalize: false,
+        submitter: { osuId: 1, username: 'alice', avatar: '' },
+        reviewer: null,
+        isMine: false,
+        canWithdraw: false,
+        canReview: false,
+        qqNumber: null,
+        note: '',
+        formAnswers: { c_zh: '测试中文', c_en: 'Test EN' },
+      },
+    ],
+    reviewers: [],
+    counts: { total: 1, pending: 1, approved: 0, rejected: 0, mine: 0 },
+  } as unknown as ComponentProps<typeof Review>['data'];
+  await act(async () => root.render(<Review postId="event" data={data} onRefresh={vi.fn()} />));
+  const labels = Array.from(document.querySelectorAll('.ef-answer-label')).map((el) => el.textContent);
+  expect(labels).toEqual(['备注：', 'Note:']);
 });

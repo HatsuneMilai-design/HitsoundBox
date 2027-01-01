@@ -656,12 +656,12 @@
 }
 
 :root .home-page .redesigned-beatmap--home .redesigned-beatmap-body {
-  border: 1px solid var(--hsb-border-subtle);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 20px;
-  background: linear-gradient(180deg, #1c192e 0%, #151224 100%);
+  background: linear-gradient(180deg, #211d36 0%, #18142a 100%);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  box-shadow: var(--hsb-shadow-apple-card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 24px -8px rgba(0, 0, 0, 0.52);
   transition:
     border-color var(--hsb-dur-hover-out) var(--hsb-spring-smooth),
     box-shadow var(--hsb-dur-hover-out) var(--hsb-spring-smooth),
@@ -669,7 +669,7 @@
 }
 :root .home-page .redesigned-beatmap--home:hover .redesigned-beatmap-body {
   transition-duration: var(--hsb-dur-hover-in);
-  border-color: var(--hsb-border-hover-apple);
+  border-color: rgba(255, 102, 171, 0.42);
   box-shadow:
     var(--hsb-rim-hover),
     var(--hsb-rim-bottom),
@@ -720,15 +720,15 @@
   font-variant-numeric: tabular-nums;
 }
 .home-page .redesigned-beatmap--home .redesigned-beatmap-difficulty {
-  border: 1px solid var(--hsb-border-subtle);
+  border: 0;
   border-radius: 7px;
   background: var(--hsb-fill-2);
   color: var(--hsb-ink-2);
 }
 .home-page .redesigned-beatmap--home .redesigned-beatmap-stars {
-  border: 1px solid rgb(255 102 171 / 22%);
+  border: 0;
   border-radius: 7px;
-  background: rgb(255 102 171 / 12%);
+  background: rgb(255 102 171 / 14%);
   color: var(--hsb-accent-text);
   font-weight: 600;
   font-variant-numeric: tabular-nums;

@@ -1561,26 +1561,54 @@
   color: var(--hsb-ink-2);
   box-shadow: none;
 }
-:root .hsb-mq-page .hsb-mq-card {
+:root .hsb-mq-page .hsb-mq-card,
+:root .hsb-mq-page .hsb-mq-qcard {
   border-radius: 20px;
-  border: 1px solid var(--hsb-border-subtle);
-  background: linear-gradient(180deg, #1c192e 0%, #151224 100%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: linear-gradient(180deg, #211d36 0%, #18142a 100%);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  box-shadow: var(--hsb-shadow-apple-card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 24px -8px rgba(0, 0, 0, 0.52);
   transition:
     border-color var(--hsb-dur-hover-out) var(--hsb-spring-smooth),
     box-shadow var(--hsb-dur-hover-out) var(--hsb-spring-smooth);
 }
-:root .hsb-mq-page .hsb-mq-card:hover {
+:root .hsb-mq-page .hsb-mq-card:hover,
+:root .hsb-mq-page .hsb-mq-qcard:hover {
   transition-duration: var(--hsb-dur-hover-in);
-  border-color: var(--hsb-border-hover-apple);
+  border-color: rgba(255, 102, 171, 0.42);
   box-shadow:
     var(--hsb-rim-hover),
     var(--hsb-rim-bottom),
     0 2px 6px rgb(0 0 0 / 46%),
     0 18px 38px -14px rgb(0 0 0 / 74%),
     0 0 0 1px rgb(255 102 171 / 12%);
+}
+.hsb-mq-card .hsb-mq-btn:not(.is-primary):not(.is-danger),
+.hsb-mq-qcard .hsb-mq-btn:not(.is-primary):not(.is-danger) {
+  border-color: transparent;
+  box-shadow: none;
+  background: rgba(255, 255, 255, 0.055);
+}
+.hsb-mq-card .hsb-mq-btn:not(.is-primary):not(.is-danger):hover:not(:disabled),
+.hsb-mq-qcard .hsb-mq-btn:not(.is-primary):not(.is-danger):hover:not(:disabled) {
+  border-color: transparent;
+  box-shadow: none;
+  background: rgba(255, 255, 255, 0.11);
+}
+:root .hsb-mq-page .hsb-mq-qcard:focus-visible {
+  outline: none;
+  border-color: rgba(255, 102, 171, 0.56);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 8px 24px -8px rgba(0, 0, 0, 0.52), var(--hsb-ring);
+}
+.hsb-mq-card .hsb-mq-btn:not(.is-primary):not(.is-danger):focus-visible,
+.hsb-mq-qcard .hsb-mq-btn:not(.is-primary):not(.is-danger):focus-visible {
+  box-shadow: inset 0 0 0 1px rgb(255 102 171 / 60%), var(--hsb-ring);
+}
+.hsb-mq-card .hsb-mq-chip,
+.hsb-mq-qcard .hsb-mq-chip {
+  border-color: transparent;
+  box-shadow: none;
 }
 .hsb-mq-modal {
   border-radius: 20px;
