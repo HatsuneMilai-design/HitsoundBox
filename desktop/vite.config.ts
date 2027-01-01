@@ -43,6 +43,8 @@ export default defineConfig({
           const norm = id.replaceAll('\\', '/');
           if (norm.includes('/node_modules/')) {
             if (/\/(react|react-dom|scheduler)\//.test(norm)) return 'react';
+            if (/\/(osu-standard-stable|osu-classes)\//.test(norm)) return 'osu-star-vendor';
+            if (/\/(osu-parsers|lzma-js-simple-v2)\//.test(norm)) return 'osu-parser-vendor';
             if (/\/(@radix-ui|lucide-react|sonner|clsx|tailwind-merge|class-variance-authority|zustand|fflate|idb)\//.test(norm)) {
               return 'ui-vendor';
             }

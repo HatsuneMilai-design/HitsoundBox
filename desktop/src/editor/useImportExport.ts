@@ -122,6 +122,7 @@ export interface OszImportOptions {
   /** 从外部本地目录打开时的源路径（用于保存到源路径）。 */
   localSourceFolder?: string;
   sourceGeneration?: number;
+  difficultyStars?: Record<string, number>;
 }
 
 export interface OszDifficultyDialog {
@@ -515,7 +516,7 @@ export function useImportExport(deps: ImportExportDeps) {
     options?: OszImportOptions,
     signal?: AbortSignal,
   ): Promise<BeatmapLinkImportResult> => {
-    const { localFolderPath, localSourceFolder, sourceGeneration } = options ?? {};
+    const { localFolderPath, localSourceFolder, sourceGeneration, difficultyStars } = options ?? {};
     if (!ownsRequest() || ((history.dirty || deps.isMidiDirty?.()) && !await confirmReplacement('当前有未保存的改动，导入将丢弃这些改动。继续导入？', ownsRequest))) return 'cancelled';
     const previousPid = projectIdRef.current;
     let changed = false;
@@ -528,7 +529,12 @@ export function useImportExport(deps: ImportExportDeps) {
         const parsing = new AbortController();
         unpackController.current = parsing;
         try {
-          result = await parseOszArchive(archive, difficultyEntry, signal ? AbortSignal.any([signal, parsing.signal]) : parsing.signal);
+          result = await parseOszArchive(
+            archive,
+            difficultyEntry,
+            signal ? AbortSignal.any([signal, parsing.signal]) : parsing.signal,
+            difficultyStars,
+          );
         } finally {
           if (unpackController.current === parsing) unpackController.current = null;
         }

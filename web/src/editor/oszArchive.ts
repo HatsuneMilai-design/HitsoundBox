@@ -57,6 +57,11 @@ export function packOsz(files: Record<string, Uint8Array>, level: 0 | 6, signal?
 }
 
 /** Takes ownership of the unpacked entries after the difficulty chooser has finished. */
-export function parseOszArchive(archive: OszArchive, difficultyEntry: string, signal?: AbortSignal): Promise<OszImportResult> {
-  return run({ kind: 'parse', archive, difficultyEntry }, signal);
+export function parseOszArchive(
+  archive: OszArchive,
+  difficultyEntry: string,
+  signal?: AbortSignal,
+  difficultyStars?: Record<string, number>,
+): Promise<OszImportResult> {
+  return run({ kind: 'parse', archive, difficultyEntry, ...(difficultyStars ? { difficultyStars } : {}) }, signal);
 }

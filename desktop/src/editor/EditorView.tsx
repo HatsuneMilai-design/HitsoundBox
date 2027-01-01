@@ -55,11 +55,15 @@ import { getMasterBusLatencyMs } from './audio/outputBus';
 import { TrackPlayer } from './audio/trackPlayer';
 import { EditorWaveform } from './audio/waveform';
 import {
+  computeDifficultyRatingSignature,
   difficultyDisplayName,
   difficultyMenuGroups,
+  refreshCurrentEntry,
+  sanitizeDifficultyStarsMap,
   sourceSaveNames,
   type DifficultySet,
 } from './beatmap/difficultySet';
+import { calculateEditorBeatmapStars } from './beatmap/starRating';
 import { EditorBeatmap } from './beatmap/editorBeatmap';
 import { useAutomaticMascotChecks } from '@/components/mascot/mascotSettings';
 import { inspectBeatmapIssues } from './beatmap/mapsetInspector';
@@ -329,7 +333,7 @@ import { SkinDialog } from './SkinDialog';
 import { SongSetupDialog } from './SongSetupDialog';
 import { MapsetToolsDialog } from './MapsetToolsDialog';
 import { BeatmapFilesWindow } from './BeatmapFilesWindow';
-import { type SongSetupMode } from './beatmap/songSetup';
+import { type SongSetupMode, type SongSetupTabId } from './beatmap/songSetup';
 import {
   collectBeatmapFileItems,
   isPreviewableImageFilename,
@@ -360,6 +364,7 @@ import { FooterDock } from './layout/FooterDock';
 import { resolveOverviewLength } from './timeline/overviewMapping';
 import './EditorView.css';
 import { EditorModeBar } from './ui/EditorModeBar';
+import { DifficultyStarPill } from './ui/DifficultyStarPill';
 import { EditorTransport } from './ui/EditorTransport';
 import { EditorAppNavigation } from './ui/EditorAppNavigation';
 import { getDesktopShell, postDesktopMessage, respondToEditorFlush, subscribeDesktopHostMessages } from '../lib/desktopBridge';
@@ -619,7 +624,7 @@ export default function EditorView() {
   /** 帮助弹窗开合（帮助菜单「使用帮助」）。 */
   const [helpOpen, setHelpOpen] = useState(false);
   const [skinOpen, setSkinOpen] = useState(false);
-  const [songSetupDialog, setSongSetupDialog] = useState<{ open: boolean; mode: SongSetupMode }>({ open: false, mode: 'edit' });
+  const [songSetupDialog, setSongSetupDialog] = useState<{ open: boolean; mode: SongSetupMode; tab?: SongSetupTabId }>({ open: false, mode: 'edit' });
   const [mapsetToolsOpen, setMapsetToolsOpen] = useState(false);
   const [songSetupImageChoices, setSongSetupImageChoices] = useState<string[]>([]);
   const [songSetupImagePreviews, setSongSetupImagePreviews] = useState<Record<string, string>>({});
@@ -2507,6 +2512,169 @@ export default function EditorView() {
   useLayoutEffect(() => {
     wheelSlotsRef.current = wheelSlots;
   });
+  const activeDiffKey = `${currentProjectId ?? 'scratch'}:${difficultySet?.currentId ?? 'main'}`;
+  const currentDifficultyEntry = difficultySet?.entries.find((e) => e.id === difficultySet.currentId) ?? null;
+  const currentEntryStars =
+    typeof currentDifficultyEntry?.stars === 'number' && Number.isFinite(currentDifficultyEntry.stars)
+      ? currentDifficultyEntry.stars
+      : null;
+  const [ratingRev, setRatingRev] = useState(0);
+  const [computedStarsState, setComputedStarsState] = useState<{
+    key: string;
+    sig: string;
+    stars: number | null;
+  } | null>(null);
+  const starBaselineRef = useRef<{ key: string; sig: string } | null>(null);
+  const currentRatingSig = useMemo(() => {
+    if (beatmapRev < 0 || difficultyRev < 0 || ratingRev < 0) return '0:0';
+    return computeDifficultyRatingSignature(beatmap.data);
+  }, [beatmap, beatmapRev, difficultyRev, ratingRev]);
+  useEffect(() => {
+    return beatmap.subscribe((e) => {
+      if (
+        e.type === 'difficulty-changed' ||
+        e.type === 'control-points-changed' ||
+        e.type === 'objects-added' ||
+        e.type === 'objects-removed' ||
+        e.type === 'objects-updated'
+      ) {
+        setRatingRev((n) => n + 1);
+      }
+    });
+  }, [beatmap]);
+  const liveComputedStars =
+    computedStarsState?.key === activeDiffKey && computedStarsState.sig === currentRatingSig
+      ? computedStarsState.stars
+      : undefined;
+  const currentDifficultyStars =
+    beatmap.data.hitObjects.length === 0
+      ? null
+      : liveComputedStars !== undefined
+        ? liveComputedStars
+        : currentEntryStars;
+  useEffect(() => {
+    const prev = starBaselineRef.current;
+    if (!prev || prev.key !== activeDiffKey) {
+      starBaselineRef.current = { key: activeDiffKey, sig: currentRatingSig };
+    }
+    const sigAtSchedule = currentRatingSig;
+    const keyAtSchedule = activeDiffKey;
+    const latestSet = difficultySetRef.current;
+    const entry = latestSet?.entries.find((e) => e.id === latestSet.currentId) ?? null;
+    const entryHasStars = typeof entry?.stars === 'number' && Number.isFinite(entry.stars);
+    const sigChangedFromBaseline =
+      prev !== null && prev.key === keyAtSchedule && prev.sig !== sigAtSchedule;
+    if (!sigChangedFromBaseline && entryHasStars) {
+      return;
+    }
+    if (beatmap.data.hitObjects.length === 0) {
+      if (!entryHasStars && computedStarsState?.key === keyAtSchedule && computedStarsState.sig === sigAtSchedule && computedStarsState.stars === null) {
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        if (computeDifficultyRatingSignature(beatmap.data) !== sigAtSchedule) return;
+        setComputedStarsState({ key: keyAtSchedule, sig: sigAtSchedule, stars: null });
+        starBaselineRef.current = { key: keyAtSchedule, sig: sigAtSchedule };
+        const curSet = difficultySetRef.current;
+        if (curSet && `${projectIdRef.current ?? 'scratch'}:${curSet.currentId}` === keyAtSchedule) {
+          const nextSet = refreshCurrentEntry(curSet, beatmap.data, null);
+          if (nextSet !== curSet) {
+            difficultySetRef.current = nextSet;
+            setDifficultySetState(nextSet);
+          }
+        }
+      }, 0);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+    if (computedStarsState?.key === keyAtSchedule && computedStarsState.sig === sigAtSchedule) {
+      return;
+    }
+    const delayMs = sigChangedFromBaseline ? 250 : 0;
+    const timer = window.setTimeout(() => {
+      if (computeDifficultyRatingSignature(beatmap.data) !== sigAtSchedule) return;
+      const computed = calculateEditorBeatmapStars(beatmap.data);
+      setComputedStarsState({ key: keyAtSchedule, sig: sigAtSchedule, stars: computed });
+      starBaselineRef.current = { key: keyAtSchedule, sig: sigAtSchedule };
+      const curSet = difficultySetRef.current;
+      if (curSet && `${projectIdRef.current ?? 'scratch'}:${curSet.currentId}` === keyAtSchedule) {
+        const nextSet = refreshCurrentEntry(curSet, beatmap.data, computed);
+        if (nextSet !== curSet) {
+          difficultySetRef.current = nextSet;
+          setDifficultySetState(nextSet);
+        }
+      }
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [activeDiffKey, currentRatingSig, beatmap, computedStarsState]);
+  const starBackfillAttemptedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (openMenu !== 'difficulty' || !difficultySet) return;
+    const pid = projectIdRef.current;
+    if (!pid) return;
+    const attempted = starBackfillAttemptedRef.current;
+    const pending = difficultySet.entries.filter(
+      (entry) =>
+        entry.mode === 0 &&
+        entry.id !== difficultySet.currentId &&
+        entry.objectCount > 0 &&
+        !(typeof entry.stars === 'number' && Number.isFinite(entry.stars)) &&
+        !attempted.has(`${pid}:${entry.id}`),
+    );
+    if (pending.length === 0) return;
+    const inFlightKeys = pending.map((entry) => `${pid}:${entry.id}`);
+    const finishedKeys = new Set<string>();
+    for (const key of inFlightKeys) {
+      attempted.add(key);
+    }
+    let cancelled = false;
+    void (async () => {
+      const updates = new Map<string, number>();
+      for (const entry of pending) {
+        const key = `${pid}:${entry.id}`;
+        const stored = await assetStore.loadDifficulty(pid, entry.id).catch(() => null);
+        if (cancelled || projectIdRef.current !== pid) return;
+        if (stored?.kind !== 'beatmap') {
+          finishedKeys.add(key);
+          continue;
+        }
+        const stars = calculateEditorBeatmapStars(stored.beatmap);
+        if (stars !== null) updates.set(entry.id, stars);
+        else finishedKeys.add(key);
+      }
+      if (cancelled || projectIdRef.current !== pid) return;
+      if (updates.size > 0) {
+        const latest = difficultySetRef.current;
+        if (latest) {
+          let changed = false;
+          const entries = latest.entries.map((entry) => {
+            const computed = updates.get(entry.id);
+            if (computed === undefined) return entry;
+            if (typeof entry.stars === 'number' && Number.isFinite(entry.stars)) return entry;
+            changed = true;
+            return { ...entry, stars: computed };
+          });
+          if (changed) {
+            const nextSet = { ...latest, entries };
+            difficultySetRef.current = nextSet;
+            setDifficultySetState(nextSet);
+          }
+        }
+      }
+      for (const entryId of updates.keys()) {
+        finishedKeys.add(`${pid}:${entryId}`);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      for (const key of inFlightKeys) {
+        if (!finishedKeys.has(key)) attempted.delete(key);
+      }
+    };
+  }, [openMenu, difficultySet, assetStore]);
   const timingHitObjects = useMemo(
     () =>
       derived.objects.map((d) => ({
@@ -3641,6 +3809,7 @@ export default function EditorView() {
           const localFolderPath = typeof msg.localFolderPath === 'string' ? msg.localFolderPath : undefined;
           const localSourceFolder = typeof msg.localSourceFolder === 'string' ? msg.localSourceFolder : undefined;
           const sourceGeneration = typeof msg.sourceGeneration === 'number' ? msg.sourceGeneration : undefined;
+          const difficultyStars = sanitizeDifficultyStarsMap(msg.difficultyStars);
           void (async () => {
             try {
               const res = await fetch(fileUrl);
@@ -3652,11 +3821,12 @@ export default function EditorView() {
               } else if (filename.toLowerCase().endsWith('.osu')) {
                 await desktopImportOsuRef.current(file);
               } else {
-                const oszOptions = (preferredDifficulty || localFolderPath || localSourceFolder)
+                const oszOptions = (preferredDifficulty || localFolderPath || localSourceFolder || difficultyStars)
                   ? {
                       ...(preferredDifficulty ? { preferredDifficulty } : {}),
                       ...(localFolderPath ? { localFolderPath } : {}),
                       ...(localSourceFolder ? { localSourceFolder, sourceGeneration } : {}),
+                      ...(difficultyStars ? { difficultyStars } : {}),
                     }
                   : undefined;
                 await desktopImportOszRef.current(file, undefined, oszOptions);
@@ -4228,7 +4398,7 @@ export default function EditorView() {
     }
     if (id === 'difficulty.list') {
       // 谱面集难度（lazer 文件 → 切换难度：按模式分组、组内按难度排序、当前打勾不可点）。
-      const { currentId, groups } = difficultyMenuGroups(difficultySet, beatmap.data);
+      const { currentId, groups } = difficultyMenuGroups(difficultySet, beatmap.data, currentDifficultyStars);
       if (groups.length === 0) {
         return (
           <div className="px-3 py-2 text-[12px] text-zinc-600" data-testid="difficulty-list-empty">
@@ -4281,7 +4451,8 @@ export default function EditorView() {
                     data-current={isCurrent ? 'true' : undefined}
                     data-host-difficulty={isHostDiff ? 'true' : undefined}
                   >
-                    <span className="w-3 text-[#ff66ab]">{isCurrent ? '✓' : ''}</span>
+                    <span className="w-3 shrink-0 text-[#ff66ab]">{isCurrent ? '✓' : ''}</span>
+                    <DifficultyStarPill stars={e.stars ?? null} size="menu" />
                     <span className="flex-1 truncate">{difficultyDisplayName(e.version)}</span>
                     {isHostDiff && (
                       <span className="shrink-0 rounded bg-[#ff66ab]/20 px-1.5 py-0.5 text-[10px] font-medium text-[#ff99c7]">
@@ -4423,6 +4594,10 @@ export default function EditorView() {
       title={beatmap.data.metadata.title} artist={beatmap.data.metadata.artist}
       creator={beatmap.data.metadata.creator}
       difficulty={difficultyDisplayName(beatmap.data.metadata.version)}
+      difficultyStars={currentDifficultyStars}
+      difficultyStats={hasContent ? beatmap.data.difficulty : null}
+      onOpenSongSetup={() => setSongSetupDialog({ open: true, mode: 'edit', tab: 'difficulty' })}
+      songSetupDisabledReason={menuItemDisabledReason('file.song-setup', menuState)}
       difficultyRef={difficultyTriggerRef} difficultyOpen={openMenu === 'difficulty'}
       difficultyHotkey={formatBindings(shortcutManager.getBindings('open-difficulty'))}
       onDifficulty={() => { if (difficultyTriggerRef.current) menuBarRef.current?.toggle('difficulty', difficultyTriggerRef.current); }}
@@ -5611,6 +5786,7 @@ export default function EditorView() {
       <SongSetupDialog
         open={songSetupDialog.open}
         mode={songSetupDialog.mode}
+        initialTab={songSetupDialog.tab}
         beatmap={beatmap.data}
         currentTimeMs={player.clock.currentTime}
         imageChoices={songSetupImageChoices}

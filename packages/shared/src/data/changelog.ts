@@ -3,6 +3,24 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "editor-difficulty-stars-and-four-dimensions",
+    "title": "编辑器难度切换新增星数胶囊与按星级排序，顶部新增谱面四维快捷入口",
+    "items": [
+      "编辑器顶部难度按钮与难度切换列表新增 osu! 色谱星数胶囊，优先复用本地谱面库与在线元数据，缺失时自动本地计算星级，并在编辑谱面几何或难度参数后自动刷新。",
+      "同模式下的难度切换列表改为优先按星级从低到高排序（无星级时回退按物件数排序），与首页浏览体验保持一致。",
+      "编辑器顶部曲名左侧新增 2×2 紧凑谱面四维（CS / AR / OD / HP）展示，点击可直达「谱面设置 → 难度」页调整参数，窄屏时自动隐藏以保护曲名与难度按钮。"
+    ],
+    "date": "2027-01-01",
+    "time": "21:55:00",
+    "timeSource": "record",
+    "kind": "feature",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "sitewide-apple-card-visual-refresh",
     "title": "全站页面与导航浮层完成视觉焕新，统一卡片质感与磨砂玻璃层级",
     "items": [

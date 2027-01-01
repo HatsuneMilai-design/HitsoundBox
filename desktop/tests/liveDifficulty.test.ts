@@ -45,14 +45,14 @@ describe('live multi-difficulty helpers & session viewing (desktop)', () => {
       sanitizeLiveDifficultySet({
         currentId: 'd1',
         entries: [
-          { id: 'd1', version: 'Hard', filename: 'h.osu', mode: 0, objectCount: 10 },
-          { id: 'd2', version: 'Insane', filename: 'i.osu', mode: 0, objectCount: 25 },
+          { id: 'd1', version: 'Hard', filename: 'h.osu', mode: 0, objectCount: 10, stars: 3.45 },
+          { id: 'd2', version: 'Insane', filename: 'i.osu', mode: 0, objectCount: 25, stars: -1 },
         ],
       }),
     ).toEqual({
       currentId: 'd1',
       entries: [
-        { id: 'd1', version: 'Hard', filename: 'h.osu', mode: 0, objectCount: 10 },
+        { id: 'd1', version: 'Hard', filename: 'h.osu', mode: 0, objectCount: 10, stars: 3.45 },
         { id: 'd2', version: 'Insane', filename: 'i.osu', mode: 0, objectCount: 25 },
       ],
     });

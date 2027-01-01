@@ -22,6 +22,7 @@ import {
   type DifficultySet,
   type StoredDifficulty,
 } from './beatmap/difficultySet';
+import { calculateEditorBeatmapStars } from './beatmap/starRating';
 import {
   applySharedMetadataPatch,
   buildBeatmapFromSongSetup,
@@ -2082,6 +2083,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
         batch.check();
       }
 
+      const createdStars = calculateEditorBeatmapStars(createdBeatmap);
       const updatedEntries: DifficultyEntry[] = [
         ...ensuredSet.entries.map((entry) =>
           sharedMetaChanged && entry.mode === 0
@@ -2093,6 +2095,7 @@ export function useProjectOps(deps: ProjectOpsDeps) {
           version: createdBeatmap.metadata.version,
           mode: 0,
           objectCount: createdBeatmap.hitObjects.length,
+          ...(createdStars !== null ? { stars: createdStars } : {}),
           filename: osuExportFilename(createdBeatmap.metadata),
         },
       ];

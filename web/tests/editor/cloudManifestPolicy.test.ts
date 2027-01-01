@@ -78,6 +78,40 @@ describe('云端清单资源预算', () => {
     expect(() => validateCloudManifest(m)).toThrow();
   });
 
+  it('校验 difficultySet 条目的可选 stars 字段', () => {
+    const m = manifest();
+    expect(() =>
+      validateCloudManifest({
+        ...m,
+        project: {
+          ...m.project,
+          difficultySet: {
+            ...m.project.difficultySet,
+            entries: [
+              { ...m.project.difficultySet.entries[0], stars: 4.5 },
+              { ...m.project.difficultySet.entries[1], stars: null },
+            ],
+          },
+        },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validateCloudManifest({
+        ...m,
+        project: {
+          ...m.project,
+          difficultySet: {
+            ...m.project.difficultySet,
+            entries: [
+              { ...m.project.difficultySet.entries[0], stars: '4.5' },
+              m.project.difficultySet.entries[1],
+            ],
+          },
+        },
+      }),
+    ).toThrow();
+  });
+
   it('每次重复引用都计JSON展开费用，同时计算主清单', () => {
     const m = manifest();
     m.project.difficultySet.entries.push({ ...m.project.difficultySet.entries[1], id: 'third' });

@@ -13,6 +13,7 @@
 
 import { Inflate, strFromU8 } from 'fflate';
 import type { DifficultyEntry, DifficultySet, StoredDifficulty } from '../beatmap/difficultySet';
+import { calculateOsuStandardStars, lookupDifficultyStars } from '../beatmap/starRating';
 import type { EditorBeatmapData } from '../beatmap/types';
 import { parseSampleFileKey } from '../hitsound/beatmapSamples';
 import { baseName, embeddedSampleSlotKey, sampleArchivePath, samplePathKey } from './fileNames';
@@ -396,6 +397,7 @@ export interface OszSiblingDifficulty {
 export interface ImportOszOptions {
   /** 指定难度条目名（缺省 = 第一个可选难度）。 */
   difficultyEntry?: string;
+  difficultyStars?: Record<string, number>;
 }
 
 /** 同查找键多文件时的扩展名优先级（越小越优先）。 */
@@ -488,7 +490,17 @@ export async function importOsz(archive: OszArchive, options: ImportOszOptions =
     const id = `d${entries.length + 1}`;
     if (d === chosen) {
       currentId = id;
-      entries.push({ id, version: data.metadata.version, mode: 0, objectCount: data.hitObjects.length, filename: d.entryName });
+      const chosenStars =
+        lookupDifficultyStars(options.difficultyStars, d.entryName) ??
+        calculateOsuStandardStars(strFromU8(archive.entries[d.entryName]));
+      entries.push({
+        id,
+        version: data.metadata.version,
+        mode: 0,
+        objectCount: data.hitObjects.length,
+        ...(chosenStars !== null ? { stars: chosenStars } : {}),
+        filename: d.entryName,
+      });
       continue;
     }
     const text = strFromU8(archive.entries[d.entryName]);
@@ -506,7 +518,15 @@ export async function importOsz(archive: OszArchive, options: ImportOszOptions =
       extraBackgrounds.push({ filename: ownBackground, bytes: archive.entries[ownBackground] });
     }
     if (!d.selectable) {
-      entries.push({ id, version: d.version, mode: d.mode, objectCount: probe.objectCount, filename: d.entryName });
+      const siblingStars = lookupDifficultyStars(options.difficultyStars, d.entryName);
+      entries.push({
+        id,
+        version: d.version,
+        mode: d.mode,
+        objectCount: probe.objectCount,
+        ...(siblingStars !== null ? { stars: siblingStars } : {}),
+        filename: d.entryName,
+      });
       siblings.push({ id, stored: { kind: 'raw', text } });
       continue;
     }
@@ -522,7 +542,16 @@ export async function importOsz(archive: OszArchive, options: ImportOszOptions =
     if (ownBackground) sd.events.background = ownBackground;
     resolveSampleReferences(sd, d.entryName);
     sd.sampleFiles = structuredClone(sampleFiles);
-    entries.push({ id, version: sd.metadata.version, mode: 0, objectCount: sd.hitObjects.length, filename: d.entryName });
+    const siblingStars =
+      lookupDifficultyStars(options.difficultyStars, d.entryName) ?? calculateOsuStandardStars(text);
+    entries.push({
+      id,
+      version: sd.metadata.version,
+      mode: 0,
+      objectCount: sd.hitObjects.length,
+      ...(siblingStars !== null ? { stars: siblingStars } : {}),
+      filename: d.entryName,
+    });
     siblings.push({ id, stored: { kind: 'beatmap', beatmap: sd, formatVersion: sibling.formatVersion, sampleMap: {} } });
   }
 

@@ -359,16 +359,17 @@ describe('importOsz：谱面集其余难度一并导入', () => {
     );
   }
 
-  it('difficultySet：按包内顺序编号 d1…，当前 = 选中的难度；名称 / 模式 / 物件数 / 包内文件名', async () => {
+  it('difficultySet：按包内顺序编号 d1…，当前 = 选中的难度；名称 / 模式 / 物件数 / 包内文件名 / 星数', async () => {
     const r = await importOsz(setArchive(), { difficultyEntry: 'b [Easy].osu' });
-    expect(r.difficultySet).toEqual({
-      currentId: 'd2',
-      entries: [
-        { id: 'd1', version: 'Hard', mode: 0, objectCount: 2, filename: 'a [Hard].osu' },
-        { id: 'd2', version: 'Easy', mode: 0, objectCount: 1, filename: 'b [Easy].osu' },
-        { id: 'd3', version: 'Taiko', mode: 1, objectCount: 3, filename: 'c [Taiko].osu' },
-      ],
-    });
+    expect(r.difficultySet.currentId).toBe('d2');
+    expect(r.difficultySet.entries).toMatchObject([
+      { id: 'd1', version: 'Hard', mode: 0, objectCount: 2, filename: 'a [Hard].osu' },
+      { id: 'd2', version: 'Easy', mode: 0, objectCount: 1, filename: 'b [Easy].osu' },
+      { id: 'd3', version: 'Taiko', mode: 1, objectCount: 3, filename: 'c [Taiko].osu' },
+    ]);
+    expect(r.difficultySet.entries[0].stars).toBeGreaterThan(0);
+    expect(r.difficultySet.entries[1].stars).toBeGreaterThan(0);
+    expect(r.difficultySet.entries[2].stars).toBeUndefined();
   });
 
   it('其余 osu!standard 难度解析为谱面：音频 / 背景名同步到包内实际文件，谱面音效文件表与当前难度相同', async () => {
@@ -435,6 +436,29 @@ describe('importOsz：谱面集其余难度一并导入', () => {
     expect(r.siblings).toEqual([]);
     expect(r.extraBackgrounds).toEqual([]);
     expect(r.report.excludedDifficulties).toEqual([]);
+  });
+
+  it('difficultyStars 优先复用外部星数，缺失时对 osu!standard 本地计算回退', async () => {
+    const archive = unzipOsz(
+      makeOsz({
+        'a [Hard].osu': osuText({ version: 'Hard' }),
+        'b [Easy].osu': osuText({ version: 'Easy' }),
+        'c [Taiko].osu': osuText({ version: 'Taiko', mode: 1 }),
+        'song.mp3': bytes('A'),
+      }),
+    );
+    const r = await importOsz(archive, {
+      difficultyEntry: 'a [Hard].osu',
+      difficultyStars: {
+        'a [hard].osu': 4.32,
+        'c [taiko].osu': 3.77,
+      },
+    });
+    const byVersion = new Map(r.difficultySet.entries.map((e) => [e.version, e.stars]));
+    expect(byVersion.get('Hard')).toBe(4.32);
+    expect(byVersion.get('Taiko')).toBe(3.77);
+    expect(typeof byVersion.get('Easy')).toBe('number');
+    expect(byVersion.get('Easy')).toBeGreaterThan(0);
   });
 });
 

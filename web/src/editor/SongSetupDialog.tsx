@@ -44,6 +44,7 @@ import './SongSetupDialog.css';
 export interface SongSetupDialogProps {
   open: boolean;
   mode: SongSetupMode;
+  initialTab?: SongSetupTabId;
   beatmap: EditorBeatmapData;
   currentTimeMs: number;
   imageChoices: readonly string[];
@@ -120,12 +121,12 @@ export function SongSetupDialog(props: SongSetupDialogProps) {
   const [highlightedField, setHighlightedField] = useState<SongSetupErrorField | null>(null);
   const [jumpNonce, setJumpNonce] = useState(0);
 
-  const sessionKey = `${props.open ? '1' : '0'}:${props.mode}:${props.beatmap.metadata.version}`;
+  const sessionKey = `${props.open ? '1' : '0'}:${props.mode}:${props.initialTab ?? ''}:${props.beatmap.metadata.version}`;
   const [prevKey, setPrevKey] = useState(sessionKey);
   if (prevKey !== sessionKey) {
     setPrevKey(sessionKey);
     if (props.open) {
-      setTab(props.mode === 'create' ? 'metadata' : 'general');
+      setTab(props.initialTab ?? (props.mode === 'create' ? 'metadata' : 'general'));
       setCreateMode('empty');
       setDraft(draftFromBeatmap(props.beatmap, props.mode));
       setBusy(false);

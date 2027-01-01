@@ -2,9 +2,39 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 342,
+  "publicEntries": 343,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "editor-difficulty-stars-and-four-dimensions",
+      "sources": [
+        "packages/shared/src/editor/beatmap/difficultySet.ts",
+        "packages/shared/src/editor/beatmap/starRating.ts",
+        "packages/shared/src/editor/cloud/cloudManifestPolicy.ts",
+        "packages/shared/src/editor/import/oszImport.ts",
+        "packages/shared/src/editor/live/protocol.ts",
+        "packages/shared/src/editor/oszWorker.ts",
+        "packages/shared/src/editor/ui/DifficultyStarPill.tsx",
+        "packages/shared/src/editor/ui/EditorModeBar.tsx",
+        "desktop/src/desktop/LocalBeatmapLibraryPage.tsx",
+        "desktop/src/desktop/desktopTheme.css",
+        "desktop/src/editor/EditorView.tsx",
+        "desktop/src/editor/SongSetupDialog.tsx",
+        "desktop/src/editor/oszArchive.ts",
+        "desktop/src/editor/ui/chrome.css",
+        "desktop/src/editor/useImportExport.ts",
+        "desktop/src/editor/useProjectOps.ts",
+        "web/src/editor/EditorView.tsx",
+        "web/src/editor/SongSetupDialog.tsx",
+        "web/src/editor/oszArchive.ts",
+        "web/src/editor/ui/chrome.css",
+        "web/src/editor/useImportExport.ts",
+        "web/src/editor/useProjectOps.ts"
+      ],
+      "basis": "Added osu!-style star rating pills to the editor difficulty trigger and dropdown list across desktop and web with star-ascending sorting, local osu-standard-stable fallback calculation, debounced rating refresh on relevant edits, and a compact 2x2 CS/AR/OD/HP header display that opens Song Setup directly on the Difficulty tab.",
+      "evidence": "编辑器难度切换新增星数胶囊与按星级排序，顶部新增谱面四维快捷入口",
+      "sourceTimestamp": "2027-01-01T13:55:00.000Z"
+    },
     {
       "id": "sitewide-apple-card-visual-refresh",
       "sources": [

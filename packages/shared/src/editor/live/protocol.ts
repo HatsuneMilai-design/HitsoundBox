@@ -1,7 +1,7 @@
 import { collectLibraryEntryKeys, MAX_COMPOSITE_SAMPLE_LAYERS } from '../hitsound/compositeSamples';
 // 协同直播房间共享协议（前端编辑器 + Cloudflare Worker / LiveRoomDO 共用，零 DOM 与环境依赖）。
 
-import type { DifficultyEntry, DifficultySet } from '../beatmap/difficultySet';
+import { normalizeDifficultyStars, type DifficultyEntry, type DifficultySet } from '../beatmap/difficultySet';
 import type {
   BeatmapMetadata,
   BeatmapSampleSource,
@@ -1079,12 +1079,14 @@ export function sanitizeLiveDifficultySet(raw: unknown): DifficultySet | null {
     if (typeof e.mode !== 'number' || !Number.isInteger(e.mode) || e.mode < 0 || e.mode > 3) continue;
     if (typeof e.objectCount !== 'number' || !Number.isFinite(e.objectCount) || e.objectCount < 0) continue;
     const filename = typeof e.filename === 'string' && e.filename.length <= 260 ? e.filename : '';
+    const stars = normalizeDifficultyStars(e.stars);
     seen.add(e.id);
     entries.push({
       id: e.id,
       version: e.version,
       mode: e.mode,
       objectCount: Math.trunc(e.objectCount),
+      ...(stars !== null ? { stars } : {}),
       filename,
     });
   }

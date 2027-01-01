@@ -87,6 +87,7 @@ function references(value: unknown): Ref[] {
     current = set.currentId;
     for (const e of set.entries) {
       if (!object(e) || typeof e.id !== 'string' || ids.has(e.id) || typeof e.filename !== 'string' || typeof e.version !== 'string' || !Number.isFinite(e.mode) || !Number.isFinite(e.objectCount)) invalid();
+      if (e.stars !== undefined && e.stars !== null && (typeof e.stars !== 'number' || !Number.isFinite(e.stars))) invalid();
       ids.add(e.id);
     }
     if (!ids.has(current)) invalid();

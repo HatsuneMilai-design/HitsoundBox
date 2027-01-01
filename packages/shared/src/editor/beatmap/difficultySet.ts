@@ -17,6 +17,7 @@ export interface DifficultyEntry {
   mode: number;
   /** 物件数（组内排序，近似星级）。 */
   objectCount: number;
+  stars?: number | null;
   /** .osz 包内原文件名（非 osu!standard 难度导出时用原名写回）。 */
   filename: string;
   /** 仅在源目录导入或写入成功后记录，不能从元数据推断覆盖授权。 */
@@ -53,6 +54,97 @@ export function bindWrittenSourceNames(
   return changed ? { ...set, entries } : set;
 }
 
+export function normalizeDifficultyStars(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1000) {
+    return null;
+  }
+  return value;
+}
+
+export function sanitizeDifficultyStarsMap(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = Object.create(null);
+  let count = 0;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const normalizedKey = key.trim().toLowerCase();
+    if (!normalizedKey || normalizedKey === '__proto__' || normalizedKey === 'constructor' || normalizedKey === 'prototype') {
+      continue;
+    }
+    const stars = normalizeDifficultyStars(value);
+    if (stars === null) continue;
+    out[normalizedKey] = stars;
+    count++;
+    if (count >= 500) break;
+  }
+  return count > 0 ? out : undefined;
+}
+
+export function lookupDifficultyStars(
+  starsByKey: Readonly<Record<string, number>> | undefined,
+  entryName: string,
+): number | null {
+  if (!starsByKey || !entryName) return null;
+  const full = entryName.trim().toLowerCase();
+  const normalized = full.replaceAll('\\', '/');
+  const direct = Object.hasOwn(starsByKey, full)
+    ? starsByKey[full]
+    : Object.hasOwn(starsByKey, normalized)
+      ? starsByKey[normalized]
+      : undefined;
+  const normalizedDirect = normalizeDifficultyStars(direct);
+  if (normalizedDirect !== null) return normalizedDirect;
+  const base = normalized.split('/').pop();
+  if (base && Object.hasOwn(starsByKey, base)) {
+    return normalizeDifficultyStars(starsByKey[base]);
+  }
+  return null;
+}
+
+export function computeDifficultyRatingSignature(data: EditorBeatmapData): string {
+  const d = data.difficulty;
+  let h = 2166136261;
+  const mix = (n: number) => {
+    const v = Number.isFinite(n) ? Math.round(n * 1000) : 0;
+    h ^= v | 0;
+    h = Math.imul(h, 16777619);
+  };
+  mix(data.hitObjects.length);
+  mix(d.cs);
+  mix(d.od);
+  mix(d.ar);
+  mix(d.hp);
+  mix(d.sliderMultiplier);
+  mix(d.sliderTickRate);
+  mix(data.timingPoints.length);
+  for (const tp of data.timingPoints) {
+    mix(tp.time);
+    mix(tp.beatLength);
+    mix(tp.uninherited ? 1 : 0);
+  }
+  for (const obj of data.hitObjects) {
+    mix(obj.time);
+    mix(obj.x);
+    mix(obj.y);
+    if (obj.kind === 'circle') {
+      mix(1);
+    } else if (obj.kind === 'slider') {
+      mix(2);
+      mix(obj.spanCount);
+      mix(obj.pixelLength ?? -1);
+      mix(obj.curvePoints.length);
+      for (const pt of obj.curvePoints) {
+        mix(pt.x);
+        mix(pt.y);
+        mix(pt.type ? pt.type.charCodeAt(0) : 0);
+      }
+    } else {
+      mix(3);
+      mix(obj.endTime);
+    }
+  }
+  return `${data.hitObjects.length}:${(h >>> 0).toString(36)}`;
+}
+
 /** 其余难度的存档（IndexedDB difficulties store 的值）。 */
 export type StoredDifficulty =
   | { kind: 'beatmap'; beatmap: EditorBeatmapData; formatVersion: number; sampleMap: Record<string, string> }
@@ -71,12 +163,18 @@ export function orderedDifficultyGroups(entries: readonly DifficultyEntry[]): Di
     if (group) group.push(e);
     else byMode.set(e.mode, [e]);
   }
+  const hasStars = (entry: DifficultyEntry): entry is DifficultyEntry & { stars: number } =>
+    typeof entry.stars === 'number' && Number.isFinite(entry.stars);
   return [...byMode.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, group]) =>
-      [...group].sort(
-        (a, b) => a.objectCount - b.objectCount || a.version.localeCompare(b.version) || a.id.localeCompare(b.id),
-      ),
+      [...group].sort((a, b) => {
+        const aRated = hasStars(a);
+        const bRated = hasStars(b);
+        if (aRated !== bRated) return aRated ? -1 : 1;
+        if (aRated && bRated && a.stars !== b.stars) return a.stars - b.stars;
+        return a.objectCount - b.objectCount || a.version.localeCompare(b.version) || a.id.localeCompare(b.id);
+      }),
     );
 }
 
@@ -88,15 +186,33 @@ export function difficultySwitchDisabledReason(entry: DifficultyEntry, currentId
 }
 
 /** 保存时同步当前难度的名称 / 物件数（无变化返回原对象）。 */
-export function refreshCurrentEntry(set: DifficultySet, data: EditorBeatmapData): DifficultySet {
+export function refreshCurrentEntry(
+  set: DifficultySet,
+  data: EditorBeatmapData,
+  currentStars?: number | null,
+): DifficultySet {
   const idx = set.entries.findIndex((e) => e.id === set.currentId);
   if (idx < 0) return set;
   const cur = set.entries[idx];
   const version = data.metadata.version;
   const objectCount = data.hitObjects.length;
-  if (cur.version === version && cur.objectCount === objectCount) return set;
+  const hasExistingStars = cur.stars !== undefined;
+  const nextStars =
+    currentStars === undefined
+      ? cur.stars
+      : currentStars === null
+        ? undefined
+        : normalizeDifficultyStars(currentStars) ?? undefined;
+  const starsChanged = nextStars !== cur.stars && (nextStars !== undefined || hasExistingStars);
+  if (cur.version === version && cur.objectCount === objectCount && !starsChanged) return set;
   const entries = [...set.entries];
-  entries[idx] = { ...cur, version, objectCount };
+  if (nextStars === undefined) {
+    const updated = { ...cur, version, objectCount };
+    delete updated.stars;
+    entries[idx] = updated;
+  } else {
+    entries[idx] = { ...cur, version, objectCount, stars: nextStars };
+  }
   return { ...set, entries };
 }
 
@@ -121,14 +237,28 @@ const SOLO_ID = 'current';
 export function difficultyMenuGroups(
   set: DifficultySet | null,
   current: EditorBeatmapData,
+  currentStars?: number | null,
 ): { currentId: string; groups: DifficultyEntry[][] } {
-  if (set) return { currentId: set.currentId, groups: orderedDifficultyGroups(refreshCurrentEntry(set, current).entries) };
+  if (set) {
+    const existing = set.entries.find((e) => e.id === set.currentId);
+    const shouldOverride =
+      typeof currentStars === 'number' &&
+      Number.isFinite(currentStars) &&
+      !(typeof existing?.stars === 'number' && Number.isFinite(existing.stars));
+    return {
+      currentId: set.currentId,
+      groups: orderedDifficultyGroups(
+        refreshCurrentEntry(set, current, shouldOverride ? currentStars : undefined).entries,
+      ),
+    };
+  }
   if (current.hitObjects.length === 0 && current.timingPoints.length === 0) return { currentId: SOLO_ID, groups: [] };
   const solo: DifficultyEntry = {
     id: SOLO_ID,
     version: current.metadata.version,
     mode: 0,
     objectCount: current.hitObjects.length,
+    stars: typeof currentStars === 'number' && Number.isFinite(currentStars) ? currentStars : null,
     filename: '',
   };
   return { currentId: SOLO_ID, groups: [[solo]] };

@@ -117,6 +117,7 @@ export interface MirrorOriginInfo {
 export interface OszImportOptions {
   /** 优先直接打开的压缩包内 .osu 文件名（忽略大小写），匹配时跳过多难度选择弹窗。 */
   preferredDifficulty?: string;
+  difficultyStars?: Record<string, number>;
 }
 
 export interface OszDifficultyDialog {
@@ -468,12 +469,12 @@ export function useImportExport(deps: ImportExportDeps) {
         ? context.setId
         : null;
     const linkedDifficulty = context?.beatmapId ? openable.find((d) => d.beatmapId === context.beatmapId) : null;
-    if (linkedDifficulty) return runImportOsz(archive, linkedDifficulty.entryName, isCurrent, mirrorSetId, signal);
+    if (linkedDifficulty) return runImportOsz(archive, linkedDifficulty.entryName, isCurrent, mirrorSetId, options, signal);
     const preferredName = options?.preferredDifficulty?.trim().toLowerCase();
     const preferredDifficulty = preferredName
       ? openable.find((d) => d.entryName.toLowerCase() === preferredName || d.entryName.split('/').pop()?.toLowerCase() === preferredName)
       : null;
-    if (preferredDifficulty) return runImportOsz(archive, preferredDifficulty.entryName, isCurrent, mirrorSetId, signal);
+    if (preferredDifficulty) return runImportOsz(archive, preferredDifficulty.entryName, isCurrent, mirrorSetId, options, signal);
     // 只有一个能打开的难度（其余是其他模式）就直接打开，不弹选择框。
     if (openable.length > 1) {
       return new Promise((resolve) => {
@@ -494,11 +495,11 @@ export function useImportExport(deps: ImportExportDeps) {
           if (done || selected) return;
           selected = true;
           setDifficultyDialog(null);
-          void runImportOsz(archive, entry, () => !done && isCurrent(), mirrorSetId, signal).then(finish);
+          void runImportOsz(archive, entry, () => !done && isCurrent(), mirrorSetId, options, signal).then(finish);
         } });
       });
     }
-    return runImportOsz(archive, openable[0].entryName, isCurrent, mirrorSetId, signal);
+    return runImportOsz(archive, openable[0].entryName, isCurrent, mirrorSetId, options, signal);
   };
 
   /** 执行 .osz 导入：独立准备资产/解码，仍属于原文件时才提交本机记录并同步安装。 */
@@ -507,6 +508,7 @@ export function useImportExport(deps: ImportExportDeps) {
     difficultyEntry: string,
     ownsRequest: () => boolean = () => alive.current,
     mirrorSetId: number | null = null,
+    options?: OszImportOptions,
     signal?: AbortSignal,
   ): Promise<BeatmapLinkImportResult> => {
     if (!ownsRequest() || ((history.dirty || deps.isMidiDirty?.()) && !await confirmReplacement('当前有未保存的改动，导入将丢弃这些改动。继续导入？', ownsRequest))) return 'cancelled';
@@ -521,7 +523,12 @@ export function useImportExport(deps: ImportExportDeps) {
         const parsing = new AbortController();
         unpackController.current = parsing;
         try {
-          result = await parseOszArchive(archive, difficultyEntry, signal ? AbortSignal.any([signal, parsing.signal]) : parsing.signal);
+          result = await parseOszArchive(
+            archive,
+            difficultyEntry,
+            signal ? AbortSignal.any([signal, parsing.signal]) : parsing.signal,
+            options?.difficultyStars,
+          );
         } finally {
           if (unpackController.current === parsing) unpackController.current = null;
         }

@@ -198,7 +198,7 @@ interface BeatmapSetCardItemProps {
   onToggleExpand: (setKey: string) => void;
   onSelectSetAndToggle: (group: BeatmapSetGroup) => void;
   onSelectDiff: (setKey: string, diff: LocalBeatmapDifficulty) => void;
-  onOpenInEditor: (diff: LocalBeatmapDifficulty) => void;
+  onOpenInEditor: (diff: LocalBeatmapDifficulty, group?: BeatmapSetGroup) => void;
   onToggleAudio: (audioPath: string) => void;
 }
 
@@ -349,7 +349,7 @@ function ExpandedDifficultyRows({ group, context, refreshStale, firstY, lastY, f
             type="button"
             className={`hsb-bml-diff-row ${isDiffSelected ? 'is-selected' : ''}`}
             onClick={() => onSelectDiff(group.setKey, d)}
-            onDoubleClick={() => onOpenInEditor(d)}
+            onDoubleClick={() => onOpenInEditor(d, group)}
           >
             <span
               className="hsb-bml-star-pill"
@@ -1137,13 +1137,62 @@ export function LocalBeatmapLibraryPage() {
   const openingInFlightRef = useRef(false);
 
   const handleOpenInEditor = useCallback(
-    async (diff: LocalBeatmapDifficulty) => {
+    async (diff: LocalBeatmapDifficulty, group?: BeatmapSetGroup) => {
       if (openingInFlightRef.current) return;
       openingInFlightRef.current = true;
       stopPreviewAudio();
       setOpeningPath(diff.path);
       try {
-        const payload = await openLocalBeatmapInEditor(diff.path);
+        const starsPromise = (async (): Promise<Record<string, number> | undefined> => {
+          const starsByKey: Record<string, number> = {};
+          const recordStar = (row: LocalBeatmapDifficulty) => {
+            if (typeof row.stars !== 'number' || !Number.isFinite(row.stars) || row.stars < 0) return;
+            const base = row.path.replaceAll('\\', '/').split('/').pop()?.trim().toLowerCase();
+            if (base) starsByKey[base] = row.stars;
+          };
+          recordStar(diff);
+          const targetGroup = group ?? (selectedGroup?.setKey === selectedSetKey ? selectedGroup : null);
+          if (context && targetGroup) {
+            const loadPages = async (query: {
+              expression: string;
+              modeFilter: number;
+              statusFilter: number;
+            }) => {
+              let offset = 0;
+              for (let pageIndex = 0; pageIndex < 8; pageIndex++) {
+                const page = await queryLocalBeatmapDifficultyPage(targetGroup, {
+                  ...context,
+                  ...query,
+                  offset,
+                  limit: DIFFICULTY_PAGE_SIZE,
+                });
+                if (page.error || page.revision !== context.revision || page.difficulties.length === 0) break;
+                for (const row of page.difficulties) recordStar(row);
+                offset = page.offset + page.difficulties.length;
+                if (offset >= page.totalDiffs) break;
+              }
+            };
+            try {
+              const isFiltered =
+                context.expression !== '' || context.modeFilter !== -1 || context.statusFilter !== 0;
+              if (isFiltered) {
+                await loadPages({ expression: '', modeFilter: -1, statusFilter: 0 });
+              }
+              await loadPages({
+                expression: context.expression,
+                modeFilter: context.modeFilter,
+                statusFilter: context.statusFilter,
+              });
+            } catch {
+              return Object.keys(starsByKey).length > 0 ? starsByKey : undefined;
+            }
+          }
+          return Object.keys(starsByKey).length > 0 ? starsByKey : undefined;
+        })();
+        const [payload, difficultyStars] = await Promise.all([
+          openLocalBeatmapInEditor(diff.path),
+          starsPromise,
+        ]);
         const openNow = () => {
           useStore.setState({ view: 'editor', modQueueOsuId: null, changelogTargetId: null });
           emitDesktopHostMessage({
@@ -1153,6 +1202,7 @@ export function LocalBeatmapLibraryPage() {
             ...(payload.preferredDifficulty ? { preferredDifficulty: payload.preferredDifficulty } : {}),
             ...(payload.localFolderPath ? { localFolderPath: payload.localFolderPath } : {}),
             ...(payload.localSourceFolder ? { localSourceFolder: payload.localSourceFolder, sourceGeneration: payload.sourceGeneration } : {}),
+            ...(difficultyStars ? { difficultyStars } : {}),
           });
           toast.success(`正在打开「${displayTitle(diff)} [${diff.version}]」`);
         };
@@ -1165,12 +1215,12 @@ export function LocalBeatmapLibraryPage() {
         setOpeningPath(null);
       }
     },
-    [stopPreviewAudio],
+    [context, selectedGroup, selectedSetKey, stopPreviewAudio],
   );
 
   const handleOpenInEditorSync = useCallback(
-    (diff: LocalBeatmapDifficulty) => {
-      void handleOpenInEditor(diff);
+    (diff: LocalBeatmapDifficulty, group?: BeatmapSetGroup) => {
+      void handleOpenInEditor(diff, group);
     },
     [handleOpenInEditor],
   );
@@ -1611,7 +1661,7 @@ export function LocalBeatmapLibraryPage() {
               type="button"
               className="hsb-bml-btn is-primary"
               disabled={!selectedDiff || openingPath !== null}
-              onClick={() => selectedDiff && void handleOpenInEditor(selectedDiff)}
+              onClick={() => selectedDiff && void handleOpenInEditor(selectedDiff, selectedGroup ?? undefined)}
             >
               {openingPath && selectedDiff && openingPath === selectedDiff.path ? (
                 <Loader2 size={15} className="animate-spin" />

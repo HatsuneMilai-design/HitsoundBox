@@ -100,3 +100,60 @@ describe('EditorModeBar mapper attribution', () => {
     expect(html).toContain('href="https://osu.ppy.sh/users/RyuK"');
   });
 });
+
+describe('EditorModeBar difficulty stats (2x2)', () => {
+  it('renders CS, AR, OD, HP in order with semantic colors and trimmed decimals', () => {
+    const html = renderModeBar({
+      difficultyStats: { cs: 4, ar: 9.5, od: 8.25, hp: Number.NaN },
+      onOpenSongSetup: () => {},
+    });
+    expect(html).toContain('<button type="button" class="editor-difficulty-stats is-clickable" data-testid="editor-difficulty-stats" aria-label="CS 4（圆圈大小） · AR 9.5（缩圈速度） · OD 8.25（判定严格度） · HP —（掉血速率） · 点击打开谱面设置"');
+    const csIdx = html.indexOf('is-cs');
+    const arIdx = html.indexOf('is-ar');
+    const odIdx = html.indexOf('is-od');
+    const hpIdx = html.indexOf('is-hp');
+    expect(csIdx).toBeGreaterThan(-1);
+    expect(arIdx).toBeGreaterThan(csIdx);
+    expect(odIdx).toBeGreaterThan(arIdx);
+    expect(hpIdx).toBeGreaterThan(odIdx);
+    expect(html).toContain('>CS</span><span class="editor-difficulty-stat-value">4</span>');
+    expect(html).toContain('>AR</span><span class="editor-difficulty-stat-value">9.5</span>');
+    expect(html).toContain('>OD</span><span class="editor-difficulty-stat-value">8.25</span>');
+    expect(html).toContain('>HP</span><span class="editor-difficulty-stat-value">—</span>');
+    expect(html).toContain('点击打开谱面设置');
+    expect(html.indexOf('data-testid="editor-difficulty-stats"')).toBeLessThan(
+      html.indexOf('class="editor-track-identity"'),
+    );
+  });
+
+  it('renders non-clickable div when disabled or handler omitted', () => {
+    const disabledHtml = renderModeBar({
+      difficultyStats: { cs: 4, ar: 9, od: 8, hp: 6 },
+      onOpenSongSetup: () => {},
+      songSetupDisabledReason: '正在观看他人直播，不能修改谱面设置',
+    });
+    expect(disabledHtml).toContain('<div class="editor-difficulty-stats" data-testid="editor-difficulty-stats"');
+    expect(disabledHtml).toContain('正在观看他人直播，不能修改谱面设置');
+    expect(disabledHtml).not.toContain('点击打开谱面设置');
+
+    const readOnlyHtml = renderModeBar({
+      difficultyStats: { cs: 4, ar: 9, od: 8, hp: 6 },
+    });
+    expect(readOnlyHtml).toContain('<div class="editor-difficulty-stats" data-testid="editor-difficulty-stats"');
+    expect(readOnlyHtml).not.toContain('is-clickable');
+  });
+
+  it('hides stats when hasContent is false or difficultyStats is null', () => {
+    expect(renderModeBar({ hasContent: false, difficultyStats: { cs: 4, ar: 9, od: 8, hp: 6 } })).not.toContain(
+      'data-testid="editor-difficulty-stats"',
+    );
+    expect(renderModeBar({ difficultyStats: null })).not.toContain('data-testid="editor-difficulty-stats"');
+  });
+
+  it('adds has-star-pill class only when trigger stars are rendered', () => {
+    expect(renderModeBar({ difficultyStars: 3.29 })).toContain('class="editor-current-difficulty has-star-pill"');
+    expect(renderModeBar({ difficultyStars: null })).toContain('class="editor-current-difficulty"');
+    expect(renderModeBar({ difficultyStars: null })).not.toContain('has-star-pill');
+    expect(renderModeBar({ hasContent: false, difficultyStars: 3.29 })).not.toContain('has-star-pill');
+  });
+});
