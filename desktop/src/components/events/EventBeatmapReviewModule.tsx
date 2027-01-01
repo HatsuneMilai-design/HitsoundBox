@@ -59,9 +59,8 @@ import {
   type EventReviewVote,
 } from '@/lib/eventPostsApi';
 import {
-  EVENT_FORM_BLOCK_META,
+  buildSubmissionAnswerItems,
   exportSubmissionsToCsv,
-  formatFormAnswerValue,
   getBeatmapBlock,
   isDisplayBlock,
   isInputBlock,
@@ -239,20 +238,6 @@ export default function EventBeatmapReviewModule({
     document.addEventListener('pointerdown', onDocPointerDown);
     return () => document.removeEventListener('pointerdown', onDocPointerDown);
   }, [activeCardId]);
-
-  const [isSingleCol, setIsSingleCol] = useState(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 1024px)').matches
-      : false,
-  );
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(max-width: 1024px)');
-    const onChange = (e: MediaQueryListEvent) => setIsSingleCol(e.matches);
-    mql.addEventListener('change', onChange);
-    return () => mql.removeEventListener('change', onChange);
-  }, []);
 
   const { config, viewer } = data;
   const hasCustomSchema = Boolean(config.formSchema);
@@ -653,31 +638,37 @@ export default function EventBeatmapReviewModule({
   };
 
   const renderFormAnswers = (sub: EventReviewSubmission) => {
-    if (!sub.formAnswers) return null;
-    const entries: { key: string; label: string; value: string }[] = [];
-    for (const block of inputBlocks) {
-      const raw = sub.formAnswers[block.id];
-      if (raw === undefined || raw === '' || (Array.isArray(raw) && raw.length === 0)) continue;
-      entries.push({
-        key: block.id,
-        label: block.title || EVENT_FORM_BLOCK_META[block.type].label,
-        value: formatFormAnswerValue(raw),
-      });
-    }
-    for (const [k, v] of Object.entries(sub.formAnswers)) {
-      if (entries.some((e) => e.key === k)) continue;
-      const formatted = formatFormAnswerValue(v);
-      if (formatted) entries.push({ key: k, label: k, value: formatted });
-    }
+    const entries = buildSubmissionAnswerItems(inputBlocks, sub);
     if (entries.length === 0) return null;
+    const inlineEntries = entries.filter((e) => !e.fullWidth);
+    const fullWidthEntries = entries.filter((e) => e.fullWidth);
+    const renderAnswerItem = (entry: (typeof entries)[number]) => (
+      <div key={entry.key} className={`ef-answer-item${entry.fullWidth ? ' is-full-width' : ''}`}>
+        <span className="ef-answer-label">{entry.label}</span>
+        {entry.copyable ? (
+          <div className="ef-answer-value-row">
+            <span className="ef-answer-value">{entry.value}</span>
+            <button
+              type="button"
+              className="ef-answer-copy-btn"
+              onClick={() => copyText(entry.value, `已复制 ${entry.label}：${entry.value}`)}
+              title={`复制${entry.label}`}
+              aria-label={`复制${entry.label}`}
+            >
+              <Copy className="h-3 w-3 text-[#FF66AB]" />
+            </button>
+          </div>
+        ) : (
+          <span className="ef-answer-value">{entry.value}</span>
+        )}
+      </div>
+    );
     return (
       <div className="ef-answers-grid">
-        {entries.map((entry) => (
-          <div key={entry.key} className="ef-answer-item">
-            <span className="ef-answer-label">{entry.label}</span>
-            <span className="ef-answer-value">{entry.value}</span>
-          </div>
-        ))}
+        {inlineEntries.length > 0 && (
+          <div className="ef-answers-meta">{inlineEntries.map(renderAnswerItem)}</div>
+        )}
+        {fullWidthEntries.map(renderAnswerItem)}
       </div>
     );
   };
@@ -1207,23 +1198,11 @@ export default function EventBeatmapReviewModule({
                     )}
                     <span>{isFormOnly ? '提交人：' : '投稿人：'}{sub.submitter.username}</span>
                     <span className="text-zinc-500">{formatRelTime(sub.createdAt)}</span>
-                    {sub.qqNumber && (
-                      <button
-                        type="button"
-                        className="ne-qq-pill"
-                        onClick={() => copyText(sub.qqNumber!, `已复制 QQ 号：${sub.qqNumber}`)}
-                        title="点击复制 QQ 号"
-                      >
-                        <span>QQ: {sub.qqNumber}</span>
-                        <Copy className="h-3 w-3 text-[#FF66AB]" />
-                      </button>
-                    )}
                   </div>
                 </div>
               </div>
 
               {renderFormAnswers(sub)}
-              {sub.note && <div className="ne-note-box">备注：{sub.note}</div>}
 
               <div className="ne-card-actions">
                 <div className="ne-action-group">
@@ -1448,17 +1427,6 @@ export default function EventBeatmapReviewModule({
             </article>
           );
         };
-
-        if (!isSingleCol && filteredSubmissions.length > 1) {
-          const leftCol = filteredSubmissions.filter((_, idx) => idx % 2 === 0);
-          const rightCol = filteredSubmissions.filter((_, idx) => idx % 2 === 1);
-          return (
-            <div className="ne-list">
-              <div className="ne-list-col">{leftCol.map(renderSubmissionCard)}</div>
-              <div className="ne-list-col">{rightCol.map(renderSubmissionCard)}</div>
-            </div>
-          );
-        }
 
         return <div className="ne-list">{filteredSubmissions.map(renderSubmissionCard)}</div>;
       })()}

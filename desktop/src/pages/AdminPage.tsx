@@ -109,14 +109,14 @@ function Dashboard() {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {cards.map(([label, value, Icon]) => (
-          <div key={label} className={adaptDevice ? "min-w-0 rounded-lg border border-[#28243c] bg-[#12111f] px-3 py-2.5" : "rounded-lg border border-[#28243c] bg-[#12111f] px-3 py-2.5"}>
-            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-400">
-              <Icon className="h-3 w-3 text-[#FF66AB]" />
+          <div key={label} className={adaptDevice ? "min-w-0 rounded-[16px] border border-[var(--hsb-border-subtle)] bg-[linear-gradient(180deg,#1c192e_0%,#161325_100%)] px-4 py-3.5 shadow-[var(--hsb-shadow-apple-card)]" : "rounded-[16px] border border-[var(--hsb-border-subtle)] bg-[linear-gradient(180deg,#1c192e_0%,#161325_100%)] px-4 py-3.5 shadow-[var(--hsb-shadow-apple-card)]"}>
+            <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--hsb-ink-2)]">
+              <Icon className="h-3.5 w-3.5 text-[#FF66AB]" strokeWidth={1.7} />
               {label}
             </div>
-            <div className="mt-1 text-lg font-bold tabular-nums text-zinc-100">
+            <div className="mt-1.5 font-[var(--hsb-font-display)] text-xl font-bold tabular-nums tracking-[-0.02em] text-[var(--hsb-ink-1)]">
               {value.toLocaleString()}
             </div>
           </div>
@@ -130,8 +130,8 @@ function Dashboard() {
             ['新音效库（14 天）', data.trends.libraries, '#7dd3fc'],
           ] as const
         ).map(([title, points, color]) => (
-          <div key={title} className={adaptDevice ? "min-w-0 rounded-lg border border-[#28243c] bg-[#12111f] p-3" : "rounded-lg border border-[#28243c] bg-[#12111f] p-3"}>
-            <div className="mb-1 text-[11px] font-semibold text-zinc-400">{title}</div>
+          <div key={title} className={adaptDevice ? "min-w-0 rounded-[18px] border border-[var(--hsb-border-subtle)] bg-[linear-gradient(180deg,#1c192e_0%,#161325_100%)] p-4 shadow-[var(--hsb-shadow-apple-card)]" : "rounded-[18px] border border-[var(--hsb-border-subtle)] bg-[linear-gradient(180deg,#1c192e_0%,#161325_100%)] p-4 shadow-[var(--hsb-shadow-apple-card)]"}>
+            <div className="mb-2 text-xs font-semibold text-[var(--hsb-ink-2)]">{title}</div>
             <SparkChart
               values={points.map((p) => p.count)}
               labels={points.map((p) => p.day)}
@@ -210,7 +210,7 @@ function UsersTab() {
               setPage(1);
             }}
             placeholder="搜索用户名 / osu! id…"
-            className="h-8 border-[#28243c] bg-[#0e0d18] pl-8 text-xs"
+            className="h-9 border-[var(--hsb-border-subtle)] bg-[var(--hsb-fill-1)] pl-8 text-xs text-[var(--hsb-ink-1)]"
           />
         </div>
         <AppSelect
@@ -219,7 +219,7 @@ function UsersTab() {
             setStatus(e.target.value);
             setPage(1);
           }}
-          className="h-8 rounded-md border border-[#28243c] bg-[#0e0d18] px-2 text-xs text-zinc-300"
+          className="h-9 rounded-[10px] border border-[var(--hsb-border-subtle)] bg-[var(--hsb-fill-1)] px-2.5 text-xs text-[var(--hsb-ink-1)]"
         >
           <option value="">全部状态</option>
           <option value="normal">正常</option>
@@ -229,10 +229,10 @@ function UsersTab() {
         </AppSelect>
       </div>
 
-      <div className="overflow-x-auto rounded-lg border border-[#28243c]">
+      <div className="overflow-x-auto rounded-[16px] border border-[var(--hsb-border-subtle)] bg-[linear-gradient(180deg,#1c192e_0%,#161325_100%)] shadow-[var(--hsb-shadow-apple-card)]">
         <table className="w-full text-left text-xs">
           <thead>
-            <tr className="border-b border-[#28243c] bg-[#0e0d18] text-xs font-medium text-zinc-400">
+            <tr className="border-b border-white/[0.07] bg-white/[0.025] text-xs font-medium text-[var(--hsb-ink-3)]">
               <th className="px-3 py-2">用户</th>
               <th className="px-3 py-2">osu! id</th>
               <th className="px-3 py-2">角色</th>
@@ -410,17 +410,17 @@ function LogsTab() {
   }
 
   return (
-    <div className="overflow-x-auto rounded-lg border border-[#28243c]">
-      <table className="w-full text-left text-xs">
-        <thead>
-          <tr className="border-b border-[#28243c] bg-[#0e0d18] text-xs font-medium text-zinc-400">
-            <th className="px-3 py-2">时间</th>
-            <th className="px-3 py-2">操作者</th>
-            <th className="px-3 py-2">动作</th>
-            <th className="px-3 py-2">目标</th>
-            <th className="px-3 py-2">详情</th>
-          </tr>
-        </thead>
+      <div className="overflow-x-auto rounded-[16px] border border-[var(--hsb-border-subtle)] bg-[linear-gradient(180deg,#1c192e_0%,#161325_100%)] shadow-[var(--hsb-shadow-apple-card)]">
+        <table className="w-full text-left text-xs">
+          <thead>
+            <tr className="border-b border-white/[0.07] bg-white/[0.025] text-xs font-medium text-[var(--hsb-ink-3)]">
+              <th className="px-3 py-2.5">时间</th>
+              <th className="px-3 py-2.5">操作者</th>
+              <th className="px-3 py-2.5">动作</th>
+              <th className="px-3 py-2.5">目标</th>
+              <th className="px-3 py-2.5">详情</th>
+            </tr>
+          </thead>
         <tbody>
           {logs.map((l) => (
             <tr key={l.id} className="border-b border-[#28243c]/60 text-zinc-300 hover:bg-[#181628]">
@@ -477,13 +477,12 @@ export default function AdminPage() {
   ];
 
   return (
-    <div className="admin-page flex h-dvh w-screen flex-col overflow-hidden bg-[#0f0e19] text-white">
+    <div className="admin-page flex h-dvh w-screen flex-col overflow-hidden bg-transparent text-[var(--hsb-ink-1)]">
       <TopBar />
-      {/* breadcrumb */}
-      <div className="shrink-0 border-b border-[#28243c] bg-[#0f0e19] text-[11px] text-zinc-500">
-        <div className="mx-auto flex w-[calc(100%-var(--hsb-page-gutter,48px))] max-w-[var(--hsb-page-max-width,1520px)] items-center gap-1 py-1.5">
-          <ShieldCheck className="h-3.5 w-3.5 text-[#FF66AB]" />
-          <span className="font-semibold text-zinc-300">管理后台</span>
+      <div className="shrink-0 border-b border-[var(--hsb-border-subtle)] bg-[rgb(16_14_28/68%)] text-[11px] text-[var(--hsb-ink-3)]">
+        <div className="mx-auto flex w-[calc(100%-var(--hsb-page-gutter,48px))] max-w-[var(--hsb-page-max-width,1520px)] items-center gap-1 py-2">
+          <ShieldCheck className="h-3.5 w-3.5 text-[#FF66AB]" strokeWidth={1.75} />
+          <span className="font-semibold text-[var(--hsb-ink-1)]">管理后台</span>
           <ChevronRight className="h-3 w-3" />
           <span>{nav.find((n) => n.key === tab)?.label ?? ''}</span>
         </div>
@@ -518,19 +517,19 @@ export default function AdminPage() {
       ) : (
         <div className={adaptDevice ? "mx-auto flex min-h-0 w-[calc(100%-var(--hsb-page-gutter,48px))] max-w-[var(--hsb-page-max-width,1520px)] flex-1 flex-col md:flex-row" : "mx-auto flex min-h-0 w-[calc(100%-var(--hsb-page-gutter,48px))] max-w-[var(--hsb-page-max-width,1520px)] flex-1"}>
           {/* left sub-nav */}
-          <nav aria-label="后台分页" data-testid="admin-navigation" className={adaptDevice ? "flex min-h-0 w-full shrink-0 gap-1 overflow-x-auto border-b border-[#28243c] bg-[#12111f] p-2 md:block md:w-44 md:space-y-0.5 md:overflow-y-auto md:border-b-0 md:border-x" : "w-44 shrink-0 space-y-0.5 border-x border-[#28243c] bg-[#12111f] p-2"}>
+          <nav aria-label="后台分页" data-testid="admin-navigation" className={adaptDevice ? "flex min-h-0 w-full shrink-0 gap-1 overflow-x-auto border-b border-[var(--hsb-border-subtle)] bg-[rgb(16_14_28/52%)] p-2.5 md:block md:w-48 md:space-y-0.5 md:overflow-y-auto md:border-b-0 md:border-x" : "w-48 shrink-0 space-y-0.5 border-x border-[var(--hsb-border-subtle)] bg-[rgb(16_14_28/52%)] p-2.5"}>
             {nav.map((n) => (
               <button
                 key={n.key}
                 onClick={() => setTab(n.key)}
                 aria-current={tab === n.key ? 'page' : undefined}
-                className={`${adaptDevice ? 'flex min-h-11 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-[0.98] md:min-h-0 md:w-full' : 'flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-xs transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-[0.98]'} ${
+                className={`${adaptDevice ? 'flex min-h-11 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-[10px] px-3 py-1.5 text-xs transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-[0.98] md:min-h-0 md:w-full' : 'flex w-full cursor-pointer items-center gap-2 rounded-[10px] px-3 py-1.5 text-xs transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-[0.98]'} ${
                   tab === n.key
-                    ? 'bg-[#FF66AB]/15 text-[#FF66AB]'
-                    : 'text-zinc-400 hover:bg-[#28243c] hover:text-white'
+                    ? 'border border-[rgb(255_102_171/26%)] bg-[linear-gradient(135deg,rgb(255_102_171/18%),rgb(169_113_255/10%))] font-semibold text-[var(--hsb-accent-text)] shadow-[inset_0_1px_0_rgb(255_180_213/18%)]'
+                    : 'border border-transparent text-[var(--hsb-ink-2)] hover:bg-[var(--hsb-fill-2)] hover:text-[var(--hsb-ink-1)]'
                 }`}
               >
-                <n.icon className="h-3.5 w-3.5" />
+                <n.icon className="h-3.5 w-3.5" strokeWidth={1.7} />
                 {n.label}
               </button>
             ))}

@@ -631,11 +631,11 @@ export function ClientSettingsPage() {
         <section className="hsb-settings-card hsb-settings-meta">
           <div>
             <span>客户端版本</span>
-            <strong>HitsoundBox v{bootstrap?.version ?? '1.0.0'}</strong>
+            <strong className="hsb-num">HitsoundBox v{bootstrap?.version ?? '1.0.0'}</strong>
           </div>
           <div>
             <span>界面版本</span>
-            <strong>
+            <strong className="hsb-num">
               {otaStatus?.usingOta && otaStatus.activeBundleVersion
                 ? `${otaStatus.activeBundleVersion}（热更新）`
                 : '内置随壳发布'}
@@ -643,7 +643,7 @@ export function ClientSettingsPage() {
           </div>
           <div>
             <span>本地服务</span>
-            <strong className="hsb-mono">
+            <strong className="hsb-mono hsb-num">
               {bootstrap
                 ? `${bootstrap.origin}${bootstrap.usedPreferredPort ? '' : '（回退端口）'}`
                 : '开发模式'}

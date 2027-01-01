@@ -3,6 +3,26 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "sitewide-apple-card-visual-refresh",
+    "title": "全站页面与导航浮层完成视觉焕新，统一卡片质感与磨砂玻璃层级",
+    "items": [
+      "桌面端下载页、活动与审图队列、个人主页与公开主页、设置页、本地谱面库与开源授权页全面升级为统一的圆角卡片层级、等宽数字排版与轻量化光学高光。",
+      "顶部导航栏、桌面端侧栏与标题栏、移动端底部导航，以及全局弹窗、下拉菜单、音量胶囊与下载托盘统一升级为更通透的磨砂玻璃浮层，并保持性能模式与减弱透明度/动态效果下的稳定降级。",
+      "编辑器继续保持高密度专业工作台布局，本地谱面库虚拟列表保持高性能实色渲染，确保日常浏览与编辑体验两不误。"
+    ],
+    "date": "2027-01-01",
+    "time": "13:35:00",
+    "timeSource": "record",
+    "kind": "improvement",
+    "areas": [
+      "桌面端",
+      "网页端",
+      "个人主页",
+      "活动",
+      "设置"
+    ]
+  },
+  {
     "id": "home-changelog-visual-refresh-and-workshop-removal",
     "title": "首页与更新日志页视觉焕新，看板娘默认关闭并下线音效工坊",
     "items": [

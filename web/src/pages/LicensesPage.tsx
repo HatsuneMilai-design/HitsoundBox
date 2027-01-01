@@ -423,9 +423,9 @@ export default function LicensesPage() {
 
             <div className="lic-hero-head">
               <div>
-                <p className="lic-eyebrow">OPEN SOURCE LICENSES &amp; THIRD-PARTY NOTICES</p>
+                <p className="lic-eyebrow hsb-card-eyebrow">OPEN SOURCE LICENSES &amp; THIRD-PARTY NOTICES</p>
                 <h1 className="lic-title">
-                  <Scale size={28} strokeWidth={1.9} className="lic-title-icon" aria-hidden="true" />
+                  <Scale size={26} strokeWidth={1.65} className="lic-title-icon" aria-hidden="true" />
                   <span>版权声明与第三方开源授权</span>
                 </h1>
                 <p className="lic-lead">
@@ -457,7 +457,7 @@ export default function LicensesPage() {
           </header>
 
           <section aria-labelledby="lic-scope-heading">
-            <SurfaceCard as="article" className="lic-scope-card">
+            <SurfaceCard as="article" variant="solid" className="lic-scope-card">
               <div className="lic-scope-top">
                 <h2 id="lic-scope-heading">本项目许可范围与非官方免责声明</h2>
                 <StatusBadge tone="accent">MIT License · Original Code &amp; Artwork</StatusBadge>
@@ -489,7 +489,7 @@ export default function LicensesPage() {
 
             <RevealGroup className="lic-category-stack">
               {CATEGORIES.map((category) => (
-                <SurfaceCard key={category.id} as="article" className="lic-category-card">
+                <SurfaceCard key={category.id} as="article" variant="solid" className="lic-category-card">
                   <div className="lic-category-head">
                     <h3>{category.title}</h3>
                     <p>{category.subtitle}</p>
@@ -515,7 +515,7 @@ export default function LicensesPage() {
           <section className="lic-section" aria-labelledby="lic-raw-heading">
             <div className="lic-section-head">
               <div>
-                <h2 id="lic-raw-heading">全部原始授权全文档案（共 {RAW_DOCUMENTS.length} 份）</h2>
+                <h2 id="lic-raw-heading">全部原始授权全文档案（共 <span className="hsb-num">{RAW_DOCUMENTS.length}</span> 份）</h2>
                 <p>逐份完整保留仓库内每一份 LICENSE、THIRD-PARTY-NOTICES、SOURCES 与各采样包授权原文。</p>
               </div>
               <div className="lic-raw-controls">
@@ -536,6 +536,7 @@ export default function LicensesPage() {
                   <SurfaceCard
                     key={doc.id}
                     as="article"
+                    variant="solid"
                     active={isOpen}
                     className="lic-raw-card"
                     data-testid={`license-doc-${doc.id}`}

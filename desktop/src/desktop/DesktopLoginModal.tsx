@@ -109,29 +109,29 @@ function DesktopLoginModalBody() {
 
   return (
     <div
-      className="hsb-desktop-login-backdrop fixed inset-0 z-[120] flex items-center justify-center bg-black/65 backdrop-blur-[2px]"
+      className="hsb-desktop-login-backdrop fixed inset-0 z-[120] flex items-center justify-center bg-black/55 backdrop-blur-[6px]"
       onClick={handleClose}
       role="dialog"
       aria-modal="true"
       aria-label="桌面端 osu! 登录"
     >
       <div
-        className="w-full max-w-[420px] rounded-xl border border-[#312d4c] bg-[#1a172b] p-5 text-[#f5f3f7] shadow-2xl"
+        className="w-full max-w-[420px] rounded-[22px] border border-[var(--hsb-border-subtle)] bg-[rgb(20_18_34/88%)] p-6 text-[var(--hsb-ink-1)] shadow-[var(--hsb-shadow-apple-glass)] backdrop-blur-2xl backdrop-saturate-[180%]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#ff66ab]/15 text-[#ff66ab]">
-              <LogIn size={16} />
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-[rgb(255_102_171/24%)] bg-[rgb(255_102_171/14%)] text-[#ff66ab]">
+              <LogIn size={16} strokeWidth={1.75} />
             </div>
             <div>
-              <h2 className="text-sm font-semibold">使用 osu! 账号登录</h2>
+              <h2 className="font-[var(--hsb-font-display)] text-base font-semibold tracking-[-0.015em] text-[var(--hsb-ink-1)]">使用 osu! 账号登录</h2>
             </div>
           </div>
           <button
             type="button"
             onClick={handleClose}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[#a5a0c0] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#232136] hover:text-white active:scale-90"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[8px] text-[var(--hsb-ink-2)] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[var(--hsb-fill-2)] hover:text-white active:scale-90"
             aria-label="关闭"
           >
             <X size={15} />
@@ -139,20 +139,20 @@ function DesktopLoginModalBody() {
         </div>
 
         {session?.userCode && (
-          <div className="mb-4 rounded-lg border border-[#312d4c] bg-[#0f0e19] px-4 py-3 text-center">
-            <div className="text-[11px] text-[#a5a0c0]">核对浏览器中的确认码</div>
-            <div className="mt-1 font-mono text-2xl font-bold tracking-[0.22em] text-[#ff8bbf]">
+          <div className="mb-4 rounded-[12px] border border-[var(--hsb-border-subtle)] bg-[var(--hsb-fill-1)] px-4 py-3.5 text-center shadow-[var(--hsb-rim-top)]">
+            <div className="text-[11px] text-[var(--hsb-ink-3)]">核对浏览器中的确认码</div>
+            <div className="mt-1 font-mono text-2xl font-bold tracking-[0.22em] text-[var(--hsb-accent-text)] tabular-nums">
               {session.userCode}
             </div>
           </div>
         )}
 
         {errorText ? (
-          <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200">
+          <div className="mb-4 rounded-[12px] border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
             {errorText}
           </div>
         ) : (
-          <div className="mb-4 flex items-center gap-2 rounded-lg border border-[#312d4c] bg-[#151322] px-3 py-2.5 text-xs text-[#d4d0e7]">
+          <div className="mb-4 flex items-center gap-2 rounded-[12px] border border-[var(--hsb-border-subtle)] bg-[var(--hsb-fill-1)] px-3.5 py-2.5 text-xs text-[var(--hsb-ink-2)]">
             <Loader2 size={14} className="shrink-0 animate-spin text-[#ff66ab]" />
             <span>{statusText || '正在连接…'}</span>
           </div>
@@ -164,7 +164,7 @@ function DesktopLoginModalBody() {
               <button
                 type="button"
                 onClick={() => void handleCopyUrl()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#312d4c] bg-[#232136] px-3 py-1.5 text-xs text-[#e4e2ec] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:border-[#ff66ab]/50 active:scale-[0.97]"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[10px] border border-[var(--hsb-border-subtle)] bg-[var(--hsb-fill-2)] px-3 py-1.5 text-xs text-[var(--hsb-ink-1)] shadow-[var(--hsb-rim-top)] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:border-[var(--hsb-border-hover-apple)] hover:bg-[var(--hsb-fill-3)] active:scale-[0.97]"
               >
                 <Copy size={13} />
                 复制链接
@@ -172,7 +172,7 @@ function DesktopLoginModalBody() {
               <button
                 type="button"
                 onClick={() => void openExternalUrl(session.authorizationUrl)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#ff66ab] px-3 py-1.5 text-xs font-medium text-[#160a11] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#ff80ba] active:scale-[0.97] active:brightness-95"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-[10px] bg-[#ff66ab] px-3 py-1.5 text-xs font-semibold text-[#160a11] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#ff80ba] active:scale-[0.97] active:brightness-95"
               >
                 <ExternalLink size={13} />
                 再次打开浏览器
@@ -184,7 +184,7 @@ function DesktopLoginModalBody() {
               type="button"
               disabled={loading}
               onClick={() => void beginLogin()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#ff66ab] px-3 py-1.5 text-xs font-medium text-[#160a11] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#ff80ba] enabled:active:scale-[0.97] enabled:active:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[10px] bg-[#ff66ab] px-3 py-1.5 text-xs font-semibold text-[#160a11] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#ff80ba] enabled:active:scale-[0.97] enabled:active:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RefreshCw size={13} />
               重新尝试
@@ -193,7 +193,7 @@ function DesktopLoginModalBody() {
           <button
             type="button"
             onClick={handleClose}
-            className="cursor-pointer rounded-lg border border-[#312d4c] px-3 py-1.5 text-xs text-[#a5a0c0] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#232136] hover:text-white active:scale-[0.97]"
+            className="cursor-pointer rounded-[10px] border border-[var(--hsb-border-subtle)] bg-transparent px-3 py-1.5 text-xs text-[var(--hsb-ink-2)] transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[var(--hsb-fill-2)] hover:text-white active:scale-[0.97]"
           >
             取消
           </button>

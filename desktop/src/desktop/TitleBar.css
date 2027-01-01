@@ -145,3 +145,35 @@
   border-color: #ff66ab;
   color: #140910;
 }
+
+.hsb-titlebar-context {
+  color: var(--hsb-ink-2);
+  font-family: var(--hsb-font-text);
+}
+.hsb-win-btn {
+  color: var(--hsb-ink-2);
+}
+.hsb-win-min:hover,
+.hsb-win-max:hover {
+  background: var(--hsb-fill-2);
+  border-color: var(--hsb-border-subtle);
+  color: var(--hsb-ink-1);
+}
+.hsb-win-min:active,
+.hsb-win-max:active {
+  background: var(--hsb-fill-3);
+  border-color: var(--hsb-border-hover-apple);
+  color: #ffffff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hsb-titlebar.has-anim .hsb-win-btn,
+  .hsb-win-btn svg {
+    transition: none;
+  }
+}
+
+:root[data-performance-mode='true'] .hsb-titlebar.has-anim .hsb-win-btn,
+:root[data-performance-mode='true'] .hsb-win-btn svg {
+  transition: none;
+}

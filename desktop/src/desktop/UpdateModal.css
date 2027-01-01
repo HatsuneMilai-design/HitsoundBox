@@ -327,3 +327,79 @@
 .hsb-update-btn.is-primary:hover:not(:disabled) {
   filter: brightness(1.06);
 }
+
+.hsb-update-modal {
+  border-radius: 20px;
+  border-color: var(--hsb-border-subtle);
+  background: rgb(20 18 34 / 88%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: var(--hsb-shadow-apple-glass);
+  font-family: var(--hsb-font-text);
+  color: var(--hsb-ink-1);
+}
+.hsb-update-header {
+  border-bottom-color: rgb(255 255 255 / 7%);
+}
+.hsb-update-header h2 {
+  font-family: var(--hsb-font-display);
+  letter-spacing: -0.015em;
+  color: var(--hsb-ink-1);
+}
+.hsb-update-sub,
+.hsb-update-footer-hint {
+  color: var(--hsb-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.hsb-update-status-box,
+.hsb-update-notes {
+  border-radius: 12px;
+  border-color: var(--hsb-border-subtle);
+  background: var(--hsb-fill-1);
+}
+.hsb-update-footer {
+  border-top-color: rgb(255 255 255 / 7%);
+}
+.hsb-update-btn.is-secondary {
+  background: var(--hsb-fill-2);
+  border-color: var(--hsb-border-subtle);
+  color: var(--hsb-ink-1);
+  box-shadow: var(--hsb-rim-top);
+}
+.hsb-update-btn.is-secondary:hover:not(:disabled) {
+  background: var(--hsb-fill-3);
+  border-color: var(--hsb-border-hover-apple);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .hsb-update-backdrop,
+  .hsb-update-modal {
+    background: #171427;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hsb-update-close,
+  .hsb-update-btn,
+  .hsb-update-progress-bar {
+    transition: none;
+  }
+}
+
+:root[data-performance-mode='true'] .hsb-update-backdrop {
+  background: rgb(8 7 16 / 84%);
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+:root[data-performance-mode='true'] .hsb-update-modal {
+  background: #171427;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+:root[data-performance-mode='true'] .hsb-update-close,
+:root[data-performance-mode='true'] .hsb-update-btn,
+:root[data-performance-mode='true'] .hsb-update-progress-bar {
+  transition: none;
+}

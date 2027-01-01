@@ -699,6 +699,90 @@ export function deriveFormSubmissionTitle(
   return base ? `${base.slice(0, 60)} 的提交` : '表单提交';
 }
 
+export interface SubmissionAnswerDisplayItem {
+  key: string;
+  label: string;
+  value: string;
+  copyable: boolean;
+  fullWidth: boolean;
+}
+
+export function isCopyableContactBlock(
+  block: EventFormBlock | null | undefined,
+  key: string,
+): boolean {
+  if (key === 'legacy_qq') return true;
+  if (block) {
+    return block.type === 'short_text' && /qq|联系|账号|uid/i.test(block.title);
+  }
+  return false;
+}
+
+export function buildSubmissionAnswerItems(
+  inputBlocks: EventFormBlock[],
+  sub: { formAnswers?: EventFormAnswers | null; qqNumber?: string | null; note?: string | null },
+): SubmissionAnswerDisplayItem[] {
+  const entries: SubmissionAnswerDisplayItem[] = [];
+  const seen = new Set<string>();
+  const answers = sub.formAnswers ?? null;
+
+  if (answers) {
+    for (const block of inputBlocks) {
+      const raw = answers[block.id];
+      if (raw === undefined || raw === '' || (Array.isArray(raw) && raw.length === 0)) continue;
+      const value = formatFormAnswerValue(raw);
+      if (!value) continue;
+      seen.add(block.id);
+      entries.push({
+        key: block.id,
+        label: block.title || EVENT_FORM_BLOCK_META[block.type].label,
+        value,
+        copyable: isCopyableContactBlock(block, block.id),
+        fullWidth: block.type === 'long_text',
+      });
+    }
+    for (const [k, v] of Object.entries(answers)) {
+      if (seen.has(k)) continue;
+      const formatted = formatFormAnswerValue(v);
+      if (!formatted) continue;
+      seen.add(k);
+      entries.push({
+        key: k,
+        label: k,
+        value: formatted,
+        copyable: isCopyableContactBlock(null, k),
+        fullWidth: k === 'legacy_note',
+      });
+    }
+  }
+
+  const legacyQq = (sub.qqNumber ?? '').trim();
+  if (legacyQq && !seen.has('legacy_qq')) {
+    const qqBlock = inputBlocks.find((b) => b.id === 'legacy_qq');
+    entries.push({
+      key: 'legacy_qq',
+      label: qqBlock?.title || '群内联系账号（QQ）',
+      value: legacyQq,
+      copyable: true,
+      fullWidth: false,
+    });
+  }
+
+  const legacyNote = (sub.note ?? '').trim();
+  if (legacyNote && !seen.has('legacy_note')) {
+    const noteBlock = inputBlocks.find((b) => b.id === 'legacy_note');
+    entries.push({
+      key: 'legacy_note',
+      label: noteBlock?.title || '备注说明',
+      value: legacyNote,
+      copyable: false,
+      fullWidth: true,
+    });
+  }
+
+  return entries;
+}
+
 export function formatFormAnswerValue(value: EventFormAnswerValue | undefined): string {
   if (value === undefined) return '';
   if (typeof value === 'boolean') return value ? '已确认' : '未确认';

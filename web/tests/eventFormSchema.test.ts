@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   EVENT_FORM_MAX_BLOCKS,
+  buildSubmissionAnswerItems,
   createBeatmapReviewTemplate,
   createBlock,
   createEmptyFormSchema,
@@ -12,6 +13,7 @@ import {
   stripDuplicateLegacyNotice,
   validateAndNormalizeFormAnswers,
   validateAndNormalizeFormSchema,
+  type EventFormSchema,
 } from '../src/lib/eventFormSchema';
 
 describe('eventFormSchema', () => {
@@ -196,5 +198,76 @@ describe('eventFormSchema', () => {
     expect(csv).toContain("'+danger");
     expect(csv).toContain('"hello, ""world"""');
     expect(csv).toContain('已确认');
+  });
+
+  it('maps legacy qqNumber and note into unified answer items without fabricating confirmation', () => {
+    const schema = legacyConfigToFormSchema({ qqGroup: '876806164', requireQq: true });
+    const items = buildSubmissionAnswerItems(schema.blocks, {
+      formAnswers: null,
+      qqNumber: '1208604740',
+      note: '还没好',
+    });
+    expect(items).toEqual([
+      { key: 'legacy_qq', label: '群内联系账号（QQ）', value: '1208604740', copyable: true, fullWidth: false },
+      { key: 'legacy_note', label: '备注说明', value: '还没好', copyable: false, fullWidth: true },
+    ]);
+  });
+
+  it('keeps formAnswers order and marks copyable and fullWidth flags accurately', () => {
+    const schema = legacyConfigToFormSchema({ qqGroup: '876806164', requireQq: true });
+    const items = buildSubmissionAnswerItems(schema.blocks, {
+      formAnswers: { legacy_confirm: true, legacy_qq: '2031258169', legacy_note: '测试备注' },
+      qqNumber: null,
+      note: '',
+    });
+    expect(items).toEqual([
+      { key: 'legacy_confirm', label: '参与确认', value: '已确认', copyable: false, fullWidth: false },
+      { key: 'legacy_qq', label: '群内联系账号（QQ）', value: '2031258169', copyable: true, fullWidth: false },
+      { key: 'legacy_note', label: '备注说明', value: '测试备注', copyable: false, fullWidth: true },
+    ]);
+  });
+
+  it('marks contact-like short_text blocks copyable and skips duplicate legacy fields', () => {
+    const blocks: EventFormSchema['blocks'] = [
+      { id: 'b_qq', type: 'short_text', title: '你的 QQ 号', description: '', placeholder: '', required: false, maxLength: 32 },
+      { id: 'b_contact', type: 'short_text', title: '联系方式', description: '', placeholder: '', required: false, maxLength: 32 },
+      { id: 'b_acct', type: 'short_text', title: '群内账号', description: '', placeholder: '', required: false, maxLength: 32 },
+      { id: 'b_uid', type: 'short_text', title: 'Game UID', description: '', placeholder: '', required: false, maxLength: 32 },
+      { id: 'b_nick', type: 'short_text', title: '昵称', description: '', placeholder: '', required: false, maxLength: 32 },
+      { id: 'b_choice', type: 'single_choice', title: 'QQ 群分组', description: '', options: ['A'], required: false },
+      { id: 'legacy_note', type: 'long_text', title: '补充说明', description: '', placeholder: '', required: false, maxLength: 500 },
+      { id: 'legacy_qq', type: 'short_text', title: '联系 QQ', description: '', placeholder: '', required: false, maxLength: 32 },
+    ];
+    const items = buildSubmissionAnswerItems(blocks, {
+      formAnswers: {
+        b_qq: '10001',
+        b_contact: 'foo@bar',
+        b_acct: 'acct1',
+        b_uid: '9988',
+        b_nick: 'tester',
+        b_choice: 'A',
+        legacy_qq: '20002',
+        legacy_note: 'new note',
+      },
+      qqNumber: '30003',
+      note: 'old note',
+    });
+    expect(items.filter((i) => i.copyable).map((i) => i.key)).toEqual(['b_qq', 'b_contact', 'b_acct', 'b_uid', 'legacy_qq']);
+    expect(items.filter((i) => i.fullWidth).map((i) => i.key)).toEqual(['legacy_note']);
+    expect(items.filter((i) => i.key === 'legacy_qq')).toHaveLength(1);
+    expect(items.filter((i) => i.key === 'legacy_note')).toHaveLength(1);
+  });
+
+  it('returns empty array when no answers, qqNumber, or note are visible', () => {
+    expect(buildSubmissionAnswerItems([], { formAnswers: null, qqNumber: null, note: '' })).toEqual([]);
+  });
+
+  it('does not mark unknown historical keys copyable unless key is legacy_qq', () => {
+    const items = buildSubmissionAnswerItems([], {
+      formAnswers: { qq_group: 'A', contact_mode: 'wechat', legacy_qq: '123456' },
+      qqNumber: null,
+      note: '',
+    });
+    expect(items.filter((i) => i.copyable).map((i) => i.key)).toEqual(['legacy_qq']);
   });
 });

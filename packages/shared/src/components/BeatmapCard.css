@@ -201,3 +201,66 @@ a.beatmap-owner:focus-visible { color: #ff9bc7; outline: 2px solid #ff66ab; outl
 .redesigned-beatmap-action { background: rgb(255 255 255 / 5%); }
 .redesigned-beatmap-action:hover { color: #ffb4d5; background: rgb(255 102 171 / 16%); }
 .redesigned-beatmap-action.redesigned-beatmap-delete:hover { color: #fca5a5; background: rgb(244 63 94 / 16%); }
+
+.redesigned-beatmap--profile .redesigned-beatmap-body,
+.beatmap-card-body {
+  border-color: var(--hsb-border-subtle);
+  background: linear-gradient(180deg, #1c192e 0%, #151224 100%);
+  box-shadow: var(--hsb-shadow-apple-card);
+  transition:
+    border-color var(--hsb-dur-hover-out) var(--hsb-spring-smooth),
+    box-shadow var(--hsb-dur-hover-out) var(--hsb-spring-smooth),
+    border-radius 240ms var(--hsb-spring-smooth);
+}
+.redesigned-beatmap--profile:hover .redesigned-beatmap-body {
+  transition-duration: var(--hsb-dur-hover-in);
+  border-color: var(--hsb-border-hover-apple);
+}
+.redesigned-beatmap-heading h3 {
+  font-family: var(--hsb-font-display);
+  letter-spacing: -0.015em;
+  color: var(--hsb-ink-1);
+}
+.redesigned-beatmap-heading p,
+.redesigned-beatmap-metrics {
+  color: var(--hsb-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.redesigned-beatmap-mapper {
+  color: var(--hsb-ink-3);
+}
+.redesigned-beatmap-difficulty {
+  border: 1px solid var(--hsb-border-subtle);
+  background: var(--hsb-fill-2);
+  color: var(--hsb-ink-2);
+  box-shadow: none;
+}
+.redesigned-beatmap-stars {
+  border: 1px solid rgb(255 102 171 / 24%);
+  background: rgb(255 102 171 / 12%);
+  color: var(--hsb-accent-text);
+  font-variant-numeric: tabular-nums;
+  box-shadow: none;
+}
+.profile-diff-toggle {
+  border-color: var(--hsb-border-subtle);
+  background: var(--hsb-fill-1);
+  color: var(--hsb-ink-2);
+}
+.profile-diff-row {
+  border-color: var(--hsb-border-subtle);
+  background: var(--hsb-fill-1);
+  color: var(--hsb-ink-1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .redesigned-beatmap--profile .redesigned-beatmap-body,
+  .beatmap-card-body {
+    transition: none;
+  }
+}
+
+:root[data-performance-mode='true'] .redesigned-beatmap--profile .redesigned-beatmap-body,
+:root[data-performance-mode='true'] .beatmap-card-body {
+  transition: none;
+}

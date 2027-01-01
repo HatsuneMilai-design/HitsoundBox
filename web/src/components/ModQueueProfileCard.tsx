@@ -50,7 +50,7 @@ export function ModQueueProfileCard({ osuId, isOwnProfile = false }: ModQueuePro
             <ListMusic size={15} className="text-[#FF66AB]" />
             Mod Queue
           </h2>
-          <span className="rounded-full bg-[#232136] px-2 py-0.5 text-[11px] text-zinc-400">未开通</span>
+          <span className="rounded-full border border-[var(--hsb-border-subtle)] bg-[var(--hsb-fill-2)] px-2 py-0.5 text-[11px] text-[var(--hsb-ink-3)]">未开通</span>
         </div>
         <button
           type="button"
@@ -71,8 +71,8 @@ export function ModQueueProfileCard({ osuId, isOwnProfile = false }: ModQueuePro
           <span className="truncate">{q.name}</span>
         </h2>
         <span
-          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-            q.isOpen ? 'bg-[#122c27] text-[#6ee7b7]' : 'bg-[#232136] text-zinc-400'
+          className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+            q.isOpen ? 'border-[rgb(16_185_129/30%)] bg-[rgb(16_185_129/12%)] text-[#6ee7b7]' : 'border-[var(--hsb-border-subtle)] bg-[var(--hsb-fill-2)] text-[var(--hsb-ink-3)]'
           }`}
         >
           {q.isOpen ? '开启中' : '已关闭'}
@@ -83,13 +83,13 @@ export function ModQueueProfileCard({ osuId, isOwnProfile = false }: ModQueuePro
       ) : (
         <p className="text-xs text-zinc-500 italic mb-2.5">暂无队列简介</p>
       )}
-      <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-3">
+      <div className="flex items-center justify-between text-[11px] text-[var(--hsb-ink-3)] tabular-nums mb-3">
         <span>待阅 {q.pendingCount} / {q.maxPending}</span>
         <span>已阅 {q.readCount}</span>
       </div>
       <button
         type="button"
-        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#312d4c] bg-[#232136] px-3 py-2 text-xs font-medium text-zinc-100 hover:border-[#ff66ab] hover:bg-[#2b1f2a] hover:text-[#ffb4d5] active:scale-[0.98] transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer"
+        className="inline-flex w-full items-center justify-center gap-1.5 rounded-[10px] border border-[var(--hsb-border-subtle)] bg-[var(--hsb-fill-2)] px-3 py-2 text-xs font-medium text-[var(--hsb-ink-1)] shadow-[var(--hsb-rim-top)] hover:border-[var(--hsb-border-hover-apple)] hover:bg-[var(--hsb-fill-3)] hover:text-[var(--hsb-accent-text)] active:scale-[0.98] transition-[background-color,border-color,color,box-shadow,opacity,transform] cursor-pointer"
         onClick={() => openModQueue(q.owner.osuId)}
       >
         {isOwnProfile ? '管理我的队列' : q.isOpen ? '进入队列 / 投稿' : '查看队列'}

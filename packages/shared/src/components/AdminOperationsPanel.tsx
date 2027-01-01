@@ -97,10 +97,10 @@ export function AdminOperationsPanel({ fetchJson, openBackup }: {
           ['站点元数据 ZIP',stamp(data.backupAt),'每日 03:00 起 · 保留最近 10 份（含手动）',stale(data.backupAt)],
           ['独立备份',data.vault ? stamp(archive?.at) : '未绑定私有桶',archive ? archive.objects+' 个对象 · 本次复制 '+archive.copied : 'D1 与音效文件',stale(archive?.at) || !!archive?.warnings.length],
           ['维护通知',data.webhook ? '已配置' : '未配置','仅显示 Webhook 配置状态',!data.webhook],
-        ] as const).map(([title,value,note,warn])=><section key={title} className="rounded-xl border border-white/10 bg-white/[.03] p-4">
-          <h3 className="text-xs text-zinc-400">{title}</h3>
-          <p className={'my-2 font-semibold '+(warn?'text-amber-300':'text-emerald-300')}>{value}</p>
-          <p className="text-xs text-zinc-400">{note}</p>
+        ] as const).map(([title,value,note,warn])=><section key={title} className="rounded-[18px] border border-[var(--hsb-border-subtle)] bg-[linear-gradient(180deg,#1c192e_0%,#161325_100%)] p-4 shadow-[var(--hsb-shadow-apple-card)]">
+          <h3 className="text-xs font-medium text-[var(--hsb-ink-3)]">{title}</h3>
+          <p className={'my-2 font-[var(--hsb-font-display)] text-base font-semibold tabular-nums '+(warn?'text-amber-300':'text-emerald-300')}>{value}</p>
+          <p className="text-xs text-[var(--hsb-ink-2)]">{note}</p>
         </section>)}
       </div>
       {archive && <p>上次归档时的容量&#x3000;D1 {size(archive.dbBytes)} · 源桶 {size(archive.bytes)} · 备份桶 {size(archive.vaultBytes)}</p>}
@@ -108,9 +108,9 @@ export function AdminOperationsPanel({ fetchJson, openBackup }: {
       <h3 className="font-semibold text-white">每日简报 · {stamp(report?.at)}</h3>
       {report ? <p>过去 24 小时执行 {report.runs} 次，异常 {report.failed} 次。抽检 {report.checked} 项，异常 {report.invalid} 项。清理 {report.sessions} 个过期会话。</p> : <p>北京时间 09:00 后生成首份简报。</p>}
       <h3 className="font-semibold text-white">最近 12 次维护</h3>
-      <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-left text-xs">
-        <thead><tr>{['时间','清理会话','抽检数','异常文件 ID','结果'].map(h=><th className="py-2 pr-4" key={h}>{h}</th>)}</tr></thead>
-        <tbody>{data.runs.map(r=><tr key={r.at} className="border-t border-white/10">
+      <div className="overflow-x-auto rounded-[16px] border border-[var(--hsb-border-subtle)] bg-[linear-gradient(180deg,#1c192e_0%,#161325_100%)] px-4 shadow-[var(--hsb-shadow-apple-card)]"><table className="w-full whitespace-nowrap text-left text-xs tabular-nums">
+        <thead><tr className="text-[var(--hsb-ink-3)]">{['时间','清理会话','抽检数','异常文件 ID','结果'].map(h=><th className="py-2.5 pr-4" key={h}>{h}</th>)}</tr></thead>
+        <tbody>{data.runs.map(r=><tr key={r.at} className="border-t border-white/[0.07]">
           <td className="py-3 pr-4">{stamp(r.at)}</td><td>{r.sessions}</td><td>{r.sample.checked}</td>
           <td>{r.sample.invalid.join('、') || '—'}</td>
           <td className={r.errors.length?'text-amber-300':'text-emerald-300'}>{r.errors.map(e=>labels[e]??e).join('、') || '正常'}</td>

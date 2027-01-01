@@ -190,9 +190,10 @@ export default function DesktopDownloadPage() {
           {/* Hero */}
           <section className="dl-hero" aria-labelledby="dl-hero-title">
             <div className="dl-hero-body">
+              <p className="dl-eyebrow hsb-card-eyebrow">WINDOWS DESKTOP CLIENT</p>
               <h1 id="dl-hero-title" className="dl-title">
                 HitsoundBox
-                <span className="dl-title-sub">Windows 桌面客户端</span>
+                <span className="dl-title-sub">桌面级谱面音效工作站</span>
               </h1>
               <p className="dl-lead">
                 直连本地 Songs 与 Skins 目录，编辑后一键写回谱面，云端数据实时同步。
@@ -205,26 +206,24 @@ export default function DesktopDownloadPage() {
                   className="dl-primary-btn"
                   data-testid="desktop-download-cta"
                 >
-                  <Download size={16} strokeWidth={1.9} />
+                  <Download size={16} strokeWidth={1.75} />
                   <span>{versionLabel ? `下载安装包 (${versionLabel})` : '下载 Windows 版'}</span>
                 </a>
+                <button
+                  type="button"
+                  className="dl-secondary-btn"
+                  onClick={() => setView('changelog')}
+                >
+                  <span>查看更新日志</span>
+                  <ArrowUpRight size={14} strokeWidth={1.75} />
+                </button>
               </div>
 
-              <p className="dl-hero-meta">
+              <div className="dl-hero-meta hsb-num">
                 {loading ? (
-                  '正在获取版本信息…'
+                  <span>正在获取版本信息…</span>
                 ) : release ? (
-                  <>
-                    <span>{`${versionLabel} · ${sizeLabel} · ${dateLabel} · ${osLabel}`}</span>
-                    <button
-                      type="button"
-                      className="dl-inline-link"
-                      onClick={() => setView('changelog')}
-                    >
-                      <span>查看更新日志</span>
-                      <ArrowUpRight size={13} strokeWidth={1.7} />
-                    </button>
-                  </>
+                  <span>{`${versionLabel} · ${sizeLabel} · ${dateLabel} · ${osLabel}`}</span>
                 ) : (
                   <>
                     <span>暂时无法获取版本信息</span>
@@ -238,17 +237,9 @@ export default function DesktopDownloadPage() {
                     >
                       重试
                     </button>
-                    <button
-                      type="button"
-                      className="dl-inline-link"
-                      onClick={() => setView('changelog')}
-                    >
-                      <span>更新日志</span>
-                      <ArrowUpRight size={13} strokeWidth={1.7} />
-                    </button>
                   </>
                 )}
-              </p>
+              </div>
             </div>
 
             <div className="dl-hero-visual" aria-hidden="true">
@@ -358,37 +349,55 @@ export default function DesktopDownloadPage() {
 
           </section>
 
-          {/* Desktop Features */}
-          <section className="dl-band" aria-labelledby="dl-features-title">
-            <header className="dl-band-rail">
+          <section className="dl-bento-section" aria-labelledby="dl-features-title">
+            <header className="dl-section-head">
+              <p className="dl-section-eyebrow hsb-card-eyebrow">DESKTOP CAPABILITIES</p>
               <h2 id="dl-features-title">桌面端独有体验</h2>
               <p>保留网页端全部音效库与云端协同，打通本地目录与原生下载。</p>
             </header>
 
-            <div className="dl-band-body">
-              <div className="dl-feature-list">
-                {HIGHLIGHTS.map((item) => (
-                  <article key={item.title} className="dl-feature-row">
-                    <div className="dl-feature-head">
-                      <h3>{item.title}</h3>
-                    </div>
-                    <p>{item.desc}</p>
-                  </article>
-                ))}
-              </div>
+            <div className="dl-bento-grid">
+              {HIGHLIGHTS.map((item, idx) => (
+                <article
+                  key={item.title}
+                  className={`dl-bento-card ${idx === 0 || idx === 3 ? 'is-wide' : 'is-compact'}`}
+                >
+                  <div className="dl-bento-card-head">
+                    <span className="dl-bento-index hsb-num">{String(idx + 1).padStart(2, '0')}</span>
+                    <span className="dl-bento-icon" aria-hidden="true">
+                      {idx === 0 ? (
+                        <Folder size={18} strokeWidth={1.65} />
+                      ) : idx === 1 ? (
+                        <SlidersHorizontal size={18} strokeWidth={1.65} />
+                      ) : idx === 2 ? (
+                        <Sparkles size={18} strokeWidth={1.65} />
+                      ) : (
+                        <Download size={18} strokeWidth={1.65} />
+                      )}
+                    </span>
+                  </div>
+                  <h3>{item.title}</h3>
+                  <p>{item.desc}</p>
+                </article>
+              ))}
             </div>
           </section>
 
-          {/* Release Notes & FAQ */}
-          <section className="dl-band" aria-labelledby="dl-release-title">
-            <header className="dl-band-rail">
+          <section className="dl-bento-section" aria-labelledby="dl-release-title">
+            <header className="dl-section-head">
+              <p className="dl-section-eyebrow hsb-card-eyebrow">RELEASE &amp; FAQ</p>
               <h2 id="dl-release-title">发行与说明</h2>
               <p>更新包经本地签名校验，支持应用内一键升级。</p>
             </header>
 
-            <div className="dl-band-body dl-info-stack">
-              <div className="dl-info-block">
-                <h3 className="dl-subhead">{versionLabel ? `当前版本 · ${versionLabel}` : '版本信息'}</h3>
+            <div className="dl-info-bento">
+              <article className="dl-info-card">
+                <div className="dl-info-card-head">
+                  <h3 className="dl-subhead hsb-num">{versionLabel ? `当前版本 · ${versionLabel}` : '版本信息'}</h3>
+                  {release && (
+                    <span className="dl-version-pill hsb-num">{`${sizeLabel} · ${dateLabel}`}</span>
+                  )}
+                </div>
                 {separatedNotes ? (
                   <>
                     {isAdmin && separatedNotes.adminLines.length > 0 ? (
@@ -421,12 +430,14 @@ export default function DesktopDownloadPage() {
                     )}
                   </>
                 ) : (
-                  <p>{loading ? '正在获取更新说明…' : '暂时无法获取此版本的更新说明。'}</p>
+                  <p className="dl-notes-empty">{loading ? '正在获取更新说明…' : '暂时无法获取此版本的更新说明。'}</p>
                 )}
-              </div>
+              </article>
 
-              <div className="dl-info-block">
-                <h3 className="dl-subhead">常见问题</h3>
+              <article className="dl-info-card">
+                <div className="dl-info-card-head">
+                  <h3 className="dl-subhead">常见问题</h3>
+                </div>
                 <div className="dl-faq-list">
                   {FAQS.map((item) => (
                     <details key={item.q} className="dl-faq-item">
@@ -435,7 +446,7 @@ export default function DesktopDownloadPage() {
                     </details>
                   ))}
                 </div>
-              </div>
+              </article>
             </div>
           </section>
 

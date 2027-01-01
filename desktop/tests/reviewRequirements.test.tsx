@@ -40,13 +40,14 @@ vi.mock('@/components/ui/dialog', () => ({
 vi.mock('@/components/ui/select', () => ({
   Select: () => null, SelectContent: 'div', SelectItem: 'div', SelectTrigger: 'button', SelectValue: 'span',
 }));
-vi.mock('@/lib/beatmapPreview', () => ({ subscribeBeatmapPreview: () => vi.fn(), stopBeatmapPreview: vi.fn() }));
+vi.mock('@/lib/beatmapPreview', () => ({ beatmapPreviewId: () => null, subscribeBeatmapPreview: () => vi.fn(), stopBeatmapPreview: vi.fn(), toggleBeatmapPreview: vi.fn() }));
 vi.mock('@/components/events/EventMarkdownEditor', () => ({ default: () => null }));
 vi.mock('@shared/lib/eventPostsApi', async original => ({
   ...await original<typeof import('@shared/lib/eventPostsApi')>(), updateEventPostApi: api.edit,
 }));
 vi.mock('@/lib/eventPostsApi', () => ({
   submitEventReviewLinkApi: api.link, submitEventReviewOszApi: api.osz, saveEventReviewConfigApi: api.save,
+  eventSubmissionOszUrl: (postId: string, subId: string) => `/api/events/${postId}/submissions/${subId}/osz`,
   EVENT_POST_OSZ_MAX_BYTES: 50 * 1024 * 1024,
 }));
 
@@ -320,4 +321,73 @@ it('sends empty QQ for omitted link and archive fields on both shared APIs', asy
   } finally {
     request.mockRestore();
   }
+});
+
+it('renders legacy and new submissions in unified answer grid with copy button and full-width note', async () => {
+  const schema: EventFormSchema = {
+    version: 1,
+    enableReview: true,
+    hasDeadline: false,
+    hasLimit: true,
+    blocks: [
+      { id: 'legacy_confirm', type: 'checkbox_confirm', title: '参与确认', description: '', checkLabel: '已确认', required: true },
+      { id: 'legacy_qq', type: 'short_text', title: '群内联系账号（QQ）', description: '', placeholder: '', required: true, maxLength: 32 },
+      { id: 'legacy_note', type: 'long_text', title: '备注说明', description: '', placeholder: '', required: false, maxLength: 500 },
+    ],
+  };
+  const baseSub = {
+    sourceType: 'link',
+    osuUrl: url,
+    beatmapsetId: 123,
+    beatmapId: 456,
+    title: 'Map',
+    artist: 'Artist',
+    mapper: 'Mapper',
+    difficulty: 'Normal',
+    difficultyCount: 1,
+    stars: 4,
+    bpm: 180,
+    background: null,
+    previewUrl: null,
+    oszFilename: null,
+    oszSize: null,
+    oszExpiresAt: null,
+    oszExpired: false,
+    canAccessOsz: false,
+    reviewNote: '',
+    reviewNotes: [],
+    status: 'pending',
+    reviewedAt: null,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    voteCounts: { approve: 0, reject: 0 },
+    canFinalize: false,
+    submitter: { osuId: 1, username: 'alice', avatar: '' },
+    reviewer: null,
+    isMine: false,
+    canWithdraw: false,
+    canReview: false,
+  };
+  const data = {
+    config: { ...config, qqGroup: '', formSchema: schema },
+    viewer: { canReview: true, myActiveCount: 0 },
+    submissions: [
+      { ...baseSub, id: 'sub-new', qqNumber: null, note: '', formAnswers: { legacy_confirm: true, legacy_qq: '2031258169' } },
+      { ...baseSub, id: 'sub-old', qqNumber: '1208604740', note: '还没好', formAnswers: null },
+    ],
+    reviewers: [],
+    counts: { total: 2, pending: 2, approved: 0, rejected: 0, mine: 0 },
+  } as unknown as ComponentProps<typeof Review>['data'];
+  await act(async () => root.render(<Review postId="event" data={data} onRefresh={vi.fn()} />));
+  const grids = document.querySelectorAll('.ef-answers-grid');
+  expect(grids).toHaveLength(2);
+  expect(document.querySelector('.ne-card .ne-qq-pill')).toBeNull();
+  expect(document.querySelector('.ne-note-box')).toBeNull();
+  const copyButtons = document.querySelectorAll('.ef-answer-copy-btn');
+  expect(copyButtons).toHaveLength(2);
+  const fullWidthItems = document.querySelectorAll('.ef-answer-item.is-full-width');
+  expect(fullWidthItems).toHaveLength(1);
+  expect(fullWidthItems[0].textContent).toContain('备注说明');
+  expect(fullWidthItems[0].textContent).toContain('还没好');
+  expect(grids[1].textContent).not.toContain('参与确认');
 });
