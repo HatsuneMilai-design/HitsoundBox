@@ -1,0 +1,38 @@
+services:
+  live-server:
+    build:
+      context: ..
+      dockerfile: live-server/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "8787"
+      HOST: "0.0.0.0"
+      LIVE_SERVER_SECRET: ${LIVE_SERVER_SECRET:?LIVE_SERVER_SECRET must be set}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://hitsoundbox.com,https://www.hitsoundbox.com}
+      ALLOW_LOOPBACK_CORS: ${ALLOW_LOOPBACK_CORS:-1}
+      BLOB_DIR: /data/blobs
+      MAX_TOTAL_BLOB_BYTES: ${MAX_TOTAL_BLOB_BYTES:-4294967296}
+    volumes:
+      - live_blobs:/data/blobs
+    expose:
+      - "8787"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - live-server
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      LIVE_DOMAIN: ${LIVE_DOMAIN:-live.hitsoundbox.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  live_blobs:
+  caddy_data:
+  caddy_config:

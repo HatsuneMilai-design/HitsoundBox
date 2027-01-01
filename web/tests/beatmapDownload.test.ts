@@ -9,6 +9,7 @@ import {
   beatmapDownloadSourceLabel,
   beatmapDownloadUrl,
   buildWebSourcePlan,
+  cloudRelayDownloadUrl,
   downloadBeatmapArchive,
   hasNativeBeatmapSourcePrefController,
   osuDirectDownloadUrl,
@@ -33,6 +34,8 @@ const osuDirectStorageUrl2 = 'https://storage.osu.direct/osudirect/osz/39804%20A
 const osuDirectNoVideoUrl = 'https://storage.osu.direct/osudirect/oszn/39804%20Artist%20-%20Title%20%5Bno%20video%5D.osz?X-Amz-Signature=sig3';
 const osuDirectMetaUrl = 'https://osu.direct/api/v2/b/126645';
 const sayoUrl = sayobotDownloadUrl(39804);
+const cloudRelayUrl = cloudRelayDownloadUrl(39804);
+const cloudRelayMetaUrl = 'https://live.hitsoundbox.com/api/mirror/beatmaps/126645';
 const sayoCdnUrl = 'https://cmcc.sayobot.cn:25225/beatmaps/3/9804/novideo';
 const sayoMetaUrl = 'https://api.sayobot.cn/v2/beatmapinfo?K=126645&T=1';
 
@@ -120,10 +123,12 @@ describe('谱面下载链接', () => {
   it('默认下载主源为 Sayo，并支持构造直连源链接与双源优先级序列', () => {
     expect(beatmapDownloadUrl(target())).toBe(sayoUrl);
     expect(beatmapDownloadUrl(target(), 'sayobot')).toBe(sayoUrl);
+    expect(beatmapDownloadUrl(target(), 'cloud_relay')).toBe(cloudRelayUrl);
     expect(beatmapDownloadUrl(target(), 'osu_direct')).toBe(osuDirectUrl);
-    expect(buildWebSourcePlan('auto')).toEqual(['sayobot', 'osu_direct']);
-    expect(buildWebSourcePlan('osu_direct_first')).toEqual(['osu_direct', 'sayobot']);
+    expect(buildWebSourcePlan('auto')).toEqual(['sayobot', 'cloud_relay', 'osu_direct']);
+    expect(buildWebSourcePlan('osu_direct_first')).toEqual(['osu_direct', 'cloud_relay', 'sayobot']);
     expect(beatmapDownloadSourceLabel('sayobot')).toBe('Sayo');
+    expect(beatmapDownloadSourceLabel('cloud_relay')).toBe('云端镜像');
     expect(beatmapDownloadSourceLabel('osu_direct')).toBe('直连');
     expect(() => beatmapDownloadUrl(parseBeatmapDownloadLink('https://osu.ppy.sh/b/126645'))).toThrow('先解析');
     expect(() => beatmapDownloadUrl({ url: target().url, setId: -1, beatmapId: null })).toThrow();
@@ -238,8 +243,25 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
     const result = await downloadBeatmapArchive(target(), {
       fetcher: fetcher as unknown as typeof fetch,
     });
-    expect(calls).toEqual([sayoUrl, osuDirectUrl]);
+    expect(calls).toEqual([sayoUrl, cloudRelayUrl, osuDirectUrl]);
     expect(result.source).toBe('osu_direct');
+    expect(new Uint8Array(await result.blob.arrayBuffer())).toEqual(archive);
+  });
+
+  it('Sayo 失败时优先自动回退至东京云端镜像中继', async () => {
+    const calls: string[] = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === sayoUrl) return responseAt(sayoUrl, new Uint8Array(), {}, 503);
+      if (url === cloudRelayUrl) return responseAt(cloudRelayUrl, archive, { 'Content-Length': String(archive.length) });
+      return responseAt(url, new Uint8Array(), {}, 404);
+    });
+    const result = await downloadBeatmapArchive(target(), {
+      fetcher: fetcher as unknown as typeof fetch,
+    });
+    expect(calls).toEqual([sayoUrl, cloudRelayUrl]);
+    expect(result.source).toBe('cloud_relay');
     expect(new Uint8Array(await result.blob.arrayBuffer())).toEqual(archive);
   });
 
@@ -265,6 +287,7 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === sayoUrl) return slowRes;
+      if (url === cloudRelayUrl) return responseAt(cloudRelayUrl, new Uint8Array(), {}, 502);
       return responseAt(osuDirectStorageUrl, archive);
     });
 
@@ -300,10 +323,11 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
         const url = String(input);
         fallbackCalls.push(url);
         if (url === osuDirectUrl) return responseAt(osuDirectUrl, new Uint8Array(), {}, 502);
+        if (url === cloudRelayUrl) return responseAt(cloudRelayUrl, new Uint8Array(), {}, 502);
         return responseAt(sayoCdnUrl, archive);
       }) as typeof fetch,
     });
-    expect(fallbackCalls).toEqual([osuDirectUrl, sayoUrl]);
+    expect(fallbackCalls).toEqual([osuDirectUrl, cloudRelayUrl, sayoUrl]);
     expect(fallbackOk.source).toBe('sayobot');
   });
 
@@ -395,6 +419,7 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
     let badRanges = 0;
     const fetcher: typeof fetch = async (input, init) => {
       if (String(input) === sayoUrl) return responseAt(sayoCdnUrl, archive);
+      if (String(input) === cloudRelayUrl) return responseAt(cloudRelayUrl, new Uint8Array(), {}, 502);
       const range = new Headers(init?.headers).get('Range')!;
       const [, startText, endText] = /^bytes=(\d+)-(\d+)$/.exec(range)!;
       const start = Number(startText), end = Number(endText);
@@ -418,7 +443,11 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
     });
     Object.defineProperty(first, 'url', { value: osuDirectStorageUrl });
     const fetcher: typeof fetch = async (input) =>
-      String(input) === sayoUrl ? responseAt(sayoCdnUrl) : first;
+      String(input) === sayoUrl
+        ? responseAt(sayoCdnUrl)
+        : String(input) === cloudRelayUrl
+          ? responseAt(cloudRelayUrl, new Uint8Array(), {}, 502)
+          : first;
     const work = downloadBeatmapArchive(target(), {
       fetcher,
       sourcePref: 'osu_direct_first',
@@ -484,8 +513,9 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
     const fetcher = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       if (url === sayoUrl) {
-        return new Promise<Response>(() => {}); // 卡死不返回
+        return new Promise<Response>(() => {});
       }
+      if (url === cloudRelayUrl) return Promise.resolve(responseAt(cloudRelayUrl, new Uint8Array(), {}, 502));
       return Promise.resolve(responseAt(osuDirectStorageUrl, archive));
     });
 
@@ -706,11 +736,12 @@ describe('难度链接反查 setId（Sayo 优先 + 直连兜底）', () => {
       const url = String(input);
       calls.push(url);
       if (url === sayoMetaUrl) return new Response('', { status: 404 });
+      if (url === cloudRelayMetaUrl) return new Response('', { status: 404 });
       if (url === osuDirectMetaUrl) return metaRes(osuDirectMetaUrl, { id: 126645, beatmapset_id: 39804 });
       return responseAt(sayoCdnUrl, archive);
     });
     const downloaded = await downloadBeatmapArchive(difficulty(), { fetcher: fetcher as unknown as typeof fetch });
-    expect(calls.slice(0, 2)).toEqual([sayoMetaUrl, osuDirectMetaUrl]);
+    expect(calls.slice(0, 3)).toEqual([sayoMetaUrl, cloudRelayMetaUrl, osuDirectMetaUrl]);
     expect(downloaded.target).toEqual(target());
     expect(downloaded.filename).toBe('39804.osz');
   });
@@ -735,7 +766,7 @@ describe('难度链接反查 setId（Sayo 优先 + 直连兜底）', () => {
       return streamResponse(url, [oversized]).res;
     });
     await expect(downloadBeatmapArchive(difficulty(), { fetcher: fetcher as unknown as typeof fetch })).rejects.toThrow('无法解析');
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
   it('元数据请求在 15s 超时', async () => {
@@ -743,8 +774,7 @@ describe('难度链接反查 setId（Sayo 优先 + 直连兜底）', () => {
     const fetcher = vi.fn(() => new Promise<Response>(() => {}));
     const pending = downloadBeatmapArchive(difficulty(), { fetcher: fetcher as unknown as typeof fetch });
     const assertion = expect(pending).rejects.toThrow('解析超时');
-    // 两个元数据源各 15s
-    await vi.advanceTimersByTimeAsync(BEATMAP_METADATA_TIMEOUT_MS * 2 + 100);
+    await vi.advanceTimersByTimeAsync(BEATMAP_METADATA_TIMEOUT_MS * 3 + 100);
     await assertion;
   });
 });

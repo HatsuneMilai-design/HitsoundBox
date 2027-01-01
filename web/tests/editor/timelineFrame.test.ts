@@ -5,6 +5,8 @@ import { createEmptyBeatmapData } from '@/editor/beatmap/types';
 import type { EditorClockLike } from '@/editor/core/editorClock';
 import { EditorSelection } from '@/editor/core/selection';
 import { EditorDerivedState } from '@/editor/playfield/derivedState';
+import { CustomSkinRenderer } from '@/editor/skin/skinRenderer';
+import { DEFAULT_SKIN_CONFIG } from '@/editor/skin/types';
 import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
 import type { GeometryPreview } from '@/editor/playfield/geometryEditing';
 import { TimelineCanvas, type TimelineCanvasOptions } from '@/editor/timeline/TimelineCanvas';
@@ -873,6 +875,94 @@ describe('物件模式时间轴右键优先级', () => {
   });
 });
 
+describe('时间轴二维物件命中', () => {
+  it.each([[700, 70], [700, 158], [714, 136], [714, 148], [685, 142]])(
+    '从空白点 (%i, %i) 直接起框，框边接触圆圈外缘即选中',
+    (x, y) => {
+      const onPartHit = vi.fn();
+      const f = timelineFixture(false, { onPartHit });
+      const circles = [1100, 1114, 1150].map(time => createCircle({ time, x: 100, y: 100 }));
+      for (const circle of circles) f.beatmap.addObject(circle);
+      f.frame();
+      f.pointer('pointerdown', x, y);
+      expect(onPartHit).not.toHaveBeenCalled();
+      expect(f.selection.size).toBe(0);
+      f.pointer('pointermove', 786, y);
+      f.pointer('pointerup', 786, y);
+      expect([...f.selection.ids]).toEqual(circles.map(circle => circle.id));
+    },
+  );
+
+  it.each([false, true])('右键单击按按下时的局部坐标判定，缝隙无操作（快速音效=%s）', quick => {
+    const onDeleteObject = vi.fn(), onQuickHitsound = vi.fn();
+    const f = timelineFixture(false, { isQuickHitsoundEnabled: () => quick, onDeleteObject, onQuickHitsound });
+    const circle = createCircle({ time: 1100, x: 100, y: 100 });
+    f.beatmap.addObject(circle);
+    f.viewport.setCenterTime(1000);
+    const rect = f.canvas.getBoundingClientRect();
+    vi.spyOn(f.canvas, 'getBoundingClientRect').mockReturnValue({ ...rect, top: 50, height: 0 });
+    const click = (x: number, y: number) => {
+      f.pointer('pointerdown', x, y + 50, { button: 2 });
+      f.pointer('pointermove', x, y + 49, { button: 2 });
+      f.pointer('pointerup', x, y + 49, { button: 2 });
+    };
+    click(700, 157);
+    click(712, 152);
+    expect(onDeleteObject).not.toHaveBeenCalled();
+    expect(onQuickHitsound).not.toHaveBeenCalled();
+    expect(f.selection.size).toBe(0);
+    click(700, 142);
+    if (quick) {
+      expect(onQuickHitsound).toHaveBeenCalledWith({ kind: 'part', hit: { objectId: circle.id, part: { kind: 'whole' } } });
+    } else {
+      expect(onDeleteObject).toHaveBeenCalledWith(circle.id);
+    }
+  });
+
+  it('中央播放头单击按物件行高度区分空白和圆内', () => {
+    const onEmptyClick = vi.fn();
+    const f = timelineFixture(false, { onEmptyClick });
+    f.beatmap.addObject(createCircle({ time: 1000, x: 100, y: 100 }));
+    f.frame();
+    f.pointer('pointerdown', 500, 70);
+    f.pointer('pointerup', 500, 70);
+    expect(onEmptyClick).toHaveBeenCalledOnce();
+    f.pointer('pointerdown', 500, 142);
+    f.pointer('pointerup', 500, 142);
+    expect(onEmptyClick).toHaveBeenCalledOnce();
+  });
+
+  it('默认转盘身子命中包含描边外半宽', () => {
+    const onPartHit = vi.fn();
+    const f = timelineFixture(false, { onPartHit });
+    const spinner = createSpinner({ time: 1050, endTime: 1150 });
+    f.beatmap.addObject(spinner);
+    f.viewport.setCenterTime(1000);
+    f.pointer('pointerdown', 700, 152);
+    f.pointer('pointerup', 700, 152);
+    expect(onPartHit).not.toHaveBeenCalled();
+    f.pointer('pointerdown', 700, 151);
+    f.pointer('pointerup', 700, 151);
+    expect(onPartHit).toHaveBeenCalledExactlyOnceWith({ objectId: spinner.id, part: { kind: 'whole' } }, false);
+  });
+
+  it('转盘身子命中随当前皮肤切换', () => {
+    let skin: CustomSkinRenderer | null = null;
+    const onPartHit = vi.fn();
+    const f = timelineFixture(false, { getSkin: () => skin, onPartHit });
+    const spinner = createSpinner({ time: 1050, endTime: 1150 });
+    f.beatmap.addObject(spinner);
+    f.viewport.setCenterTime(1000);
+    f.pointer('pointerdown', 700, 154);
+    f.pointer('pointerup', 700, 154);
+    expect(onPartHit).not.toHaveBeenCalled();
+    skin = new CustomSkinRenderer({}, { ...DEFAULT_SKIN_CONFIG, comboColours: [] });
+    f.pointer('pointerdown', 700, 154);
+    f.pointer('pointerup', 700, 154);
+    expect(onPartHit).toHaveBeenCalledWith({ objectId: spinner.id, part: { kind: 'whole' } }, false);
+  });
+});
+
 describe('时间轴选中物件优先命中', () => {
   it('重叠时刻普通点击命中已选中物件，Ctrl 加选上层', () => {
     const onPartHit = vi.fn();
@@ -884,12 +974,12 @@ describe('时间轴选中物件优先命中', () => {
     f.selection.select(lower.id);
     f.viewport.setCenterTime(1000);
     // pxPerMs = 1000/500 = 2，中心 500 = 1000ms → time 1100 在 x=700（避开中央播放头抓取区）。
-    f.pointer('pointerdown', 700);
-    f.pointer('pointerup', 700);
+    f.pointer('pointerdown', 700, 142);
+    f.pointer('pointerup', 700, 142);
     expect(onPartHit).toHaveBeenCalledWith({ objectId: lower.id, part: { kind: 'whole' } }, true);
     expect(f.selection.has(upper.id)).toBe(false);
-    f.pointer('pointerdown', 700, 70, { ctrlKey: true });
-    f.pointer('pointerup', 700, 70, { ctrlKey: true });
+    f.pointer('pointerdown', 700, 142, { ctrlKey: true });
+    f.pointer('pointerup', 700, 142, { ctrlKey: true });
     expect(f.selection.has(upper.id)).toBe(true);
     expect(f.selection.has(lower.id)).toBe(true);
   });
@@ -1017,6 +1107,20 @@ describe('时间轴物件轨道拖尾折返（2026-10-14，lazer DragArea.OnDrag
       | { objects: Array<{ id: string; spanCount: number; pixelLength: number; edgeSounds: unknown[] }> }
       | undefined;
 
+  it('选中滑条身子与尾圈内可拖动，移到外缘缝隙恢复默认光标', () => {
+    const f = tailFixture({ onObjectTimeMove: vi.fn() });
+    f.pointer('pointermove', 700, 142);
+    expect(f.canvas.style.cursor).toBe('grab');
+    f.pointer('pointermove', 700, 156);
+    expect(f.canvas.style.cursor).toBe('default');
+    f.pointer('pointermove', 900, 142);
+    expect(f.canvas.style.cursor).toBe('ew-resize');
+    f.pointer('pointermove', 912, 152);
+    expect(f.canvas.style.cursor).toBe('default');
+    f.pointer('pointermove', 900, 158);
+    expect(f.canvas.style.cursor).toBe('default');
+  });
+
   it('已整选滑条在物件轨道按住尾向右拖：预览新增折返，松手回调提交，模型与像素长不变', () => {
     const f = tailFixture();
     const before = structuredClone(f.beatmap.getObject(f.sliderId));
@@ -1118,6 +1222,18 @@ describe('时间轴物件轨道拖尾折返（2026-10-14，lazer DragArea.OnDrag
     f.pointer('pointerup', 900, 145);
     expect(f.onPartHit).toHaveBeenCalledTimes(1);
     expect(f.onPartHit).toHaveBeenCalledWith({ objectId: f.sliderId, part: { kind: 'tail' } }, true);
+    expect(f.onSliderTailAdjust).not.toHaveBeenCalled();
+  });
+
+  it('播放中按下尾圈边缘，视口推进后原地松手仍聚焦尾节点', () => {
+    const f = tailFixture();
+    f.pointer('pointerdown', 900, 154);
+    expect(f.onPartHit).not.toHaveBeenCalled();
+    f.clock.time += 6;
+    f.frame();
+    expect(f.viewport.centerTime).toBe(1006);
+    f.pointer('pointerup', 900, 154);
+    expect(f.onPartHit).toHaveBeenCalledExactlyOnceWith({ objectId: f.sliderId, part: { kind: 'tail' } }, true);
     expect(f.onSliderTailAdjust).not.toHaveBeenCalled();
   });
 

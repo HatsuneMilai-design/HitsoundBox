@@ -3295,10 +3295,182 @@ describe('直播切谱、权限与跨存储状态回归', () => {
     expect(host.sent.filter((m) => m.type === 'error')).toHaveLength(0);
     expect(host.closed).toBe(false);
 
-    // 同一秒内继续连发 4 次 map-snapshot：第 2..4 次允许，第 5 次仍受 map-snapshot 独立桶上限 4 约束
     for (let i = 2; i <= 5; i++) {
       await f.message(host, f.snapshot(`map-burst-${i}`));
     }
     expect(host.sent.some((m) => m.type === 'error' && m.snapshotMapId === 'map-burst-5')).toBe(true);
+  });
+
+  it('forwards create, ticket, status, and close to external live server when configured', async () => {
+    const f = setupEnv();
+    f.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,1001,'Alice','user','normal')");
+    f.env.LIVE_SERVER_ORIGIN = 'https://live.hitsoundbox.com/';
+    f.env.LIVE_SERVER_SECRET = 'secret-xyz';
+    await ensureLiveSchema(f.env.DB);
+    const token = await createSession(f.db, 1);
+
+    const calls: Array<{ url: string; auth: string | null; method: string }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        calls.push({ url: req.url, auth: req.headers.get('Authorization'), method: req.method });
+        if (req.url.endsWith('/init')) {
+          return new Response(
+            JSON.stringify({
+              ticket: 'ext-ticket-1',
+              editToken: 'ext-edit-1',
+              expiresAt: Date.now() + LIVE_ROOM_TTL_MS,
+              participant: {
+                clientId: 'c_host',
+                username: 'Alice',
+                color: '#ff66ab',
+                isHost: true,
+                isGuest: false,
+                osuId: 1001,
+                canEdit: true,
+                timeMs: 0,
+                isPlaying: false,
+                rate: 1,
+                followClientId: null,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (req.url.endsWith('/ticket')) {
+          return new Response(
+            JSON.stringify({
+              ticket: 'ext-ticket-2',
+              roomTitle: 'Ext Room',
+              hostUsername: 'Alice',
+              participant: {
+                clientId: 'c_viewer',
+                username: 'Guest',
+                color: '#38bdf8',
+                isHost: false,
+                isGuest: true,
+                osuId: null,
+                canEdit: false,
+                timeMs: 0,
+                isPlaying: false,
+                rate: 1,
+                followClientId: 'c_host',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (req.url.endsWith('/status')) {
+          return new Response(
+            JSON.stringify({
+              closed: false,
+              hostConnected: true,
+              title: 'Ext Room',
+              participantCount: 2,
+              maxParticipants: LIVE_MAX_PARTICIPANTS,
+              participants: [],
+              roomSettings: { allowAllEdit: false, allowViewerDraw: true, allowViewerChat: true },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (req.url.includes('/close?generation=')) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      }),
+    );
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: `osl_session=${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Ext Room' }),
+      }),
+      f.env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      code: string;
+      wsUrl: string;
+      blobBaseUrl?: string;
+      transportMode?: string;
+    };
+    expect(created.wsUrl).toBe(`wss://live.hitsoundbox.com/api/live/rooms/${created.code}/ws?ticket=ext-ticket-1`);
+    expect(created.blobBaseUrl).toBe('https://live.hitsoundbox.com');
+    expect(created.transportMode).toBe('server-only');
+
+    const ticketRes = await apiLiveRoomTicket(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestName: 'Guest' }),
+      }),
+      f.env,
+      created.code,
+    );
+    expect(ticketRes.status).toBe(200);
+    const joined = (await ticketRes.json()) as { wsUrl: string; blobBaseUrl?: string; transportMode?: string };
+    expect(joined.wsUrl).toBe(`wss://live.hitsoundbox.com/api/live/rooms/${created.code}/ws?ticket=ext-ticket-2`);
+    expect(joined.blobBaseUrl).toBe('https://live.hitsoundbox.com');
+    expect(joined.transportMode).toBe('server-only');
+
+    const statusRes = await apiLiveRoomStatus(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}/status`),
+      f.env,
+      created.code,
+    );
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as { status: string; participantCount: number };
+    expect(statusJson.status).toBe('live');
+    expect(statusJson.participantCount).toBe(2);
+
+    const closeRes = await apiLiveRoomClose(
+      new Request(`https://hitsoundbox.com/api/live/rooms/${created.code}`, {
+        method: 'DELETE',
+        headers: { Cookie: `osl_session=${token}` },
+      }),
+      f.env,
+      created.code,
+    );
+    expect(closeRes.status).toBe(200);
+
+    expect(calls).toHaveLength(4);
+    for (const c of calls) {
+      expect(c.url.startsWith(`https://live.hitsoundbox.com/internal/rooms/${created.code}/`)).toBe(true);
+      expect(c.auth).toBe('Bearer secret-xyz');
+    }
+  });
+
+  it('ignores non-loopback plaintext http LIVE_SERVER_ORIGIN so secret is never sent in cleartext', async () => {
+    const f = setupEnv();
+    f.sqlite.exec("INSERT INTO users(id,osu_id,username,role,status) VALUES(1,1001,'Alice','user','normal')");
+    f.env.LIVE_SERVER_ORIGIN = 'http://live.hitsoundbox.com';
+    f.env.LIVE_SERVER_SECRET = 'secret-xyz';
+    await ensureLiveSchema(f.env.DB);
+    const token = await createSession(f.db, 1);
+
+    const fetchSpy = vi.fn(async () => new Response('unexpected', { status: 500 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const createRes = await apiLiveRoomCreate(
+      new Request('https://hitsoundbox.com/api/live/rooms', {
+        method: 'POST',
+        headers: { Cookie: `osl_session=${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Fallback Room' }),
+      }),
+      f.env,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      wsUrl: string;
+      blobBaseUrl?: string;
+      transportMode?: string;
+    };
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(created.wsUrl.startsWith('wss://hitsoundbox.com/api/live/rooms/')).toBe(true);
+    expect(created.blobBaseUrl).toBeUndefined();
+    expect(created.transportMode).toBeUndefined();
   });
 });

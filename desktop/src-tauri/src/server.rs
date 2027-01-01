@@ -1676,7 +1676,7 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
     // 编辑器变速不变调（signalsmith-stretch）通过 blob: URL 加载 AudioWorklet 并编译内嵌 WASM，
     // 缺任一项会导致静默回退到 playbackRate 变调（与网页端 securityHeaders.ts 对齐）。
     let csp = format!(
-        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh {api_host}; media-src 'self' data: blob: https://b.ppy.sh {api_host}; font-src 'self' data:; connect-src 'self' blob: {api_host} {ws_host} https://a.ppy.sh https://assets.ppy.sh https://b.ppy.sh https://*.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://*.osu.direct http://ipc.localhost {local_connect}; worker-src 'self' blob:; object-src 'none'; frame-src 'self' https://player.bilibili.com https://www.youtube-nocookie.com; base-uri 'self'; frame-ancestors 'none'"
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh {api_host}; media-src 'self' data: blob: https://b.ppy.sh {api_host}; font-src 'self' data:; connect-src 'self' blob: {api_host} {ws_host} https://a.ppy.sh https://assets.ppy.sh https://b.ppy.sh https://*.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://*.osu.direct https://live.hitsoundbox.com wss://live.hitsoundbox.com http://ipc.localhost {local_connect}; worker-src 'self' blob:; object-src 'none'; frame-src 'self' https://player.bilibili.com https://www.youtube-nocookie.com; base-uri 'self'; frame-ancestors 'none'"
     );
     build_response(
         &method,
@@ -2822,6 +2822,17 @@ mod tests {
         assert!(
             csp.contains("script-src 'self' 'wasm-unsafe-eval' blob:"),
             "CSP script-src must allow 'wasm-unsafe-eval' and blob: for signalsmith-stretch AudioWorklet, got: {csp}"
+        );
+        let connect_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|directive| directive.starts_with("connect-src "))
+            .unwrap_or("");
+        let connect_tokens: Vec<&str> = connect_src.split_whitespace().collect();
+        assert!(
+            connect_tokens.contains(&"https://live.hitsoundbox.com")
+                && connect_tokens.contains(&"wss://live.hitsoundbox.com"),
+            "CSP connect-src must allow live.hitsoundbox.com https/wss, got: {connect_src}"
         );
         assert!(resp.headers().contains_key("set-cookie"));
         assert!(resp.text().await.unwrap().contains("index-NEW.js"));

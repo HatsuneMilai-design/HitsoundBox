@@ -565,7 +565,7 @@ await check('CSP：保留内嵌音效并仅放行选定谱面镜像', async () =
   const connectSrc = (/(?:^|;\s*)connect-src ([^;]*)/.exec(csp)?.[1] ?? '').split(/\s+/);
   ok(connectSrc.includes("'self'"), "connect-src 含 'self'");
   ok(connectSrc.includes('blob:'), 'connect-src 含 blob:');
-  eq(connectSrc.join(' '), "'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct", '镜像来源精确限制');
+  eq(connectSrc.join(' '), "'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct https://live.hitsoundbox.com wss://live.hitsoundbox.com", '镜像来源精确限制');
 });
 
 // 谱面推荐卡片直连 ppy 官方外站：封面 assets.ppy.sh、试听 b.ppy.sh/preview。缺任一项线上卡片无背景 /

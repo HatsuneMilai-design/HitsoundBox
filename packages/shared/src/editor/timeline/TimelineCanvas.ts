@@ -26,6 +26,7 @@ import type { EditorSelection } from '../core/selection';
 import type { PartFocus } from '../hitsound/nodeFocus';
 import type { QuickHitsoundGesture } from '../hitsound/quickHitsound';
 import type { GhostState } from '../input/tools';
+import { CIRCLE_BODY_RATIO } from '../playfield/circleSize';
 import { applyGeometryPreview, MAX_SLIDER_SPAN_COUNT, resizeSliderSpanArrays, type GeometryPreview } from '../playfield/geometryEditing';
 import type { DerivedObject, EditorDerivedState } from '../playfield/derivedState';
 import type { BitmapNumberFont } from '../playfield/numberFont';
@@ -215,12 +216,12 @@ type DragState =
       modelRevision: number; lastDelta: number; blocked: boolean; shiftWholeMap?: boolean; fineStep?: boolean;
       movingObjectIds?: readonly string[] | null; movingObjectIdSet?: ReadonlySet<string>;
       prevRedTime?: number; nextRedTime?: number; initialRowCount?: number }
-  | { mode: 'scrub'; startX: number; startY: number; moved: boolean; grabbedTime: number; wasPlaying: boolean }
+  | { mode: 'scrub'; startX: number; startY: number; startLocalY: number; moved: boolean; grabbedTime: number; wasPlaying: boolean }
   /** startTime 固定为按下时的时间（ppy TimelineDragBox），startX/Y 只用于区分点击与拖动；
    *  beforeIds = Ctrl/Cmd 起拖前的选择集，逐帧实时并入，否则实时替换。 */
   | { mode: 'box'; startX: number; startY: number; startTime: number; moved: boolean; additive: boolean; curX: number; beforeIds: readonly string[] | null }
-  | { mode: 'quick'; startX: number; startY: number; startTime: number; moved: boolean; curX: number }
-  | { mode: 'tail'; pointerId: number; startX: number; startY: number; moved: boolean; curX: number; objectId: string; startSpan: number; lastSpan: number; wasSoleSelected: boolean }
+  | { mode: 'quick'; startX: number; startY: number; startLocalY: number; startTime: number; moved: boolean; curX: number }
+  | { mode: 'tail'; pointerId: number; startX: number; startY: number; startLocalY: number; startTime: number; moved: boolean; curX: number; objectId: string; startSpan: number; lastSpan: number; wasSoleSelected: boolean }
   | { mode: 'time'; startX: number; startY: number; moved: boolean; curX: number; pointerId: number;
       startTime: number; anchorTime: number; earliestTime: number; originals: readonly HitObject[];
       hit: PartHit; wasSoleSelected: boolean; modelRevision: number; selectionRevision: number; lastDelta: number };
@@ -495,6 +496,16 @@ export class TimelineCanvas {
     return e.clientX - rect.left;
   }
 
+  private localY(e: PointerEvent | MouseEvent): number {
+    return e.clientY - this.canvas.getBoundingClientRect().top;
+  }
+
+  private objectRowCenterY(): number {
+    const h = this.canvas.clientHeight || this.canvas.getBoundingClientRect().height;
+    const objectRowTop = Math.max(0, h - LAYOUT.objectRowHeight);
+    return (objectRowTop + h) / 2;
+  }
+
   private onWheel = (e: WheelEvent): void => {
     // 同 lazer ZoomableScrollContainer 默认 focusPoint：以中央当前时间缩放。
     // 其余不拦截——冒泡到编辑器根：Ctrl+滚轮 = 节奏细分，普通滚轮 = 调时间（routeWheel）。
@@ -507,22 +518,31 @@ export class TimelineCanvas {
     this.options.onZoomChange?.(visibleMsToZoom(this.viewport.visibleDuration));
   };
 
-  /** 部位级拾取（2026-10-07）：节点圈（半径 = 行圈半径+2px）→ 头/折返/尾；色带 → body；
-   *  circle/spinner → whole；晚物件（数组末位 = 行内上层）优先。
-   *  preferred（2026-10-14 用户定）：已选中物件优先，重叠时再点仍命中选中物件；Ctrl/Cmd 加选不传。 */
-  private pickObjectPart(time: number, preferred?: ReadonlySet<string>): PartHit | null {
-    const radiusMs = (OBJECT_ROW_RADIUS + 2) / this.viewport.pxPerMs;
-    const tolMs = LAYOUT.hitTolerancePx / this.viewport.pxPerMs;
+  private pickObjectPart(time: number, y: number, preferred?: ReadonlySet<string>): PartHit | null {
+    const dyPx = y - this.objectRowCenterY();
+    if (Math.abs(dyPx) > OBJECT_ROW_RADIUS) return null;
+    const pxPerMs = this.viewport.pxPerMs;
+    if (!(pxPerMs > 0)) return null;
+    const radiusMs = OBJECT_ROW_RADIUS / pxPerMs;
+    const tolMs = LAYOUT.hitTolerancePx / pxPerMs;
+    const bodyRadiusPx = OBJECT_ROW_RADIUS / CIRCLE_BODY_RATIO;
+    const vertical = {
+      dyPx,
+      pxPerMs,
+      radiusPx: OBJECT_ROW_RADIUS,
+      bodyRadiusPx,
+      spinnerBodyHalfHeightPx: this.options.getSkin?.() ? bodyRadiusPx : OBJECT_ROW_RADIUS * 0.62 + 1,
+    };
     const objects = this.derived.objects;
     if (preferred && preferred.size > 0) {
       for (let i = objects.length - 1; i >= 0; i--) {
         if (!preferred.has(objects[i].object.id)) continue;
-        const part = hitTestTimelineObjectPart(objects[i], time, radiusMs, tolMs);
+        const part = hitTestTimelineObjectPart(objects[i], time, radiusMs, tolMs, vertical);
         if (part) return { objectId: objects[i].object.id, part };
       }
     }
     for (let i = objects.length - 1; i >= 0; i--) {
-      const part = hitTestTimelineObjectPart(objects[i], time, radiusMs, tolMs);
+      const part = hitTestTimelineObjectPart(objects[i], time, radiusMs, tolMs, vertical);
       if (part) return { objectId: objects[i].object.id, part };
     }
     return null;
@@ -554,7 +574,7 @@ export class TimelineCanvas {
     const inRow = y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight);
     // Selection works across the timeline. Only the object row owns geometry drags.
     const editing = inRow && !additive && !!this.options.isObjectEditing?.();
-    const hit = press || editing ? this.pickObjectPart(this.viewport.xToTime(x), additive ? undefined : this.selection.ids) : null;
+    const hit = press || editing ? this.pickObjectPart(this.viewport.xToTime(x), y, additive ? undefined : this.selection.ids) : null;
     const rangeSelect = shift && !additive && !!hit;
     const editable = editing && !shift && !!hit;
     const tailItem = editable && hit?.part.kind === 'tail' && this.options.onSliderTailAdjust
@@ -577,9 +597,9 @@ export class TimelineCanvas {
       if (this.options.onSecondaryAction?.()) { this.cancelInputDrag(e); return; }
       // 右键快速加音效：单击 / 拖框，松手结算（finishQuick）。
       if (!this.options.isQuickHitsoundEnabled?.()) {
-        const y = e.clientY - this.canvas.getBoundingClientRect().top;
+        const y = this.localY(e);
         if (y >= Math.max(LAYOUT.controlRowHeight, this.canvas.getBoundingClientRect().height - LAYOUT.objectRowHeight)) {
-          const hit = this.pickObjectPart(this.viewport.xToTime(this.localX(e)));
+          const hit = this.pickObjectPart(this.viewport.xToTime(this.localX(e)), y);
           if (hit) this.options.onDeleteObject?.(hit.objectId);
         }
         return;
@@ -591,7 +611,7 @@ export class TimelineCanvas {
         // 合成事件的 pointerId 可能不支持 capture
       }
       const x = this.localX(e);
-      this.drag = { mode: 'quick', startX: x, startY: e.clientY, startTime: this.viewport.xToTime(x), moved: false, curX: x };
+      this.drag = { mode: 'quick', startX: x, startY: e.clientY, startLocalY: this.localY(e), startTime: this.viewport.xToTime(x), moved: false, curX: x };
       return;
     }
     if (e.button !== 0) return;
@@ -607,7 +627,7 @@ export class TimelineCanvas {
     // 上一次拖拽异常中断（丢失 pointerup/cancel）时先收尾，避免事务悬挂。
     if (this.drag) this.finalizeDrag(this.drag);
     const x = this.localX(e);
-    const y = e.clientY - this.canvas.getBoundingClientRect().top;
+    const y = this.localY(e);
     // 0. 红 / 绿线标签 / 短引线 → 点击弹浮窗（优先于播放头：标签只在控制条与时间轴上部）。
     const marker = this.pickMarker(x, y);
     if (marker) {
@@ -654,6 +674,7 @@ export class TimelineCanvas {
         mode: 'scrub',
         startX: x,
         startY: e.clientY,
+        startLocalY: y,
         moved: false,
         grabbedTime: this.viewport.xToTime(x),
         wasPlaying,
@@ -693,6 +714,8 @@ export class TimelineCanvas {
           mode: 'tail', pointerId: e.pointerId,
           startX: x,
           startY: e.clientY,
+          startLocalY: y,
+          startTime: time,
           moved: false,
           curX: x,
           objectId: hit.objectId,
@@ -788,7 +811,7 @@ export class TimelineCanvas {
     if (drag?.mode === 'time') {
       if (!this.timeDragValid(drag)) { this.cancelInputDrag(e); return; }
     }
-    this.pointer = { x: this.localX(e), y: e.clientY - this.canvas.getBoundingClientRect().top };
+    this.pointer = { x: this.localX(e), y: this.localY(e) };
     if (this.options.onPointerPosition && this.canvas.clientHeight > 0) {
       this.options.onPointerPosition({
         timeMs: this.viewport.xToTime(this.pointer.x),
@@ -797,7 +820,7 @@ export class TimelineCanvas {
     }
     if (!drag) {
       const x = this.localX(e);
-      const hit = this.pickMarker(x, e.clientY - this.canvas.getBoundingClientRect().top);
+      const hit = this.pickMarker(x, this.pointer.y);
       this.setHoverMarker(hit);
       if (hit) this.setCanvasCursor('pointer');
       else this.updateCursor(x, e);
@@ -1093,7 +1116,7 @@ export class TimelineCanvas {
         this.options.onSliderTailAdjust?.(drag.objectId, drag.lastSpan);
       } else if (!drag.moved) {
         // 未拖动 = 普通部位点选（按按下前是否已整选决定只整选还是聚焦尾节点）。
-        const hit = this.pickObjectPart(this.viewport.xToTime(drag.startX), this.selection.ids);
+        const hit = this.pickObjectPart(drag.startTime, drag.startLocalY, this.selection.ids);
         if (hit && hit.objectId === drag.objectId) this.options.onPartHit?.(hit, drag.wasSoleSelected);
       }
       return;
@@ -1111,7 +1134,7 @@ export class TimelineCanvas {
       this.options.onEmptyClick?.();
     }
     if (drag.mode === 'scrub') {
-      if (!this.pickObjectPart(drag.grabbedTime)) this.options.onEmptyClick?.();
+      if (!this.pickObjectPart(drag.grabbedTime, drag.startLocalY)) this.options.onEmptyClick?.();
       if (drag.wasPlaying) this.clock.play();
     }
   }
@@ -1145,7 +1168,7 @@ export class TimelineCanvas {
       this.options.onQuickHitsound?.({ kind: 'box', objectIds: ids });
       return;
     }
-    const hit = this.pickObjectPart(drag.startTime);
+    const hit = this.pickObjectPart(drag.startTime, drag.startLocalY);
     if (!hit) return;
     this.selection.select(hit.objectId);
     this.options.onQuickHitsound?.({ kind: 'part', hit });

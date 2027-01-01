@@ -354,6 +354,11 @@ import {
 import { musicDucking } from '../lib/audio/musicDucking';
 import { DockWorkspace } from './layout/DockWorkspace';
 import { AccountQueuePanel } from './EditorQueuePanel';
+import {
+  computeDownloadLoadProgress,
+  readResponseBlobWithProgress,
+  type QueueLoadProgress,
+} from './queueLoadProgress';
 import { queueBeatmapIdentity, type EditorBeatmapIdentity } from '../lib/editorQueueContext';
 import { readEditorQueuePrefs } from '../lib/editorQueuePrefs';
 import type { BeatmapEditorQueueSource } from '../lib/beatmapLinkIntent';
@@ -1288,8 +1293,12 @@ export default function EditorView() {
     };
   }, []);
   const loadQueueArchive = async (
-    download: (signal: AbortSignal) => Promise<{ blob: Blob; filename: string }>,
+    download: (
+      signal: AbortSignal,
+      onDownloadProgress: (progress: { loaded: number; total: number | null }) => void,
+    ) => Promise<{ blob: Blob; filename: string }>,
     meta?: { beatmapId?: number | null; setId?: number | null },
+    onProgress?: (progress: QueueLoadProgress) => void,
   ) => {
     queueLoadRef.current?.controller.abort();
     const controller = new AbortController();
@@ -1300,8 +1309,14 @@ export default function EditorView() {
       (useStore.getState().user?.osu_id ?? null) === cloudUserId;
     try {
       if (!isCurrent()) return 'cancelled' as const;
-      const { blob, filename } = await download(signal);
+      onProgress?.({ phase: 'downloading', ratio: null });
+      const { blob, filename } = await download(signal, (progress) => {
+        if (isCurrent()) {
+          onProgress?.(computeDownloadLoadProgress(progress.loaded, progress.total));
+        }
+      });
       if (!isCurrent()) return 'cancelled' as const;
+      onProgress?.({ phase: 'importing', ratio: 0.85 });
       const file = new File([blob], filename, { type: 'application/x-osu-beatmap-archive' });
       return await doImportOsz(file, {
         signal, isCurrent, beatmapId: meta?.beatmapId ?? null, setId: meta?.setId ?? null,
@@ -1317,17 +1332,25 @@ export default function EditorView() {
     downloadUrl: string,
     filename: string,
     meta?: { beatmapId?: number | null; setId?: number | null },
-  ) => loadQueueArchive(async (signal) => {
+    onProgress?: (progress: QueueLoadProgress) => void,
+  ) => loadQueueArchive(async (signal, onDownloadProgress) => {
     const res = await fetch(downloadUrl, { credentials: 'include', signal });
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string };
       throw new Error(errBody.error || `下载 .osz 失败 (${res.status})`);
     }
-    return { blob: await res.blob(), filename };
-  }, meta);
-  const handleQueueLoadLink = (osuUrl: string) => {
+    return { blob: await readResponseBlobWithProgress(res, signal, onDownloadProgress), filename };
+  }, meta, onProgress);
+  const handleQueueLoadLink = (
+    osuUrl: string,
+    onProgress?: (progress: QueueLoadProgress) => void,
+  ) => {
     const target = parseBeatmapDownloadLink(osuUrl);
-    return loadQueueArchive((signal) => downloadBeatmapArchive(target, { signal }), target);
+    return loadQueueArchive(
+      (signal, onDownloadProgress) => downloadBeatmapArchive(target, { signal, onProgress: onDownloadProgress }),
+      target,
+      onProgress,
+    );
   };
   useEffect(() => saveLayout(layout), [layout]);
   /** 音效库数据版本（store 缓存/官方索引变化 +1，驱动徽记与缺失清单重算）。 */

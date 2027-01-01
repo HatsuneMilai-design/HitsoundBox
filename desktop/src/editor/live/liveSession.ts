@@ -99,6 +99,7 @@ import {
   type LiveParticipant,
   type LiveRoomSettings,
   type LiveServerToClientMessage,
+  type LiveTransportMode,
   isValidLiveHitObject,
 } from './protocol';
 import {
@@ -958,6 +959,8 @@ export class LiveSession {
   private ws: WebSocket | null = null;
   private rtc: LiveRtcMesh | null = null;
   private iceServers: LiveIceServer[] | undefined = undefined;
+  private blobBaseUrl: string | null = null;
+  private transportMode: LiveTransportMode = 'hybrid';
   private editToken: string | null = null;
   private currentMapId: string | null = null;
   private heartbeatTimer: number | null = null;
@@ -1389,6 +1392,8 @@ export class LiveSession {
         return null;
       }
       this.iceServers = created.iceServers;
+      this.blobBaseUrl = created.blobBaseUrl ?? null;
+      this.transportMode = created.transportMode ?? 'hybrid';
       this.editToken = created.editToken;
       this.pendingHostSnapshot = { snapshot: preparedSnapshot, assets: localAssets, isCurrent, retry };
       this.emitUi({
@@ -1445,6 +1450,8 @@ export class LiveSession {
       const ticket = await requestLiveTicket(code, guestName ?? loadSavedGuestName(), undefined, getOrCreateGuestId());
       if (epoch !== this.sessionEpoch) return false;
       this.iceServers = ticket.iceServers;
+      this.blobBaseUrl = ticket.blobBaseUrl ?? null;
+      this.transportMode = ticket.transportMode ?? 'hybrid';
       this.emitUi({
         code: ticket.code,
         shareUrl: ticket.shareUrl,
@@ -1930,12 +1937,16 @@ export class LiveSession {
       const sha256 = await sha256Blob(blob);
       if (!current() || !owns()) return;
       this.viewerAssets?.rememberVerified(blob, sha256);
-      const { missing } = await checkLiveBlobs(code, [sha256], token);
+      const { missing } = await (this.blobBaseUrl
+        ? checkLiveBlobs(code, [sha256], token, undefined, this.blobBaseUrl)
+        : checkLiveBlobs(code, [sha256], token));
       if (!current() || !owns()) return;
       if (missing.includes(sha256)) {
         await runWithTransientRetry(() => {
           if (!current() || !owns()) throw new Error('直播工程已切换');
-          return uploadLiveBlob(code, sha256, blob, token);
+          return this.blobBaseUrl
+            ? uploadLiveBlob(code, sha256, blob, token, undefined, undefined, this.blobBaseUrl)
+            : uploadLiveBlob(code, sha256, blob, token);
         });
         if (!current() || !owns()) return;
       }
@@ -2724,6 +2735,7 @@ export class LiveSession {
   }
 
   private hasFastChannel(): boolean {
+    if (this.transportMode === 'server-only') return true;
     return Boolean(this.rtc && this.rtc.hasOpenPeer());
   }
 
@@ -2735,12 +2747,14 @@ export class LiveSession {
 
   private shouldSendHostWsEphemeral(kind: LiveEphemeralMessage['kind'], now: number): boolean {
     if (kind === 'presence') {
-      if (now - this.lastWsPresenceSentAt < WS_CURSOR_INTERVAL_MS) return false;
+      const interval = this.transportMode === 'server-only' ? 33 : WS_CURSOR_INTERVAL_MS;
+      if (now - this.lastWsPresenceSentAt < interval) return false;
       this.lastWsPresenceSentAt = now;
       return true;
     }
     if (kind === 'preview') {
-      if (now - this.lastWsPreviewSentAt < WS_PREVIEW_INTERVAL_MS) return false;
+      const interval = this.transportMode === 'server-only' ? 50 : WS_PREVIEW_INTERVAL_MS;
+      if (now - this.lastWsPreviewSentAt < interval) return false;
       this.lastWsPreviewSentAt = now;
       return true;
     }
@@ -2903,6 +2917,8 @@ export class LiveSession {
             return;
           }
           if (ticket.iceServers) this.iceServers = ticket.iceServers;
+          this.blobBaseUrl = ticket.blobBaseUrl ?? null;
+          this.transportMode = ticket.transportMode ?? 'hybrid';
           this.openWebSocket(ticket.wsUrl, isHost);
         } catch {
           if (epoch === this.sessionEpoch && this.ui.code === code && this.ui.phase === 'reconnecting') {
@@ -2929,6 +2945,7 @@ export class LiveSession {
 
   private initRtcMesh(self: LiveParticipant, participants: readonly LiveParticipant[]): void {
     this.resetRtcMesh();
+    if (this.transportMode === 'server-only') return;
     this.rtc = new LiveRtcMesh({
       isHost: self.isHost,
       selfClientId: self.clientId,
@@ -4273,7 +4290,10 @@ export class LiveSession {
     const missingSet = new Set<string>();
     for (let i = 0; i < uniqueHashes.length; i += 300) {
       const { missing } = await runWithTransientRetry(
-        () => checkLiveBlobs(code, uniqueHashes.slice(i, i + 300), this.editToken, signal),
+        () =>
+          this.blobBaseUrl
+            ? checkLiveBlobs(code, uniqueHashes.slice(i, i + 300), this.editToken, signal, this.blobBaseUrl)
+            : checkLiveBlobs(code, uniqueHashes.slice(i, i + 300), this.editToken, signal),
         signal,
       );
       if (signal.aborted || this.currentMapId !== mapId) return;
@@ -4361,10 +4381,13 @@ export class LiveSession {
       if (!this.uploadedToR2Shas.has(group.sha256)) {
         await runWithTransientRetry(async () => {
           if (!needed(group)) return;
-          await uploadLiveBlob(code, group.sha256, group.blob, this.editToken, signal, (loaded) => {
+          const onUploadProgress = (loaded: number) => {
             inFlightBytes.set(group.sha256, loaded);
             emitProgress();
-          });
+          };
+          await (this.blobBaseUrl
+            ? uploadLiveBlob(code, group.sha256, group.blob, this.editToken, signal, onUploadProgress, this.blobBaseUrl)
+            : uploadLiveBlob(code, group.sha256, group.blob, this.editToken, signal, onUploadProgress));
         }, signal);
       }
       if (signal.aborted || this.currentMapId !== mapId) return;
@@ -4389,12 +4412,10 @@ export class LiveSession {
               await runWithTransientRetry(async () => {
                 const pendingGroups = unit.groups.filter(g => needed(g) && !this.uploadedToR2Shas.has(g.sha256));
                 if (!pendingGroups.length) return;
-                await uploadLiveBlobBatch(
-                  code,
-                  pendingGroups.map((g) => ({ sha256: g.sha256, blob: g.blob })),
-                  this.editToken,
-                  signal,
-                );
+                const batchItems = pendingGroups.map((g) => ({ sha256: g.sha256, blob: g.blob }));
+                await (this.blobBaseUrl
+                  ? uploadLiveBlobBatch(code, batchItems, this.editToken, signal, this.blobBaseUrl)
+                  : uploadLiveBlobBatch(code, batchItems, this.editToken, signal));
               }, signal);
               if (signal.aborted || this.currentMapId !== mapId) return;
               for (let i = 0; i < unit.groups.length; i++) {
@@ -4861,7 +4882,10 @@ export class LiveSession {
 
     const job = (async () => {
       checkConsumers();
-      const res = await fetch(liveBlobUrl(code, sha256), { signal: opts.signal });
+      const res = await fetch(
+        this.blobBaseUrl ? liveBlobUrl(code, sha256, this.blobBaseUrl) : liveBlobUrl(code, sha256),
+        { signal: opts.signal },
+      );
       checkConsumers();
       if (!res.ok) throw new Error(`拉取直播资源失败（${res.status}）`);
       const declaredHeader = res.headers.get('Content-Length');
@@ -5197,6 +5221,8 @@ export class LiveSession {
       this.editToken = null;
       this.currentMapId = null;
       this.iceServers = undefined;
+      this.blobBaseUrl = null;
+      this.transportMode = 'hybrid';
     }
     this.bumpOverlay();
   }

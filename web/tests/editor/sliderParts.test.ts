@@ -14,6 +14,7 @@ import { circleRadius, circleScale } from '@/editor/core/difficulty';
 import { stackOffset } from '@/editor/core/stacking';
 import { createCircle, createSlider, createSpinner } from '@/editor/objects/hitObject';
 import { computeSliderPath } from '@/editor/objects/sliderPath';
+import { CIRCLE_BODY_RATIO } from '@/editor/playfield/circleSize';
 import { EditorDerivedState, type DerivedObject } from '@/editor/playfield/derivedState';
 import {
   coincidentNodeIndices,
@@ -326,6 +327,65 @@ describe('hitTestTimelineObjectPart（时间轴物件行部位命中：节点圈
   }
   const RADIUS = 20; // 圈命中半径（ms 换算后）
   const TOL = 8; // 拾取容差
+
+  const vertical = (dyPx: number) => ({ dyPx, pxPerMs: 2, radiusPx: 14 });
+
+  it('二维圆盘包含圆心与圆周，排除底缝、圆角和相切圆之间的上下空隙', () => {
+    const { derived } = setupWith(
+      createCircle({ id: 'left', x: 100, y: 100, time: 1000 }),
+      createCircle({ id: 'right', x: 200, y: 100, time: 1014 }),
+    );
+    const [left, right] = derived.objects;
+    const hit = (d: DerivedObject, time: number, dy: number) =>
+      hitTestTimelineObjectPart(d, time, 7, TOL, vertical(dy));
+    expect(hit(left, 1000, 0)).toEqual({ kind: 'whole' });
+    expect(hit(left, 1000, -14)).toEqual({ kind: 'whole' });
+    expect(hit(left, 1007, 0)).toEqual({ kind: 'whole' });
+    expect(hit(left, 1004, 11)).toEqual({ kind: 'whole' });
+    expect(hit(left, 1004, 12)).toBeNull();
+    expect(hit(left, 1000, 15)).toBeNull();
+    for (const dy of [-1, 1]) {
+      expect(hit(left, 1007, dy)).toBeNull();
+      expect(hit(right, 1007, dy)).toBeNull();
+    }
+  });
+
+  it('滑条胶囊包含上下边界，圈外可命中身子，端点外不扩张', () => {
+    const d = sliderD();
+    const bodyR = 14 / CIRCLE_BODY_RATIO;
+    for (const sign of [-1, 1]) {
+      expect(hitTestTimelineObjectPart(d, 1250, 7, TOL, vertical(sign * bodyR))).toEqual({ kind: 'body' });
+      expect(hitTestTimelineObjectPart(d, 1250, 7, TOL, vertical(sign * (bodyR + 0.01)))).toBeNull();
+    }
+    expect(hitTestTimelineObjectPart(d, 1006, 7, TOL, vertical(10))).toEqual({ kind: 'body' });
+    expect(hitTestTimelineObjectPart(d, 994, 7, TOL, vertical(10))).toBeNull();
+    expect(hitTestTimelineObjectPart(d, 2008, 7, TOL, vertical(0))).toBeNull();
+    expect(hitTestTimelineObjectPart(d, 1250, 7, TOL, { ...vertical(11), bodyRadiusPx: 10 })).toBeNull();
+  });
+
+  it('节点圆盘重叠时优先命中仍在圆内的最高下标', () => {
+    const d = sliderD();
+    const hit = (time: number, dyPx: number) =>
+      hitTestTimelineObjectPart(d, time, 700, TOL, { dyPx, pxPerMs: 0.02, radiusPx: 14 });
+    expect(hit(1000, 12)).toEqual({ kind: 'head' });
+    expect(hit(1000, 0)).toEqual({ kind: 'repeat', index: 1 });
+    expect(hit(1500, 0)).toEqual({ kind: 'tail' });
+  });
+
+  it('转盘两端为完整圆盘，默认与自定义皮肤分别按身子半高命中', () => {
+    const { derived } = setupWith(createSpinner({ id: 'p', time: 1000, endTime: 1500 }));
+    const hit = (time: number, dy: number, spinnerBodyHalfHeightPx?: number) =>
+      hitTestTimelineObjectPart(derived.objects[0], time, 7, TOL, { ...vertical(dy), spinnerBodyHalfHeightPx });
+    for (const t of [994, 1506]) {
+      expect(hit(t, 7)).toEqual({ kind: 'whole' });
+      expect(hit(t, 8)).toBeNull();
+    }
+    expect(hit(1250, 14 * 0.62 + 1)).toEqual({ kind: 'whole' });
+    expect(hit(1250, -10)).toBeNull();
+    const bodyR = 14 / CIRCLE_BODY_RATIO;
+    expect(hit(1250, -bodyR, bodyR)).toEqual({ kind: 'whole' });
+    expect(hit(1250, 14, bodyR)).toBeNull();
+  });
 
   it('节点圈半径内 → 对应节点（头/折返/尾）；圈与带重叠时节点优先', () => {
     const d = sliderD();

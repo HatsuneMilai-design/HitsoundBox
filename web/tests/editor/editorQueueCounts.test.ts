@@ -15,12 +15,13 @@ const mocks = vi.hoisted(() => ({
   reviewEventSubmissionApi: vi.fn(),
   fetchMyModQueueApi: vi.fn(),
   fetchManageableEventReviewsApi: vi.fn(),
+  useActivePageRefresh: vi.fn(),
 }));
 
 vi.mock('@/store', () => ({
   useStore: (select: (s: typeof mocks.store) => unknown) => select(mocks.store),
 }));
-vi.mock('@/lib/siteEvents', () => ({ useActivePageRefresh: vi.fn() }));
+vi.mock('@/lib/siteEvents', () => ({ useActivePageRefresh: mocks.useActivePageRefresh }));
 vi.mock('@/lib/eventPostsApi', () => ({
   fetchEventPostDetailApi: mocks.fetchEventPostDetailApi,
   fetchEventReviewsPage: mocks.fetchEventReviewsPage,
@@ -86,8 +87,17 @@ function makeSubmission(id: string, status: EventReviewSubmission['status']): Ev
 
 function makeDetail(
   postId: string,
-  counts: { all: number; pending: number; approved: number; rejected: number },
+  counts: {
+    all: number;
+    pending: number;
+    approved: number;
+    rejected: number;
+    myPending?: number;
+    myApproved?: number;
+    myRejected?: number;
+  },
   submissions: EventReviewSubmission[],
+  viewerOverrides?: Partial<NonNullable<EventPostDetailResponse['review']>['viewer']>,
 ): EventPostDetailResponse {
   return {
     post: {
@@ -131,6 +141,7 @@ function makeDetail(
         canReview: true,
         canFinalize: true,
         myActiveCount: 0,
+        ...viewerOverrides,
       },
     },
   };
@@ -148,12 +159,14 @@ describe('EditorQueuePanel paginated event counts and postId guard', () => {
     mocks.reviewEventSubmissionApi.mockReset();
     mocks.fetchMyModQueueApi.mockResolvedValue(null);
     mocks.fetchManageableEventReviewsApi.mockResolvedValue([]);
+    mocks.useActivePageRefresh.mockReset();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
   });
 
   afterEach(async () => {
+    mocks.store.user = { osu_id: 100, username: 'LeadReviewer', avatar: '' };
     await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
@@ -360,5 +373,447 @@ describe('EditorQueuePanel paginated event counts and postId guard', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('uses personal vote filter and delta counts for regular reviewers', async () => {
+    mocks.store.user = { osu_id: 300, username: 'HelperReviewer', avatar: '' };
+    const unvotedSub: EventReviewSubmission = {
+      ...makeSubmission('sub-unvoted', 'approved'),
+      title: 'Unvoted Chart',
+      canFinalize: false,
+      reviewNotes: [
+        { reviewer: { osuId: 999, username: 'OtherReviewer', avatar: '' }, vote: 'reject', note: 'other', updatedAt: 1 },
+      ],
+    };
+    const commentOnlySub: EventReviewSubmission = {
+      ...makeSubmission('sub-comment', 'pending'),
+      title: 'CommentOnly Chart',
+      isMine: true,
+      canFinalize: false,
+      reviewNotes: [
+        { reviewer: { osuId: 300, username: 'HelperReviewer', avatar: '' }, vote: 'comment', note: 'looks good', updatedAt: 1 },
+      ],
+    };
+    const approvedByMeSub: EventReviewSubmission = {
+      ...makeSubmission('sub-my-approve', 'rejected'),
+      title: 'MyApproved Chart',
+      canFinalize: false,
+      reviewNotes: [
+        { reviewer: { osuId: 300, username: 'HelperReviewer', avatar: '' }, vote: 'approve', note: '', updatedAt: 2 },
+      ],
+    };
+    const rejectedByMeSub: EventReviewSubmission = {
+      ...makeSubmission('sub-my-reject', 'pending'),
+      title: 'MyRejected Chart',
+      canFinalize: false,
+      reviewNotes: [
+        { reviewer: { osuId: 300, username: 'HelperReviewer', avatar: '' }, vote: 'reject', note: 'timing', updatedAt: 3 },
+      ],
+    };
+    mocks.fetchEventPostDetailApi.mockResolvedValueOnce(
+      makeDetail(
+        'post-reviewer',
+        { all: 40, pending: 25, approved: 10, rejected: 5, myPending: 28, myApproved: 7, myRejected: 5 },
+        [unvotedSub, commentOnlySub, approvedByMeSub, rejectedByMeSub],
+        { isAdmin: false, isLead: false, isReviewer: true, canReview: true, canFinalize: false },
+      ),
+    );
+    mocks.reviewEventSubmissionApi.mockResolvedValueOnce({
+      ...commentOnlySub,
+      reviewNotes: [
+        { reviewer: { osuId: 300, username: 'HelperReviewer', avatar: '' }, vote: 'approve', note: 'looks good', updatedAt: 4 },
+      ],
+    });
+
+    await act(async () => {
+      root.render(
+        createElement(EditorQueuePanel, {
+          visible: true,
+          mountRequest: {
+            source: { kind: 'event_review', postId: 'post-reviewer', submissionId: 'sub-unvoted', accountId: 300 },
+            serial: 1,
+            beatmap: null,
+          },
+          onLoadLink: vi.fn(),
+          onLoadOsz: vi.fn(),
+        }),
+      );
+    });
+
+    const select = container.querySelector<HTMLSelectElement>('select.hsb-eqp-select')!;
+    expect(select.getAttribute('aria-label')).toBe('筛选个人审核状态');
+    const optionTexts = Array.from(select.querySelectorAll('option')).map((o) => o.textContent);
+    expect(optionTexts).toEqual([
+      '全部 (40)',
+      '未审核 (28)',
+      '我已通过 (7)',
+      '我未通过 (5)',
+      '我的投稿',
+    ]);
+
+    const setFilter = async (value: string) => {
+      await act(async () => {
+        select.value = value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+
+    await setFilter('pending');
+    expect(container.textContent).toContain('Unvoted Chart');
+    expect(container.textContent).toContain('CommentOnly Chart');
+    expect(container.textContent).not.toContain('MyApproved Chart');
+    expect(container.textContent).not.toContain('MyRejected Chart');
+
+    await setFilter('approved');
+    expect(container.textContent).toContain('MyApproved Chart');
+    expect(container.textContent).not.toContain('Unvoted Chart');
+    expect(container.textContent).not.toContain('CommentOnly Chart');
+    expect(container.textContent).not.toContain('MyRejected Chart');
+
+    await setFilter('rejected');
+    expect(container.textContent).toContain('MyRejected Chart');
+    expect(container.textContent).not.toContain('Unvoted Chart');
+    expect(container.textContent).not.toContain('CommentOnly Chart');
+    expect(container.textContent).not.toContain('MyApproved Chart');
+
+    await setFilter('mine');
+    expect(container.textContent).toContain('CommentOnly Chart');
+    expect(container.textContent).not.toContain('Unvoted Chart');
+    expect(container.textContent).not.toContain('MyApproved Chart');
+    expect(container.textContent).not.toContain('MyRejected Chart');
+
+    await setFilter('pending');
+    const commentCard = Array.from(container.querySelectorAll('.hsb-eqp-card')).find((card) =>
+      card.textContent?.includes('CommentOnly Chart'),
+    )!;
+    const approveVoteBtn = commentCard.querySelector<HTMLButtonElement>('button.is-vote-approve')!;
+    expect(approveVoteBtn).toBeTruthy();
+    await act(async () => {
+      approveVoteBtn.click();
+    });
+
+    expect(mocks.reviewEventSubmissionApi).toHaveBeenCalledWith('post-reviewer', 'sub-comment', {
+      vote: 'approve',
+    });
+    const updatedOptions = Array.from(select.querySelectorAll('option')).map((o) => o.textContent);
+    expect(updatedOptions).toEqual([
+      '全部 (40)',
+      '未审核 (27)',
+      '我已通过 (8)',
+      '我未通过 (5)',
+      '我的投稿',
+    ]);
+    expect(container.textContent).toContain('Unvoted Chart');
+    expect(container.textContent).not.toContain('CommentOnly Chart');
+  });
+
+  it('prevents double counting and lost pages when pagination races with personal vote', async () => {
+    mocks.store.user = { osu_id: 300, username: 'HelperReviewer', avatar: '' };
+    const role = { isAdmin: false, isLead: false, isReviewer: true, canReview: true, canFinalize: false };
+    const subA: EventReviewSubmission = { ...makeSubmission('sub-a', 'pending'), title: 'First Chart', canFinalize: false };
+    const subB: EventReviewSubmission = { ...makeSubmission('sub-b', 'pending'), title: 'Second Chart', canFinalize: false };
+    const votedA: EventReviewSubmission = {
+      ...subA,
+      reviewNotes: [{ reviewer: { osuId: 300, username: 'HelperReviewer', avatar: '' }, vote: 'approve', note: '', updatedAt: 2 }],
+    };
+
+    for (const order of ['page-first', 'vote-first'] as const) {
+      mocks.fetchEventPostDetailApi.mockReset();
+      mocks.fetchEventReviewsPage.mockReset();
+      mocks.reviewEventSubmissionApi.mockReset();
+
+      let resolveVote!: (v: EventReviewSubmission) => void;
+      let resolvePage!: (v: NonNullable<EventPostDetailResponse['review']>) => void;
+      mocks.fetchEventPostDetailApi.mockResolvedValueOnce(
+        makeDetail('post-race', { all: 2, pending: 2, approved: 0, rejected: 0, myPending: 2, myApproved: 0, myRejected: 0 }, [subA], role),
+      );
+      mocks.reviewEventSubmissionApi.mockReturnValueOnce(new Promise((r) => { resolveVote = r; }));
+      mocks.fetchEventReviewsPage.mockReturnValueOnce(new Promise((r) => { resolvePage = r; }));
+
+      await act(async () => {
+        root.render(
+          createElement(EditorQueuePanel, {
+            visible: true,
+            mountRequest: {
+              source: { kind: 'event_review', postId: 'post-race', submissionId: 'sub-a', accountId: 300 },
+              serial: order === 'page-first' ? 1 : 2,
+              beatmap: null,
+            },
+            onLoadLink: vi.fn(),
+            onLoadOsz: vi.fn(),
+          }),
+        );
+      });
+
+      const loadMoreBtn = container.querySelector<HTMLButtonElement>('.hsb-eqp-load-more-btn')!;
+      await act(async () => { loadMoreBtn.click(); });
+      const approveBtn = container.querySelector<HTMLButtonElement>('button.is-vote-approve')!;
+      await act(async () => { approveBtn.click(); });
+
+      const pagePayload = {
+        ...makeDetail('post-race', { all: 2, pending: 2, approved: 0, rejected: 0, myPending: 1, myApproved: 1, myRejected: 0 }, [subB], role).review!,
+        nextCursor: null,
+      };
+      if (order === 'page-first') {
+        await act(async () => { resolvePage(pagePayload); });
+        await act(async () => { resolveVote(votedA); });
+      } else {
+        await act(async () => { resolveVote(votedA); });
+        await act(async () => { resolvePage(pagePayload); });
+      }
+
+      const opts = Array.from(container.querySelectorAll('select.hsb-eqp-select option')).map((o) => o.textContent);
+      expect(opts).toEqual(['全部 (2)', '未审核 (1)', '我已通过 (1)', '我未通过 (0)', '我的投稿']);
+      expect(container.textContent).toContain('Second Chart');
+      const firstCard = Array.from(container.querySelectorAll('.hsb-eqp-card')).find((c) => c.textContent?.includes('First Chart'))!;
+      expect(firstCard.querySelector('button.hsb-eqp-vote-pill-btn.is-vote-approve')?.getAttribute('aria-pressed')).toBe('true');
+    }
+  });
+
+  it('ignores stale silent refresh after vote, syncs note-returned vote, and disables other cards while busy', async () => {
+    mocks.store.user = { osu_id: 300, username: 'HelperReviewer', avatar: '' };
+    const role = { isAdmin: false, isLead: false, isReviewer: true, canReview: true, canFinalize: false };
+    const subA: EventReviewSubmission = { ...makeSubmission('sub-a', 'pending'), title: 'Card A', canFinalize: false };
+    const subB: EventReviewSubmission = { ...makeSubmission('sub-b', 'pending'), title: 'Card B', canFinalize: false };
+    const initial = makeDetail(
+      'post-sync',
+      { all: 2, pending: 2, approved: 0, rejected: 0, myPending: 2, myApproved: 0, myRejected: 0 },
+      [subA, subB],
+      role,
+    );
+    let resolveRefresh!: (v: EventPostDetailResponse) => void;
+    let resolveVote!: (v: EventReviewSubmission) => void;
+    mocks.fetchEventPostDetailApi
+      .mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(new Promise((r) => { resolveRefresh = r; }));
+    mocks.reviewEventSubmissionApi
+      .mockReturnValueOnce(new Promise((r) => { resolveVote = r; }))
+      .mockResolvedValueOnce({
+        ...subB,
+        reviewNotes: [{ reviewer: { osuId: 300, username: 'HelperReviewer', avatar: '' }, vote: 'reject', note: 'saved', updatedAt: 3 }],
+      });
+
+    await act(async () => {
+      root.render(
+        createElement(EditorQueuePanel, {
+          visible: true,
+          mountRequest: {
+            source: { kind: 'event_review', postId: 'post-sync', submissionId: 'sub-a', accountId: 300 },
+            serial: 1,
+            beatmap: null,
+          },
+          onLoadLink: vi.fn(),
+          onLoadOsz: vi.fn(),
+        }),
+      );
+    });
+
+    const refreshCfg = mocks.useActivePageRefresh.mock.calls.at(-1)?.[0] as { onRefresh: () => void };
+    await act(async () => { refreshCfg.onRefresh(); });
+
+    const cards = Array.from(container.querySelectorAll('.hsb-eqp-card'));
+    const cardA = cards.find((c) => c.textContent?.includes('Card A'))!;
+    const cardB = cards.find((c) => c.textContent?.includes('Card B'))!;
+    await act(async () => {
+      cardA.querySelector<HTMLButtonElement>('button.is-vote-approve')!.click();
+    });
+
+    expect(cardB.querySelector<HTMLButtonElement>('button.is-vote-approve')!.disabled).toBe(true);
+    await act(async () => {
+      resolveVote({
+        ...subA,
+        reviewNotes: [{ reviewer: { osuId: 300, username: 'HelperReviewer', avatar: '' }, vote: 'approve', note: '', updatedAt: 2 }],
+      });
+    });
+    await act(async () => { resolveRefresh(initial); });
+
+    let opts = Array.from(container.querySelectorAll('select.hsb-eqp-select option')).map((o) => o.textContent);
+    expect(opts).toEqual(['全部 (2)', '未审核 (1)', '我已通过 (1)', '我未通过 (0)', '我的投稿']);
+
+    await act(async () => {
+      cardB.querySelector<HTMLButtonElement>('.hsb-eqp-footer-note-btn')!.click();
+    });
+    await act(async () => {
+      cardB.querySelector<HTMLButtonElement>('.hsb-eqp-save-btn')!.click();
+    });
+    opts = Array.from(container.querySelectorAll('select.hsb-eqp-select option')).map((o) => o.textContent);
+    expect(opts).toEqual(['全部 (2)', '未审核 (0)', '我已通过 (1)', '我未通过 (1)', '我的投稿']);
+  });
+
+  it('keeps final status filter for non-reviewers', async () => {
+    mocks.store.user = { osu_id: 500, username: 'Viewer', avatar: '' };
+    mocks.fetchEventPostDetailApi.mockResolvedValueOnce(
+      makeDetail(
+        'post-viewer',
+        { all: 3, pending: 1, approved: 1, rejected: 1 },
+        [{ ...makeSubmission('sub-1', 'approved'), title: 'Public Chart', canReview: false, canFinalize: false }],
+        { isAdmin: false, isLead: false, isReviewer: false, canReview: false, canFinalize: false },
+      ),
+    );
+    await act(async () => {
+      root.render(
+        createElement(EditorQueuePanel, {
+          visible: true,
+          mountRequest: {
+            source: { kind: 'event_review', postId: 'post-viewer', submissionId: 'sub-1', accountId: 500 },
+            serial: 1,
+            beatmap: null,
+          },
+          onLoadLink: vi.fn(),
+          onLoadOsz: vi.fn(),
+        }),
+      );
+    });
+    const select = container.querySelector<HTMLSelectElement>('select.hsb-eqp-select')!;
+    expect(select.getAttribute('aria-label')).toBe('筛选审核状态');
+    expect(Array.from(select.querySelectorAll('option')).map((o) => o.textContent)).toEqual([
+      '全部 (3)',
+      '待审核 (1)',
+      '已通过 (1)',
+      '未通过 (1)',
+      '我的投稿',
+    ]);
+  });
+
+  it('ignores stale personal vote response after switching postId and falls back when server counts are absent', async () => {
+    mocks.store.user = { osu_id: 300, username: 'HelperReviewer', avatar: '' };
+    const subA: EventReviewSubmission = {
+      ...makeSubmission('sub-shared', 'pending'),
+      title: 'PostA Chart',
+      canFinalize: false,
+      reviewNotes: [],
+    };
+    const subB: EventReviewSubmission = {
+      ...makeSubmission('sub-shared', 'pending'),
+      title: 'PostB Chart',
+      canFinalize: false,
+      reviewNotes: [
+        { reviewer: { osuId: 300, username: 'HelperReviewer', avatar: '' }, vote: 'reject', note: 'x', updatedAt: 1 },
+      ],
+    };
+    const subB2: EventReviewSubmission = {
+      ...makeSubmission('sub-b2', 'pending'),
+      title: 'PostB2 Chart',
+      canFinalize: false,
+      reviewNotes: [],
+    };
+    mocks.fetchEventPostDetailApi
+      .mockResolvedValueOnce(
+        makeDetail(
+          'post-a',
+          { all: 10, pending: 10, approved: 0, rejected: 0, myPending: 10, myApproved: 0, myRejected: 0 },
+          [subA],
+          { isAdmin: false, isLead: false, isReviewer: true, canReview: true, canFinalize: false },
+        ),
+      )
+      .mockResolvedValueOnce(
+        makeDetail(
+          'post-b',
+          { all: 2, pending: 2, approved: 0, rejected: 0 },
+          [subB, subB2],
+          { isAdmin: false, isLead: false, isReviewer: true, canReview: true, canFinalize: false },
+        ),
+      );
+
+    let resolveVote!: (value: EventReviewSubmission) => void;
+    mocks.reviewEventSubmissionApi.mockReturnValueOnce(
+      new Promise<EventReviewSubmission>((resolve) => {
+        resolveVote = resolve;
+      }),
+    );
+
+    const renderWith = (postId: string, serial: number) =>
+      act(async () => {
+        root.render(
+          createElement(EditorQueuePanel, {
+            visible: true,
+            mountRequest: {
+              source: { kind: 'event_review', postId, submissionId: 'sub-shared', accountId: 300 },
+              serial,
+              beatmap: null,
+            },
+            onLoadLink: vi.fn(),
+            onLoadOsz: vi.fn(),
+          }),
+        );
+      });
+
+    await renderWith('post-a', 1);
+    const approveVoteBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.className.includes('is-vote-approve'),
+    );
+    await act(async () => {
+      approveVoteBtn!.click();
+    });
+
+    await renderWith('post-b', 2);
+    await act(async () => {
+      resolveVote({
+        ...subA,
+        reviewNotes: [
+          { reviewer: { osuId: 300, username: 'HelperReviewer', avatar: '' }, vote: 'approve', note: '', updatedAt: 2 },
+        ],
+      });
+    });
+
+    const select = container.querySelector<HTMLSelectElement>('select.hsb-eqp-select')!;
+    const optionTexts = Array.from(select.querySelectorAll('option')).map((o) => o.textContent);
+    expect(optionTexts).toEqual([
+      '全部 (2)',
+      '未审核 (1)',
+      '我已通过 (0)',
+      '我未通过 (1)',
+      '我的投稿',
+    ]);
+  });
+
+  it('keeps final status filter for lead/admin reviewers', async () => {
+    const sub1: EventReviewSubmission = {
+      ...makeSubmission('sub-1', 'approved'),
+      title: 'LeadApproved Chart',
+      reviewNotes: [
+        { reviewer: { osuId: 100, username: 'LeadReviewer', avatar: '' }, vote: 'reject', note: '', updatedAt: 1 },
+      ],
+    };
+    mocks.fetchEventPostDetailApi.mockResolvedValueOnce(
+      makeDetail(
+        'post-lead',
+        { all: 5, pending: 2, approved: 2, rejected: 1, myPending: 4, myApproved: 0, myRejected: 1 },
+        [sub1],
+        { isAdmin: false, isLead: true, isReviewer: true, canReview: true, canFinalize: true },
+      ),
+    );
+
+    await act(async () => {
+      root.render(
+        createElement(EditorQueuePanel, {
+          visible: true,
+          mountRequest: {
+            source: { kind: 'event_review', postId: 'post-lead', submissionId: 'sub-1', accountId: 100 },
+            serial: 1,
+            beatmap: null,
+          },
+          onLoadLink: vi.fn(),
+          onLoadOsz: vi.fn(),
+        }),
+      );
+    });
+
+    const select = container.querySelector<HTMLSelectElement>('select.hsb-eqp-select')!;
+    expect(select.getAttribute('aria-label')).toBe('筛选审核状态');
+    const optionTexts = Array.from(select.querySelectorAll('option')).map((o) => o.textContent);
+    expect(optionTexts).toEqual([
+      '全部 (5)',
+      '待审核 (2)',
+      '已通过 (2)',
+      '未通过 (1)',
+      '我的投稿',
+    ]);
+
+    await act(async () => {
+      select.value = 'approved';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('LeadApproved Chart');
   });
 });

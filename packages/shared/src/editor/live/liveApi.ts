@@ -75,17 +75,27 @@ export async function closeLiveRoom(code: string): Promise<void> {
   }).catch(() => {});
 }
 
+function resolveLiveApiUrl(path: string, baseUrl?: string | null): { url: string; external: boolean } {
+  const trimmed = typeof baseUrl === 'string' ? baseUrl.trim().replace(/\/+$/, '') : '';
+  if (trimmed && /^https?:\/\//i.test(trimmed)) {
+    return { url: `${trimmed}${path}`, external: true };
+  }
+  return { url: path, external: false };
+}
+
 export async function checkLiveBlobs(
   code: string,
   hashes: readonly string[],
   editToken?: string | null,
   signal?: AbortSignal,
+  blobBaseUrl?: string | null,
 ): Promise<{ existing: string[]; missing: string[] }> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (editToken) headers['X-Live-Token'] = editToken;
-  const res = await fetch(`/api/live/rooms/${encodeURIComponent(code)}/blobs/check`, {
+  const { url, external } = resolveLiveApiUrl(`/api/live/rooms/${encodeURIComponent(code)}/blobs/check`, blobBaseUrl);
+  const res = await fetch(url, {
     method: 'POST',
-    credentials: 'include',
+    credentials: external ? 'omit' : 'include',
     headers,
     body: JSON.stringify({ hashes }),
     signal,
@@ -99,6 +109,7 @@ function uploadWithXhr(
   body: Blob | Uint8Array<ArrayBuffer>,
   headers: Record<string, string>,
   fallbackMessage: string,
+  withCredentials: boolean,
   signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<unknown> {
@@ -109,7 +120,7 @@ function uploadWithXhr(
     }
     const xhr = new XMLHttpRequest();
     xhr.open(method, url, true);
-    xhr.withCredentials = true;
+    xhr.withCredentials = withCredentials;
     xhr.responseType = 'text';
     for (const [k, v] of Object.entries(headers)) {
       xhr.setRequestHeader(k, v);
@@ -159,22 +170,25 @@ export async function uploadLiveBlob(
   editToken?: string | null,
   signal?: AbortSignal,
   onProgress?: (loaded: number, total: number) => void,
+  blobBaseUrl?: string | null,
 ): Promise<void> {
-  const url = `/api/live/rooms/${encodeURIComponent(code)}/blobs/${encodeURIComponent(sha256)}`;
+  const { url, external } = resolveLiveApiUrl(
+    `/api/live/rooms/${encodeURIComponent(code)}/blobs/${encodeURIComponent(sha256)}`,
+    blobBaseUrl,
+  );
   const headers: Record<string, string> = {
     'Content-Type': blob.type || 'application/octet-stream',
   };
   if (editToken) headers['X-Live-Token'] = editToken;
 
-  // 网页端大文件走 XHR 以汇报真实字节进度；桌面端因本地回环代理先整包缓冲，走 fetch 避免伪 100% 卡住。
-  if (onProgress && typeof XMLHttpRequest !== 'undefined' && !isDesktopLoopbackProxy()) {
-    await uploadWithXhr(url, 'PUT', blob, headers, '上传直播资源失败', signal, onProgress);
+  if (onProgress && typeof XMLHttpRequest !== 'undefined' && (external || !isDesktopLoopbackProxy())) {
+    await uploadWithXhr(url, 'PUT', blob, headers, '上传直播资源失败', !external, signal, onProgress);
     return;
   }
 
   const res = await fetch(url, {
     method: 'PUT',
-    credentials: 'include',
+    credentials: external ? 'omit' : 'include',
     headers,
     body: blob,
     signal,
@@ -212,15 +226,17 @@ export async function uploadLiveBlobBatch(
   items: ReadonlyArray<LiveBlobBatchItem>,
   editToken?: string | null,
   signal?: AbortSignal,
+  blobBaseUrl?: string | null,
 ): Promise<{ uploaded: string[]; deduplicated: string[] }> {
   const payload = await encodeLiveBlobBatch(items);
   const headers: Record<string, string> = {
     'Content-Type': 'application/octet-stream',
   };
   if (editToken) headers['X-Live-Token'] = editToken;
-  const res = await fetch(`/api/live/rooms/${encodeURIComponent(code)}/blobs/batch`, {
+  const { url, external } = resolveLiveApiUrl(`/api/live/rooms/${encodeURIComponent(code)}/blobs/batch`, blobBaseUrl);
+  const res = await fetch(url, {
     method: 'POST',
-    credentials: 'include',
+    credentials: external ? 'omit' : 'include',
     headers,
     body: payload,
     signal,
@@ -228,6 +244,7 @@ export async function uploadLiveBlobBatch(
   return parseResponse<{ uploaded: string[]; deduplicated: string[] }>(res, '批量上传直播资源失败');
 }
 
-export function liveBlobUrl(code: string, sha256: string): string {
-  return `/api/live/rooms/${encodeURIComponent(code)}/blobs/${encodeURIComponent(sha256)}`;
+export function liveBlobUrl(code: string, sha256: string, blobBaseUrl?: string | null): string {
+  const path = `/api/live/rooms/${encodeURIComponent(code)}/blobs/${encodeURIComponent(sha256)}`;
+  return resolveLiveApiUrl(path, blobBaseUrl).url;
 }

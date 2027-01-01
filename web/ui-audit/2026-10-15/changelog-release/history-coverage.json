@@ -2,9 +2,31 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 343,
+  "publicEntries": 344,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "timeline-hit-precision-queue-progress-and-cloud-mirror",
+      "sources": [
+        "packages/shared/src/editor/playfield/sliderParts.ts",
+        "packages/shared/src/editor/timeline/TimelineCanvas.ts",
+        "packages/shared/src/editor/EditorQueueCard.tsx",
+        "packages/shared/src/editor/EditorQueuePanel.css",
+        "packages/shared/src/editor/queueLoadProgress.ts",
+        "packages/shared/src/lib/beatmapDownload.ts",
+        "desktop/src/editor/EditorQueueCard.tsx",
+        "desktop/src/editor/queueLoadProgress.ts",
+        "desktop/src/editor/EditorView.tsx",
+        "desktop/src-tauri/src/beatmap_download.rs",
+        "web/src/editor/EditorQueueCard.tsx",
+        "web/src/editor/queueLoadProgress.ts",
+        "web/src/editor/EditorView.tsx",
+        "live-server/src/mirrorRelay.ts"
+      ],
+      "basis": "Tightened timeline object hit testing to exact 2D visual geometry, refined narrow-container EditorQueueCard layout with real download progress and an importing indicator ring inside the open button, and added a cloud multi-mirror relay source for beatmap downloads across web and desktop.",
+      "evidence": "优化时间轴物件点击精准度与队列打开进度，新增谱面云端镜像中继下载",
+      "sourceTimestamp": "2027-01-01T16:35:00.000Z"
+    },
     {
       "id": "editor-difficulty-stars-and-four-dimensions",
       "sources": [

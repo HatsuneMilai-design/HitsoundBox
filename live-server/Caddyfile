@@ -1,0 +1,6 @@
+{$LIVE_DOMAIN:live.hitsoundbox.com} {
+	encode gzip zstd
+	reverse_proxy live-server:8787 {
+		flush_interval -1
+	}
+}

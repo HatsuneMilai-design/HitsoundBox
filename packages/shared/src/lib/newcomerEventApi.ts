@@ -92,6 +92,9 @@ export interface NewcomerEventDetailResponse {
     pending: number;
     approved: number;
     rejected: number;
+    myPending?: number;
+    myApproved?: number;
+    myRejected?: number;
   };
   viewer: {
     isAdmin: boolean;

@@ -487,10 +487,14 @@ export type LiveServerToClientMessage =
   | { type: 'error'; message: string; snapshotMapId?: string; opId?: string; clientMsgId?: string; authoritativeMap?: LiveMapSnapshot; rateLimited?: boolean }
   | { type: 'pong'; t: number };
 
+export type LiveTransportMode = 'hybrid' | 'server-only';
+
 export interface LiveCreateRoomResponse {
   code: string;
   shareUrl: string;
   wsUrl: string;
+  blobBaseUrl?: string;
+  transportMode?: LiveTransportMode;
   editToken: string;
   expiresAt: number;
   self: LiveParticipant;
@@ -501,6 +505,8 @@ export interface LiveJoinTicketResponse {
   code: string;
   shareUrl: string;
   wsUrl: string;
+  blobBaseUrl?: string;
+  transportMode?: LiveTransportMode;
   roomTitle: string;
   hostUsername: string;
   self: LiveParticipant;

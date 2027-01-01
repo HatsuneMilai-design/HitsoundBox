@@ -175,3 +175,102 @@ export function matchesQueueSubmissionSearch(sub: SearchableQueueSubmission, raw
     .toLowerCase();
   return tokens.every((token) => haystack.includes(token));
 }
+
+export type EventReviewFilterMode = 'all' | 'pending' | 'approved' | 'rejected' | 'mine';
+export type EventReviewVoteValue = 'comment' | 'approve' | 'reject';
+
+export interface EventReviewFilterCounts {
+  all: number;
+  pending: number;
+  approved: number;
+  rejected: number;
+  myPending?: number;
+  myApproved?: number;
+  myRejected?: number;
+}
+
+export interface EventReviewVoteSubmissionLike {
+  status: 'pending' | 'approved' | 'rejected';
+  isMine: boolean;
+  reviewNotes?: ReadonlyArray<{
+    reviewer: { osuId: number };
+    vote?: EventReviewVoteValue;
+  }>;
+}
+
+export function getMyEventReviewVote(
+  sub: Pick<EventReviewVoteSubmissionLike, 'reviewNotes'>,
+  reviewerOsuId: number | null | undefined,
+): EventReviewVoteValue {
+  if (reviewerOsuId == null || !sub.reviewNotes?.length) return 'comment';
+  const mine = sub.reviewNotes.find((n) => n.reviewer.osuId === reviewerOsuId);
+  return mine?.vote ?? 'comment';
+}
+
+export function matchesEventReviewFilter(
+  sub: EventReviewVoteSubmissionLike,
+  filter: EventReviewFilterMode,
+  options: { usePersonalVote: boolean; reviewerOsuId: number | null | undefined },
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'mine') return sub.isMine;
+  if (!options.usePersonalVote) return sub.status === filter;
+  const vote = getMyEventReviewVote(sub, options.reviewerOsuId);
+  if (filter === 'pending') return vote === 'comment';
+  if (filter === 'approved') return vote === 'approve';
+  return vote === 'reject';
+}
+
+export function resolvePersonalVoteCounts(
+  counts: EventReviewFilterCounts | null | undefined,
+  submissions: ReadonlyArray<Pick<EventReviewVoteSubmissionLike, 'reviewNotes'>>,
+  reviewerOsuId: number | null | undefined,
+): { pending: number; approved: number; rejected: number } {
+  if (
+    counts?.myPending !== undefined &&
+    counts.myApproved !== undefined &&
+    counts.myRejected !== undefined
+  ) {
+    return {
+      pending: counts.myPending,
+      approved: counts.myApproved,
+      rejected: counts.myRejected,
+    };
+  }
+  let pending = 0;
+  let approved = 0;
+  let rejected = 0;
+  for (const sub of submissions) {
+    const vote = getMyEventReviewVote(sub, reviewerOsuId);
+    if (vote === 'approve') approved += 1;
+    else if (vote === 'reject') rejected += 1;
+    else pending += 1;
+  }
+  return { pending, approved, rejected };
+}
+
+export function applyEventVoteCountDelta<T extends EventReviewFilterCounts>(
+  counts: T,
+  oldVote: EventReviewVoteValue,
+  newVote: EventReviewVoteValue,
+): T {
+  if (
+    oldVote === newVote ||
+    counts.myPending === undefined ||
+    counts.myApproved === undefined ||
+    counts.myRejected === undefined
+  ) {
+    return counts;
+  }
+  const keyMap: Record<EventReviewVoteValue, 'myPending' | 'myApproved' | 'myRejected'> = {
+    comment: 'myPending',
+    approve: 'myApproved',
+    reject: 'myRejected',
+  };
+  const next = { ...counts };
+  const oldKey = keyMap[oldVote];
+  const newKey = keyMap[newVote];
+  next[oldKey] = Math.max(0, (next[oldKey] ?? 0) - 1);
+  next[newKey] = (next[newKey] ?? 0) + 1;
+  return next;
+}

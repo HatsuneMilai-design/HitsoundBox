@@ -38,6 +38,7 @@ import {
   type LiveCreateRoomResponse,
   type LiveJoinTicketResponse,
   type LiveParticipant,
+  type LiveTransportMode,
 } from '@shared/editor/live/protocol';
 
 const MAX_ACTIVE_ROOMS_PER_HOST = 2;
@@ -106,11 +107,68 @@ function wsOriginOf(url: URL): string {
   return `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}`;
 }
 
+function getExternalLiveServer(env: Env): { origin: string; secret: string } | null {
+  const origin = typeof env.LIVE_SERVER_ORIGIN === 'string' ? env.LIVE_SERVER_ORIGIN.trim().replace(/\/+$/, '') : '';
+  const secret = typeof env.LIVE_SERVER_SECRET === 'string' ? env.LIVE_SERVER_SECRET.trim() : '';
+  if (!origin || !secret || !/^https?:\/\//i.test(origin)) return null;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'https:') return { origin: parsed.origin, secret };
+    if (parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
+      return { origin: parsed.origin, secret };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function hasLiveBackend(env: Env): boolean {
+  return Boolean(getExternalLiveServer(env) || env.LIVE_ROOMS);
+}
+
 function liveRoomStub(env: Env, code: string): DurableObjectStub {
   if (!env.LIVE_ROOMS) {
     throw Object.assign(new Error('直播服务未配置（缺少 LIVE_ROOMS Durable Object 绑定）'), { status: 503 });
   }
   return env.LIVE_ROOMS.get(env.LIVE_ROOMS.idFromName(code));
+}
+
+async function liveRoomBackendFetch(
+  env: Env,
+  code: string,
+  internalPathWithQuery: string,
+  init?: RequestInit,
+): Promise<Response> {
+  const ext = getExternalLiveServer(env);
+  if (ext) {
+    const suffix = internalPathWithQuery.replace(/^\/internal\//, '');
+    const targetUrl = `${ext.origin}/internal/rooms/${encodeURIComponent(code)}/${suffix}`;
+    const headers = new Headers(init?.headers);
+    headers.set('Authorization', `Bearer ${ext.secret}`);
+    return fetch(targetUrl, { ...init, headers });
+  }
+  return liveRoomStub(env, code).fetch(`https://live.internal${internalPathWithQuery}`, init);
+}
+
+function buildLiveEndpointFields(
+  env: Env,
+  fallbackUrl: URL,
+  code: string,
+  ticket: string,
+): { wsUrl: string; blobBaseUrl?: string; transportMode?: LiveTransportMode } {
+  const ext = getExternalLiveServer(env);
+  if (ext) {
+    const extUrl = new URL(ext.origin);
+    return {
+      wsUrl: `${wsOriginOf(extUrl)}/api/live/rooms/${code}/ws?ticket=${encodeURIComponent(ticket)}`,
+      blobBaseUrl: ext.origin,
+      transportMode: 'server-only',
+    };
+  }
+  return {
+    wsUrl: `${wsOriginOf(fallbackUrl)}/api/live/rooms/${code}/ws?ticket=${encodeURIComponent(ticket)}`,
+  };
 }
 
 async function getActiveRoom(db: D1Database, code: string): Promise<LiveRoomRow | null> {
@@ -195,7 +253,7 @@ export async function apiLiveRoomCreate(request: Request, env: Env): Promise<Res
   if ('res' in auth) return auth.res;
   const guard = statusGuard(auth.user);
   if (guard) return guard;
-  if (!env.LIVE_ROOMS) return json({ error: '当前环境未启用直播服务' }, 503);
+  if (!hasLiveBackend(env)) return json({ error: '当前环境未启用直播服务' }, 503);
 
   await ensureLiveSchema(env.DB);
   let title = '';
@@ -225,7 +283,7 @@ export async function apiLiveRoomCreate(request: Request, env: Env): Promise<Res
   if (!code) return json({error:'分配直播短码失败，请重试'},503);
   let initData: {ticket:string;editToken:string;participant:LiveParticipant;expiresAt:number};
   try {
-    const result=await liveRoomStub(env,code).fetch('https://live.internal/internal/init',{
+    const result=await liveRoomBackendFetch(env,code,'/internal/init',{
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({code,generation:now,sessionHash:await liveSessionHash(request),hostUserId:auth.user.id,hostOsuId:auth.user.osu_id,
         hostUsername:auth.user.username,hostAvatar:auth.user.avatar||null,title})
@@ -264,10 +322,11 @@ export async function apiLiveRoomCreate(request: Request, env: Env): Promise<Res
   }
 
   const url = new URL(request.url);
+  const endpoints = buildLiveEndpointFields(env, url, code, initData.ticket);
   const payload: LiveCreateRoomResponse = {
     code,
     shareUrl: `${url.origin}/l/${code}`,
-    wsUrl: `${wsOriginOf(url)}/api/live/rooms/${code}/ws?ticket=${encodeURIComponent(initData.ticket)}`,
+    ...endpoints,
     editToken: initData.editToken,
     expiresAt: initData.expiresAt,
     self: initData.participant,
@@ -378,10 +437,9 @@ export async function apiLiveRoomStatus(_request: Request, env: Env, rawCode: st
     return endedResponse();
   }
 
-  if (!env.LIVE_ROOMS) return unavailable();
+  if (!hasLiveBackend(env)) return unavailable();
   try {
-    const stub = liveRoomStub(env, code);
-    const statusRes = await stub.fetch('https://live.internal/internal/status');
+    const statusRes = await liveRoomBackendFetch(env, code, '/internal/status');
     if (!statusRes.ok) {
       if (statusRes.status === 404) {
         await env.DB.prepare("UPDATE live_rooms SET status = 'closed', expires_at = MIN(expires_at, ?) WHERE code = ? AND created_at=? AND status='active'")
@@ -480,8 +538,7 @@ export async function apiLiveRoomTicket(request: Request, env: Env, rawCode: str
     }
   }
 
-  const stub = liveRoomStub(env, code);
-  const ticketRes = await stub.fetch('https://live.internal/internal/ticket', {
+  const ticketRes = await liveRoomBackendFetch(env, code, '/internal/ticket', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -512,10 +569,11 @@ export async function apiLiveRoomTicket(request: Request, env: Env, rawCode: str
     hostUsername: string;
   };
   const url = new URL(request.url);
+  const endpoints = buildLiveEndpointFields(env, url, code, data.ticket);
   const payload: LiveJoinTicketResponse = {
     code,
     shareUrl: `${url.origin}/l/${code}`,
-    wsUrl: `${wsOriginOf(url)}/api/live/rooms/${code}/ws?ticket=${encodeURIComponent(data.ticket)}`,
+    ...endpoints,
     roomTitle: data.roomTitle || room.title,
     hostUsername: data.hostUsername || room.host_username,
     self: data.participant,
@@ -537,8 +595,12 @@ export async function apiLiveRoomWs(request: Request, env: Env, rawCode: string)
 // The generation prevents a delayed retry from closing a new room reusing the same short code.
 async function deliverRoomClose(env: Env, row: {code:string;created_at:number}): Promise<boolean> {
   try {
-    const result = await liveRoomStub(env,row.code).fetch(
-      'https://live.internal/internal/close?generation='+row.created_at,{method:'POST'});
+    const result = await liveRoomBackendFetch(
+      env,
+      row.code,
+      '/internal/close?generation='+row.created_at,
+      {method:'POST'},
+    );
     if (!result.ok) throw new Error('close delivery not acknowledged');
     await env.DB.prepare("UPDATE live_rooms SET status='closed' WHERE code=? AND created_at=? AND status='closing'")
       .bind(row.code,row.created_at).run();

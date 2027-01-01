@@ -1,5 +1,6 @@
 import { isValidElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { EditorQueueCard } from '../src/editor/EditorQueueCard';
 import { EditorQueuePanel } from '../src/editor/EditorQueuePanel';
 import { readEditorQueueContext, writeEditorQueueContext } from '../src/lib/editorQueueContext';
 import EventFeedSection from '../src/components/events/EventFeedSection';
@@ -45,6 +46,12 @@ afterEach(() => { h.state = []; h.effects = []; vi.clearAllMocks(); vi.unstubAll
 function elements(node: ReactNode): Array<{ type: unknown; children: ReactNode; label?: string; click?: () => void }> {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (!isValidElement<{ children?: ReactNode; title?: string; nextLabel?: string; onLoadMore?: () => void; onClick?: () => void }>(node)) return [];
+  if (node.type === EditorQueueCard) {
+    return [
+      { type: node.type, label: node.props.title, children: node.props.nextLabel ?? node.props.children, click: node.props.onLoadMore ?? node.props.onClick },
+      ...elements((node.type as (props: unknown) => ReactNode)(node.props)),
+    ];
+  }
   return [{ type: node.type, label: node.props.title, children: node.props.nextLabel ?? node.props.children, click: node.props.onLoadMore ?? node.props.onClick }, ...elements(node.props.children)];
 }
 function render() {
@@ -105,7 +112,7 @@ it.each(['cancelled','failed','loaded'] as const)('keeps the prior queue binding
   const before = readEditorQueueContext(1);
   expect(before?.submissionId).toBe('old');
   tree.find(el=>el.label === '在编辑器打开')!.click!();
-  expect(load).toHaveBeenCalledWith('https://osu.ppy.sh/beatmapsets/1#osu/2');
+  expect(load).toHaveBeenCalledWith('https://osu.ppy.sh/beatmapsets/1#osu/2', expect.any(Function));
   expect(readEditorQueueContext(1)).toEqual(before);
   resolve(outcome);
   await result;

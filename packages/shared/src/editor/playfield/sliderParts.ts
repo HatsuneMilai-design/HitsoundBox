@@ -10,6 +10,7 @@
 import type { Vec2 } from '../objects/sliderPath';
 import { positionAt } from '../objects/sliderPath';
 import { stackOffset } from '../core/stacking';
+import { CIRCLE_BODY_RATIO } from './circleSize';
 import type { DerivedObject, EditorDerivedState } from './derivedState';
 import { SLIDER_BODY_RADIUS_FACTOR } from './sliderBody';
 
@@ -23,6 +24,14 @@ export type HitPart =
 export interface PartHit {
   objectId: string;
   part: HitPart;
+}
+
+export interface TimelineHitVertical {
+  dyPx: number;
+  pxPerMs: number;
+  radiusPx: number;
+  bodyRadiusPx?: number;
+  spinnerBodyHalfHeightPx?: number;
 }
 
 /** 点到折线的最短距离（slider body 命中用；折线 <2 点 → Infinity）。 */
@@ -96,8 +105,37 @@ export function hitTestTimelineObjectPart(
   time: number,
   radiusMs: number,
   tolMs: number,
+  vertical?: TimelineHitVertical,
 ): HitPart | null {
   const obj = d.object;
+  if (vertical) {
+    if (Math.abs(vertical.dyPx) > vertical.radiusPx) return null;
+    const dy2 = vertical.dyPx * vertical.dyPx;
+    const r2 = vertical.radiusPx * vertical.radiusPx;
+    if (obj.kind === 'circle') {
+      const dxPx = (time - obj.time) * vertical.pxPerMs;
+      return dxPx * dxPx + dy2 <= r2 ? { kind: 'whole' } : null;
+    }
+    if (obj.kind === 'spinner') {
+      const headDx = (time - obj.time) * vertical.pxPerMs;
+      const tailDx = (time - d.endTime) * vertical.pxPerMs;
+      if (headDx * headDx + dy2 <= r2 || tailDx * tailDx + dy2 <= r2) return { kind: 'whole' };
+      const halfH = vertical.spinnerBodyHalfHeightPx ?? vertical.radiusPx * 0.62 + 1;
+      return time >= obj.time && time <= d.endTime && Math.abs(vertical.dyPx) <= halfH ? { kind: 'whole' } : null;
+    }
+    for (let i = obj.spanCount; i >= 0; i--) {
+      const dxPx = (time - (obj.time + i * d.spanDuration)) * vertical.pxPerMs;
+      if (dxPx * dxPx + dy2 <= r2) {
+        if (i === 0) return { kind: 'head' };
+        if (i === obj.spanCount) return { kind: 'tail' };
+        return { kind: 'repeat', index: i };
+      }
+    }
+    const bodyR = vertical.bodyRadiusPx ?? vertical.radiusPx / CIRCLE_BODY_RATIO;
+    const clamped = Math.max(obj.time, Math.min(d.endTime, time));
+    const dxPx = (time - clamped) * vertical.pxPerMs;
+    return dxPx * dxPx + dy2 <= bodyR * bodyR ? { kind: 'body' } : null;
+  }
   if (obj.kind === 'circle') {
     return Math.abs(time - obj.time) <= radiusMs ? { kind: 'whole' } : null;
   }

@@ -25,7 +25,7 @@ describe('SECURITY_HEADERS', () => {
   it('谱面下载只允许选定镜像及其CDN，保留blob且不扩大其他来源', () => {
     const csp = SECURITY_HEADERS['Content-Security-Policy'];
     const sources = /(?:^|;\s*)connect-src ([^;]*)/.exec(csp)?.[1].split(/\s+/);
-    expect(sources).toEqual(["'self'", 'blob:', 'https://api.sayobot.cn', 'https://txy1.sayobot.cn', 'https://*.sayobot.cn:25225', 'https://osu.direct', 'https://storage.osu.direct']);
+    expect(sources).toEqual(["'self'", 'blob:', 'https://api.sayobot.cn', 'https://txy1.sayobot.cn', 'https://*.sayobot.cn:25225', 'https://osu.direct', 'https://storage.osu.direct', 'https://live.hitsoundbox.com', 'wss://live.hitsoundbox.com']);
   });
 
   // 谱面推荐卡片（BeatmapCard）直连 ppy 官方外站：封面 = assets.ppy.sh（osu! API covers.card / og:image，

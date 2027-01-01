@@ -3,6 +3,24 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "timeline-hit-precision-queue-progress-and-cloud-mirror",
+    "title": "优化时间轴物件点击精准度与队列打开进度，新增谱面云端镜像中继下载",
+    "items": [
+      "时间轴物件点击判定收紧为精确的视觉几何轮廓，在窄空白区域起手框选更顺手、不易误选中邻近物件。",
+      "编辑器队列卡片优化窄屏排版，并在「在编辑器打开」按钮内新增实时下载进度与解析状态环。",
+      "双端谱面下载新增云端多镜像中继源，在常用镜像不可达或偏慢时自动切换，提升导入与下载成功率。"
+    ],
+    "date": "2027-01-02",
+    "time": "00:35:00",
+    "timeSource": "record",
+    "kind": "improvement",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "editor-difficulty-stars-and-four-dimensions",
     "title": "编辑器难度切换新增星数胶囊与按星级排序，顶部新增谱面四维快捷入口",
     "items": [

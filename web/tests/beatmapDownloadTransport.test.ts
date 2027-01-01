@@ -26,7 +26,7 @@ async function fixture(handler: RequestListener): Promise<typeof fetch> {
   return async (input, init) => {
     const url = new URL(String(input));
     const path = url.host === 'osu.direct' ? '/entry' : url.host === 'storage.osu.direct' ? '/storage' :
-      url.host === 'txy1.sayobot.cn' ? '/sayo' : '/other';
+      url.host === 'live.hitsoundbox.com' ? '/relay' : url.host === 'txy1.sayobot.cn' ? '/sayo' : '/other';
     const response = await fetch(origin + path, init);
     const finalPath = new URL(response.url).pathname;
     Object.defineProperty(response, 'url', { value: finalPath === '/sayo' ? sayo : finalPath === '/storage' ? storage : String(input) });
@@ -86,7 +86,7 @@ it.each(['cancel', 'idle-timeout'] as const)('releases a stalled HTTP response s
   });
   if (mode === 'cancel') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
   else expect((await result).source).toBe('sayobot');
-  await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(mode === 'cancel' ? 1 : 2));
   expect(fallback).toBe(mode === 'cancel' ? 0 : 1);
 });
 

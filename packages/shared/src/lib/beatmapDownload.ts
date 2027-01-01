@@ -20,18 +20,20 @@ const SPEED_WINDOW_MS = 1_500;
 const PROGRESS_THROTTLE_MS = 80;
 const WEB_SOURCE_PREF_STORAGE_KEY = 'hsb.beatmapDownload.webSourcePref.v1';
 
-export type BeatmapDownloadSource = 'sayobot' | 'osu_direct';
-export type WebBeatmapDownloadSource = 'sayobot' | 'osu_direct';
+export type BeatmapDownloadSource = 'sayobot' | 'cloud_relay' | 'osu_direct';
+export type WebBeatmapDownloadSource = 'sayobot' | 'cloud_relay' | 'osu_direct';
 export type WebBeatmapDownloadSourcePref = 'auto' | 'osu_direct_first';
 export type NativeBeatmapDownloadSourcePref = 'auto' | 'osu_direct_first';
 
 export const BEATMAP_DOWNLOAD_SOURCES: readonly BeatmapDownloadSource[] = [
   'sayobot',
+  'cloud_relay',
   'osu_direct',
 ];
 
 export const WEB_BEATMAP_DOWNLOAD_SOURCES: readonly WebBeatmapDownloadSource[] = [
   'sayobot',
+  'cloud_relay',
   'osu_direct',
 ];
 
@@ -190,6 +192,7 @@ export function subscribeWebBeatmapSourcePref(listener: () => void): () => void 
 
 export function beatmapDownloadSourceLabel(source?: BeatmapDownloadSource | string | null): string {
   if (source === 'sayobot') return 'Sayo';
+  if (source === 'cloud_relay') return '云端镜像';
   if (source === 'osu_direct') return '直连';
   return '';
 }
@@ -206,6 +209,7 @@ const OSU_HOSTS = new Set(['osu.ppy.sh', 'www.osu.ppy.sh', 'old.ppy.sh']);
 const OSU_DIRECT_ORIGIN = 'https://osu.direct';
 const OSU_DIRECT_STORAGE_ORIGIN = 'https://storage.osu.direct';
 const SAYO_ORIGIN = 'https://txy1.sayobot.cn';
+const CLOUD_RELAY_ORIGIN = 'https://live.hitsoundbox.com';
 /**
  * Sayo 按访问者网络分配下载节点（直连国内 → cmcc，走代理 / 海外 → tc1），
  * 节点名会变，只认「单级子域.sayobot.cn:25225」+ 固定路径格式。
@@ -272,24 +276,34 @@ export function sayobotDownloadUrl(setId: number): string {
   return `${SAYO_ORIGIN}/beatmaps/download/novideo/${setId}`;
 }
 
+export function cloudRelayDownloadUrl(setId: number): string {
+  return `${CLOUD_RELAY_ORIGIN}/api/mirror/beatmapsets/${setId}`;
+}
+
 export function beatmapDownloadUrl(
   target: BeatmapDownloadTarget,
   source: WebBeatmapDownloadSource = 'sayobot',
 ): string {
   const parsed = normalizedTarget(target);
   if (!parsed.setId) throw new DownloadError('请先解析谱面难度链接', true);
+  if (source === 'cloud_relay') return cloudRelayDownloadUrl(parsed.setId);
   if (source === 'osu_direct') return osuDirectDownloadUrl(parsed.setId);
   return sayobotDownloadUrl(parsed.setId);
 }
 
 export function buildWebSourcePlan(pref: WebBeatmapDownloadSourcePref): WebBeatmapDownloadSource[] {
-  return pref === 'osu_direct_first' ? ['osu_direct', 'sayobot'] : ['sayobot', 'osu_direct'];
+  return pref === 'osu_direct_first'
+    ? ['osu_direct', 'cloud_relay', 'sayobot']
+    : ['sayobot', 'cloud_relay', 'osu_direct'];
 }
 
 function trustedResponseUrl(value: string, setId: number, source: WebBeatmapDownloadSource): boolean {
   try {
     const url = new URL(value);
     if (url.username || url.password) return false;
+    if (source === 'cloud_relay') {
+      return url.origin === CLOUD_RELAY_ORIGIN && url.pathname === `/api/mirror/beatmapsets/${setId}`;
+    }
     if (source === 'sayobot') {
       if (url.origin === SAYO_ORIGIN) return url.pathname === `/beatmaps/download/novideo/${setId}`;
       if (url.protocol === 'https:' && SAYO_CDN_HOST.test(url.hostname) && url.port === SAYO_CDN_PORT) {
@@ -488,6 +502,22 @@ async function resolveViaSayobot(
 }
 
 /** 难度链接反查 setId：优先按当前偏好源解析，失败自动切另一源兜底。 */
+async function resolveViaCloudRelay(
+  beatmapId: number,
+  fetcher: typeof fetch,
+  signal: AbortSignal,
+): Promise<number> {
+  const url = `${CLOUD_RELAY_ORIGIN}/api/mirror/beatmaps/${beatmapId}`;
+  const payload = await fetchBoundedJson(url, fetcher, signal, BEATMAP_METADATA_TIMEOUT_MS);
+  if (!payload || typeof payload !== 'object') throw new DownloadError('无法解析该谱面链接，请检查后重试');
+  const row = payload as { beatmapsetId?: unknown };
+  const setId = row.beatmapsetId;
+  if (typeof setId !== 'number' || !Number.isSafeInteger(setId) || setId <= 0) {
+    throw new DownloadError('无法解析该谱面链接，请检查后重试');
+  }
+  return setId;
+}
+
 async function resolveDifficulty(
   target: BeatmapDownloadTarget,
   fetcher: typeof fetch,
@@ -496,16 +526,16 @@ async function resolveDifficulty(
 ): Promise<BeatmapDownloadTarget> {
   if (target.setId !== null) return target;
   const beatmapId = target.beatmapId!;
-  const order: Array<'sayobot' | 'osu_direct'> = pref === 'osu_direct_first'
-    ? ['osu_direct', 'sayobot']
-    : ['sayobot', 'osu_direct'];
+  const order = buildWebSourcePlan(pref);
   let lastError: unknown;
   for (const provider of order) {
     if (signal.aborted) throw new DOMException('已取消调取', 'AbortError');
     try {
-      const setId = provider === 'osu_direct'
-        ? await resolveViaOsuDirect(beatmapId, fetcher, signal)
-        : await resolveViaSayobot(beatmapId, fetcher, signal);
+      const setId = provider === 'cloud_relay'
+        ? await resolveViaCloudRelay(beatmapId, fetcher, signal)
+        : provider === 'osu_direct'
+          ? await resolveViaOsuDirect(beatmapId, fetcher, signal)
+          : await resolveViaSayobot(beatmapId, fetcher, signal);
       return parseBeatmapDownloadLink(`https://osu.ppy.sh/beatmapsets/${setId}#osu/${beatmapId}`);
     } catch (err) {
       if (signal.aborted) throw new DOMException('已取消调取', 'AbortError');
@@ -809,10 +839,12 @@ async function downloadFromMirror(
   onProgress?: (progress: BeatmapDownloadProgress) => void,
   allowRange = true,
 ): Promise<Blob> {
-  const entryUrl = source === 'osu_direct'
-    ? osuDirectDownloadUrl(setId)
-    : sayobotDownloadUrl(setId);
-  const supportsRange = allowRange && source === 'osu_direct';
+  const entryUrl = source === 'cloud_relay'
+    ? cloudRelayDownloadUrl(setId)
+    : source === 'osu_direct'
+      ? osuDirectDownloadUrl(setId)
+      : sayobotDownloadUrl(setId);
+  const supportsRange = allowRange && (source === 'osu_direct' || source === 'cloud_relay');
   const init: RequestInit = {
     method: 'GET',
     credentials: 'omit',

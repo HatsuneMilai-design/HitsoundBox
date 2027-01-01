@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { EditorQueueCard } from '@/editor/EditorQueueCard';
 import { EditorQueuePanel, type EditorQueuePanelProps } from '@/editor/EditorQueuePanel';
 import type { EventPostDetailResponse, EventReviewSubmission } from '@/lib/eventPostsApi';
 
@@ -37,6 +38,9 @@ vi.mock('@/components/events/EventMarkdownEditor', () => ({ default: () => null 
 function flatten(node: ReactNode): ReactElement<Record<string, unknown>>[] {
   if (Array.isArray(node)) return node.flatMap(flatten);
   if (!isValidElement<Record<string, unknown>>(node)) return [];
+  if (node.type === EditorQueueCard) {
+    return [node, ...flatten((node.type as (props: unknown) => ReactNode)(node.props))];
+  }
   return [node, ...flatten(node.props.children as ReactNode)];
 }
 
@@ -223,9 +227,10 @@ describe('EditorQueuePanel responsive layout guards (desktop)', () => {
     expect(panelQueryBlock).toMatch(/\.hsb-eqp-queue-item\s*\{[^}]*flex-wrap:\s*wrap;/);
 
     const cardQueryBlock = extractBlock(desktopCss, '@container hsb-eqp-card (max-width: 240px)');
-    expect(cardQueryBlock).toMatch(/\.hsb-eqp-card-footer,\s*\.hsb-eqp-card-actions\s*\{[^}]*display:\s*flex;/);
+    expect(cardQueryBlock).toMatch(/\.hsb-eqp-card-body\s*\{[^}]*display:\s*grid;/);
+    expect(cardQueryBlock).toMatch(/\.hsb-eqp-card-footer,\s*\.hsb-eqp-card-actions\s*\{[^}]*display:\s*contents;/);
     expect(cardQueryBlock).toMatch(/\.hsb-eqp-status-dot\s*\{[^}]*display:\s*inline-flex;/);
-    expect(cardQueryBlock).toMatch(/\.hsb-eqp-status-compact\s+\.hsb-eqp-vote-pills[\s\S]*?right:\s*40px;/);
+    expect(cardQueryBlock).toMatch(/\.hsb-eqp-status-compact\s+\.hsb-eqp-vote-pills[\s\S]*?right:\s*62px;/);
     expect(cardQueryBlock).toMatch(/\.hsb-eqp-status-compact:focus-within\s+\.hsb-eqp-vote-pills/);
 
     const reviewQueryBlock = extractBlock(desktopCss, '@container hsb-eqp-review (max-width: 255px)');

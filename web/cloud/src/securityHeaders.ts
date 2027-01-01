@@ -21,7 +21,7 @@
 export const CONTENT_SECURITY_POLICY =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; " +
   "img-src 'self' data: blob: https://a.ppy.sh https://assets.ppy.sh; media-src 'self' blob: https://b.ppy.sh; " +
-  "connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct; font-src 'self' data:; object-src 'none'; " +
+  "connect-src 'self' blob: https://api.sayobot.cn https://txy1.sayobot.cn https://*.sayobot.cn:25225 https://osu.direct https://storage.osu.direct https://live.hitsoundbox.com wss://live.hitsoundbox.com; font-src 'self' data:; object-src 'none'; " +
   "frame-src 'self' https://player.bilibili.com https://www.youtube-nocookie.com; base-uri 'self'; frame-ancestors 'none'";
 
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = {

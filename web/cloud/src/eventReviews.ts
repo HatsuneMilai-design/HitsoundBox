@@ -121,30 +121,36 @@ export interface NewcomerEventReviewNote {
   updatedAt: number;
 }
 
-async function fetchNotesMap(db: D1Database, whereSql: string, ...params: string[]): Promise<Map<string, NewcomerEventReviewNote[]>> {
-  const rows = await queryAll(
-    db,
-    `SELECT n.submission_id AS submissionId, n.vote, n.note, n.updated_at AS updatedAt,
-      u.osu_id AS osuId, COALESCE(u.username, '') AS username, COALESCE(u.avatar, '') AS avatar
-     FROM event_review_submission_notes n
-     JOIN users u ON u.id = n.reviewer_id
-     WHERE ${whereSql} AND (TRIM(n.note) <> '' OR n.vote <> 'comment')
-     ORDER BY n.updated_at DESC, u.osu_id ASC`,
-    params,
-  );
+function buildNotesMap(rows: Record<string, unknown>[]): Map<string, NewcomerEventReviewNote[]> {
   const map = new Map<string, NewcomerEventReviewNote[]>();
   for (const r of rows) {
     const subId = String(r.submissionId);
     const list = map.get(subId) ?? [];
     list.push({
       reviewer: { osuId: Number(r.osuId), username: String(r.username ?? ''), avatar: String(r.avatar ?? '') },
-      vote: r.vote ?? 'comment',
+      vote: (r.vote ?? 'comment') as NewcomerEventReviewVote,
       note: String(r.note ?? ''),
       updatedAt: Number(r.updatedAt ?? 0),
     });
     map.set(subId, list);
   }
   return map;
+}
+
+const notesSelectSql = `SELECT n.submission_id AS submissionId, n.vote, n.note, n.updated_at AS updatedAt,
+  u.osu_id AS osuId, COALESCE(u.username, '') AS username, COALESCE(u.avatar, '') AS avatar
+  FROM event_review_submission_notes n
+  JOIN users u ON u.id = n.reviewer_id`;
+
+async function fetchNotesMap(db: D1Database, whereSql: string, ...params: string[]): Promise<Map<string, NewcomerEventReviewNote[]>> {
+  const rows = await queryAll(
+    db,
+    `${notesSelectSql}
+     WHERE ${whereSql} AND (TRIM(n.note) <> '' OR n.vote <> 'comment')
+     ORDER BY n.updated_at DESC, u.osu_id ASC`,
+    params,
+  );
+  return buildNotesMap(rows as Record<string, unknown>[]);
 }
 
 function submissionCoverUrl(postId: string, id: string) {
@@ -197,20 +203,54 @@ function endpoint<T extends unknown[]>(fn: (request: Request, env: Env, postId: 
 export async function eventReviewDetailData(request: Request, env: Env, postId: string) {
   const cursor = readDetailCursor(request, 'reviewCursor');
   const user = await sessionUser(request, env);
-  const [settings, list, role, rows, totals] = await Promise.all([config(env.DB, postId), reviewers(env.DB, postId), roles(env, postId, user),
+  const [settings, list, role, rows] = await Promise.all([
+    config(env.DB, postId),
+    reviewers(env.DB, postId),
+    roles(env, postId, user),
     queryAll(env.DB, submissionSelect + ' WHERE s.withdrawing=0 AND s.post_id=?' +
       (cursor ? ' AND (s.created_at,s.id)<(?,?)' : '') + ' ORDER BY s.created_at DESC,s.id DESC LIMIT ?',
       [postId, ...(cursor ?? []), DETAIL_PAGE_SIZE+1]),
-    queryOne(env.DB, `SELECT COUNT(*) AS total, COUNT(CASE WHEN status='pending' THEN 1 END) AS pending,
-      COUNT(CASE WHEN status='approved' THEN 1 END) AS approved, COUNT(CASE WHEN status='rejected' THEN 1 END) AS rejected,
-      COUNT(CASE WHEN submitter_id=? AND status<>'rejected' THEN 1 END) AS mine
-      FROM event_review_submissions WHERE post_id=? AND withdrawing=0`, [user?.id ?? null, postId])]);
+  ]);
   const page = detailPage(rows, s => [s.created_at,s.id]);
-  const notes = page.items.length ? await fetchNotesMap(env.DB,
-    'n.submission_id IN (' + page.items.map(() => '?').join(',') + ')', ...page.items.map(s => s.id)) : new Map();
+  const totalsStmt = env.DB.prepare(`SELECT COUNT(*) AS total,
+      COUNT(CASE WHEN s.status='pending' THEN 1 END) AS pending,
+      COUNT(CASE WHEN s.status='approved' THEN 1 END) AS approved,
+      COUNT(CASE WHEN s.status='rejected' THEN 1 END) AS rejected,
+      COUNT(CASE WHEN s.submitter_id=? AND s.status<>'rejected' THEN 1 END) AS mine,
+      COUNT(CASE WHEN n.vote='approve' THEN 1 END) AS myApprove,
+      COUNT(CASE WHEN n.vote='reject' THEN 1 END) AS myReject
+      FROM event_review_submissions s
+      LEFT JOIN event_review_submission_notes n
+        ON n.submission_id = s.id AND n.reviewer_id = ?
+      WHERE s.post_id=? AND s.withdrawing=0`).bind(user?.id ?? null, user?.id ?? null, postId);
+  const batchStmts = [totalsStmt];
+  if (page.items.length) {
+    batchStmts.push(
+      env.DB.prepare(
+        `${notesSelectSql}
+         WHERE n.submission_id IN (${page.items.map(() => '?').join(',')})
+           AND (TRIM(n.note) <> '' OR n.vote <> 'comment')
+         ORDER BY n.updated_at DESC, u.osu_id ASC`,
+      ).bind(...page.items.map(s => s.id)),
+    );
+  }
+  const batchResults = await env.DB.batch(batchStmts);
+  const totals = (batchResults[0]?.results?.[0] ?? {}) as Record<string, number>;
+  const noteRows = page.items.length ? ((batchResults[1]?.results ?? []) as Record<string, unknown>[]) : [];
+  const notes = page.items.length ? buildNotesMap(noteRows) : new Map<string, NewcomerEventReviewNote[]>();
   const submissions = page.items.map(s => serialize(s, user?.id ?? null, role, notes.get(s.id) ?? []));
-  const counts = { all: totals.total, pending: totals.pending, approved: totals.approved, rejected: totals.rejected };
-  return { config: settings, reviewers: list, submissions, nextCursor: page.nextCursor, counts, viewer: { ...role, myActiveCount: totals.mine } };
+  const total = Number(totals.total ?? 0);
+  const myApproved = Number(totals.myApprove ?? 0);
+  const myRejected = Number(totals.myReject ?? 0);
+  const myPending = Math.max(0, total - myApproved - myRejected);
+  const counts = {
+    all: total,
+    pending: Number(totals.pending ?? 0),
+    approved: Number(totals.approved ?? 0),
+    rejected: Number(totals.rejected ?? 0),
+    ...(role.canReview ? { myPending, myApproved, myRejected } : {}),
+  };
+  return { config: settings, reviewers: list, submissions, nextCursor: page.nextCursor, counts, viewer: { ...role, myActiveCount: Number(totals.mine ?? 0) } };
 }
 
 export const apiEventReviewGet = endpoint(async (request, env, postId) => {

@@ -17,6 +17,8 @@ export interface Env {
   ASSETS: Fetcher;
   /** 协同直播房间 SQLite Durable Object 绑定（见 wrangler.toml）。 */
   LIVE_ROOMS?: DurableObjectNamespace;
+  LIVE_SERVER_ORIGIN?: string;
+  LIVE_SERVER_SECRET?: string;
   /** 全站实时失效广播 SQLite Durable Object 绑定（见 wrangler.toml）。 */
   SITE_EVENTS?: DurableObjectNamespace;
   /** Private bounded readers for library ZIPs and sparse sound-source checks. */

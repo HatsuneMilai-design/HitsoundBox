@@ -33,6 +33,7 @@ const SPEED_WINDOW: Duration = Duration::from_millis(1500);
 #[serde(rename_all = "snake_case")]
 pub enum BeatmapDownloadSource {
     Sayobot,
+    CloudRelay,
     OsuDirect,
 }
 
@@ -40,6 +41,7 @@ impl BeatmapDownloadSource {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Sayobot => "sayobot",
+            Self::CloudRelay => "cloud_relay",
             Self::OsuDirect => "osu_direct",
         }
     }
@@ -47,13 +49,14 @@ impl BeatmapDownloadSource {
     pub fn display_label(&self) -> &'static str {
         match self {
             Self::Sayobot => "Sayo",
+            Self::CloudRelay => "云端镜像",
             Self::OsuDirect => "osu.direct",
         }
     }
 
     pub fn supports_range(&self) -> bool {
         match self {
-            Self::OsuDirect => true,
+            Self::CloudRelay | Self::OsuDirect => true,
             // Verified live: Sayobot 25225 nodes return 503 with Range.
             Self::Sayobot => false,
         }
@@ -226,10 +229,12 @@ pub fn build_source_plan(mode: BeatmapDownloadSourceMode) -> Vec<BeatmapDownload
     match mode {
         BeatmapDownloadSourceMode::Auto => vec![
             BeatmapDownloadSource::Sayobot,
+            BeatmapDownloadSource::CloudRelay,
             BeatmapDownloadSource::OsuDirect,
         ],
         BeatmapDownloadSourceMode::OsuDirectFirst => vec![
             BeatmapDownloadSource::OsuDirect,
+            BeatmapDownloadSource::CloudRelay,
             BeatmapDownloadSource::Sayobot,
         ],
     }
@@ -251,6 +256,11 @@ pub fn is_trusted_source_url(source: BeatmapDownloadSource, url: &Url, set_id: u
         return false;
     };
     match source {
+        BeatmapDownloadSource::CloudRelay => {
+            host == "live.hitsoundbox.com"
+                && url.port().is_none()
+                && url.path() == format!("/api/mirror/beatmapsets/{set_id}")
+        }
         BeatmapDownloadSource::OsuDirect => {
             if host == "osu.direct" && url.port().is_none() {
                 return url.path() == format!("/api/d/{set_id}");
@@ -791,16 +801,7 @@ async fn resolve_beatmap_target(
         .beatmap_id
         .ok_or_else(|| "无法解析该谱面链接，请检查后重试".to_string())?;
 
-    let order = match mode {
-        BeatmapDownloadSourceMode::OsuDirectFirst => [
-            BeatmapDownloadSource::OsuDirect,
-            BeatmapDownloadSource::Sayobot,
-        ],
-        BeatmapDownloadSourceMode::Auto => [
-            BeatmapDownloadSource::Sayobot,
-            BeatmapDownloadSource::OsuDirect,
-        ],
-    };
+    let order = build_source_plan(mode);
 
     for provider in order {
         if cancel.is_cancelled() {
@@ -809,6 +810,9 @@ async fn resolve_beatmap_target(
         let found = match provider {
             BeatmapDownloadSource::Sayobot => {
                 lookup_set_id_via_sayobot(client, beatmap_id, cancel).await
+            }
+            BeatmapDownloadSource::CloudRelay => {
+                lookup_set_id_via_cloud_relay(client, beatmap_id, cancel).await
             }
             BeatmapDownloadSource::OsuDirect => {
                 lookup_set_id_via_osu_direct(client, beatmap_id, cancel).await
@@ -856,6 +860,31 @@ async fn read_mirror_metadata(
     .await
     .ok()??;
     serde_json::from_slice(&bytes).ok()
+}
+
+async fn lookup_set_id_via_cloud_relay(
+    client: &ProxyAwareClientPool,
+    beatmap_id: u64,
+    cancel: &Arc<CancellationToken>,
+) -> Option<u64> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let url = format!("https://live.hitsoundbox.com/api/mirror/beatmaps/{beatmap_id}");
+    let res = tokio::time::timeout(
+        BEATMAP_METADATA_TIMEOUT,
+        client.send(|c| c.get(&url).header("X-HSB-Client", "desktop")),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let json = read_mirror_metadata(res, cancel).await?;
+    let sid = json.get("beatmapsetId")?.as_u64()?;
+    if sid > 0 {
+        Some(sid)
+    } else {
+        None
+    }
 }
 
 async fn lookup_set_id_via_osu_direct(
@@ -916,6 +945,9 @@ fn entry_url_for(source: BeatmapDownloadSource, set_id: u64) -> Url {
         BeatmapDownloadSource::Sayobot => {
             format!("https://txy1.sayobot.cn/beatmaps/download/novideo/{set_id}")
         }
+        BeatmapDownloadSource::CloudRelay => {
+            format!("https://live.hitsoundbox.com/api/mirror/beatmapsets/{set_id}")
+        }
         BeatmapDownloadSource::OsuDirect => {
             format!("https://osu.direct/api/d/{set_id}?noVideo=1")
         }
@@ -941,6 +973,9 @@ async fn send_following_redirects(
         }
         let request = client.send(|c| {
             let mut req = c.get(current.clone());
+            if matches!(source, BeatmapDownloadSource::CloudRelay) {
+                req = req.header("X-HSB-Client", "desktop");
+            }
             if let Some(ref range) = range_header {
                 req = req
                     .header(RANGE, range)
@@ -1233,10 +1268,15 @@ async fn run_idm_segmented_download(
             let start = seg.current.load(Ordering::Acquire);
             let request_end = seg.end.load(Ordering::Acquire);
             let request = client.send(|c| {
-                c.get(direct_url.clone())
+                let mut req = c
+                    .get(direct_url.clone())
                     .header(reqwest::header::IF_RANGE, &etag)
                     .header(RANGE, format!("bytes={start}-{request_end}"))
-                    .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                    .header(reqwest::header::ACCEPT_ENCODING, "identity");
+                if matches!(source, BeatmapDownloadSource::CloudRelay) {
+                    req = req.header("X-HSB-Client", "desktop");
+                }
+                req
             });
             let mut response = match tokio::time::timeout(BEATMAP_FIRST_BYTE_TIMEOUT, request).await
             {
@@ -1406,6 +1446,7 @@ mod tests {
             build_source_plan(BeatmapDownloadSourceMode::Auto),
             vec![
                 BeatmapDownloadSource::Sayobot,
+                BeatmapDownloadSource::CloudRelay,
                 BeatmapDownloadSource::OsuDirect,
             ]
         );
@@ -1413,6 +1454,7 @@ mod tests {
             build_source_plan(BeatmapDownloadSourceMode::OsuDirectFirst),
             vec![
                 BeatmapDownloadSource::OsuDirect,
+                BeatmapDownloadSource::CloudRelay,
                 BeatmapDownloadSource::Sayobot,
             ]
         );
@@ -1420,6 +1462,21 @@ mod tests {
 
     #[test]
     fn trusted_url_validation_matches_each_source() {
+        assert!(is_trusted_source_url(
+            BeatmapDownloadSource::CloudRelay,
+            &Url::parse("https://live.hitsoundbox.com/api/mirror/beatmapsets/68864").unwrap(),
+            68864
+        ));
+        assert!(!is_trusted_source_url(
+            BeatmapDownloadSource::CloudRelay,
+            &Url::parse("https://live.hitsoundbox.com/api/mirror/beatmapsets/688641").unwrap(),
+            68864
+        ));
+        assert!(!is_trusted_source_url(
+            BeatmapDownloadSource::CloudRelay,
+            &Url::parse("https://evil.example/api/mirror/beatmapsets/68864").unwrap(),
+            68864
+        ));
         assert!(is_trusted_source_url(
             BeatmapDownloadSource::Sayobot,
             &Url::parse("https://cmcc.sayobot.cn:25225/beatmaps/6/8864/novideo").unwrap(),

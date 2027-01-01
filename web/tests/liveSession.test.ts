@@ -1549,4 +1549,69 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
     expect(cancelSpy).toHaveBeenCalled();
     session.dispose();
   });
+
+  it('skips LiveRtcMesh and uses external blobBaseUrl with omit credentials in server-only mode', async () => {
+    MockPeerConnection.instances.length = 0;
+    const host = makeParticipant({ clientId: 'h1', isHost: true, isGuest: false, osuId: 1, canEdit: true });
+    const viewer = makeParticipant({ clientId: 'v1', isHost: false, isGuest: true, osuId: null, canEdit: false });
+    vi.spyOn(liveApi, 'createLiveRoom').mockResolvedValueOnce({
+      code: 'srv123',
+      shareUrl: 'https://hitsoundbox.com/l/srv123',
+      wsUrl: 'wss://live.hitsoundbox.com/api/live/rooms/srv123/ws?ticket=t1',
+      blobBaseUrl: 'https://live.hitsoundbox.com',
+      transportMode: 'server-only',
+      editToken: 'tok-1',
+      expiresAt: Date.now() + 60_000,
+      self: host,
+    });
+    const session = new LiveSession({
+      onRemoteMapSnapshot: () => {},
+      onRemoteOp: () => {},
+      onRemoteAudio: () => {},
+      onRemoteBackground: () => {},
+      onRemoteEmbeddedSample: () => {},
+      onFollowPlaybackSync: () => true,
+      onReadOnlyChange: () => {},
+    });
+    await session.startHosting({
+      mapId: 'm1',
+      rev: 1,
+      beatmap: createEmptyBeatmapData(),
+      formatVersion: 14,
+      sampleMap: {},
+      assets: { audio: null, background: null, embeddedSamples: {} },
+    }, { audio: null, background: null, embeddedSamples: [] }, 'Room');
+    const ws = MockWebSocket.instances[MockWebSocket.instances.length - 1];
+    expect(ws.url.startsWith('wss://live.hitsoundbox.com/api/live/rooms/srv123/ws?')).toBe(true);
+    ws.receive({
+      type: 'welcome',
+      code: 'srv123',
+      self: host,
+      room: {
+        hostClientId: 'h1',
+        hostUsername: 'h1',
+        hostConnected: true,
+        hostGraceUntil: null,
+        allowAllEdit: false,
+        allowViewerDraw: true,
+        allowViewerChat: true,
+      },
+      participants: [host, viewer],
+      map: null,
+      editToken: 'tok-1',
+    });
+    expect(MockPeerConnection.instances).toHaveLength(0);
+
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ existing: [], missing: [] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    await liveApi.checkLiveBlobs('srv123', ['a'.repeat(64)], 'tok-1', undefined, 'https://live.hitsoundbox.com');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://live.hitsoundbox.com/api/live/rooms/srv123/blobs/check',
+      expect.objectContaining({ credentials: 'omit' }),
+    );
+    expect(liveApi.liveBlobUrl('srv123', 'a'.repeat(64), 'https://live.hitsoundbox.com')).toBe(
+      `https://live.hitsoundbox.com/api/live/rooms/srv123/blobs/${'a'.repeat(64)}`,
+    );
+    session.dispose();
+  });
 });
