@@ -7,12 +7,13 @@ const ID_RE = /^\d{1,10}$/;
 const MAX_ID = 2_147_483_647;
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const MAX_METADATA_BYTES = 1024 * 1024;
-const MAX_CONCURRENT_DOWNLOADS = 16;
+const MAX_CONCURRENT_DOWNLOADS = 32;
 const MAX_REDIRECTS = 5;
 const LOOKUP_TIMEOUT_MS = 8_000;
 const FIRST_BYTE_TIMEOUT_MS = 3_500;
 const RATE_WINDOW_MS = 60_000;
-const DOWNLOAD_LIMIT_PER_WINDOW = 20;
+const DOWNLOAD_SET_LIMIT_PER_WINDOW = 20;
+const DOWNLOAD_RAW_REQUEST_LIMIT_PER_WINDOW = 160;
 const LOOKUP_LIMIT_PER_WINDOW = 60;
 const MAX_TRACKED_IPS = 4_096;
 const SAYO_CDN_HOST_RE = /^[a-z0-9-]+\.sayobot\.cn$/i;
@@ -210,25 +211,43 @@ async function readFirstBytes(
 
 export function createMirrorRelay(config: LiveServerConfig, opts: MirrorRelayOptions = {}) {
   const fetchImpl = opts.fetchImpl ?? fetch;
-  const downloadBuckets = new Map<string, RateBucket>();
+  const downloadRawBuckets = new Map<string, RateBucket>();
+  const downloadSetBuckets = new Map<string, RateBucket & { seenSetIds: Set<number> }>();
   const lookupBuckets = new Map<string, RateBucket>();
   let activeDownloads = 0;
 
-  function allowRate(map: Map<string, RateBucket>, key: string, max: number): boolean {
-    const now = Date.now();
-    if (map.size > MAX_TRACKED_IPS) {
+  function windowBucket<T extends RateBucket>(map: Map<string, T>, key: string, now: number, create: () => T): T | null {
+    const current = map.get(key);
+    if (current && now - current.windowStart < RATE_WINDOW_MS) return current;
+    if (!current && map.size >= MAX_TRACKED_IPS) {
       for (const [k, v] of map) {
         if (now - v.windowStart >= RATE_WINDOW_MS) map.delete(k);
       }
-      if (map.size > MAX_TRACKED_IPS) return false;
+      if (map.size >= MAX_TRACKED_IPS) return null;
     }
-    const bucket = map.get(key);
-    if (!bucket || now - bucket.windowStart >= RATE_WINDOW_MS) {
-      map.set(key, { windowStart: now, count: 1 });
-      return true;
-    }
-    if (bucket.count >= max) return false;
+    const bucket = create();
+    map.set(key, bucket);
+    return bucket;
+  }
+
+  function allowRate(map: Map<string, RateBucket>, key: string, max: number, now = Date.now()): boolean {
+    const bucket = windowBucket(map, key, now, () => ({ windowStart: now, count: 0 }));
+    if (!bucket || bucket.count >= max) return false;
     bucket.count++;
+    return true;
+  }
+
+  function allowDownload(ip: string, setId: number, deduplicate: boolean): boolean {
+    const now = Date.now();
+    if (!allowRate(downloadRawBuckets, ip, DOWNLOAD_RAW_REQUEST_LIMIT_PER_WINDOW, now)) return false;
+    const bucket = windowBucket(downloadSetBuckets, ip, now, () => ({
+      windowStart: now, count: 0, seenSetIds: new Set<number>(),
+    }));
+    if (!bucket) return false;
+    if (deduplicate && bucket.seenSetIds.has(setId)) return true;
+    if (bucket.count >= DOWNLOAD_SET_LIMIT_PER_WINDOW) return false;
+    bucket.count++;
+    if (deduplicate) bucket.seenSetIds.add(setId);
     return true;
   }
 
@@ -350,7 +369,9 @@ export function createMirrorRelay(config: LiveServerConfig, opts: MirrorRelayOpt
 
   async function handleArchive(req: http.IncomingMessage, res: http.ServerResponse, setId: number): Promise<void> {
     const ip = clientIpOf(req, config.trustProxy);
-    if (!allowRate(downloadBuckets, ip, DOWNLOAD_LIMIT_PER_WINDOW)) {
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : undefined;
+    const requestedRange = parseRequestedRange(rangeHeader);
+    if (!allowDownload(ip, setId, req.method === 'HEAD' || requestedRange !== null)) {
       sendJson(res, 429, { error: '下载过于频繁，请稍后重试' });
       return;
     }
@@ -359,9 +380,7 @@ export function createMirrorRelay(config: LiveServerConfig, opts: MirrorRelayOpt
       return;
     }
     activeDownloads++;
-    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : undefined;
     const ifRangeHeader = typeof req.headers['if-range'] === 'string' ? req.headers['if-range'].trim() : undefined;
-    const requestedRange = parseRequestedRange(rangeHeader);
     const upstreams: MirrorUpstream[] = [
       { name: 'osu.direct', url: `https://osu.direct/api/d/${setId}?noVideo=1` },
       { name: 'catboy.best', url: `https://catboy.best/d/${setId}n` },

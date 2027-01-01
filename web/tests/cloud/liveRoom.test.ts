@@ -13,6 +13,7 @@ import {
   apiLiveRoomClose,
   apiLiveRoomCreate,
   apiLiveRoomTicket,
+  apiLiveRoomWs,
   cleanupExpiredLiveRooms,
 } from '../../cloud/src/liveApi';
 import { encodeLiveBlobBatch } from '../../src/editor/live/liveApi';
@@ -1844,6 +1845,337 @@ describe('LiveRoomDO 与 liveApi 端到端协作流程', () => {
   });
 });
 
+describe('external live routing and leases', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function externalRoom() {
+    const { env, sqlite, db } = setupEnv();
+    sqlite.exec("INSERT INTO users(id,osu_id,username) VALUES(1,101,'Host')");
+    const cookie = 'osl_session=' + await createSession(db, 1);
+    env.LIVE_SERVER_ORIGIN = 'https://live.example.test';
+    env.LIVE_SERVER_SECRET = 'test';
+    const expires = Date.now() + LIVE_ROOM_TTL_MS;
+    const renewed = expires + LIVE_ROOM_TTL_MS;
+    const clock = vi.spyOn(Date, 'now');
+    const statusReply = vi.fn(async () => Response.json({ closed: false, hostConnected: true, expiresAt: renewed }));
+    const closeReply = vi.fn(async () => Response.json({ ok: true }));
+    const remote = vi.fn(async (url: string) => {
+      if (url.endsWith('/init')) return Response.json({ ticket: 'host', expiresAt: expires });
+      if (url.endsWith('/status')) return statusReply();
+      if (url.endsWith('/ticket')) return Response.json({ ticket: 'viewer' });
+      if (url.includes('/close?generation=')) return closeReply();
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', remote);
+    const base = 'https://example.test/api/live/rooms';
+    const created = await apiLiveRoomCreate(new Request(base, { method: 'POST', headers: { cookie } }), env);
+    expect(created.status).toBe(201);
+    const { code } = await created.json() as { code: string };
+    const url = base + '/' + code;
+    const row = () => sqlite.prepare('SELECT status, expires_at FROM live_rooms WHERE code=?').get(code);
+    const status = () => apiLiveRoomStatus(new Request(url + '/status'), env, code);
+    const ticket = () => apiLiveRoomTicket(new Request(url + '/ticket', { method: 'POST' }), env, code);
+    const close = () => apiLiveRoomClose(new Request(url, { method: 'DELETE', headers: { cookie } }), env, code);
+    const stub = vi.spyOn(env.LIVE_ROOMS!, 'get');
+    return { env, sqlite, code, cookie, url, expires, renewed, clock, statusReply, closeReply, remote, row, status, ticket, close, stub };
+  }
+
+  it.each(['ws', 'blob', 'status', 'ticket', 'close'] as const)('keeps the external %s route when a code is reused immediately after the room read', async route => {
+    const f = await externalRoom();
+    const { env, code, sqlite, url } = f;
+    const prepare = env.DB.prepare.bind(env.DB);
+    let reused = false;
+    const intercept = vi.spyOn(env.DB, 'prepare').mockImplementation(sql => {
+      const statement = prepare(sql);
+      if (!/\bFROM\s+live_rooms\b/i.test(sql)) return statement;
+      intercept.mockRestore();
+      const bind = statement.bind.bind(statement);
+      vi.spyOn(statement, 'bind').mockImplementationOnce((...args) => {
+        const bound = bind(...args);
+        const first = bound.first.bind(bound);
+        vi.spyOn(bound, 'first').mockImplementationOnce(async () => {
+          const snapshot = await first();
+          sqlite.prepare('DELETE FROM live_room_backends WHERE code=?').run(code);
+          sqlite.prepare('UPDATE live_rooms SET created_at=created_at+1 WHERE code=?').run(code);
+          sqlite.prepare("INSERT INTO live_room_backends SELECT code, created_at, 'external' FROM live_rooms WHERE code=?").run(code);
+          reused = true;
+          return snapshot;
+        });
+        return bound;
+      });
+      return statement;
+    });
+    const requests = {
+      ws: () => apiLiveRoomWs(new Request(url + '/ws', { headers: { Upgrade: 'websocket' } }), env, code),
+      blob: () => apiLiveBlobGet(new Request(url + '/blobs/' + 'a'.repeat(64)), env, code, 'a'.repeat(64)),
+      status: f.status,
+      ticket: f.ticket,
+      close: f.close,
+    };
+    f.statusReply.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const res = await requests[route]();
+    expect(reused).toBe(true);
+    expect(f.stub).not.toHaveBeenCalled();
+    expect(f.row()?.status).toBe('active');
+    if (route === 'ws' || route === 'blob') {
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: 'LIVE_EXTERNAL_BACKEND_REQUIRED' });
+    } else if (route === 'status') {
+      expect(f.statusReply).toHaveBeenCalledOnce();
+      expect(await res.json()).toMatchObject({ status: 'ended' });
+    } else if (route === 'ticket') {
+      expect(await res.json()).toMatchObject({ transportMode: 'server-only' });
+    } else {
+      expect(res.status).toBe(200);
+      expect(f.closeReply).not.toHaveBeenCalled();
+    }
+  });
+
+  for (const route of ['status', 'ticket'] as const) {
+    it.each(['404', 'closed', 'expired', 'reused'])(`keeps concurrent ${route} results final after %s`, async reason => {
+      const f = await externalRoom();
+      f.clock.mockReturnValue(f.expires);
+      const reply = () => reason === '404' ? new Response(null, { status: 404 }) :
+        Response.json({ closed: reason === 'closed', expiresAt: f.expires });
+      let winner: Response | undefined;
+      f.statusReply.mockImplementationOnce(async () => {
+        winner = await f.status();
+        if (reason === 'reused') {
+          await cleanupExpiredLiveRooms(f.env);
+          f.sqlite.prepare(`INSERT INTO live_rooms(code,host_user_id,host_osu_id,host_username,created_at,expires_at)
+            VALUES(?,1,101,'Host',?,?)`).run(f.code, f.expires + 1, f.renewed);
+        }
+        return reply();
+      }).mockImplementationOnce(async () => reply());
+      const late = await f[route]();
+      expect(f.statusReply).toHaveBeenCalledTimes(2);
+      expect(await winner?.json()).toMatchObject({ status: 'ended' });
+      expect(f.row()?.status).toBe(reason === 'reused' ? 'active' : 'closed');
+      expect(late.status).toBe(route === 'status' ? 200 : 404);
+      if (route === 'status') expect(await late.json()).toMatchObject({ status: 'ended' });
+    });
+  }
+
+  it.each(['list', 'batch'])('protects a reused code when cleanup resumes at the R2 %s boundary', async pause => {
+    const f = await externalRoom();
+    const { env, sqlite, code } = f;
+    const generation = Number(sqlite.prepare('SELECT created_at FROM live_rooms WHERE code=?').get(code)?.created_at) + 1;
+    sqlite.prepare("UPDATE live_rooms SET status='closed', expires_at=? WHERE code=?").run(Date.now(), code);
+    const prefix = `live/${code}/`;
+    const key = prefix + 'uploads/new';
+    let nestedCount: number | undefined;
+    async function reuse() {
+      nestedCount = await cleanupExpiredLiveRooms(env);
+      sqlite.prepare(`INSERT INTO live_rooms(code,host_user_id,host_osu_id,host_username,created_at,expires_at)
+        VALUES(?,1,101,'Host',?,?)`).run(code, generation, f.renewed);
+      sqlite.prepare("INSERT INTO live_room_backends VALUES(?,?,'external')").run(code, generation);
+      sqlite.prepare("INSERT INTO live_room_blobs VALUES(?, 'legacy', 1, 'audio/wav', ?)").run(code, generation);
+      sqlite.prepare("INSERT INTO live_blob_writes VALUES(?, 'new', ?, 1, 'audio/wav', ?, 'ready')").run(code, key, generation);
+      await env.SOUNDS.put(key, new Uint8Array([1]));
+    }
+    if (pause === 'list') {
+      const list = env.SOUNDS.list.bind(env.SOUNDS);
+      const spy = vi.spyOn(env.SOUNDS, 'list').mockImplementation(async opts => {
+        if (opts?.prefix === prefix) {
+          spy.mockRestore();
+          await reuse();
+        }
+        return list(opts);
+      });
+    } else {
+      const batch = env.DB.batch.bind(env.DB);
+      const spy = vi.spyOn(env.DB, 'batch').mockImplementation(async statements => {
+        if (f.row()?.status === 'deleting') {
+          spy.mockRestore();
+          await reuse();
+        }
+        return batch(statements);
+      });
+    }
+    const cleaned = await cleanupExpiredLiveRooms(env);
+    expect(nestedCount).toBe(1);
+    expect(f.row()).toMatchObject({ status: 'active', expires_at: f.renewed });
+    expect(sqlite.prepare('SELECT * FROM live_room_backends WHERE code=?').get(code))
+      .toMatchObject({ created_at: generation, backend: 'external' });
+    expect(sqlite.prepare('SELECT sha256 FROM live_room_blobs WHERE room_code=?').get(code)?.sha256).toBe('legacy');
+    expect(sqlite.prepare('SELECT state FROM live_blob_writes WHERE room_code=?').get(code)?.state).toBe('ready');
+    expect(await env.SOUNDS.head(key)).toBeTruthy();
+    expect(cleaned).toBe(0);
+  });
+
+  it.each(['status', 'ticket'] as const)('rejects a late %s response without expiry after another request renewed', async route => {
+    const f = await externalRoom();
+    f.clock.mockReturnValue(f.expires);
+    let renewal: Response | undefined;
+    f.statusReply.mockImplementationOnce(async () => {
+      renewal = await f.status();
+      return Response.json({ closed: false, hostConnected: true });
+    });
+    const late = await f[route]();
+    expect(await renewal?.json()).toMatchObject({ status: 'live', expiresAt: f.renewed });
+    expect(f.row()).toMatchObject({ status: 'active', expires_at: f.renewed });
+    expect(late.status).toBe(503);
+    expect((await f.ticket()).status).toBe(200);
+  });
+
+  it('routes cron close to the external reservation while init is still pending after 60 seconds', async () => {
+    const f = await externalRoom();
+    const start = Date.now();
+    f.clock.mockReturnValue(start);
+    let reserved: string | undefined;
+    let cleaned: number | undefined;
+    f.remote.mockImplementationOnce(async url => {
+      reserved = url.replace(/\/init$/, '/close?generation=' + start);
+      f.clock.mockReturnValue(start + 60_001);
+      cleaned = await cleanupExpiredLiveRooms(f.env);
+      return Response.json({ ticket: 'late', expiresAt: f.renewed });
+    });
+    const res = await apiLiveRoomCreate(new Request('https://example.test/api/live/rooms', {
+      method: 'POST', headers: { cookie: f.cookie },
+    }), f.env);
+    expect(res.status).toBe(502);
+    expect(f.stub).not.toHaveBeenCalled();
+    expect(f.closeReply).toHaveBeenCalledOnce();
+    expect(f.remote.mock.calls.at(-1)?.[0]).toBe(reserved);
+    expect(cleaned).toBe(1);
+    expect(f.row()?.status).toBe('active');
+    expect(f.sqlite.prepare('SELECT code FROM live_room_backends').all()).toEqual([{ code: f.code }]);
+  });
+
+  it('retries cleanup of a failed external init without touching DO', async () => {
+    const f = await externalRoom();
+    f.remote.mockResolvedValueOnce(new Response(null, { status: 502 }));
+    const res = await apiLiveRoomCreate(new Request('https://example.test/api/live/rooms', {
+      method: 'POST', headers: { cookie: f.cookie },
+    }), f.env);
+    expect(res.status).toBe(502);
+    await cleanupExpiredLiveRooms(f.env);
+    expect(f.stub).not.toHaveBeenCalled();
+    expect(f.closeReply).toHaveBeenCalledOnce();
+    expect(f.row()?.status).toBe('active');
+  });
+
+  it('does not overwrite a reused code when the old external init finally returns', async () => {
+    const f = await externalRoom();
+    f.remote.mockImplementationOnce(async () => {
+      f.sqlite.exec("UPDATE live_rooms SET created_at=created_at+1, status='active' WHERE status='creating'");
+      f.sqlite.prepare("INSERT OR REPLACE INTO live_room_backends SELECT code, created_at, 'do' FROM live_rooms WHERE code<>?").run(f.code);
+      return Response.json({ ticket: 'late', expiresAt: f.expires });
+    });
+    const res = await apiLiveRoomCreate(new Request('https://example.test/api/live/rooms', {
+      method: 'POST', headers: { cookie: f.cookie },
+    }), f.env);
+    expect(res.status).toBe(502);
+    expect(f.sqlite.prepare('SELECT backend FROM live_room_backends WHERE code<>?').get(f.code)?.backend).toBe('do');
+  });
+
+  it.each(['ws', 'check', 'put', 'batch', 'get'])('rejects Worker %s before DO or R2 access', async route => {
+    const { env, code, cookie, url, stub, remote } = await externalRoom();
+    const reads = vi.spyOn(env.SOUNDS, 'get'), writes = vi.spyOn(env.SOUNDS, 'put'), heads = vi.spyOn(env.SOUNDS, 'head');
+    const body = 'sample';
+    const sha = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))).toString('hex');
+    const headers = { cookie };
+    const batch = await encodeLiveBlobBatch([{ sha256: sha, blob: new Blob([body], { type: 'audio/wav' }) }]);
+    const requests = {
+      ws: () => apiLiveRoomWs(new Request(url + '/ws', { headers: { Upgrade: 'websocket' } }), env, code),
+      check: () => apiLiveBlobsCheck(new Request(url + '/blobs/check', { method: 'POST', headers, body: JSON.stringify({ hashes: [sha] }) }), env, code),
+      put: () => apiLiveBlobPut(new Request(url + '/blobs/' + sha, { method: 'PUT', headers, body }), env, code, sha),
+      batch: () => apiLiveBlobsBatchPut(new Request(url + '/blobs/batch', { method: 'POST', headers, body: batch }), env, code),
+      get: () => apiLiveBlobGet(new Request(url + '/blobs/' + sha), env, code, sha),
+    };
+    const res = await requests[route as keyof typeof requests]();
+    expect(res.status).toBe(409);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(await res.json()).toEqual({
+      error: '该直播间运行在独立节点，请刷新页面或更新桌面客户端后重试',
+      code: 'LIVE_EXTERNAL_BACKEND_REQUIRED',
+    });
+    for (const spy of [reads, writes, heads, stub]) expect(spy).not.toHaveBeenCalled();
+    expect(remote).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['cron', 'status', 'ticket', 'lead'])('renews the D1 lease via %s without closing an online room', async via => {
+    const f = await externalRoom();
+    f.clock.mockReturnValue(f.expires + (via === 'lead' ? -30 * 60_000 : 1));
+    if (via === 'status') {
+      expect(await (await f.status()).json()).toMatchObject({ status: 'live', expiresAt: f.renewed });
+    } else if (via === 'ticket') {
+      const res = await f.ticket();
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ transportMode: 'server-only', blobBaseUrl: 'https://live.example.test' });
+    } else {
+      expect(await cleanupExpiredLiveRooms(f.env)).toBe(0);
+    }
+    expect(f.statusReply).toHaveBeenCalledTimes(1);
+    expect(f.row()).toMatchObject({ status: 'active', expires_at: f.renewed });
+    expect(f.closeReply).not.toHaveBeenCalled();
+    expect(f.stub).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unreachable room until the 15 minute deadline without extending grace', async () => {
+    const f = await externalRoom();
+    f.statusReply.mockImplementation(async () => new Response(null, { status: 502 }));
+    f.clock.mockReturnValue(f.expires + 15 * 60_000 - 1);
+    expect((await f.status()).status).toBe(503);
+    expect((await f.ticket()).status).toBe(503);
+    await cleanupExpiredLiveRooms(f.env);
+    expect(f.row()).toMatchObject({ status: 'active', expires_at: f.expires });
+    expect(f.closeReply).not.toHaveBeenCalled();
+    f.clock.mockReturnValue(f.expires + 15 * 60_000);
+    expect(await cleanupExpiredLiveRooms(f.env)).toBe(1);
+    expect(f.closeReply).toHaveBeenCalledOnce();
+  });
+
+  it.each(['404', 'closed', 'expired'])('closes and deletes the external binding on %s during pre-refresh', async reason => {
+    const f = await externalRoom();
+    f.clock.mockReturnValue(f.expires - 1);
+    f.statusReply.mockResolvedValueOnce(reason === '404' ? new Response(null, { status: 404 }) :
+      Response.json({ closed: reason === 'closed', expiresAt: reason === 'closed' ? f.renewed : Date.now() }));
+    expect(f.sqlite.prepare('SELECT backend FROM live_room_backends WHERE code=?').get(f.code)?.backend).toBe('external');
+    expect(await cleanupExpiredLiveRooms(f.env)).toBe(1);
+    expect(f.row()).toBeFalsy();
+    expect(f.sqlite.prepare('SELECT backend FROM live_room_backends WHERE code=?').get(f.code)).toBeFalsy();
+    expect(f.stub).not.toHaveBeenCalled();
+  });
+
+  it.each(['status', 'ticket'] as const)('marks closed on a definitive %s result after expiry', async route => {
+    const f = await externalRoom();
+    f.clock.mockReturnValue(f.expires);
+    f.statusReply.mockResolvedValueOnce(route === 'status' ? Response.json({ closed: true }) : new Response(null, { status: 404 }));
+    const res = await f[route]();
+    if (route === 'status') expect(await res.json()).toMatchObject({ status: 'ended' });
+    else expect(res.status).toBe(404);
+    expect(f.row()?.status).toBe('closed');
+  });
+
+  it('never shortens a valid lease and requires a fresh expiry once it lapses', async () => {
+    const f = await externalRoom();
+    f.clock.mockReturnValue(f.expires - 60_000);
+    f.statusReply.mockResolvedValueOnce(Response.json({ closed: false, hostConnected: false, expiresAt: f.expires - 1 }));
+    expect(await (await f.status()).json()).toMatchObject({ status: 'host_reconnecting' });
+    f.statusReply.mockImplementation(async () => Response.json({ closed: false, hostConnected: true }));
+    await cleanupExpiredLiveRooms(f.env);
+    expect(f.row()).toMatchObject({ status: 'active', expires_at: f.expires });
+    f.clock.mockReturnValue(f.expires);
+    expect((await f.ticket()).status).toBe(404);
+    expect(f.row()?.status).toBe('closed');
+  });
+
+  it('returns 503 without an origin and retries close only on the external backend', async () => {
+    const f = await externalRoom();
+    delete f.env.LIVE_SERVER_ORIGIN;
+    expect((await f.status()).status).toBe(503);
+    expect((await f.ticket()).status).toBe(503);
+    expect((await f.close()).status).toBe(202);
+    expect(f.row()?.status).toBe('closing');
+    expect(f.stub).not.toHaveBeenCalled();
+    f.env.LIVE_SERVER_ORIGIN = 'https://live.example.test';
+    await cleanupExpiredLiveRooms(f.env);
+    expect(f.closeReply).toHaveBeenCalledOnce();
+    expect(f.row()?.status).toBe('closed');
+  });
+});
+
 describe('直播上传和房间租期的并发约束', () => {
   async function hostFixture() {
     const ctx=setupEnv();
@@ -3299,6 +3631,46 @@ describe('直播切谱、权限与跨存储状态回归', () => {
       await f.message(host, f.snapshot(`map-burst-${i}`));
     }
     expect(host.sent.some((m) => m.type === 'error' && m.snapshotMapId === 'map-burst-5')).toBe(true);
+  });
+
+  it.each(['legacy', 'do', 'reused'])('keeps %s DO rooms on the Worker after enabling external live', async mode => {
+    const { env, sqlite, code, hostCookie, hostUrl, fake } = await openRoom();
+    if (mode === 'legacy') sqlite.prepare('DELETE FROM live_room_backends WHERE code=?').run(code);
+    if (mode === 'reused') {
+      sqlite.prepare("UPDATE live_room_backends SET backend='external', created_at=created_at-1 WHERE code=?").run(code);
+    }
+    env.LIVE_SERVER_ORIGIN = 'https://live.example.test';
+    env.LIVE_SERVER_SECRET = 'test';
+    const external = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', external);
+    const url = `https://example.test/api/live/rooms/${code}`;
+    const ws = await apiLiveRoomWs(new Request(url + '/ws' + new URL(hostUrl).search, {
+      headers: { Upgrade: 'websocket' },
+    }), env, code);
+    expect(ws.status).toBe(200);
+    expect(fake.sockets.size).toBe(1);
+    const status = await apiLiveRoomStatus(new Request(url + '/status'), env, code);
+    expect(await status.json()).toMatchObject({ status: 'live' });
+    const ticket = await apiLiveRoomTicket(new Request(url + '/ticket', { method: 'POST' }), env, code);
+    expect(ticket.status).toBe(200);
+    const data = await ticket.json() as { wsUrl: string };
+    expect(data.wsUrl).toContain(`wss://example.test/api/live/rooms/${code}/ws?ticket=`);
+    expect(data).not.toHaveProperty('blobBaseUrl');
+    expect(data).not.toHaveProperty('transportMode');
+    const headers = { cookie: hostCookie };
+    const body = 'sample';
+    const sha = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))).toString('hex');
+    const put = new Request(url + '/blobs/' + sha, { method: 'PUT', headers, body });
+    expect((await apiLiveBlobPut(put, env, code, sha)).status).toBe(201);
+    const check = new Request(url + '/blobs/check', { method: 'POST', headers, body: JSON.stringify({ hashes: [sha] }) });
+    expect(await (await apiLiveBlobsCheck(check, env, code)).json()).toMatchObject({ existing: [sha] });
+    const batch = await encodeLiveBlobBatch([{ sha256: sha, blob: new Blob([body], { type: 'audio/wav' }) }]);
+    const upload = new Request(url + '/blobs/batch', { method: 'POST', headers, body: batch });
+    expect((await apiLiveBlobsBatchPut(upload, env, code)).status).toBe(200);
+    expect(await (await apiLiveBlobGet(new Request(put.url), env, code, sha)).text()).toBe(body);
+    expect((await apiLiveRoomClose(new Request(url, { method: 'DELETE', headers }), env, code)).status).toBe(200);
+    expect(external).not.toHaveBeenCalled();
+    if (mode === 'do') expect(sqlite.prepare('SELECT backend FROM live_room_backends WHERE code=?').get(code)?.backend).toBe('do');
   });
 
   it('forwards create, ticket, status, and close to external live server when configured', async () => {

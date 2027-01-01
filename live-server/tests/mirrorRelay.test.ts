@@ -124,6 +124,56 @@ describe('tokyo multi-mirror beatmap relay', () => {
     expect(res.status).toBe(502);
   });
 
+  describe('segmented archive limits', () => {
+    beforeEach(() => {
+      mockFetchImpl = async (_, init) => {
+        const range = new Headers(init?.headers).get('Range');
+        const match = /^bytes=(\d+)-(\d+)$/.exec(range ?? '');
+        if (!match) return new Response(VALID_ZIP);
+        const start = Number(match[1]), end = Number(match[2]);
+        return new Response(VALID_ZIP.slice(start, end + 1), {
+          status: 206,
+          headers: { 'Content-Range': `bytes ${start}-${end}/10`, 'Content-Length': String(end - start + 1) },
+        });
+      };
+    });
+
+    async function download(id: number, range = 'bytes=0-0', method = 'GET') {
+      const res = await fetch(`${baseUrl}/api/mirror/beatmapsets/${id}`, {
+        method,
+        headers: { 'X-HSB-Client': 'desktop', 'X-Forwarded-For': '203.0.113.11', Range: range },
+      });
+      await res.arrayBuffer();
+      return res.status;
+    }
+
+    it('allows eight parts for each of five sets from one IP', async () => {
+      for (let id = 1; id <= 5; id++) {
+        for (let part = 0; part < 8; part++) {
+          expect(await download(id, `bytes=${part}-${part === 7 ? 9 : part}`)).toBe(206);
+        }
+      }
+    });
+
+    it('allows retries for seen sets at capacity but rejects the 21st distinct set', async () => {
+      for (let id = 1; id <= 20; id++) expect(await download(id)).toBe(206);
+      expect(await download(1)).toBe(206);
+      expect(await download(21)).toBe(429);
+    });
+
+    it('limits even a single set to 160 raw Range requests', async () => {
+      for (let i = 0; i < 160; i++) expect(await download(1)).toBe(206);
+      expect(await download(1)).toBe(429);
+    });
+
+    it('shares HEAD and Range credit and charges malformed GET ranges each time', async () => {
+      expect(await download(1, 'bytes=0-0', 'HEAD')).toBe(206);
+      expect(await download(1)).toBe(206);
+      for (let i = 0; i < 19; i++) expect(await download(1, 'bytes=invalid')).toBe(200);
+      expect(await download(1, 'bytes=invalid')).toBe(429);
+    });
+  });
+
   it('enforces per-IP download rate limit', async () => {
     mockFetchImpl = async () =>
       new Response(VALID_ZIP, { status: 200, headers: { 'Content-Length': String(VALID_ZIP.byteLength) } });

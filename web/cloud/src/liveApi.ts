@@ -42,6 +42,8 @@ import {
 } from '@shared/editor/live/protocol';
 
 const MAX_ACTIVE_ROOMS_PER_HOST = 2;
+const EXTERNAL_LEASE_REFRESH_LEAD_MS = 30 * 60_000;
+const EXTERNAL_UNREACHABLE_GRACE_MS = 15 * 60_000;
 const LIVE_NOTIFY_COOLDOWN_MS = 10 * 60 * 1000;
 const MAX_SERVER_REUSE_COPIES = 12;
 const BATCH_HEADER_MAX_BYTES = 32 * 1024;
@@ -64,6 +66,11 @@ const LIVE_SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_live_rooms_host ON live_rooms(host_user_id, status, expires_at)`,
   `CREATE INDEX IF NOT EXISTS idx_live_rooms_expires ON live_rooms(status, expires_at)`,
+  `CREATE TABLE IF NOT EXISTS live_room_backends (
+    code TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    backend TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS live_room_blobs (
     room_code TEXT NOT NULL,
     sha256 TEXT NOT NULL,
@@ -75,7 +82,7 @@ const LIVE_SCHEMA_STATEMENTS = [
 ];
 
 export async function ensureLiveSchema(db: D1Database): Promise<void> {
-  await ensureSchemaOnce(db, 'live_rooms', 2, [...LIVE_SCHEMA_STATEMENTS, ...LIVE_BLOB_SCHEMA]);
+  await ensureSchemaOnce(db, 'live_rooms', 3, [...LIVE_SCHEMA_STATEMENTS, ...LIVE_BLOB_SCHEMA]);
 }
 
 async function ensureLiveCooldownSchema(db: D1Database): Promise<void> {
@@ -91,6 +98,17 @@ interface LiveRoomRow {
   status: string;
   created_at: number;
   expires_at: number;
+}
+
+type LiveRoomBackend = 'do' | 'external';
+type RoutedLiveRoom = LiveRoomRow & { room_backend: string | null };
+
+const LIVE_ROOM_WITH_BACKEND = `FROM live_rooms r
+  LEFT JOIN live_room_backends b ON b.code = r.code AND b.created_at = r.created_at`;
+const SELECT_LIVE_ROOM = `SELECT r.*, b.backend AS room_backend ${LIVE_ROOM_WITH_BACKEND}`;
+
+function normalizeRoomBackend(backend: string | null): LiveRoomBackend {
+  return backend === 'external' ? 'external' : 'do';
 }
 
 function generateRoomCode(): string {
@@ -123,8 +141,10 @@ function getExternalLiveServer(env: Env): { origin: string; secret: string } | n
   }
 }
 
-function hasLiveBackend(env: Env): boolean {
-  return Boolean(getExternalLiveServer(env) || env.LIVE_ROOMS);
+function requireExternalLiveServer(env: Env) {
+  const ext = getExternalLiveServer(env);
+  if (!ext) throw Object.assign(new Error('独立直播节点未配置'), { status: 503 });
+  return ext;
 }
 
 function liveRoomStub(env: Env, code: string): DurableObjectStub {
@@ -137,11 +157,12 @@ function liveRoomStub(env: Env, code: string): DurableObjectStub {
 async function liveRoomBackendFetch(
   env: Env,
   code: string,
+  backend: LiveRoomBackend,
   internalPathWithQuery: string,
   init?: RequestInit,
 ): Promise<Response> {
-  const ext = getExternalLiveServer(env);
-  if (ext) {
+  if (backend === 'external') {
+    const ext = requireExternalLiveServer(env);
     const suffix = internalPathWithQuery.replace(/^\/internal\//, '');
     const targetUrl = `${ext.origin}/internal/rooms/${encodeURIComponent(code)}/${suffix}`;
     const headers = new Headers(init?.headers);
@@ -156,9 +177,10 @@ function buildLiveEndpointFields(
   fallbackUrl: URL,
   code: string,
   ticket: string,
+  backend: LiveRoomBackend,
 ): { wsUrl: string; blobBaseUrl?: string; transportMode?: LiveTransportMode } {
-  const ext = getExternalLiveServer(env);
-  if (ext) {
+  if (backend === 'external') {
+    const ext = requireExternalLiveServer(env);
     const extUrl = new URL(ext.origin);
     return {
       wsUrl: `${wsOriginOf(extUrl)}/api/live/rooms/${code}/ws?ticket=${encodeURIComponent(ticket)}`,
@@ -171,14 +193,31 @@ function buildLiveEndpointFields(
   };
 }
 
-async function getActiveRoom(db: D1Database, code: string): Promise<LiveRoomRow | null> {
+async function getActiveRoom(db: D1Database, code: string): Promise<RoutedLiveRoom | null> {
   if (!isValidLiveRoomCode(code)) return null;
   await ensureLiveSchema(db);
   const row = await db
-    .prepare("SELECT * FROM live_rooms WHERE code = ? AND status = 'active' AND expires_at > ?")
-    .bind(code, Date.now())
-    .first<LiveRoomRow>();
+    .prepare(`${SELECT_LIVE_ROOM} WHERE r.code = ? AND r.status = 'active'`)
+    .bind(code)
+    .first<RoutedLiveRoom>();
   return row ?? null;
+}
+
+function externalBackendConflictResponse(): Response {
+  return json({
+    error: '该直播间运行在独立节点，请刷新页面或更新桌面客户端后重试',
+    code: 'LIVE_EXTERNAL_BACKEND_REQUIRED',
+  }, 409, { 'Cache-Control': 'no-store' });
+}
+
+function checkWorkerRoom<T extends RoutedLiveRoom>(room: T | null): T | Response {
+  if (room && normalizeRoomBackend(room.room_backend) === 'external') return externalBackendConflictResponse();
+  if (!room || room.expires_at <= Date.now()) return json({ error: '直播间不存在或已结束' }, 404);
+  return room;
+}
+
+async function getWorkerRoom(db: D1Database, code: string): Promise<LiveRoomRow | Response> {
+  return checkWorkerRoom(await getActiveRoom(db, code));
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -253,7 +292,8 @@ export async function apiLiveRoomCreate(request: Request, env: Env): Promise<Res
   if ('res' in auth) return auth.res;
   const guard = statusGuard(auth.user);
   if (guard) return guard;
-  if (!hasLiveBackend(env)) return json({ error: '当前环境未启用直播服务' }, 503);
+  const backend: LiveRoomBackend = getExternalLiveServer(env) ? 'external' : 'do';
+  if (backend === 'do' && !env.LIVE_ROOMS) return json({ error: '当前环境未启用直播服务' }, 503);
 
   await ensureLiveSchema(env.DB);
   let title = '';
@@ -275,15 +315,23 @@ export async function apiLiveRoomCreate(request: Request, env: Env): Promise<Res
   let code = '';
   for (let attempt = 0; attempt < 8; attempt++) {
     const candidate = generateRoomCode();
-    const r=await env.DB.prepare(`INSERT OR IGNORE INTO live_rooms
-      (code,host_user_id,host_osu_id,host_username,title,status,created_at,expires_at)
-      VALUES(?,?,?,?,?,'creating',?,?)`).bind(candidate,auth.user.id,auth.user.osu_id,auth.user.username,title,now,now+60_000).run();
-    if (r.meta.changes) { code=candidate; break; }
+    const [reserved] = await env.DB.batch([
+      env.DB.prepare(`INSERT OR IGNORE INTO live_rooms
+        (code,host_user_id,host_osu_id,host_username,title,status,created_at,expires_at)
+        VALUES(?,?,?,?,?,'creating',?,?)`)
+        .bind(candidate, auth.user.id, auth.user.osu_id, auth.user.username, title, now, now + 60_000),
+      env.DB.prepare(`INSERT INTO live_room_backends (code, created_at, backend)
+        SELECT code, created_at, ? FROM live_rooms
+        WHERE code = ? AND created_at = ? AND status = 'creating' AND changes() = 1
+        ON CONFLICT(code) DO UPDATE SET created_at = excluded.created_at, backend = excluded.backend`)
+        .bind(backend, candidate, now),
+    ]);
+    if (reserved.meta.changes) { code = candidate; break; }
   }
   if (!code) return json({error:'分配直播短码失败，请重试'},503);
   let initData: {ticket:string;editToken:string;participant:LiveParticipant;expiresAt:number};
   try {
-    const result=await liveRoomBackendFetch(env,code,'/internal/init',{
+    const result=await liveRoomBackendFetch(env,code,backend,'/internal/init',{
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({code,generation:now,sessionHash:await liveSessionHash(request),hostUserId:auth.user.id,hostOsuId:auth.user.osu_id,
         hostUsername:auth.user.username,hostAvatar:auth.user.avatar||null,title})
@@ -292,18 +340,19 @@ export async function apiLiveRoomCreate(request: Request, env: Env): Promise<Res
     initData=await result.json() as typeof initData;
     const at=Date.now();
     const [activated,evicted]=await env.DB.batch([
-      env.DB.prepare("UPDATE live_rooms SET status='active',expires_at=? WHERE code=? AND status='creating' AND expires_at>?")
-        .bind(initData.expiresAt,code,at),
+      env.DB.prepare("UPDATE live_rooms SET status='active',expires_at=? WHERE code=? AND created_at=? AND status='creating' AND expires_at>?")
+        .bind(initData.expiresAt,code,now,at),
       env.DB.prepare(`UPDATE live_rooms SET status='closing',expires_at=? WHERE code IN
         (SELECT code FROM live_rooms WHERE host_user_id=? AND status='active' AND expires_at>?
           ORDER BY (code=?) DESC,created_at DESC,rowid DESC LIMIT -1 OFFSET ?)
-        AND EXISTS(SELECT 1 FROM live_rooms WHERE code=? AND status='active') RETURNING code,created_at`)
-        .bind(at+LIVE_CLOSED_RETAIN_MS,auth.user.id,at,code,MAX_ACTIVE_ROOMS_PER_HOST,code),
+        AND EXISTS(SELECT 1 FROM live_rooms WHERE code=? AND created_at=? AND status='active') RETURNING code,created_at`)
+        .bind(at+LIVE_CLOSED_RETAIN_MS,auth.user.id,at,code,MAX_ACTIVE_ROOMS_PER_HOST,code,now),
     ]);
     if(!activated.meta.changes) throw new Error('reservation expired');
     await Promise.all((evicted.results as {code:string;created_at:number}[]).map(row=>deliverRoomClose(env,row)));
   } catch {
-    await env.DB.prepare("UPDATE live_rooms SET status='closing',expires_at=? WHERE code=? AND status='creating'").bind(Date.now(),code).run();
+    await env.DB.prepare("UPDATE live_rooms SET status='closing',expires_at=? WHERE code=? AND created_at=? AND status='creating'")
+      .bind(Date.now(), code, now).run();
     return json({error:'初始化直播房间失败'},502);
   }
 
@@ -322,7 +371,7 @@ export async function apiLiveRoomCreate(request: Request, env: Env): Promise<Res
   }
 
   const url = new URL(request.url);
-  const endpoints = buildLiveEndpointFields(env, url, code, initData.ticket);
+  const endpoints = buildLiveEndpointFields(env, url, code, initData.ticket, backend);
   const payload: LiveCreateRoomResponse = {
     code,
     shareUrl: `${url.origin}/l/${code}`,
@@ -388,16 +437,79 @@ async function notifyFollowedLiveStart(
     .run();
 }
 
+interface LiveBackendStatus {
+  closed?: boolean;
+  hostConnected?: boolean;
+  host?: { osuId: number; username: string; avatar: string | null };
+  title?: string;
+  beatmap?: { artist: string; title: string; version: string; creator: string } | null;
+  participantCount?: number;
+  maxParticipants?: number;
+  participants?: Array<{
+    clientId: string;
+    username: string;
+    osuId: number | null;
+    avatar: string | null;
+    isHost: boolean;
+    isGuest: boolean;
+    canEdit: boolean;
+  }>;
+  roomSettings?: { allowAllEdit: boolean; allowViewerDraw: boolean; allowViewerChat: boolean } | null;
+  createdAt?: number;
+  expiresAt?: number;
+}
+
+type ExternalLease =
+  | { alive: 'unknown' }
+  | { alive: false; maxExpiresAt?: number }
+  | { alive: true; expiresAt: number; status: LiveBackendStatus };
+
+async function syncExternalRoomLease(env: Env, row: LiveRoomRow, now: number): Promise<ExternalLease> {
+  if (!getExternalLiveServer(env)) return { alive: 'unknown' };
+  try {
+    const res = await liveRoomBackendFetch(env, row.code, 'external', '/internal/status');
+    if (res.status === 404) return { alive: false };
+    if (!res.ok) return { alive: 'unknown' };
+    const status = await res.json() as LiveBackendStatus;
+    if (status.closed === true) return { alive: false };
+    const expiresAt = status.expiresAt === undefined ? row.expires_at : status.expiresAt;
+    if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= now) {
+      return { alive: false, maxExpiresAt: Math.max(now, row.expires_at) };
+    }
+    if (expiresAt > row.expires_at) {
+      const update = await env.DB.prepare(`UPDATE live_rooms SET expires_at = MAX(expires_at, ?)
+        WHERE code = ? AND created_at = ? AND status = 'active'`)
+        .bind(expiresAt, row.code, row.created_at).run();
+      if (!update.meta.changes) return { alive: 'unknown' };
+    }
+    return { alive: true, expiresAt, status };
+  } catch {
+    return { alive: 'unknown' };
+  }
+}
+
+async function markRoomClosed(db: D1Database, row: LiveRoomRow, now: number, maxExpiresAt?: number): Promise<boolean> {
+  const params = [now + LIVE_CLOSED_RETAIN_MS, row.code, row.created_at];
+  if (maxExpiresAt !== undefined) params.push(maxExpiresAt);
+  const result = await db.prepare(`UPDATE live_rooms SET status = 'closed', expires_at = MIN(expires_at, ?)
+    WHERE code = ? AND created_at = ? AND status = 'active'${maxExpiresAt === undefined ? '' : ' AND expires_at <= ?'}`)
+    .bind(...params).run();
+  if (result.meta.changes > 0) return true;
+  const current = await db.prepare('SELECT status, expires_at FROM live_rooms WHERE code = ? AND created_at = ?')
+    .bind(row.code, row.created_at).first<Pick<LiveRoomRow, 'status' | 'expires_at'>>();
+  return !(current?.status === 'active' && current.expires_at > now);
+}
+
 export async function apiLiveRoomStatus(_request: Request, env: Env, rawCode: string): Promise<Response> {
   const code = rawCode.toLowerCase();
   if (!isValidLiveRoomCode(code)) {
     return json({ error: '房间号无效' }, 400, { 'Cache-Control': 'no-store' });
   }
   const unavailable = () => json({ error: '直播状态暂时不可用，请稍后重试' }, 503, { 'Cache-Control': 'no-store', 'Retry-After': '3' });
-  let row: LiveRoomRow | null;
+  let row: RoutedLiveRoom | null;
   try {
     await ensureLiveSchema(env.DB);
-    row = await env.DB.prepare('SELECT * FROM live_rooms WHERE code = ?').bind(code).first<LiveRoomRow>();
+    row = await env.DB.prepare(`${SELECT_LIVE_ROOM} WHERE r.code = ?`).bind(code).first<RoutedLiveRoom>();
   } catch { return unavailable(); }
   if (!row) {
     return json({ error: '直播间不存在' }, 404, { 'Cache-Control': 'no-store' });
@@ -433,44 +545,29 @@ export async function apiLiveRoomStatus(_request: Request, env: Env, rawCode: st
     );
 
   if (row.status === 'creating' && row.expires_at > now) return unavailable();
-  if (row.status !== 'active' || row.expires_at <= now) {
-    return endedResponse();
-  }
+  if (row.status !== 'active') return endedResponse();
 
-  if (!hasLiveBackend(env)) return unavailable();
   try {
-    const statusRes = await liveRoomBackendFetch(env, code, '/internal/status');
-    if (!statusRes.ok) {
-      if (statusRes.status === 404) {
-        await env.DB.prepare("UPDATE live_rooms SET status = 'closed', expires_at = MIN(expires_at, ?) WHERE code = ? AND created_at=? AND status='active'")
-          .bind(now + LIVE_CLOSED_RETAIN_MS, code, row.created_at)
-          .run()
-          .catch(() => {});
+    const backend = normalizeRoomBackend(row.room_backend);
+    let doStatus: LiveBackendStatus;
+    if (backend === 'external') {
+      const lease = await syncExternalRoomLease(env, row, now);
+      if (lease.alive === 'unknown') return unavailable();
+      if (!lease.alive) {
+        if (!await markRoomClosed(env.DB, row, now, lease.maxExpiresAt)) return unavailable();
         return endedResponse();
       }
-      return unavailable();
+      doStatus = lease.status;
+    } else {
+      if (row.expires_at <= now) return endedResponse();
+      const statusRes = await liveRoomBackendFetch(env, code, backend, '/internal/status');
+      if (statusRes.status === 404) {
+        await markRoomClosed(env.DB, row, now).catch(() => {});
+        return endedResponse();
+      }
+      if (!statusRes.ok) return unavailable();
+      doStatus = await statusRes.json() as LiveBackendStatus;
     }
-    const doStatus = (await statusRes.json()) as {
-      closed?: boolean;
-      hostConnected?: boolean;
-      host?: { osuId: number; username: string; avatar: string | null };
-      title?: string;
-      beatmap?: { artist: string; title: string; version: string; creator: string } | null;
-      participantCount?: number;
-      maxParticipants?: number;
-      participants?: Array<{
-        clientId: string;
-        username: string;
-        osuId: number | null;
-        avatar: string | null;
-        isHost: boolean;
-        isGuest: boolean;
-        canEdit: boolean;
-      }>;
-      roomSettings?: { allowAllEdit: boolean; allowViewerDraw: boolean; allowViewerChat: boolean } | null;
-      createdAt?: number;
-      expiresAt?: number;
-    };
     if (typeof doStatus?.closed !== 'boolean' || typeof doStatus.hostConnected !== 'boolean') return unavailable();
     if (doStatus.closed) {
       return endedResponse(doStatus.title ?? row.title, doStatus.createdAt ?? row.created_at, doStatus.expiresAt ?? row.expires_at);
@@ -504,7 +601,21 @@ export async function apiLiveRoomStatus(_request: Request, env: Env, rawCode: st
 export async function apiLiveRoomTicket(request: Request, env: Env, rawCode: string): Promise<Response> {
   const code = rawCode.toLowerCase();
   const room = await getActiveRoom(env.DB, code);
-  if (!room) return json({ error: '直播间不存在或已结束' }, 404, { 'Cache-Control': 'no-store' });
+  const ended = () => json({ error: '直播间不存在或已结束' }, 404, { 'Cache-Control': 'no-store' });
+  const unavailable = () => json({ error: '直播服务暂时不可用' }, 503, { 'Cache-Control': 'no-store' });
+  if (!room) return ended();
+  const backend = normalizeRoomBackend(room.room_backend);
+  const now = Date.now();
+  if (backend === 'external' && !getExternalLiveServer(env)) return unavailable();
+  if (room.expires_at <= now) {
+    if (backend === 'do') return ended();
+    const lease = await syncExternalRoomLease(env, room, now);
+    if (lease.alive === 'unknown') return unavailable();
+    if (!lease.alive) {
+      if (!await markRoomClosed(env.DB, room, now, lease.maxExpiresAt)) return unavailable();
+      return ended();
+    }
+  }
 
   const user = await sessionSubjectForStatus(request, env);
   if (!user && parseCookies(request.headers.get('Cookie'))[SESSION_COOKIE]) {
@@ -538,7 +649,7 @@ export async function apiLiveRoomTicket(request: Request, env: Env, rawCode: str
     }
   }
 
-  const ticketRes = await liveRoomBackendFetch(env, code, '/internal/ticket', {
+  const ticketRes = await liveRoomBackendFetch(env, code, backend, '/internal/ticket', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -556,9 +667,7 @@ export async function apiLiveRoomTicket(request: Request, env: Env, rawCode: str
   if (!ticketRes.ok) {
     const err = (await ticketRes.json().catch(() => ({ error: '无法加入直播间' }))) as { error?: string };
     if (ticketRes.status === 404) {
-      await env.DB.prepare("UPDATE live_rooms SET status = 'closed', expires_at = MIN(expires_at, ?) WHERE code = ? AND created_at=? AND status='active'")
-        .bind(Date.now() + LIVE_CLOSED_RETAIN_MS, code, room.created_at)
-        .run();
+      await markRoomClosed(env.DB, room, Date.now());
     }
     return json({ error: err.error ?? '无法加入直播间' }, ticketRes.status, { 'Cache-Control': 'no-store' });
   }
@@ -569,7 +678,7 @@ export async function apiLiveRoomTicket(request: Request, env: Env, rawCode: str
     hostUsername: string;
   };
   const url = new URL(request.url);
-  const endpoints = buildLiveEndpointFields(env, url, code, data.ticket);
+  const endpoints = buildLiveEndpointFields(env, url, code, data.ticket, backend);
   const payload: LiveJoinTicketResponse = {
     code,
     shareUrl: `${url.origin}/l/${code}`,
@@ -583,8 +692,8 @@ export async function apiLiveRoomTicket(request: Request, env: Env, rawCode: str
 
 export async function apiLiveRoomWs(request: Request, env: Env, rawCode: string): Promise<Response> {
   const code = rawCode.toLowerCase();
-  const room = await getActiveRoom(env.DB, code);
-  if (!room) return json({ error: '直播间不存在或已结束' }, 404);
+  const room = await getWorkerRoom(env.DB, code);
+  if (room instanceof Response) return room;
   const url = new URL(request.url);
   const stub = liveRoomStub(env, code);
   const forwarded = new Request(`https://live.internal/ws${url.search}`, request);
@@ -595,13 +704,19 @@ export async function apiLiveRoomWs(request: Request, env: Env, rawCode: string)
 // The generation prevents a delayed retry from closing a new room reusing the same short code.
 async function deliverRoomClose(env: Env, row: {code:string;created_at:number}): Promise<boolean> {
   try {
+    const closing = await env.DB.prepare(`SELECT b.backend AS room_backend ${LIVE_ROOM_WITH_BACKEND}
+      WHERE r.code = ? AND r.created_at = ? AND r.status = 'closing'`)
+      .bind(row.code, row.created_at).first<{ room_backend: string | null }>();
+    if (!closing) return true;
+    const backend = normalizeRoomBackend(closing.room_backend);
     const result = await liveRoomBackendFetch(
       env,
       row.code,
+      backend,
       '/internal/close?generation='+row.created_at,
       {method:'POST'},
     );
-    if (!result.ok) throw new Error('close delivery not acknowledged');
+    if (!result.ok && !(backend === 'external' && result.status === 404)) throw new Error('close delivery not acknowledged');
     await env.DB.prepare("UPDATE live_rooms SET status='closed' WHERE code=? AND created_at=? AND status='closing'")
       .bind(row.code,row.created_at).run();
     return true;
@@ -755,8 +870,8 @@ async function tryReuseHostBlobs(
 
 export async function apiLiveBlobsCheck(request: Request, env: Env, rawCode: string): Promise<Response> {
   const code = rawCode.toLowerCase();
-  const room = await getActiveRoom(env.DB, code);
-  if (!room) return json({ error: '直播间不存在或已结束' }, 404);
+  const room = await getWorkerRoom(env.DB, code);
+  if (room instanceof Response) return room;
   const auth = await authorizeLiveUpload(request, env, room);
   if (!auth.allowed) return json({ error: '无权上传直播资源' }, 403);
 
@@ -793,9 +908,9 @@ export async function apiLiveBlobsCheck(request: Request, env: Env, rawCode: str
 
 export async function apiLiveBlobPut(request: Request, env: Env, rawCode: string, sha256: string): Promise<Response> {
   const code = rawCode.toLowerCase();
+  const room = await getWorkerRoom(env.DB, code);
+  if (room instanceof Response) return room;
   if (!LIVE_SHA256_RE.test(sha256)) return json({ error: '无效的文件哈希' }, 400);
-  const room = await getActiveRoom(env.DB, code);
-  if (!room) return json({ error: '直播间不存在或已结束' }, 404);
   const auth = await authorizeLiveUpload(request, env, room);
   if (!auth.allowed) return json({ error: '无权上传直播资源' }, 403);
 
@@ -838,8 +953,8 @@ export async function apiLiveBlobPut(request: Request, env: Env, rawCode: string
  */
 export async function apiLiveBlobsBatchPut(request: Request, env: Env, rawCode: string): Promise<Response> {
   const code = rawCode.toLowerCase();
-  const room = await getActiveRoom(env.DB, code);
-  if (!room) return json({ error: '直播间不存在或已结束' }, 404);
+  const room = await getWorkerRoom(env.DB, code);
+  if (room instanceof Response) return room;
   const auth = await authorizeLiveUpload(request, env, room);
   if (!auth.allowed) return json({ error: '无权上传直播资源' }, 403);
 
@@ -965,18 +1080,18 @@ export async function apiLiveBlobsBatchPut(request: Request, env: Env, rawCode: 
 export async function apiLiveBlobGet(request: Request, env: Env, rawCode: string, sha256: string): Promise<Response> {
   const code = rawCode.toLowerCase();
   if (!isValidLiveRoomCode(code)) return json({ error: '直播间不存在或已结束' }, 404);
-  if (!LIVE_SHA256_RE.test(sha256)) return json({ error: '无效的文件哈希' }, 400);
   await ensureLiveSchema(env.DB);
-
-  const row = await env.DB.prepare(
-    `SELECT b.size, b.content_type, b.object_key, b.state
-     FROM live_blob_inventory b
-     JOIN live_rooms r ON r.code = b.room_code
-     WHERE b.room_code = ? AND b.sha256 = ? AND b.state IN ('ready','legacy') AND r.status = 'active' AND r.expires_at > ?`,
-  )
-    .bind(code, sha256, Date.now())
-    .first<{ object_key: string; size: number; content_type: string; state:string }>();
-  if (!row) return json({ error: '直播资源不存在或直播间已结束' }, 404);
+  const validHash = LIVE_SHA256_RE.test(sha256);
+  const row = checkWorkerRoom(await env.DB.prepare(
+    `SELECT r.*, b.backend AS room_backend, i.size, i.content_type, i.object_key, i.state
+     ${LIVE_ROOM_WITH_BACKEND}
+     LEFT JOIN live_blob_inventory i ON i.room_code = r.code AND i.sha256 = ? AND i.state IN ('ready','legacy')
+     WHERE r.code = ? AND r.status = 'active'`,
+  ).bind(validHash ? sha256 : null, code)
+    .first<RoutedLiveRoom & { object_key: string | null; size: number; content_type: string; state: string }>());
+  if (row instanceof Response) return row;
+  if (!validHash) return json({ error: '无效的文件哈希' }, 400);
+  if (!row.object_key) return json({ error: '直播资源不存在或直播间已结束' }, 404);
 
   const key = row.object_key;
   if (row.state==='legacy' && (await env.SOUNDS.head(key))?.size!==row.size) {
@@ -1036,28 +1151,56 @@ export async function cleanupExpiredLiveRooms(env: Env): Promise<number> {
   await ensureLiveSchema(env.DB);
   const now = Date.now();
   await reapLiveBlobWrites(env, now);
+  const due = await env.DB.prepare(`SELECT r.* FROM live_rooms r
+    JOIN live_room_backends b ON b.code = r.code AND b.created_at = r.created_at
+    WHERE r.status = 'active' AND r.expires_at <= ? AND b.backend = 'external'
+    ORDER BY r.expires_at, r.code LIMIT 50`).bind(now + EXTERNAL_LEASE_REFRESH_LEAD_MS).all<LiveRoomRow>();
+  const externalClosures: [string, number][] = [];
+  await runBounded(due.results, 4, async row => {
+    const lease = await syncExternalRoomLease(env, row, now);
+    if (lease.alive === true) return;
+    if (lease.alive === 'unknown' && now < row.expires_at + EXTERNAL_UNREACHABLE_GRACE_MS) return;
+    if (lease.alive === false) {
+      await env.DB.prepare(`UPDATE live_rooms SET expires_at = MIN(expires_at, ?)
+        WHERE code = ? AND created_at = ? AND status = 'active' AND expires_at = ?`)
+        .bind(now, row.code, row.created_at, row.expires_at).run();
+    }
+    externalClosures.push([row.code, row.created_at]);
+  });
   await env.DB.prepare(`UPDATE live_rooms SET status='closing' WHERE code IN
-    (SELECT code FROM live_rooms WHERE status IN ('creating','active') AND expires_at<=? ORDER BY expires_at LIMIT 50)`).bind(now).run();
+    (SELECT r.code FROM live_rooms r
+     LEFT JOIN live_room_backends b ON b.code = r.code AND b.created_at = r.created_at AND b.backend = 'external'
+     WHERE r.status IN ('creating','active') AND r.expires_at <= ?
+       AND (r.status = 'creating' OR b.code IS NULL OR (r.code, r.created_at) IN
+         (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)))
+     ORDER BY r.expires_at LIMIT 50)`).bind(now, JSON.stringify(externalClosures)).run();
   const closing = await env.DB.prepare("SELECT code,created_at FROM live_rooms WHERE status='closing' ORDER BY expires_at,code LIMIT 50")
     .all<{code:string;created_at:number}>();
   await runBounded(closing.results,4,row=>deliverRoomClose(env,row).then(()=>{}));
-  const stale = await env.DB.prepare("SELECT code FROM live_rooms WHERE status IN ('closed','deleting') AND expires_at<=? LIMIT 50")
-    .bind(now).all<{code:string}>();
+  const stale = await env.DB.prepare("SELECT code, created_at FROM live_rooms WHERE status IN ('closed','deleting') AND expires_at<=? LIMIT 50")
+    .bind(now).all<{code:string;created_at:number}>();
   if (stale.results.length === 0) return 0;
 
   let cleaned = 0;
-  for (const { code } of stale.results) {
+  const deleting = "SELECT 1 FROM live_rooms WHERE code = ? AND created_at = ? AND status = 'deleting'";
+  for (const { code, created_at } of stale.results) {
     try {
-      const claim = await env.DB.prepare("UPDATE live_rooms SET status='deleting' WHERE code=? AND status IN ('closed','deleting') AND expires_at<=?").bind(code,now).run();
+      const claim = await env.DB.prepare(`UPDATE live_rooms SET status='deleting'
+        WHERE code=? AND created_at=? AND status IN ('closed','deleting') AND expires_at<=?`)
+        .bind(code, created_at, now).run();
       if (!claim.meta.changes) continue;
       const keys = await listAllKeys(env.SOUNDS, `live/${code}/`);
-      if (keys.length > 0) await deleteKeys(env.SOUNDS, keys);
-      await env.DB.batch([
-        env.DB.prepare('DELETE FROM live_room_blobs WHERE room_code = ?').bind(code),
-        env.DB.prepare("UPDATE live_blob_writes SET state='cleanup' WHERE room_code=?").bind(code),
-        env.DB.prepare("DELETE FROM live_rooms WHERE code = ? AND status='deleting'").bind(code),
+      if (keys.length > 0) {
+        if (!await env.DB.prepare(deleting).bind(code, created_at).first()) continue;
+        await deleteKeys(env.SOUNDS, keys);
+      }
+      const [, , , removed] = await env.DB.batch([
+        env.DB.prepare(`DELETE FROM live_room_blobs WHERE room_code = ? AND EXISTS (${deleting})`).bind(code, code, created_at),
+        env.DB.prepare(`UPDATE live_blob_writes SET state='cleanup' WHERE room_code=? AND EXISTS (${deleting})`).bind(code, code, created_at),
+        env.DB.prepare('DELETE FROM live_room_backends WHERE code = ? AND created_at = ?').bind(code, created_at),
+        env.DB.prepare("DELETE FROM live_rooms WHERE code = ? AND created_at = ? AND status='deleting'").bind(code, created_at),
       ]);
-      cleaned++;
+      cleaned += removed.meta.changes;
     } catch (err) {
       console.error('[live] cleanup failed for room', code, err);
     }
