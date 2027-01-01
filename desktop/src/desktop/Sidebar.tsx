@@ -19,7 +19,6 @@ import {
   RefreshCw,
   Rocket,
   ShieldCheck,
-  SlidersHorizontal,
   User as UserIcon,
   Waypoints,
   Wrench,
@@ -58,7 +57,6 @@ interface UtilityNavItem {
 const MODULE_NAV: ModuleNavItem[] = [
   { id: 'library', label: '音效库', icon: Library },
   { id: 'editor', label: '编辑器', icon: Waypoints },
-  { id: 'workshop', label: '工坊', icon: SlidersHorizontal },
   { id: 'beatmaps', label: '本地谱面库', icon: Music2 },
   { id: 'modqueue', label: '活动', icon: ListMusic },
 ];

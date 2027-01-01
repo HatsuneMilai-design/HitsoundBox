@@ -79,16 +79,10 @@ describe('desktop lifecycle & auth audit regressions (A07, A08, A15/X02, A20, A2
     expect(useDesktopStore.getState().auth).toEqual(equalNext);
   });
 
-  it('A07: DesktopShell offers workshop-discard exit path on double-dirty failure and protects destroyWindow with try/finally', () => {
+  it('A07: DesktopShell protects destroyWindow with try/finally and enforces monotonic auth generation', () => {
     const src = readFileSync(resolve('src/desktop/DesktopShell.tsx'), 'utf8');
-    // Double-dirty exit must offer an escape hatch to discard workshop draft and continue closing
-    expect(src).toContain('skipWorkshopFlush');
-    expect(src).toContain('offerDiscardWorkshop');
-    expect(src).toContain('executeFlushAndClose(saveBeforeClose, true)');
-    // destroyWindow must be inside try/finally that always resets closingInProgressRef
     const execBlock = src.slice(src.indexOf('const executeFlushAndClose'), src.indexOf('useEffect(() => {\n    if (!isTauriRuntime()) return;\n    return registerFrontendOtaReloadFlush'));
     expect(execBlock).toMatch(/try\s*\{[\s\S]*await destroyWindow\(\);[\s\S]*\}\s*finally\s*\{[\s\S]*closingInProgressRef\.current = false;/);
-    // Auth snapshot handler in DesktopShell must enforce monotonic generation
     expect(src).toContain('if (snap.generation < useDesktopStore.getState().auth.generation)');
   });
 

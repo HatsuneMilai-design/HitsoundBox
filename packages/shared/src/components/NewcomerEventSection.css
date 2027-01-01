@@ -764,6 +764,13 @@
   border-color: rgba(255, 102, 171, 0.8);
 }
 
+.mq-btn-expired {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #9ca3af;
+  font-weight: 500;
+}
+
 .mq-pill {
   display: inline-flex;
   align-items: center;

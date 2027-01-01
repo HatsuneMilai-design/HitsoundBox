@@ -10,7 +10,7 @@
 
 export const TUTORIAL_VERSION = 5;
 
-export type TutorialPageId = 'library' | 'profile' | 'editor' | 'workshop' | 'beatmaps';
+export type TutorialPageId = 'library' | 'profile' | 'editor' | 'beatmaps';
 export type TutorialIdentity = number | 'guest';
 /** 编辑器快捷键／滚轮监听在此元素存在时挂起，与窗口捕获器的注册顺序无关。 */
 export const TUTORIAL_ACTIVE_SELECTOR = '[data-tutorial-active="true"]';
@@ -60,7 +60,6 @@ export function tutorialPanelsOf(targets: readonly string[]): TutorialPanelId[] 
 export const TUTORIAL_READY_ANCHOR: Record<TutorialPageId, string> = {
   library: '[data-tour="search-input"]',
   editor: '[data-tour="editor-file"]',
-  workshop: '[data-tour="workshop-rack"]',
   beatmaps: '[data-tour="beatmaps-folder"]',
   profile: '[data-tour="profile-info"]',
 };
@@ -86,7 +85,6 @@ export function isTutorialPage(view: string): view is TutorialPageId {
     view === 'library' ||
     view === 'profile' ||
     view === 'editor' ||
-    view === 'workshop' ||
     view === 'beatmaps'
   );
 }
@@ -176,7 +174,7 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
     {
       target: '[data-tour="sidebar-modules"]',
       title: '无缝切换模块与本地导入',
-      desc: '左侧边栏可随时切换音效库、本地谱面库与工坊，编辑进度会常驻保留；也可从本地谱面库直开或拖入 .osz / .osu / .osk。',
+      desc: '左侧边栏可随时切换音效库与本地谱面库，编辑进度会常驻保留；也可从本地谱面库直开或拖入 .osz / .osu / .osk。',
       demo: 'sidebar-expand',
     },
     {
@@ -243,12 +241,12 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
     {
       target: null,
       title: '欢迎使用 HitsoundBox 客户端',
-      desc: '这里集成了官方与社区音效库、本地谱面库、音效工坊和谱面编辑器。先花十几秒认识一下主界面。',
+      desc: '这里集成了官方与社区音效库、本地谱面库和谱面编辑器。先花十几秒认识一下主界面。',
     },
     {
       target: '[data-tour="desktop-sidebar"]',
       title: '左侧导航、通知与账号',
-      desc: '悬停左侧边栏即可展开：上方切换音效库、编辑器、工坊与本地谱面库；下方直达更新日志与设置；点击底部头像菜单可登录或进个人主页，并打开帮助、快捷键与检查更新；顶部铃铛看通知。',
+      desc: '悬停左侧边栏即可展开：上方切换音效库、编辑器与本地谱面库；下方直达更新日志与设置；点击底部头像菜单可登录或进个人主页，并打开帮助、快捷键与检查更新；顶部铃铛看通知。',
       demo: 'sidebar-expand',
     },
     {
@@ -263,8 +261,8 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
     },
     {
       target: ['[data-tour="sound-toolbar"]', '[data-tour="sound-list"]'],
-      title: '试听、下载与送入工坊',
-      desc: '右侧可按文件名过滤或排序；点播放键试听，支持下载、收藏（需登录），也可一键发送到音效工坊编辑独立副本。',
+      title: '试听与下载',
+      desc: '右侧可按文件名过滤或排序；点播放键试听，支持下载和收藏（需登录）。',
     },
     {
       target: '[data-tour="beatmap-recs"]',
@@ -329,35 +327,6 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
       target: '[data-tour="profile-recs"]',
       title: '推荐谱面',
       desc: '粘贴 osu! 谱面链接即可推荐谱面，推荐会展示在首页「玩家推荐谱面」中；也可在这里修改推荐语或删除自己的推荐。',
-    },
-  ],
-
-  // ── 音效工坊：游客与登录账号均可触发 ────────────────────────────────────────
-  workshop: [
-    {
-      target: null,
-      title: '欢迎使用音效工坊',
-      desc: '这里可以把多个合成或采样音效组合成一条成品，独立调整音量、声像、音高与效果，再导出 WAV / ZIP / 混音。草稿自动保存在本机。',
-    },
-    {
-      target: '[data-tour="workshop-rack"]',
-      title: '音效组合与试听音量',
-      desc: '上方可新增合成音效、添加本地音频、管理工程文件、检查混音峰值并调整试听音量；每条音效可独立勾选是否加入组合。',
-    },
-    {
-      target: '[data-tour="workshop-tracks"]',
-      title: '音效卡片与结构撤销',
-      desc: '点卡片切换当前音效；右上角可撤销参数、调整顺序、复制或删除。顶部结构撤销只影响增删、换素材、顺序与加入组合。',
-    },
-    {
-      target: '[data-tour="workshop-keyboard"]',
-      title: '琴键、MIDI 与音效调整',
-      desc: '可用屏幕琴键、电脑键盘或实体 MIDI 试听当前音效的不同音高；下方紧接当前音效的全部调音参数。',
-    },
-    {
-      target: '[data-tour="workshop-export"]',
-      title: '导出与云保存',
-      desc: '右上角可将当前处理好的音效保存到自己的云端音效库；导出菜单支持单条 WAV、所选独立 WAV 的 ZIP 与完整混音。',
     },
   ],
 };

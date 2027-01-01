@@ -26,7 +26,7 @@ export default function TopBar() {
   const user = useStore((s) => s.user);
   const logout = useStore((s) => s.logout);
   const view = useStore((s) => s.view);
-  const redesigned = view === 'library' || view === 'profile' || view === 'user' || view === 'changelog' || view === 'workshop' || view === 'modqueue' || view === 'download' || view === 'licenses' || view === 'admin';
+  const redesigned = view === 'library' || view === 'profile' || view === 'user' || view === 'changelog' || view === 'modqueue' || view === 'download' || view === 'licenses' || view === 'admin';
 
   const navBtn = adaptDevice
     ? 'min-h-10 whitespace-nowrap px-2 py-1.5 text-xs font-medium rounded-md text-zinc-400 hover:text-white hover:bg-[#28243c] transition-colors sm:min-h-0 sm:px-3'
@@ -47,9 +47,6 @@ export default function TopBar() {
         </button>
         <button className={navBtn} onClick={() => setView('editor')}>
           编辑器
-        </button>
-        <button className={`${navBtn} site-topbar-workshop`} aria-label="音效工坊" aria-current={view === 'workshop' ? 'page' : undefined} onClick={() => setView('workshop')} data-testid="nav-workshop">
-          <span className="site-topbar-workshop-full">音效</span>工坊
         </button>
         <button className={navBtn} aria-label="活动" aria-current={view === 'modqueue' ? 'page' : undefined} onClick={() => openModQueue(null, 'events')} data-testid="nav-modqueue">
           活动

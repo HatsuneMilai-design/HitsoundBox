@@ -30,7 +30,7 @@ import { invalidateAudioCache } from './lib/audioCache';
 import { buildLibraryQuery } from './lib/libraryUrl';
 import { buildChangelogUrl, normalizeChangelogEntryId, parseChangelogEntryFromSearch } from './lib/changelog';
 
-export type View = 'library' | 'profile' | 'user' | 'admin' | 'editor' | 'changelog' | 'workshop' | 'beatmaps' | 'settings' | 'modqueue';
+export type View = 'library' | 'profile' | 'user' | 'admin' | 'editor' | 'changelog' | 'beatmaps' | 'settings' | 'modqueue';
 export type HomeDataStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 /** Which file collection the center list shows. */

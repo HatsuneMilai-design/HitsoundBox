@@ -172,7 +172,7 @@ function EventPostEditorModalInner({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || document.querySelector('.ef-lightbox') || confirmingClose.current) return;
+      if (e.key !== 'Escape' || document.querySelector('.ef-lightbox') || document.querySelector('[data-hsb-datetime-picker="open"]') || confirmingClose.current) return;
       e.stopPropagation();
       if (videoPopoverOpen) setVideoPopoverOpen(false);
       else void requestClose();

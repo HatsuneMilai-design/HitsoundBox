@@ -1,7 +1,7 @@
 // 站内试听互斥（2026-10-11 交互审查）：音效卡片、全站搜索结果 ▶、推荐谱面预览三条播放路径
 // 各自独立，原先会叠在一起响。任一路径开始播放前 claim，上一个不同来源的试听被停掉。
 
-export type AuditionOwner = 'sound-card' | 'library-audition' | 'mascot-audition' | 'beatmap-preview' | 'workshop' | 'workshop-library';
+export type AuditionOwner = 'sound-card' | 'library-audition' | 'mascot-audition' | 'beatmap-preview';
 
 let current: { owner: AuditionOwner; stop: () => void } | null = null;
 

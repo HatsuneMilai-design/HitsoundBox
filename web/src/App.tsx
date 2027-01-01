@@ -27,7 +27,6 @@ import './App.css'
 import { createEditorTransferApi } from './editor/cloud/transferApi'
 import { clearTransferRequest, requestOpenTransfer } from './editor/cloud/transferInbox'
 import { requestLeave } from './lib/leaveGuard'
-import { clearWorkshopEdit } from './workshop/libraryRequest'
 import { resolveLoginErrorMessage } from './lib/loginError'
 
 // 路由级与弹窗级拆包：非首屏页面与按需弹窗延迟加载，减小初始 bundle
@@ -36,7 +35,6 @@ const UserProfilePage = lazy(() => import('./pages/UserProfilePage'))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
 const EditorView = lazy(() => import('./editor/EditorView'))
 const ChangelogPage = lazy(() => import('./pages/ChangelogPage'))
-const WorkshopPage = lazy(() => import('./pages/WorkshopPage'))
 const ModQueuePage = lazy(() => import('./pages/ModQueuePage'))
 const DesktopDownloadPage = lazy(() => import('./pages/DesktopDownloadPage'))
 const LicensesPage = lazy(() => import('./pages/LicensesPage'))
@@ -110,7 +108,6 @@ function MainApp() {
   }, [meChecked, user])
   useEffect(() => () => stopSiteEvents(), [])
   useEffect(() => { clearTransferRequest() }, [transferUserId])
-  useEffect(() => { if (view !== 'workshop') clearWorkshopEdit() }, [view])
   // 详情弹窗只属于当前页面；前进/后退或切换页面时一起收起。
   useEffect(() => { closeLibraryDetail() }, [view, closeLibraryDetail])
 
@@ -181,8 +178,6 @@ function MainApp() {
             <ProfilePage />
           ) : shownView === 'user' ? (
             user && shownUserId === user.osu_id ? <ProfilePage /> : <UserProfilePage />
-          ) : shownView === 'workshop' ? (
-            <WorkshopPage />
           ) : shownView === 'modqueue' ? (
             <ModQueuePage osuId={shownModQueueOsuId} />
           ) : shownView === 'changelog' ? (

@@ -7,22 +7,21 @@ import TopBar from '@/components/TopBar';
 import { useStore } from '@/store';
 
 describe('网页端移动端（M3 Compact <600px）第一期改造', () => {
-  it('MobileBottomNav 定义 4 个主入口并绑定对应路由跳转', () => {
+  it('MobileBottomNav 定义 3 个主入口并绑定对应路由跳转', () => {
     const source = readFileSync('src/components/MobileBottomNav.tsx', 'utf8');
     expect(source).toContain('data-testid="mobile-bottom-nav"');
     expect(source).toContain("label: '首页'");
     expect(source).toContain("navigateLibrary('official')");
-    expect(source).toContain("label: '工坊'");
-    expect(source).toContain("setView('workshop')");
     expect(source).toContain("label: '活动'");
     expect(source).toContain("openModQueue(null, 'events')");
     expect(source).toContain("label: '编辑器'");
     expect(source).toContain("setView('editor')");
+    expect(source).not.toContain("setView('workshop')");
   });
 
   it('TopBar 保留桌面导航并在登录/游客菜单补充移动端次级入口', () => {
     const source = readFileSync('src/components/TopBar.tsx', 'utf8');
-    expect(source).toContain('data-testid="nav-workshop"');
+    expect(source).not.toContain('data-testid="nav-workshop"');
     expect(source).toContain('data-testid="nav-modqueue"');
     expect(source).toContain('data-testid="nav-changelog"');
     expect(source).toContain('data-testid="nav-download"');
@@ -66,22 +65,6 @@ describe('网页端移动端（M3 Compact <600px）第一期改造', () => {
 
     const trayCss = readFileSync('src/components/UserSoundDownloadTray.css', 'utf8');
     expect(trayCss).toContain('--hsb-mobile-nav-height');
-  });
-
-  it('第二期：WorkshopPage 提供三段切换并保留全部 DOM 节点挂载', () => {
-    const source = readFileSync('src/pages/WorkshopPage.tsx', 'utf8');
-    expect(source).toContain('data-testid="workshop-mobile-tabs"');
-    expect(source).toContain('data-mobile-tab={mobileTab}');
-    expect(source).toContain('>工作台</button>');
-    expect(source).toContain('>调参</button>');
-    expect(source).toContain('>琴键</button>');
-
-    const css = readFileSync('src/pages/WorkshopPage.css', 'utf8');
-    expect(css).toContain('@media (max-width: 599px)');
-    expect(css).toContain("data-mobile-tab='workspace'");
-    expect(css).toContain("data-mobile-tab='inspector'");
-    expect(css).toContain("data-mobile-tab='keyboard'");
-    expect(css).toContain('--hsb-mobile-nav-height');
   });
 
   it('编辑器在 <600px 由 mobileViewer 控制面板隐藏并保留移动端样式', () => {
@@ -157,14 +140,5 @@ describe('网页端移动端（M3 Compact <600px）第一期改造', () => {
     const licCss = readFileSync('src/pages/LicensesPage.css', 'utf8');
     expect(licCss).toContain('env(safe-area-inset-bottom');
     expect(licCss).toContain('--hsb-mobile-nav-height');
-  });
-
-  it('A17: WorkshopPage 移动端在调参 Tab 点击「从音效库选音」自动切回 workspace Tab 再滚动定位', () => {
-    const workshopSource = readFileSync('src/pages/WorkshopPage.tsx', 'utf8');
-    const pickLine = workshopSource.split('\n').find((line) => line.includes('从音效库选音'));
-    expect(pickLine).toBeDefined();
-    expect(pickLine).toContain("setMobileTab('workspace')");
-    expect(pickLine).toContain('setLibraryOpen(true)');
-    expect(pickLine).toContain('scrollIntoView');
   });
 });

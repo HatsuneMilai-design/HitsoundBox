@@ -11,16 +11,23 @@ export class CustomSkinRenderer {
   readonly config: SkinConfig;
   private readonly images: Record<string, HTMLImageElement>;
   private readonly densities: Record<string, number>;
+  private readonly ballFrames: readonly string[];
   private readonly tinted = new Map<string, HTMLCanvasElement>();
   private tintPixels = 0;
+  private sliderSpecNeedsConversion: boolean | null = null;
 
   constructor(images: Record<string, HTMLImageElement>, config: SkinConfig, densities: Record<string, number> = {}) {
     this.images = images;
     this.config = { ...config, legacyVersion: config.legacyVersion ?? LATEST_LEGACY_SKIN_VERSION };
     this.densities = densities;
+    const frames: string[] = [];
+    for (let i = 0; this.images[`sliderb${i}`]; i++) frames.push(`sliderb${i}`);
+    this.ballFrames = frames.length ? frames : this.images['sliderb-0'] ? ['sliderb-0'] : this.images.sliderb ? ['sliderb'] : [];
   }
 
   has(key: string): boolean { return !!this.images[key.toLowerCase()]; }
+
+  sliderBallFrames(): readonly string[] { return this.ballFrames; }
 
   private size(key: string): { image: HTMLImageElement; width: number; height: number } | null {
     const image = this.images[key];
@@ -29,8 +36,92 @@ export class CustomSkinRenderer {
     return { image, width: (image.naturalWidth || image.width) / density, height: (image.naturalHeight || image.height) / density };
   }
 
+  private storeTinted(cacheKey: string, canvas: HTMLCanvasElement, pixels: number): void {
+    for (const [oldKey, old] of this.tinted) {
+      if (this.tintPixels + pixels <= MAX_TINT_PIXELS) break;
+      this.tinted.delete(oldKey);
+      this.tintPixels -= old.width * old.height;
+      old.width = 0;
+      old.height = 0;
+    }
+    this.tinted.set(cacheKey, canvas);
+    this.tintPixels += pixels;
+  }
+
+  private prepareAdditiveSpec(image: HTMLImageElement): CanvasImageSource {
+    if (this.sliderSpecNeedsConversion === false) return image;
+    const cacheKey = 'sliderb-spec:additive';
+    const cached = this.tinted.get(cacheKey);
+    if (cached) {
+      this.tinted.delete(cacheKey);
+      this.tinted.set(cacheKey, cached);
+      return cached;
+    }
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    if (!width || !height) return image;
+    const canvas = document.createElement('canvas');
+    const reduction = Math.min(1, Math.sqrt(MAX_TINT_PIXELS / (width * height)));
+    canvas.width = Math.max(1, Math.floor(width * reduction));
+    canvas.height = Math.max(1, Math.floor(height * reduction));
+    const ctx = canvas.getContext('2d');
+    if (!ctx || typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') {
+      this.sliderSpecNeedsConversion = false;
+      canvas.width = 0;
+      canvas.height = 0;
+      return image;
+    }
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    let imageData: ImageData;
+    try {
+      imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    } catch {
+      this.sliderSpecNeedsConversion = false;
+      canvas.width = 0;
+      canvas.height = 0;
+      return image;
+    }
+    const data = imageData.data;
+    let hasOpaqueBlack = false;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 0 && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0) {
+        hasOpaqueBlack = true;
+        break;
+      }
+    }
+    if (!hasOpaqueBlack) {
+      this.sliderSpecNeedsConversion = false;
+      canvas.width = 0;
+      canvas.height = 0;
+      return image;
+    }
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      const pr = (data[i] * a) / 255;
+      const pg = (data[i + 1] * a) / 255;
+      const pb = (data[i + 2] * a) / 255;
+      const max = Math.max(pr, pg, pb);
+      if (max <= 0) {
+        data[i] = 0;
+        data[i + 1] = 0;
+        data[i + 2] = 0;
+        data[i + 3] = 0;
+      } else {
+        data[i] = Math.min(255, Math.round((pr * 255) / max));
+        data[i + 1] = Math.min(255, Math.round((pg * 255) / max));
+        data[i + 2] = Math.min(255, Math.round((pb * 255) / max));
+        data[i + 3] = Math.min(255, Math.round(max));
+      }
+    }
+    ctx.putImageData(imageData, 0, 0);
+    this.sliderSpecNeedsConversion = true;
+    this.storeTinted(cacheKey, canvas, canvas.width * canvas.height);
+    return canvas;
+  }
+
   private source(key: string, colour?: Rgb): CanvasImageSource {
     const image = this.images[key];
+    if (key === 'sliderb-spec' && !colour && typeof document !== 'undefined') return this.prepareAdditiveSpec(image);
     if (!colour || colour.every(channel => channel === 255) || typeof document === 'undefined') return image;
     const cacheKey = `${key}:${colour.join(',')}`;
     const cached = this.tinted.get(cacheKey);
@@ -55,15 +146,7 @@ export class CustomSkinRenderer {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.globalCompositeOperation = 'destination-in';
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-    for (const [oldKey, old] of this.tinted) {
-      if (this.tintPixels + pixels <= MAX_TINT_PIXELS) break;
-      this.tinted.delete(oldKey);
-      this.tintPixels -= old.width * old.height;
-      old.width = 0;
-      old.height = 0;
-    }
-    this.tinted.set(cacheKey, canvas);
-    this.tintPixels += pixels;
+    this.storeTinted(cacheKey, canvas, pixels);
     return canvas;
   }
 
@@ -74,6 +157,7 @@ export class CustomSkinRenderer {
     }
     this.tinted.clear();
     this.tintPixels = 0;
+    this.sliderSpecNeedsConversion = null;
   }
 
   /** Radius is the site's visual radius; undo its default artwork padding for imported textures. */
@@ -112,7 +196,7 @@ export class CustomSkinRenderer {
     const prefix = this.config.hitCirclePrefix.toLowerCase();
     const digits = [...String(value)].map(digit => this.size(`${prefix}-${digit}`));
     if (digits.some(digit => !digit)) return false;
-    const scale = radius / SKIN_VISUAL_SCALE / 64;
+    const scale = radius / SKIN_VISUAL_SCALE / 64 * 0.8;
     const overlap = this.config.hitCircleOverlap;
     const width = digits.reduce((sum, digit) => sum + digit!.width, 0) - overlap * Math.max(0, digits.length - 1);
     let left = x - width * scale / 2;

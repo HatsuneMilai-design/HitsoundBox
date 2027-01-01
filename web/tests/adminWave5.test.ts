@@ -102,11 +102,10 @@ it('locks file actions synchronously before dialogs and releases on rejection', 
   expect(files).toContain('run(');
 });
 
-it('documents volume shortcuts, structural undo and admin file permissions', () => {
+it('documents volume shortcuts and admin file permissions', () => {
   const help = read('components/HelpButton.tsx');
   expect(help).toContain('Alt + 滚轮');
   expect(help).not.toContain('顶栏音量条');
-  expect(help).toContain('结构撤销');
   expect(help).toContain('仅超级管理员可修改官方覆盖文件');
 });
 

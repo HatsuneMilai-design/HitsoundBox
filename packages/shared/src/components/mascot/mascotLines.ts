@@ -89,8 +89,6 @@ export const MASCOT_PRESET_LINES: readonly MascotPresetLine[] = [
   { text: '官方库在最上面。', mood: 'normal', views: ['library'] },
   { text: '想找音效直接用顶部搜索框就行。', mood: 'normal', views: ['library'] },
   { text: '这页能挂你喜欢的图给别人看。', mood: 'normal', views: ['profile'] },
-  { text: '音高和声像别拉太极端，会穿帮。', mood: 'speechless', sweat: true, views: ['workshop'] },
-  { text: '混音前记得看看峰值余量。', mood: 'happy', views: ['workshop'] },
   { text: '投过图了？别光顾着等，去看看反馈。', mood: 'normal', views: ['modqueue'] },
   { text: '又添了新东西，要看吗？', mood: 'happy', views: ['changelog'] },
   { text: '桌面端能直接往本地谱面文件夹写音。', mood: 'happy', views: ['download'] },

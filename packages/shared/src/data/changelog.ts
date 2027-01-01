@@ -3,6 +3,25 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "home-changelog-visual-refresh-and-workshop-removal",
+    "title": "首页与更新日志页视觉焕新，看板娘默认关闭并下线音效工坊",
+    "items": [
+      "首页与更新日志页升级为更克制的圆角卡片层级、等宽数字排版与轻量光学高光细节，双端同步生效。",
+      "新用户看板娘默认改为关闭状态，已手动开启的用户会继续保留原有偏好设置，随时可在设置中开关。",
+      "下线「音效工坊」页面及相关导航与快捷入口，访问旧链接将自动跳转回首页；首页内置鼓组试听与下载保持完整可用。"
+    ],
+    "date": "2027-01-01",
+    "time": "11:20:00",
+    "timeSource": "record",
+    "kind": "improvement",
+    "areas": [
+      "首页",
+      "更新日志",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "editor-builtin-osu-stable-skin",
     "title": "编辑器内置皮肤新增「osu!stable 默认」，支持与「HitsoundBox 默认」随时切换",
     "items": [

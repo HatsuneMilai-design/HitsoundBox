@@ -118,15 +118,6 @@ describe('首页与工坊共用原音缓存', () => {
     await getAudioBlob(url); await getAudioBlob('/community/6/other.wav'); await getAudioBlob(staticUrl);
     expect(fetcher.mock.calls.filter(([target]) => target === url)).toHaveLength(2); expect(fetcher).toHaveBeenCalledTimes(5);
   });
-  it('工坊试听后载入编辑以及首页交接只读取一份原音，仍校验同源、大小和取消', async () => {
-    const { getAudioBlob } = await import('@/lib/audioCache'); const { readWorkshopInput } = await import('@/workshop/sampleImport'); const { fetchSample } = await import('@/workshop/render');
-    const fetcher = vi.fn().mockImplementation(async () => new Response('wav')); vi.stubGlobal('fetch', fetcher);
-    const context = { decodeAudioData: async () => ({ duration: .1, numberOfChannels: 1 }) } as unknown as BaseAudioContext;
-    const input = { kind: 'library' as const, entry: { name: 'clap.wav', path: 'kit/clap.wav', category: 'kit', format: 'wav', size: 3, duration: .1, baseUrl: '/community/5' } };
-    await getAudioBlob(url); await readWorkshopInput(context, input, new AbortController().signal); await readWorkshopInput(context, input, new AbortController().signal);
-    expect(fetcher).toHaveBeenCalledTimes(1); expect(fetcher.mock.calls[0][1].redirect).toBe('error');
-    await expect(fetchSample('https://elsewhere.test/sound.wav', new AbortController().signal)).rejects.toThrow('站内');
-  });
   it('同源 blob: URL 保留完整协议直接读取，且不写入持久缓存', async () => {
     const { getAudioBlob } = await import('@/lib/audioCache');
     const blobUrl = 'blob:http://localhost/sample-id';

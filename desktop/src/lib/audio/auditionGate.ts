@@ -6,9 +6,7 @@ export type AuditionOwner =
   | 'library-audition'
   | 'mascot-audition'
   | 'beatmap-preview'
-  | 'local-beatmap-preview'
-  | 'workshop'
-  | 'workshop-library';
+  | 'local-beatmap-preview';
 
 let current: { owner: AuditionOwner; stop: () => void } | null = null;
 

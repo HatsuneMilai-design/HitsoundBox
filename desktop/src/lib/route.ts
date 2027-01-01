@@ -69,7 +69,6 @@ const STATIC_PATHS: Record<Exclude<View, 'user' | 'admin' | 'modqueue'>, string>
   editor: '/editor',
   profile: '/me',
   changelog: '/changelog',
-  workshop: '/workshop',
   beatmaps: '/beatmaps',
   settings: '/settings',
 };
@@ -81,7 +80,6 @@ const PAGE_TITLES: Record<View, string> = {
   user: '用户主页',
   admin: '管理后台',
   changelog: '更新日志',
-  workshop: '音效工坊',
   beatmaps: '本地谱面库',
   settings: '设置',
   modqueue: '活动',

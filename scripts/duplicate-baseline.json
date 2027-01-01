@@ -78,9 +78,5 @@
   "lib/useLibraryUrlState.ts",
   "lib/useMyFavorites.ts",
   "pages/ChangelogPage.tsx",
-  "types/signalsmith-stretch.d.ts",
-  "workshop/WorkshopLibrary.tsx",
-  "workshop/WorkshopProjects.tsx",
-  "workshop/player.ts",
-  "workshop/sampleImport.ts"
+  "types/signalsmith-stretch.d.ts"
 ]

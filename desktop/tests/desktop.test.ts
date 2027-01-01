@@ -5,7 +5,6 @@ import { pathForRoute, routeFromPath, titleForRoute } from '@/lib/route';
 import { fitEditorPopup } from '@/editor/popupViewport';
 import {
   emitDesktopHostMessage,
-  createWorkshopDraftFlushRequests,
   createEditorFlushRequests,
   respondToEditorFlush,
   getPublicSiteOrigin,
@@ -349,7 +348,7 @@ describe('global desktop shortcuts modal & shared manager', () => {
 });
 
 describe('home recommendations cache across desktop view switches', () => {
-  it('preserves ready home recommendations across editor/workshop/beatmaps switches and clears for profile', () => {
+  it('preserves ready home recommendations across editor/beatmaps switches and clears for profile', () => {
     const sampleRec = {
       id: 42,
       beatmapset_id: 123456,
@@ -476,29 +475,26 @@ describe('desktop popup positioning and custom cursor capture regressions', () =
 
   it('reports delivery status and treats close-flush host messages as ephemeral', async () => {
     expect(emitDesktopHostMessage({ type: 'flushBeforeClose', save: false })).toBe(false);
-    expect(emitDesktopHostMessage({ type: 'flushWorkshopDraft' })).toBe(false);
 
     const lateReceived: string[] = [];
     const unsubLate = subscribeDesktopHostMessages(
       (msg) => {
         if (typeof msg.type === 'string') lateReceived.push(msg.type);
       },
-      ['flushBeforeClose', 'flushWorkshopDraft'],
+      ['flushBeforeClose'],
     );
     await Promise.resolve();
     expect(lateReceived).toEqual([]);
 
     expect(emitDesktopHostMessage({ type: 'flushBeforeClose', save: false })).toBe(true);
-    expect(emitDesktopHostMessage({ type: 'flushWorkshopDraft' })).toBe(true);
-    expect(lateReceived).toEqual(['flushBeforeClose', 'flushWorkshopDraft']);
+    expect(lateReceived).toEqual(['flushBeforeClose']);
     unsubLate();
   });
 
-  it('keeps discard exit status separated from save status and responds to flushWorkshopDraft in background', () => {
+  it('keeps discard exit status separated from save status', () => {
     const shellSrc = readFileSync(resolve(__dirname, '../src/desktop/DesktopShell.tsx'), 'utf8');
     const exitOverlaySrc = readFileSync(resolve(__dirname, '../src/desktop/DesktopExitOverlay.tsx'), 'utf8');
     const updateSrc = readFileSync(resolve(__dirname, '../src/desktop/UpdateModal.tsx'), 'utf8');
-    const workshopSrc = readFileSync(resolve(__dirname, '../src/pages/WorkshopPage.tsx'), 'utf8');
     const editorSrc = readFileSync(resolve(__dirname, '../src/editor/EditorView.tsx'), 'utf8');
 
     expect(shellSrc).toContain("setClosingAction(saveBeforeClose ? 'save' : 'discard')");
@@ -511,7 +507,6 @@ describe('desktop popup positioning and custom cursor capture regressions', () =
     expect(updateSrc).toContain("flushAction === 'discard' ? '准备中…' : '不保存直接更新'");
     expect(updateSrc).toContain("flushAction === 'save' ? '保存中…' : '保存并安装更新'");
 
-    expect(workshopSrc).toMatch(/useEffect\(\(\) => \{\s*return subscribeDesktopHostMessages\(\(msg\) => \{\s*if \(msg\.type === 'flushWorkshopDraft'\)/);
     expect(editorSrc).toContain('autosaveRef.current?.cancel()');
     expect(editorSrc).toContain('await discardUnsavedRef.current()');
   });
@@ -553,30 +548,6 @@ describe('desktop popup positioning and custom cursor capture regressions', () =
     expect(editorSrc).toMatch(/if \(selection\.size > 0\) \{\s*e\.preventDefault\(\);\s*selection\.clear\(\);\s*\}/);
     expect(editorSrc).toContain('return false;');
   });
-});
-
-it('blocks close and update without matching successful workshop persistence', async () => {
-  vi.useFakeTimers();
-  const requests = createWorkshopDraftFlushRequests();
-  expect(await requests.request()).toBe(false);
-  const ids: string[] = [];
-  const unsubscribe = subscribeDesktopHostMessages(msg => { ids.push(String(msg.requestId)); }, ['flushWorkshopDraft']);
-  try {
-    const failed = requests.request();
-    requests.acknowledge(ids[0], false);
-    expect(await failed).toBe(false);
-    const expired = requests.request();
-    await vi.advanceTimersByTimeAsync(4001);
-    expect(await expired).toBe(false);
-    const next = requests.request();
-    let settled = false;
-    void next.then(() => { settled = true; });
-    requests.acknowledge(ids[1], true);
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    requests.acknowledge(ids[2], true);
-    expect(await next).toBe(true);
-  } finally { unsubscribe(); vi.useRealTimers(); }
 });
 
 it('matches numeric editor replies across concurrent saves, timeout and a new request', async () => {

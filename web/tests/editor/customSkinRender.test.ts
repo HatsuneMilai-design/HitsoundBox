@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CustomSkinRenderer } from '@/editor/skin/skinRenderer';
 import { DEFAULT_SKIN_CONFIG, type SkinConfig } from '@/editor/skin/types';
@@ -15,17 +17,23 @@ const image = (key: string, width = 128, height = width) => ({ key, naturalWidth
 const config = (values: Partial<SkinConfig> = {}): SkinConfig => ({ ...DEFAULT_SKIN_CONFIG, comboColours: [], ...values });
 
 function context() {
-  const calls: { kind: string; args: unknown[]; alpha: number }[] = [];
+  const calls: { kind: string; args: unknown[]; alpha: number; composite?: string }[] = [];
+  const transforms: { kind: string; args: unknown[] }[] = [];
+  const stack: string[] = [];
   const ctx = {
     globalAlpha: 1, globalCompositeOperation: 'source-over', lineWidth: 1, fillStyle: '', strokeStyle: '',
-    drawImage: (...args: unknown[]) => calls.push({ kind: 'image', args, alpha: ctx.globalAlpha }),
+    drawImage: (...args: unknown[]) => calls.push({ kind: 'image', args, alpha: ctx.globalAlpha, composite: ctx.globalCompositeOperation }),
     fill: () => calls.push({ kind: 'fill', args: [], alpha: ctx.globalAlpha }),
     stroke: () => calls.push({ kind: 'stroke', args: [], alpha: ctx.globalAlpha }),
     fillText: (...args: unknown[]) => calls.push({ kind: 'text', args, alpha: ctx.globalAlpha }),
-    save() {}, restore() {}, translate() {}, rotate() {}, beginPath() {}, arc() {}, moveTo() {}, lineTo() {}, closePath() {},
+    save: () => { stack.push(ctx.globalCompositeOperation); transforms.push({ kind: 'save', args: [] }); },
+    restore: () => { ctx.globalCompositeOperation = stack.pop() ?? 'source-over'; transforms.push({ kind: 'restore', args: [] }); },
+    translate: (...args: unknown[]) => transforms.push({ kind: 'translate', args }),
+    rotate: (...args: unknown[]) => transforms.push({ kind: 'rotate', args }),
+    beginPath() {}, arc() {}, moveTo() {}, lineTo() {}, closePath() {},
     clearRect: vi.fn(), setTransform() {}, strokeRect() {}, fillRect() {},
   };
-  return { calls, ctx: ctx as unknown as CanvasRenderingContext2D };
+  return { calls, transforms, ctx: ctx as unknown as CanvasRenderingContext2D };
 }
 
 function render(skin: CustomSkinRenderer | null, time = 900, slider = false, mode: 'editor' | 'gameplay' = 'editor', rimStyle?: string, spanCount = 2) {
@@ -55,7 +63,7 @@ describe('osu! 自定义皮肤静态渲染', () => {
       ctx.globalAlpha = .37;
       new CustomSkinRenderer({ reversearrow: arrow }, config(), { reversearrow: 2 }).draw(ctx, 'reversearrow', 100, 150, 32 * .92, undefined, 1.3, .6);
       expect(tint).toHaveBeenCalledWith(arrow, .6, { x: 144, y: 44, width: 512, height: 512 });
-      expect(calls[0]).toEqual({ kind: 'image', args: [dimmed, 0, 0, 512, 512, 16.799999999999997, 66.8, 166.4, 166.4], alpha: .37 });
+      expect(calls[0]).toEqual({ kind: 'image', args: [dimmed, 0, 0, 512, 512, 16.799999999999997, 66.8, 166.4, 166.4], alpha: .37, composite: 'source-over' });
       expect(ctx.globalAlpha).toBe(.37);
     } finally { tint.mockRestore(); }
   });
@@ -157,7 +165,10 @@ describe('osu! 自定义皮肤静态渲染', () => {
     const skin = new CustomSkinRenderer({ 'font/n-1': image('one', 40, 60), 'font/n-2': image('two', 48, 60) }, config({ hitCirclePrefix: 'Font/N', hitCircleOverlap: 4 }));
     const result = context();
     expect(skin.drawNumber(result.ctx, 12, 100, 100, 32 * .92)).toBe(true);
-    expect(result.calls.map(call => call.args.slice(1))).toEqual([[79, 85, 20, 30], [97, 85, 24, 30]]);
+    const rects = result.calls.map(call => call.args.slice(1) as number[]);
+    expect(rects).toHaveLength(2);
+    const expected = [[83.2, 88, 16, 24], [97.6, 88, 19.2, 24]];
+    rects.forEach((rect, i) => rect.forEach((v, j) => expect(v).toBeCloseTo(expected[i][j], 6)));
     expect(skin.drawNumber(result.ctx, 13, 100, 100, 32)).toBe(false);
     expect(result.calls).toHaveLength(2);
     expect(render(skin).calls.filter(call => call.kind === 'image')).toHaveLength(2);
@@ -236,6 +247,34 @@ describe('osu! 自定义皮肤静态渲染', () => {
     expect(ended).toContain('sliderfollowcircle'); expect(ended).not.toContain('sliderb0');
   });
 
+  it('draws 3-layer slider ball with rolling frames, directional rotation, reverse flip, and additive spec highlight', () => {
+    const keys = ['sliderfollowcircle', 'sliderb-nd', 'sliderb-spec', 'sliderb0', 'sliderb1', 'sliderb2', 'sliderb3'];
+    const images = Object.fromEntries(keys.map(key => [key, image(key, 236)]));
+    const densities = Object.fromEntries(keys.map(key => [key, 2]));
+    const skin = new CustomSkinRenderer(images, config(), densities);
+    expect(skin.sliderBallFrames()).toEqual(['sliderb0', 'sliderb1', 'sliderb2', 'sliderb3']);
+
+    const forward = render(skin, 1500, true);
+    const forwardImages = forward.calls.filter(call => call.kind === 'image');
+    expect(forwardImages.map(call => (call.args[0] as unknown as { key: string }).key))
+      .toEqual(['sliderfollowcircle', 'sliderb-nd', 'sliderb2', 'sliderb-spec']);
+    expect(forwardImages[1].composite).toBe('source-over');
+    expect(forwardImages[2].composite).toBe('source-over');
+    expect(forwardImages[3].composite).toBe('lighter');
+    expect(forward.ctx.globalCompositeOperation).toBe('source-over');
+    const forwardAngle = forward.transforms.find(call => call.kind === 'rotate')!.args[0] as number;
+    expect(forwardAngle).toBeCloseTo(0, 5);
+    expect(forward.transforms.filter(call => call.kind === 'save')).toHaveLength(forward.transforms.filter(call => call.kind === 'restore').length);
+
+    const frameAt1550 = render(skin, 1550, true).calls.filter(call => call.kind === 'image').map(call => (call.args[0] as unknown as { key: string }).key);
+    expect(frameAt1550[2]).toBe('sliderb1');
+    expect(render(skin, 1500, true).calls).toEqual(forward.calls);
+
+    const reverse = render(skin, 2500, true);
+    const reverseAngle = reverse.transforms.find(call => call.kind === 'rotate')!.args[0] as number;
+    expect(Math.abs(reverseAngle)).toBeCloseTo(Math.PI, 5);
+  });
+
   it('滑条配置进入body缓存，选中描边仍优先', () => {
     const result = render(new CustomSkinRenderer({}, config({ sliderBorder: [10, 20, 30], sliderTrackOverride: [40, 50, 60] })), 900, true);
     expect(result.body.mock.calls[0].slice(4, 7)).toEqual(['rgb(10,20,30)', 'rgb(40,50,60)', 'legacy']);
@@ -294,5 +333,91 @@ describe('osu! 自定义皮肤静态渲染', () => {
     skin = new CustomSkinRenderer({}, config()); tick(); expect(clear).toHaveBeenCalledTimes(3);
     skin = null; tick(); expect(clear).toHaveBeenCalledTimes(4);
     canvas.dispose(); derived.dispose();
+  });
+
+  it('keeps built-in sliderb-spec@2x.png identical and RGBA across web and desktop', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..');
+    const webPng = fs.readFileSync(path.join(repoRoot, 'web/public/skins/osu-stable/sliderb-spec@2x.png'));
+    const desktopPng = fs.readFileSync(path.join(repoRoot, 'desktop/public/skins/osu-stable/sliderb-spec@2x.png'));
+    expect(desktopPng.equals(webPng)).toBe(true);
+    expect(webPng.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))).toBe(true);
+    expect(webPng[25]).toBe(6);
+  });
+
+  it('converts opaque-black sliderb-spec textures to alpha masks and leaves transparent ones untouched', () => {
+    const makeCanvasMock = (initialPixels: number[]) => {
+      const data = new Uint8ClampedArray(initialPixels);
+      let putCount = 0;
+      const canvases: { width: number; height: number }[] = [];
+      vi.stubGlobal('document', {
+        createElement() {
+          const canvas = {
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              drawImage() {},
+              getImageData: () => ({ data }),
+              putImageData: () => { putCount += 1; },
+            }),
+          };
+          canvases.push(canvas);
+          return canvas;
+        },
+      });
+      return { data, getPutCount: () => putCount, canvases };
+    };
+
+    const opaqueMock = makeCanvasMock([0, 0, 0, 255, 68, 68, 68, 255]);
+    const opaqueSpec = image('opaque-spec', 2, 1);
+    const opaqueSkin = new CustomSkinRenderer({ 'sliderb-spec': opaqueSpec }, config());
+    const opaqueResult = context();
+    opaqueSkin.draw(opaqueResult.ctx, 'sliderb-spec', 0, 0, 32);
+    opaqueSkin.draw(opaqueResult.ctx, 'sliderb-spec', 0, 0, 32);
+    expect(opaqueMock.canvases).toHaveLength(1);
+    expect(opaqueMock.getPutCount()).toBe(1);
+    expect(Array.from(opaqueMock.data)).toEqual([0, 0, 0, 0, 255, 255, 255, 68]);
+    expect(opaqueResult.calls[0].args[0]).toBe(opaqueMock.canvases[0]);
+    expect(opaqueResult.calls[1].args[0]).toBe(opaqueMock.canvases[0]);
+
+    const transparentMock = makeCanvasMock([255, 255, 255, 0, 255, 255, 255, 68]);
+    const transparentSpec = image('transparent-spec', 2, 1);
+    const transparentSkin = new CustomSkinRenderer({ 'sliderb-spec': transparentSpec }, config());
+    const transparentResult = context();
+    transparentSkin.draw(transparentResult.ctx, 'sliderb-spec', 0, 0, 32);
+    transparentSkin.draw(transparentResult.ctx, 'sliderb-spec', 0, 0, 32);
+    expect(transparentMock.canvases).toHaveLength(1);
+    expect(transparentMock.canvases[0].width).toBe(0);
+    expect(transparentMock.getPutCount()).toBe(0);
+    expect(transparentResult.calls[0].args[0]).toBe(transparentSpec);
+    expect(transparentResult.calls[1].args[0]).toBe(transparentSpec);
+
+    const colouredMock = makeCanvasMock([0, 0, 0, 255, 64, 128, 32, 128]);
+    const colouredSkin = new CustomSkinRenderer({ 'sliderb-spec': image('coloured-spec', 2, 1) }, config());
+    colouredSkin.draw(context().ctx, 'sliderb-spec', 0, 0, 32);
+    expect(Array.from(colouredMock.data)).toEqual([0, 0, 0, 0, 128, 255, 64, 64]);
+
+    let reads = 0;
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          drawImage() {},
+          getImageData: () => {
+            reads += 1;
+            throw new Error('tainted');
+          },
+          putImageData() {},
+        }),
+      }),
+    });
+    const taintedSpec = image('tainted-spec', 2, 1);
+    const taintedSkin = new CustomSkinRenderer({ 'sliderb-spec': taintedSpec }, config());
+    const taintedResult = context();
+    taintedSkin.draw(taintedResult.ctx, 'sliderb-spec', 0, 0, 32);
+    taintedSkin.draw(taintedResult.ctx, 'sliderb-spec', 0, 0, 32);
+    expect(reads).toBe(1);
+    expect(taintedResult.calls[0].args[0]).toBe(taintedSpec);
+    expect(taintedResult.calls[1].args[0]).toBe(taintedSpec);
   });
 });

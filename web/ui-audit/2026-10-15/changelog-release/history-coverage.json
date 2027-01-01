@@ -2,9 +2,28 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 340,
+  "publicEntries": 341,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "home-changelog-visual-refresh-and-workshop-removal",
+      "sources": [
+        "packages/shared/src/styles/motion.css",
+        "packages/shared/src/components/ui/motion.tsx",
+        "packages/shared/src/components/mascot/mascotSettings.ts",
+        "web/src/pages/LibraryPage.tsx",
+        "desktop/src/pages/LibraryPage.tsx",
+        "web/src/pages/ChangelogPage.tsx",
+        "desktop/src/pages/ChangelogPage.tsx",
+        "web/src/App.tsx",
+        "desktop/src/App.tsx",
+        "web/src/lib/route.ts",
+        "desktop/src/lib/route.ts"
+      ],
+      "basis": "Refreshed the Library and Changelog pages across web and desktop with concentric rounded card hierarchy, tabular numeric alignment, and subtle optical highlights; changed the mascot default to off while preserving opted-in user preferences; and removed the Workshop page and its navigation/entry points with /workshop falling back to home while keeping built-in drumkit audition and downloads intact.",
+      "evidence": "首页与更新日志页视觉焕新，看板娘默认关闭并下线音效工坊",
+      "sourceTimestamp": "2027-01-01T03:20:00.000Z"
+    },
     {
       "id": "editor-builtin-osu-stable-skin",
       "sources": [

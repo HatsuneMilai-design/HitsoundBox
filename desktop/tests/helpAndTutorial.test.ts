@@ -123,10 +123,10 @@ describe('desktop client tutorial model (v5)', () => {
     expect(isTutorialDone(1001, 'beatmaps')).toBe(true);
   });
 
-  it('covers library, editor, workshop, beatmaps and profile with accurate guest gating', () => {
-    expect(new Set(pages)).toEqual(new Set(['library', 'editor', 'workshop', 'beatmaps', 'profile']));
+  it('covers library, editor, beatmaps and profile with accurate guest gating', () => {
+    expect(new Set(pages)).toEqual(new Set(['library', 'editor', 'beatmaps', 'profile']));
 
-    for (const p of ['library', 'editor', 'workshop', 'beatmaps'] as const) {
+    for (const p of ['library', 'editor', 'beatmaps'] as const) {
       expect(isTutorialPage(p)).toBe(true);
       expect(canShowTutorial(p, null)).toBe(true);
       expect(canShowTutorial(p, 42)).toBe(true);
@@ -184,7 +184,6 @@ describe('desktop client contextual help & editor help', () => {
   const allNonEditorViews: PageHelpView[] = [
     'library',
     'beatmaps',
-    'workshop',
     'profile',
     'user',
     'changelog',

@@ -138,14 +138,13 @@ describe('旧版 key 清理', () => {
 describe('TUTORIAL_STEPS 步骤表（按页分组）', () => {
   const pages = Object.keys(TUTORIAL_STEPS) as TutorialPageId[];
 
-  it('恰好覆盖 library / profile / editor / workshop 四页', () => {
-    expect(new Set(pages)).toEqual(new Set(['library', 'profile', 'editor', 'workshop']));
+  it('恰好覆盖 library / profile / editor 三页', () => {
+    expect(new Set(pages)).toEqual(new Set(['library', 'profile', 'editor']));
   });
 
-  it('首页至少 8 步，个人主页保留引导，工坊至少 4 步', () => {
+  it('首页至少 8 步，个人主页保留引导', () => {
     expect(TUTORIAL_STEPS.library.length).toBeGreaterThanOrEqual(8);
     expect(TUTORIAL_STEPS.profile.length).toBeGreaterThanOrEqual(1);
-    expect(TUTORIAL_STEPS.workshop.length).toBeGreaterThanOrEqual(4);
   });
 
   it('首页步骤覆盖核心 data-tour 目标并包含全局音量说明', () => {

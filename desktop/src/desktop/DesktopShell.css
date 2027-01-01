@@ -121,7 +121,6 @@
 
 /* Override 100vw / 100dvh full-viewport assumptions inside desktop stage slots */
 .hsb-stage-slot > .editor-view,
-.hsb-stage-slot > .workshop-page,
 .hsb-stage-slot > .home-page,
 .hsb-stage-slot > .profile-page,
 .hsb-stage-slot > .changelog-page,

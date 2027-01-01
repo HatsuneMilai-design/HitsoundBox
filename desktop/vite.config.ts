@@ -130,6 +130,17 @@ export default defineConfig({
             return 'editor-panels';
           }
           if (
+            norm.endsWith('/src/editor/MapsetToolsDialog.tsx') ||
+            norm.endsWith('/src/editor/SendMapDialog.tsx') ||
+            norm.endsWith('/src/editor/CloudHistory.tsx') ||
+            norm.endsWith('/src/editor/LocalHistory.tsx') ||
+            norm.endsWith('/src/editor/helpContent.ts') ||
+            norm.endsWith('/src/editor/useProjectOps.ts') ||
+            norm.endsWith('/src/editor/useImportExport.ts')
+          ) {
+            return 'editor-dialogs';
+          }
+          if (
             (norm.includes('/src/editor/playfield/') &&
               !norm.endsWith('/playfieldRect.ts') &&
               !norm.endsWith('/objectSkin.ts') &&

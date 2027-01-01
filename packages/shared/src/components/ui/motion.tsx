@@ -2,14 +2,21 @@ import * as React from 'react';
 import { cn } from '../../lib/utils';
 import { MORPH_DURATION_MS, playPauseMorphFrame } from './playPauseMorph';
 
+export type SurfaceCardVariant = 'solid' | 'bento' | 'glass';
+export type SurfaceCardPadding = 'compact' | 'regular' | 'spacious';
+
 export interface SurfaceCardProps extends React.HTMLAttributes<HTMLElement> {
   as?: 'div' | 'section' | 'article';
+  variant?: SurfaceCardVariant;
+  padding?: SurfaceCardPadding;
   active?: boolean;
   disableMotion?: boolean;
 }
 
 export function SurfaceCard({
   as = 'div',
+  variant,
+  padding,
   active = false,
   disableMotion = false,
   className,
@@ -20,9 +27,12 @@ export function SurfaceCard({
   return (
     <Component
       data-hsb-card={disableMotion ? undefined : ''}
+      data-surface-variant={variant}
       data-motion={disableMotion ? 'none' : undefined}
       className={cn(
         !disableMotion && 'hsb-motion-card',
+        variant && `hsb-surface-${variant}`,
+        padding && `hsb-surface-pad-${padding}`,
         active && 'is-active',
         className,
       )}

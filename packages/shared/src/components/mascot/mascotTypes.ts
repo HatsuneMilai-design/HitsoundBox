@@ -9,7 +9,6 @@ export type MascotViewName =
   | 'admin'
   | 'editor'
   | 'changelog'
-  | 'workshop'
   | 'modqueue'
   | 'download'
   | 'beatmaps'

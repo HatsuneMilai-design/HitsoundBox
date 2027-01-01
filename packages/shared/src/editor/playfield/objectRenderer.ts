@@ -527,8 +527,40 @@ function drawSlider(p: DrawParams, d: DerivedObject, alpha: number): void {
     if (time > d.endTime) return;
     // 两模式继续使用 0.9R 实心白球，跟随圈在其下方，轨迹与折返共用同一计算。
     ctx.globalAlpha = 1;
-    const ballKey = p.skin?.has('sliderb0') ? 'sliderb0' : p.skin?.has('sliderb-0') ? 'sliderb-0' : 'sliderb';
-    if (p.skin?.draw(ctx, ballKey, ballPos.x, ballPos.y, p.radius, p.skin.config.sliderBallTint ? combo : p.skin.config.sliderBallColour)) return;
+    const ballFrames = p.skin?.sliderBallFrames() ?? [];
+    if (p.skin && ballFrames.length > 0) {
+      if (p.skin.has('sliderb-nd')) {
+        p.skin.draw(ctx, 'sliderb-nd', ballPos.x, ballPos.y, p.radius, [5, 5, 5]);
+      }
+      const SIXTY_FRAME_TIME = 1000 / 60;
+      const velocity = d.spanDuration > 0 && path.distance > 0 ? path.distance / d.spanDuration : 0;
+      const frameDelay = velocity > 0 ? Math.max((0.15 / velocity) * SIXTY_FRAME_TIME, SIXTY_FRAME_TIME) : SIXTY_FRAME_TIME;
+      const frameIndex = Math.floor(Math.max(0, time - slider.time) / frameDelay + 1e-9) % ballFrames.length;
+      const ballKey = ballFrames[frameIndex];
+      const spanCount = Math.max(1, slider.spanCount);
+      const spanIndex = Math.min(spanCount - 1, Math.max(0, Math.floor((time - slider.time) / Math.max(1e-6, d.spanDuration))));
+      const reversing = spanIndex % 2 === 1;
+      const progress = sliderPathProgressAt(time, slider.time, d.endTime, spanCount);
+      const eps = path.distance > 0 ? Math.min(0.01, 0.1 / path.distance) : 0.001;
+      const p0 = reversing ? Math.min(1, Math.max(eps, progress)) : Math.max(0, Math.min(1 - eps, progress));
+      const p1 = positionAt(path, p0);
+      const p2 = positionAt(path, reversing ? Math.max(0, p0 - eps) : Math.min(1, p0 + eps));
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const angle = Math.hypot(dx, dy) >= 1e-4 ? Math.atan2(dy, dx) : 0;
+      ctx.save();
+      ctx.translate(ballPos.x, ballPos.y);
+      ctx.rotate(angle);
+      p.skin.draw(ctx, ballKey, 0, 0, p.radius, p.skin.config.sliderBallTint ? combo : p.skin.config.sliderBallColour);
+      ctx.restore();
+      if (p.skin.has('sliderb-spec')) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        p.skin.draw(ctx, 'sliderb-spec', ballPos.x, ballPos.y, p.radius);
+        ctx.restore();
+      }
+      return;
+    }
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.arc(ballPos.x, ballPos.y, p.radius * SLIDER_BODY_RADIUS_FACTOR, 0, Math.PI * 2);

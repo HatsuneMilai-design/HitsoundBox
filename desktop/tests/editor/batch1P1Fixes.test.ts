@@ -95,36 +95,23 @@ it.each(['DesktopExitOverlay', 'UpdateModal'])('%s leaves Escape to the topmost 
   expect(event.preventDefault).toHaveBeenCalledOnce();
 });
 
-it.each([false, true])('waits for workshop persistence before touching the editor (save=%s)', async save => {
+it.each([false, true])('flushes editor state cleanly on exit or update (save=%s)', async save => {
   const source = readFileSync(new URL('../../src/desktop/DesktopShell.tsx', import.meta.url), 'utf8');
   const start = source.indexOf('const flushAllBeforeExitOrUpdate = ');
-  const request = vi.fn(async () => true);
+  const request = vi.fn(async () => false);
   const setEditorDirty = vi.fn();
-  let editorDirty = true;
-  let finish!: (ok: boolean) => void;
-  const workshop = new Promise<boolean>(resolve => { finish = resolve; });
   const flush = runCallback(source.slice(start, source.indexOf('const executeFlushAndClose', start)), {
-    useCallback: (fn: unknown) => fn, useDesktopStore: { getState: () => ({ editorDirty }) },
-    editorFlush: { request }, setEditorDirty, toast: { error: vi.fn() },
-    flushWorkshopDraftIfMounted: vi.fn().mockReturnValueOnce(workshop).mockResolvedValue(true),
+    useCallback: (fn: unknown) => fn,
+    useDesktopStore: { getState: () => ({ editorDirty: true, editorRevision: 1 }) },
+    editorFlush: { request },
+    setEditorDirty,
+    toast: { error: vi.fn() },
   }, 'flushAllBeforeExitOrUpdate');
-  const pending = flush(save);
-  expect.soft(request).not.toHaveBeenCalled();
-  finish(false);
-  expect(await pending).toBe(false);
-  expect(request).not.toHaveBeenCalled();
-  expect(setEditorDirty).not.toHaveBeenCalled();
-  // A concurrent close request can be rejected while a save is still in progress.
-  request.mockResolvedValueOnce(false);
   expect(await flush(save)).toBe(false);
-  expect(setEditorDirty).not.toHaveBeenCalled();
-  request.mockClear();
-  // The editor becomes dirty while the shell awaits the workshop acknowledgement.
-  editorDirty = false;
-  const retry = flush(save);
-  editorDirty = true;
-  expect(await retry).toBe(true);
   expect(request).toHaveBeenCalledExactlyOnceWith(save);
+  expect(setEditorDirty).not.toHaveBeenCalled();
+  request.mockResolvedValueOnce(true);
+  expect(await flush(save)).toBe(true);
   expect(setEditorDirty).toHaveBeenCalledExactlyOnceWith(false);
 });
 
@@ -217,7 +204,7 @@ it('A08: MIDI-only dirty flushBeforeClose(save=true) still invokes saveNowRef af
   } finally { off(); }
 });
 
-it('A07: double-dirty workshop failure offers discard exit and destroyWindow rejection unlocks closingInProgressRef', async () => {
+it('A07: destroyWindow rejection unlocks closingInProgressRef for subsequent close attempts', async () => {
   const source = readFileSync(new URL('../../src/desktop/DesktopShell.tsx', import.meta.url), 'utf8');
   const start = source.indexOf('const flushAllBeforeExitOrUpdate = ');
   const end = source.indexOf('useEffect(() => {\n    if (!isTauriRuntime()) return;\n    return registerFrontendOtaReloadFlush', start);
@@ -226,12 +213,10 @@ it('A07: double-dirty workshop failure offers discard exit and destroyWindow rej
   const setClosingAction = vi.fn();
   const setExitPromptMode = vi.fn();
   const closingInProgressRef = { current: false };
-  const warning = vi.fn();
   const error = vi.fn();
   const destroyWindow = vi.fn()
     .mockRejectedValueOnce(new Error('native destroy failed'))
     .mockResolvedValueOnce(undefined);
-  const flushWorkshopDraftIfMounted = vi.fn(async () => false);
 
   const executeFlushAndClose = runCallback(source.slice(start, end), {
     useCallback: (fn: unknown) => fn,
@@ -242,25 +227,15 @@ it('A07: double-dirty workshop failure offers discard exit and destroyWindow rej
     setExitPromptMode,
     closingInProgressRef,
     destroyWindow,
-    flushWorkshopDraftIfMounted,
-    toast: { warning, error },
+    toast: { error },
   }, 'executeFlushAndClose');
 
-  // 1. Discard exit fails workshop flush -> offers explicit discard-workshop toast action
   await executeFlushAndClose(false);
+  expect(destroyWindow).toHaveBeenCalledTimes(1);
   expect(closingInProgressRef.current).toBe(false);
-  expect(destroyWindow).not.toHaveBeenCalled();
-  expect(warning).toHaveBeenCalledOnce();
-
-  // 2. Clicking the discard-workshop action proceeds, hits destroyWindow rejection, and STILL unlocks closingInProgressRef
-  const action = warning.mock.calls[0][1].action as { onClick(): void };
-  action.onClick();
-  await vi.waitFor(() => expect(destroyWindow).toHaveBeenCalledTimes(1));
-  await vi.waitFor(() => expect(closingInProgressRef.current).toBe(false));
   expect(error).toHaveBeenCalled();
 
-  // 3. Subsequent close succeeds instead of staying deadlocked
-  await executeFlushAndClose(false, true);
+  await executeFlushAndClose(false);
   expect(destroyWindow).toHaveBeenCalledTimes(2);
   expect(closingInProgressRef.current).toBe(false);
 });

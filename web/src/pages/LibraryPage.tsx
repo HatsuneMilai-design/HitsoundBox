@@ -212,6 +212,7 @@ export default function LibraryPage() {
           <section className="home-section home-library-section" data-home-section="library" data-tour="home-library" aria-labelledby="home-library-title">
             <header className="home-section-heading home-library-heading">
               <div className="home-library-intro">
+                <span className="hsb-card-eyebrow home-section-eyebrow">SOUND LIBRARY</span>
                 <h1 id="home-library-title">音效库</h1>
               </div>
             </header>
@@ -241,7 +242,10 @@ export default function LibraryPage() {
 
           <section className="home-section home-recommendations-section" data-home-section="recommendations" data-tour="beatmap-recs" aria-labelledby="home-recommendations-title">
             <header className="home-section-heading">
-              <h2 id="home-recommendations-title">玩家推荐谱面</h2>
+              <div className="home-section-title-group">
+                <span className="hsb-card-eyebrow home-section-eyebrow">CURATED BEATMAPS</span>
+                <h2 id="home-recommendations-title">玩家推荐谱面</h2>
+              </div>
               {user && <button className="home-manage-recommendations" onClick={() => setView('profile')}>在个人主页管理推荐<ArrowRight size={16} /></button>}
             </header>
             {(recommendationsStatus === 'idle' || recommendationsStatus === 'loading') && <div className="home-recommendations-status" role="status"><Loader2 size={16} className="animate-spin" aria-hidden="true" />推荐谱面加载中…</div>}

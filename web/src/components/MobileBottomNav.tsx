@@ -1,4 +1,4 @@
-import { AudioLines, Calendar, Home, SlidersHorizontal } from 'lucide-react';
+import { AudioLines, Calendar, Home } from 'lucide-react';
 import { useStore } from '@/store';
 import './MobileBottomNav.css';
 
@@ -16,14 +16,6 @@ export default function MobileBottomNav() {
       active: view === 'library',
       testId: 'mobile-nav-library',
       onClick: () => navigateLibrary('official'),
-    },
-    {
-      key: 'workshop',
-      label: '工坊',
-      icon: SlidersHorizontal,
-      active: view === 'workshop',
-      testId: 'mobile-nav-workshop',
-      onClick: () => setView('workshop'),
     },
     {
       key: 'modqueue',

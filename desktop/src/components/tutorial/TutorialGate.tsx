@@ -62,7 +62,6 @@ function makePageMount(page: TutorialPageId) {
 const PAGE_MOUNTS: Record<TutorialPageId, ReturnType<typeof makePageMount>> = {
   library: makePageMount('library'),
   editor: makePageMount('editor'),
-  workshop: makePageMount('workshop'),
   beatmaps: makePageMount('beatmaps'),
   profile: makePageMount('profile'),
 };

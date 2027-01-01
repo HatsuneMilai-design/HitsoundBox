@@ -99,9 +99,5 @@
   "web/tests/recommendationRequestRace.test.ts": 2,
   "web/tests/revisionUi.test.ts": 1,
   "web/tests/sharedUiAuditFixes.test.ts": 5,
-  "web/tests/tutorialInteraction.test.ts": 3,
-  "web/tests/workshop/asyncLeave.test.ts": 2,
-  "web/tests/workshop/instrumentLibrary.test.ts": 1,
-  "web/tests/workshop/lifecycle.test.ts": 1,
-  "web/tests/workshop/waveform.test.ts": 1
+  "web/tests/tutorialInteraction.test.ts": 3
 }

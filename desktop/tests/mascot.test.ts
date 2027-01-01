@@ -133,7 +133,7 @@ describe('桌面客户端轻量品牌吉祥物「十云」', () => {
   });
 
   it('设置与窄屏收起默认行为正确，且桥接状态可实时读取', () => {
-    expect(DEFAULT_MASCOT_SETTINGS.enabled).toBe(true);
+    expect(DEFAULT_MASCOT_SETTINGS.enabled).toBe(false);
     expect('shareEditorContext' in DEFAULT_MASCOT_SETTINGS).toBe(false);
     expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, false)).toBe(1);
     expect(resolveEffectiveScale(DEFAULT_MASCOT_SETTINGS, true)).toBe(0.72);
@@ -151,6 +151,7 @@ describe('桌面客户端轻量品牌吉祥物「十云」', () => {
     try {
       saveMascotSettings({ ...DEFAULT_MASCOT_SETTINGS, chatterLevel: 'quiet' });
       expect(loadMascotSettings().chatterLevel).toBe('quiet');
+      expect(setMascotEnabled(true).enabled).toBe(true);
       expect(setMascotEnabled(false).enabled).toBe(false);
     } finally {
       vi.unstubAllGlobals();

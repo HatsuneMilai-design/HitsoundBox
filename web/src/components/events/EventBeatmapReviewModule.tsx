@@ -219,7 +219,7 @@ export default function EventBeatmapReviewModule({
   useEffect(() => {
     if (!submitOpen && !configOpen && !reviewersOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || document.querySelector('[data-testid="hsb-confirm-dialog"]')) return;
+      if (e.key !== 'Escape' || document.querySelector('[data-testid="hsb-confirm-dialog"]') || document.querySelector('[data-hsb-datetime-picker="open"]')) return;
       if (submitOpen && !submitting) closeSubmit();
       else if (configOpen && !savingConfig) setConfigOpen(false);
       else if (reviewersOpen && !reviewerBusy) setReviewersOpen(false);
@@ -942,12 +942,12 @@ export default function EventBeatmapReviewModule({
             {user ? (
               <button
                 type="button"
-                className="mq-btn mq-btn-primary"
+                className={isDeadlinePassed ? 'mq-btn mq-btn-expired' : 'mq-btn mq-btn-primary'}
                 disabled={!canSubmitNow || viewer.myActiveCount >= config.maxPerUser}
                 onClick={openSubmitModal}
               >
-                <Plus className="h-4 w-4" />
-                {hasBeatmap ? '投稿谱面' : '填写表单'}
+                {isDeadlinePassed ? <Clock className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                {isDeadlinePassed ? '已过期' : hasBeatmap ? '投稿谱面' : '填写表单'}
               </button>
             ) : (
               <a className="mq-btn mq-btn-primary" href={loginUrlFor(`/events/${postId}`)}>

@@ -171,10 +171,12 @@ Unlicense. Specific non-MIT/Apache runtime notices:
   are included solely as default reference preview sounds in this free,
   non-commercial community tool.
 - Bundled Default Skin Textures (`skins/osu-stable/`):
-  17 osu!standard `@2x.png` visual texture files (`hitcircle`, `hitcircleoverlay`,
-  `approachcircle`, `reversearrow`, `sliderb0`, `sliderfollowcircle`,
-  `sliderscorepoint`, `default-0`..`default-9`) extracted from the osu!stable
-  default skin (`emersion/osu-skin-default`). These files remain the property
-  of their respective copyright holders and are NOT open-source or CC0 assets;
-  they are included solely as an optional built-in default skin in this free,
+  28 osu!standard `@2x.png` visual texture files (`hitcircle`, `hitcircleoverlay`,
+  `approachcircle`, `reversearrow`, `sliderb-nd`, `sliderb-spec`,
+  `sliderb0`..`sliderb9`, `sliderfollowcircle`, `sliderscorepoint`,
+  `default-0`..`default-9`) sourced from the osu!stable default skin
+  (`emersion/osu-skin-default`) and `ppy/osu-resources`
+  (`osu.Game.Resources/Skins/Legacy`). These files remain the property of their
+  respective copyright holders and are NOT open-source or CC0 assets; they are
+  included solely as an optional built-in default skin in this free,
   non-commercial community tool.

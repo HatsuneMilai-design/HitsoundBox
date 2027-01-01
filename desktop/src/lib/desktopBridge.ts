@@ -194,7 +194,7 @@ const queuedMessages: DesktopHostMessage[] = [];
 const MAX_QUEUED_MESSAGES = 32;
 // Ephemeral lifecycle notifications must never be queued and replayed onto a newly mounted active view.
 const EPHEMERAL_HOST_MESSAGE_TYPES = new Set([
-  'hostDeactivated', 'flushBeforeClose', 'cancelSaveTargetPrompt', 'flushWorkshopDraft',
+  'hostDeactivated', 'flushBeforeClose', 'cancelSaveTargetPrompt',
 ]);
 
 function matchesType(sub: Subscription, type: string | undefined): boolean {
@@ -231,8 +231,7 @@ export function emitDesktopHostMessage(raw: DesktopHostMessage): boolean {
 }
 
 type FlushRequest =
-  | { type: 'flushBeforeClose'; requestId: number; save: boolean }
-  | { type: 'flushWorkshopDraft'; requestId: string };
+  | { type: 'flushBeforeClose'; requestId: number; save: boolean };
 
 function createFlushRequests<Args extends unknown[]>(makeRequest: (...args: Args) => FlushRequest) {
   const pending = new Map<number | string, (saved: boolean) => void>();
@@ -264,10 +263,6 @@ function createFlushRequests<Args extends unknown[]>(makeRequest: (...args: Args
 let nextEditorRequestId = 0;
 export function createEditorFlushRequests() {
   return createFlushRequests((save: boolean) => ({ type: 'flushBeforeClose', requestId: ++nextEditorRequestId, save }));
-}
-
-export function createWorkshopDraftFlushRequests() {
-  return createFlushRequests(() => ({ type: 'flushWorkshopDraft', requestId: crypto.randomUUID() }));
 }
 
 export async function respondToEditorFlush(msg: DesktopHostMessage, flush: (save: boolean) => Promise<boolean>) {

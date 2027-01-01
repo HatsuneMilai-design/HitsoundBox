@@ -21,7 +21,6 @@ import './App.css';
 import { createEditorTransferApi } from './editor/cloud/transferApi';
 import { clearTransferRequest, requestOpenTransfer } from './editor/cloud/transferInbox';
 import { requestLeave } from './lib/leaveGuard';
-import { clearWorkshopEdit } from './workshop/libraryRequest';
 import { resolveLoginErrorMessage } from './lib/loginError';
 import { DesktopShell } from './desktop/DesktopShell';
 import { useDesktopStore } from './desktop/desktopStore';
@@ -92,9 +91,6 @@ function MainApp() {
   useEffect(() => {
     clearTransferRequest();
   }, [transferUserId]);
-  useEffect(() => {
-    if (view !== 'workshop') clearWorkshopEdit();
-  }, [view]);
   useEffect(() => {
     closeLibraryDetail();
   }, [view, closeLibraryDetail]);

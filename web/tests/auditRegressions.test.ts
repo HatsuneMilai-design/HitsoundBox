@@ -11,56 +11,6 @@ import { importOsz } from '@/editor/import/oszImport';
 import { resolveParticipantAvatarUrl } from '@/editor/live/liveOverviewPinsLayout';
 import { resolveLoginErrorMessage } from '@/lib/loginError';
 import { safeHttpUrl } from '@/lib/safeUrl';
-import { musicDucking } from '@/lib/audio/musicDucking';
-import { DEFAULT_PATCH, type Patch } from '@/workshop/model';
-import { WorkshopPlayer } from '@/workshop/player';
-
-function createMockAudioContext() {
-  const startedSources: Array<{ loop: boolean; onended: (() => void) | null; stop: ReturnType<typeof vi.fn> }> = [];
-  const ctx = {
-    state: 'running' as AudioContextState,
-    currentTime: 0,
-    destination: {},
-    resume: vi.fn(async () => {}),
-    close: vi.fn(async () => {}),
-    createGain: vi.fn(() => ({
-      gain: {
-        value: 1,
-        cancelScheduledValues: vi.fn(),
-        setTargetAtTime: vi.fn(),
-      },
-      connect: vi.fn((target: unknown) => target),
-      disconnect: vi.fn(),
-    })),
-    createDynamicsCompressor: vi.fn(() => ({
-      threshold: { value: 0 },
-      knee: { value: 0 },
-      ratio: { value: 0 },
-      attack: { value: 0 },
-      release: { value: 0 },
-      connect: vi.fn((target: unknown) => target),
-    })),
-    createBufferSource: vi.fn(() => {
-      const src = {
-        buffer: null as AudioBuffer | null,
-        loop: false,
-        onended: null as (() => void) | null,
-        connect: vi.fn((target: unknown) => target),
-        disconnect: vi.fn(),
-        start: vi.fn(() => {
-          startedSources.push(src);
-        }),
-        stop: vi.fn(),
-      };
-      return src;
-    }),
-  };
-  return { ctx: ctx as unknown as AudioContext, startedSources };
-}
-
-function makeFakeBuffer(length = 4410): AudioBuffer {
-  return { length, numberOfChannels: 2 } as unknown as AudioBuffer;
-}
 
 describe('live protocol & difficulty sanitization regressions', () => {
   it('validates slider spanCount bounds in isValidLiveOp', () => {
@@ -123,54 +73,6 @@ describe('live protocol & difficulty sanitization regressions', () => {
       expect(Object.prototype.hasOwnProperty.call(parsed.sampleMap, 'constructor')).toBe(false);
       expect(Object.prototype.hasOwnProperty.call(parsed.sampleMap, 'prototype')).toBe(false);
     }
-  });
-});
-
-describe('WorkshopPlayer ducking & fast-tap regressions', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('cancels stale in-flight noteOn on early noteOff and releases musicDucking cleanly', async () => {
-    const releaseSpy = vi.spyOn(musicDucking, 'releaseDuck');
-    let resolveRender!: (buf: AudioBuffer) => void;
-    const { ctx, startedSources } = createMockAudioContext();
-    const render = vi.fn(() => new Promise<AudioBuffer>((r) => { resolveRender = r; }));
-
-    const player = new WorkshopPlayer(() => {}, render, () => ctx, 'workshop');
-    const oneShotPatch: Patch = { ...structuredClone(DEFAULT_PATCH), mode: 'synth', loop: false };
-    player.configure(oneShotPatch, null);
-
-    const p1 = player.noteOn('key:a', 60, 0.8);
-    await Promise.resolve();
-    player.noteOff('key:a'); // Released before render finishes -> must not play phantom note
-    resolveRender(makeFakeBuffer());
-    await p1;
-
-    expect(startedSources).toHaveLength(0);
-    expect(releaseSpy).toHaveBeenCalledWith('workshop');
-    player.dispose();
-  });
-
-  it('releases musicDucking when stopAll or dispose interrupts an in-flight noteOn or playBuffer', async () => {
-    const releaseSpy = vi.spyOn(musicDucking, 'releaseDuck');
-    let resolveDuck!: () => void;
-    vi.spyOn(musicDucking, 'requestDuck').mockImplementation(
-      () => new Promise<void>((r) => { resolveDuck = r; }),
-    );
-
-    const { ctx, startedSources } = createMockAudioContext();
-    const player = new WorkshopPlayer(() => {}, vi.fn(async () => makeFakeBuffer()), () => ctx, 'workshop');
-
-    const playPromise = player.playBuffer(makeFakeBuffer());
-    await Promise.resolve();
-    player.stopAll();
-    resolveDuck();
-    await playPromise;
-
-    expect(startedSources).toHaveLength(0);
-    expect(releaseSpy).toHaveBeenCalledWith('workshop');
-    player.dispose();
   });
 });
 

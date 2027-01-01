@@ -27,12 +27,10 @@ afterEach(() => {
 
 function mountShell() {
   const editor = vi.fn<(save: boolean) => Promise<boolean>>().mockResolvedValue(true);
-  const workshop = vi.fn(async () => true);
   vi.spyOn(bridge, 'createEditorFlushRequests').mockReturnValue({ request: editor, acknowledge: vi.fn() });
-  vi.spyOn(bridge, 'createWorkshopDraftFlushRequests').mockReturnValue({ request: workshop, acknowledge: vi.fn() });
   let flush!: Flush;
   function Probe() {
-    const shell = DesktopShell({ shownView: 'workshop', shownUserId: null });
+    const shell = DesktopShell({ shownView: 'library', shownUserId: null });
     Children.forEach(shell.props.children, (node) => {
       if (isValidElement<{ onFlushBeforeInstall: Flush }>(node) && node.type === UpdateModal) {
         flush = node.props.onFlushBeforeInstall;
@@ -41,43 +39,28 @@ function mountShell() {
     return null;
   }
   renderToStaticMarkup(createElement(Probe));
-  return { flush, editor, workshop };
+  return { flush, editor };
 }
 
-it.each([false, true])('stops auto install on edits during workshop save (clean again=%s)', async cleanAgain => {
-  const { flush, editor, workshop } = mountShell();
-  let finish!: (ok: boolean) => void;
-  workshop.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  const pending = flush('auto');
-  expect(workshop).toHaveBeenCalledOnce();
-  useDesktopStore.getState().setEditorDirty(true);
-  if (cleanAgain) useDesktopStore.getState().setEditorDirty(false);
-  finish(true);
-  expect(await pending).toBe(false);
-  expect(editor).not.toHaveBeenCalled();
-  expect(useDesktopStore.getState().editorDirty).toBe(!cleanAgain);
-});
-
 it('allows automatic installation only for an unchanged clean editor', async () => {
-  const { flush, editor, workshop } = mountShell();
+  const { flush, editor } = mountShell();
   useDesktopStore.getState().setEditorDirty(true);
   expect(await flush('auto')).toBe(false);
-  expect(workshop).not.toHaveBeenCalled();
+  expect(editor).not.toHaveBeenCalled();
   useDesktopStore.getState().setEditorDirty(false);
   expect(await flush('auto')).toBe(true);
-  expect(workshop).toHaveBeenCalledOnce();
   expect(editor).not.toHaveBeenCalled();
 });
 
-it.each(['save', 'discard'] as const)('sends an explicit %s only after workshop success', async mode => {
-  const { flush, editor, workshop } = mountShell();
+it.each(['save', 'discard'] as const)('sends explicit %s to editor flush when dirty', async mode => {
+  const { flush, editor } = mountShell();
   useDesktopStore.getState().setEditorDirty(true);
-  workshop.mockResolvedValueOnce(false);
+  editor.mockResolvedValueOnce(false);
   expect(await flush(mode)).toBe(false);
-  expect(editor).not.toHaveBeenCalled();
+  expect(editor).toHaveBeenCalledExactlyOnceWith(mode === 'save');
   expect(useDesktopStore.getState().editorDirty).toBe(true);
   expect(await flush(mode)).toBe(true);
-  expect(editor).toHaveBeenCalledExactlyOnceWith(mode === 'save');
+  expect(editor).toHaveBeenLastCalledWith(mode === 'save');
 });
 
 function findClick(tree: ReactNode, label: string): (() => void) | undefined {
@@ -90,12 +73,15 @@ function findClick(tree: ReactNode, label: string): (() => void) | undefined {
 }
 
 it.each(['save', 'discard'] as const)('reopens the dirty prompt after a failed auto check and waits for %s', async mode => {
-  const { editor, workshop, flush } = mountShell();
-  const onFlushBeforeInstall = vi.fn(flush);
-  workshop.mockImplementationOnce(async () => {
-    useDesktopStore.getState().setEditorDirty(true);
-    return true;
+  const { editor, flush } = mountShell();
+  const onFlushBeforeInstall = vi.fn(async (reqMode: 'auto' | 'save' | 'discard') => {
+    if (reqMode === 'auto') {
+      useDesktopStore.getState().setEditorDirty(true);
+      return true;
+    }
+    return flush(reqMode);
   });
+  useDesktopStore.getState().setEditorDirty(false);
   const install = vi.fn();
   const check = vi.fn().mockResolvedValue({ version: '1.1.0', download: vi.fn(), install });
   updater.setUpdaterDepsForTests({ isTauri: () => true, check, checkFrontendOta: async () => null, relaunch: vi.fn() });
@@ -103,7 +89,6 @@ it.each(['save', 'discard'] as const)('reopens the dirty prompt after a failed a
   const flow = vi.spyOn(updater, 'downloadAndInstallUpdate');
   let prompt = false;
   async function clickButton(label: string) {
-    // Keep the modal's prompt state across the two server renders.
     vi.mocked(useState).mockImplementationOnce(() => [prompt, next => { prompt = Boolean(next); }]);
     let click: (() => void) | undefined;
     function Probe() {

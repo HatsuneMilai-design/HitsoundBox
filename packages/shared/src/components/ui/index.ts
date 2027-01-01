@@ -8,6 +8,7 @@ export * from './dropdown-menu';
 export * from './empty-state';
 export * from './hover-card';
 export * from './hsb-checkbox';
+export * from './hsb-date-time-picker';
 export * from './hsb-slider';
 export * from './hsb-switch';
 export * from './input';

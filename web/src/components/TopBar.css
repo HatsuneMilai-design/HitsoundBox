@@ -1,7 +1,6 @@
 /* 公共页导航沿用首页视觉；仅新日志入口在极窄屏缩短文字，不改变原按钮。 */
 .site-topbar-changelog-short { display: none; }
 .site-topbar-mobile-more-item { display: none; }
-@media (max-width: 767px) { .site-topbar-workshop-full { display: none; } }
 /* 窄屏保留统一声波标识，字标让位给导航与账号入口。 */
 @media (max-width: 767px) {
   .site-topbar-brand > [data-brand-wordmark] { display: none; }

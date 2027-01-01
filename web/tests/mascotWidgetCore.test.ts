@@ -52,7 +52,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   window.localStorage.clear();
   window.sessionStorage.clear();
-  saveMascotSettings(DEFAULT_MASCOT_SETTINGS);
+  saveMascotSettings({ ...DEFAULT_MASCOT_SETTINGS, enabled: true });
   Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 });
   Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 800 });
   root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -274,5 +274,28 @@ describe('MascotWidgetCore 轻量品牌吉祥物交互', () => {
     const badgeB = document.querySelector('[data-testid="mascot-quiet-badge"]') as HTMLButtonElement;
     expect(badgeB).not.toBeNull();
     expect(badgeB.textContent).toBe('1');
+  });
+
+  it('默认配置下看板娘处于关闭状态，不渲染悬浮舞台', async () => {
+    saveMascotSettings(DEFAULT_MASCOT_SETTINGS);
+    const { bridge } = makeBridge();
+    await act(async () => {
+      root.render(
+        h(MascotWidgetCore, {
+          platform: 'web',
+          view: 'library',
+          userId: 42,
+          username: 'Alice',
+          previousSeenAt: null,
+          meChecked: true,
+          assets: MASCOT_ASSETS,
+          editorBridge: bridge,
+          onNavigateLink: vi.fn(),
+          onOpenPageHelp: vi.fn(),
+          isEditorPlaying: false,
+        }),
+      );
+    });
+    expect(document.querySelector('.hsb-mascot-stage')).toBeNull();
   });
 });

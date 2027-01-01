@@ -253,56 +253,6 @@ html[data-custom-cursor='true'] .hsb-select-item * {
   :root .profile-page[data-touch] .profile-recommendation-form .hsb-select-trigger { font-size: 16px; }
 }
 
-/* 音效工坊（WorkshopPage.css）：.workshop-page select 及各子区域 */
-:root .workshop-page .hsb-select-trigger {
-  min-height: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--hsb-line-glass, var(--wk-line));
-  border-radius: 8px;
-  background: rgb(10 9 20 / 55%);
-  color: var(--wk-text);
-  font-size: 12px;
-  filter: none;
-  transition: border-color 160ms ease, box-shadow 160ms ease;
-}
-:root .workshop-page .hsb-select-trigger:hover { border-color: rgb(255 102 171 / 28%); }
-:root .workshop-page .hsb-select-trigger:focus-visible,
-:root .workshop-page .hsb-select-trigger[data-state='open'] {
-  outline: none;
-  border-color: rgb(255 102 171 / 60%);
-  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%));
-}
-:root .workshop-page .workshop-layer-heading .hsb-select-trigger { width: 100%; padding-inline: 5px; font-size: 11px; }
-:root .workshop-page .workshop-select-label .hsb-select-trigger { max-width: 70%; }
-:root .workshop-page .drum-library-tools label .hsb-select-trigger { max-width: 150px; }
-:root .workshop-page .workshop-midi .hsb-select-trigger { max-width: 180px; justify-content: space-between; gap: 6px; padding: 6px 8px; font-size: 12px; }
-:root .workshop-sidebar .workshop-midi:has(.hsb-select-trigger) { width: 100%; }
-@media (max-height: 760px) {
-  :root .workshop-page .workshop-sidebar .workshop-midi .hsb-select-trigger { height: 24px; padding: 2px 4px; font-size: 10px; }
-}
-
-/* 工坊云端保存（WorkshopCloudSave.css / desktopTheme.css）：.workshop-cloud-form select */
-:root .workshop-cloud-form .hsb-select-trigger {
-  display: flex;
-  width: 100%;
-  max-width: none;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--hsb-line-glass, #363253);
-  border-radius: 8px;
-  background: rgb(10 9 20 / 55%);
-  color: #eeeaf2;
-  font: inherit;
-  transition: border-color 160ms ease, box-shadow 160ms ease;
-}
-:root .workshop-cloud-form .hsb-select-trigger:hover { border-color: rgb(255 102 171 / 28%); }
-:root .workshop-cloud-form .hsb-select-trigger:focus-visible,
-:root .workshop-cloud-form .hsb-select-trigger[data-state='open'] {
-  outline: none;
-  border-color: rgb(255 102 171 / 60%);
-  box-shadow: var(--hsb-ring, 0 0 0 3px rgb(255 102 171 / 22%));
-}
-
 /* 编辑器（editor/ui/*.css、EditorView.css） */
 :root .editor-view .anim-dialog .hsb-select-trigger { border-color: var(--ed-glass-line, var(--ed-line)); border-radius: 8px; background: rgb(10 9 20 / 60%); color: var(--ed-text); }
 :root .editor-view [data-testid='hs-bank-row'] .hsb-select-trigger {

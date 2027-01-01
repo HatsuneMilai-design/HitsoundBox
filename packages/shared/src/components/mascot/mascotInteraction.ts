@@ -117,7 +117,6 @@ export function computeDragSwayDeg(dxPx: number, dtMs: number, prevDeg: number):
 const ALLOWED_INTERNAL_PATHS = new Set([
   '/',
   '/editor',
-  '/workshop',
   '/mod-queue',
   '/changelog',
   '/beatmaps',

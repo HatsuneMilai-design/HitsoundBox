@@ -301,7 +301,6 @@ html[data-desktop-no-editor-nav="true"] .editor-view .editor-main-header .beatma
 }
 
 /* Unified desktop spacing overrides (colors & glass surfaces come from lazer.css and page stylesheets) */
-html[data-desktop-no-topbar="true"] .workshop-content { padding-top: 8px; }
 html[data-desktop-no-topbar="true"] .home-page .home-sections { padding-top: 12px; }
 html[data-desktop-no-topbar="true"] .profile-container { margin-top: 16px; }
 html[data-desktop-no-topbar="true"] .changelog-content { padding-top: 18px; }

@@ -5,7 +5,6 @@ import { useStore, type View } from '@/store';
 import {
   emitDesktopHostMessage,
   createEditorFlushRequests,
-  createWorkshopDraftFlushRequests,
   registerDesktopOutboundHandler,
   setDesktopBridgeIdentity,
   setDesktopPublicOrigin,
@@ -16,7 +15,6 @@ import { resetApiSession } from '@/lib/api';
 import { stopAllAuditions } from '@/lib/audio/auditionGate';
 import { stopBeatmapPreview } from '@/lib/beatmapPreview';
 import { requestOpenTransfer } from '@/editor/cloud/transferInbox';
-import { requestWorkshopEdit } from '@/workshop/libraryRequest';
 import { ShortcutsPanel } from '@/editor/ShortcutsPanel';
 import {
   getSharedShortcutManager,
@@ -26,7 +24,6 @@ import {
   type ShortcutBinding,
 } from '@/editor/input/shortcutManager';
 import { usePresence } from '@/lib/usePresence';
-import type { SoundEntry } from '@/types';
 import {
   isBeatmapDownloadSource,
   parseBeatmapDownloadLink,
@@ -98,7 +95,6 @@ const SETTINGS_MODE_TO_NATIVE_PREF: Record<
 };
 
 const loadEditorView = () => import('@/editor/EditorView');
-const loadWorkshopPage = () => import('@/pages/WorkshopPage');
 const loadLibraryPage = () => import('@/pages/LibraryPage');
 const loadProfilePage = () => import('@/pages/ProfilePage');
 const loadUserProfilePage = () => import('@/pages/UserProfilePage');
@@ -109,7 +105,6 @@ const loadModQueuePage = () => import('@/pages/ModQueuePage');
 const LocalBeatmapLibraryPage = lazy(() => import('./LocalBeatmapLibraryPage').then(m => ({ default: m.LocalBeatmapLibraryPage })));
 const ClientSettingsPage = lazy(() => import('./ClientSettingsPage').then(m => ({ default: m.ClientSettingsPage })));
 const EditorView = lazy(loadEditorView);
-const WorkshopPage = lazy(loadWorkshopPage);
 const LibraryPage = lazy(loadLibraryPage);
 const ProfilePage = lazy(loadProfilePage);
 const UserProfilePage = lazy(loadUserProfilePage);
@@ -125,8 +120,6 @@ function mapPageNameToView(page: string): View | null {
   switch (page.trim().toLowerCase()) {
     case 'editor':
       return 'editor';
-    case 'workshop':
-      return 'workshop';
     case 'library':
     case 'home':
       return 'library';
@@ -215,7 +208,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
   // Keep-Alive mounting flags for all primary desktop pages (mount on first visit)
   const [libraryMounted, setLibraryMounted] = useState(shownView === 'library');
   const [editorMounted, setEditorMounted] = useState(shownView === 'editor');
-  const [workshopMounted, setWorkshopMounted] = useState(shownView === 'workshop');
   const [beatmapsMounted, setBeatmapsMounted] = useState(shownView === 'beatmaps');
   const [settingsMounted, setSettingsMounted] = useState(shownView === 'settings');
   const [changelogMounted, setChangelogMounted] = useState(shownView === 'changelog');
@@ -230,11 +222,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
   const [closingAction, setClosingAction] = useState<'save' | 'discard' | null>(null);
   const closingInProgressRef = useRef(false);
   const [editorFlush] = useState(createEditorFlushRequests);
-  const [workshopFlush] = useState(createWorkshopDraftFlushRequests);
-  const workshopMountedRef = useRef(workshopMounted);
-  useEffect(() => {
-    workshopMountedRef.current = workshopMounted;
-  }, [workshopMounted]);
   const prevViewRef = useRef<string>(shownView);
   const routeKey = shownView === 'user' ? `user:${shownUserId ?? ''}` : shownView;
   const [initialViewMounted, setInitialViewMounted] = useState(false);
@@ -260,7 +247,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
 
   if (shownView === 'library' && !libraryMounted) setLibraryMounted(true);
   if (shownView === 'editor' && !editorMounted) setEditorMounted(true);
-  if (shownView === 'workshop' && !workshopMounted) setWorkshopMounted(true);
   if (shownView === 'beatmaps' && !beatmapsMounted) setBeatmapsMounted(true);
   if (shownView === 'settings' && !settingsMounted) setSettingsMounted(true);
   if (shownView === 'changelog' && !changelogMounted) setChangelogMounted(true);
@@ -300,7 +286,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
         stopBeatmapPreview();
         stopAllAuditions();
       }
-      if (prevViewRef.current === 'editor' || prevViewRef.current === 'workshop') {
+      if (prevViewRef.current === 'editor') {
         emitDesktopHostMessage({ type: 'hostDeactivated' });
       }
       if (shownView === 'editor' && editorMounted) {
@@ -647,7 +633,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
     };
   }, [setBootstrap, setAuth, handleLaunchAction]);
 
-  // Wire desktopBridge outbound messages from EditorView / WorkshopPage / SkinDialog / AdminPage
   useEffect(() => {
     registerDesktopOutboundHandler((msg) => {
       const type = typeof msg.type === 'string' ? msg.type : '';
@@ -659,8 +644,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
         setEditorDirty(Boolean(msg.dirty));
       } else if (type === 'flushBeforeCloseDone') {
         editorFlush.acknowledge(msg.requestId, msg.ok);
-      } else if (type === 'flushWorkshopDraftDone') {
-        workshopFlush.acknowledge(msg.requestId, msg.ok);
       } else if (type === 'chooseLocalSkinsFolder') {
         void (async () => {
           const cur = useDesktopStore.getState().settings;
@@ -690,18 +673,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
           setEditorMounted(true);
           emitDesktopHostMessage({ type: 'openBeatmapLink', url });
         });
-      } else if (type === 'openWorkshop') {
-        const sound = msg.sound && typeof msg.sound === 'object' ? (msg.sound as SoundEntry) : null;
-        const alreadyOnWorkshop = useStore.getState().view === 'workshop';
-        navigateAfterLeave('workshop', () => {
-          if (sound && !alreadyOnWorkshop) {
-            requestWorkshopEdit(sound);
-          }
-          setWorkshopMounted(true);
-          if (sound && alreadyOnWorkshop) {
-            emitDesktopHostMessage({ type: 'editSound', sound });
-          }
-        });
       } else if (
         type === 'openEditorTransfer' &&
         typeof msg.transferId === 'string' &&
@@ -717,7 +688,7 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
     });
 
     return () => registerDesktopOutboundHandler(null);
-  }, [setEditorDirty, setLoginModalOpen, navigateAfterLeave, editorFlush, workshopFlush]);
+  }, [setEditorDirty, setLoginModalOpen, navigateAfterLeave, editorFlush]);
 
   // Persist volume changes back to Rust settings.json gently
   const volume = useStore((s) => s.volume);
@@ -737,42 +708,14 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
     return () => window.clearTimeout(timer);
   }, [volume, ready]);
 
-  const flushWorkshopDraftIfMounted = useCallback(async () => {
-    if (!workshopMountedRef.current) return true;
-    const ok = await workshopFlush.request();
-    if (!ok) toast.error('未能确认工坊草稿已保存，已取消操作，请重试');
-    return ok;
-  }, [workshopFlush]);
-
-  const closeAfterWorkshopFlush = useCallback(async () => {
-    closingInProgressRef.current = true;
-    try {
-      if (await flushWorkshopDraftIfMounted()) {
-        if (useDesktopStore.getState().editorDirty) setExitPromptMode('dirty');
-        else await destroyWindow();
-      } else {
-        toast.warning('工坊草稿未保存', {
-          description: '可返回工坊导出备份，或明确放弃草稿。',
-          action: { label: '放弃草稿并退出', onClick: () => {
-            if (useDesktopStore.getState().editorDirty) setExitPromptMode('dirty');
-            else void destroyWindow();
-          } },
-        });
-      }
-    } finally {
-      closingInProgressRef.current = false;
-    }
-  }, [flushWorkshopDraftIfMounted]);
-
-  // Graceful close handling with dirty-editor save/flush confirmation & workshop draft flush
   const requestGracefulClose = useCallback(() => {
     if (closingInProgressRef.current) return;
     if (useDesktopStore.getState().editorDirty) {
       setExitPromptMode('dirty');
       return;
     }
-    void closeAfterWorkshopFlush();
-  }, [closeAfterWorkshopFlush]);
+    void destroyWindow();
+  }, []);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -785,45 +728,20 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
       if (useDesktopStore.getState().editorDirty) {
         event.preventDefault();
         setExitPromptMode('dirty');
-        return;
-      }
-      if (workshopMountedRef.current) {
-        event.preventDefault();
-        void closeAfterWorkshopFlush();
       }
     });
     return () => {
       void unlistenPromise.then((fn) => fn()).catch(() => {});
     };
-  }, [closeAfterWorkshopFlush]);
+  }, []);
 
   const flushAllBeforeExitOrUpdate = useCallback(
-    async (
-      request: InstallFlushMode | boolean,
-      options?: { skipWorkshopFlush?: boolean; offerDiscardWorkshop?: (retryWithoutWorkshop: () => void) => void },
-    ): Promise<boolean> => {
-      // Window close and frontend OTA still pass an explicit save/discard boolean.
+    async (request: InstallFlushMode | boolean): Promise<boolean> => {
       const mode = typeof request === 'boolean' ? (request ? 'save' : 'discard') : request;
       const before = useDesktopStore.getState();
       if (mode === 'auto' && before.editorDirty) return false;
       let editorOk: boolean;
       try {
-        // Discard rolls the local cache back immediately. Confirm the workshop draft first.
-        if (!options?.skipWorkshopFlush) {
-          const workshopOk = await flushWorkshopDraftIfMounted();
-          if (!workshopOk) {
-            if (options?.offerDiscardWorkshop) {
-              toast.warning('工坊草稿未保存', {
-                description: '可返回工坊导出备份，或明确放弃工坊草稿并继续关闭。',
-                action: {
-                  label: mode === 'save' ? '放弃工坊草稿并保存退出' : '放弃全部草稿并退出',
-                  onClick: () => options.offerDiscardWorkshop?.(() => {}),
-                },
-              });
-            }
-            return false;
-          }
-        }
         const after = useDesktopStore.getState();
         if (mode === 'auto') {
           return !after.editorDirty && before.editorRevision === after.editorRevision;
@@ -840,20 +758,15 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
       setEditorDirty(false);
       return true;
     },
-    [editorFlush, flushWorkshopDraftIfMounted, setEditorDirty],
+    [editorFlush, setEditorDirty],
   );
 
-  const executeFlushAndClose = async (saveBeforeClose: boolean, skipWorkshopFlush = false) => {
+  const executeFlushAndClose = async (saveBeforeClose: boolean) => {
     if (closingInProgressRef.current) return;
     closingInProgressRef.current = true;
     setClosingAction(saveBeforeClose ? 'save' : 'discard');
     try {
-      const ok = await flushAllBeforeExitOrUpdate(saveBeforeClose, {
-        skipWorkshopFlush,
-        offerDiscardWorkshop: () => {
-          void executeFlushAndClose(saveBeforeClose, true);
-        },
-      });
+      const ok = await flushAllBeforeExitOrUpdate(saveBeforeClose);
       if (!ok) {
         return;
       }
@@ -992,7 +905,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
   const isKeepAliveSlotKey = (slotKey: string) =>
     slotKey === 'library' ||
     slotKey === 'editor' ||
-    slotKey === 'workshop' ||
     slotKey === 'beatmaps' ||
     slotKey === 'settings' ||
     slotKey === 'changelog' ||
@@ -1003,7 +915,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
 
   const isLibraryActive = shownView === 'library';
   const isEditorActive = shownView === 'editor';
-  const isWorkshopActive = shownView === 'workshop';
   const isBeatmapsActive = shownView === 'beatmaps';
   const isSettingsActive = shownView === 'settings';
   const isChangelogActive = shownView === 'changelog';
@@ -1013,7 +924,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
 
   const isLibraryExiting = !isLibraryActive && exitingKey === 'library';
   const isEditorExiting = !isEditorActive && exitingKey === 'editor';
-  const isWorkshopExiting = !isWorkshopActive && exitingKey === 'workshop';
   const isBeatmapsExiting = !isBeatmapsActive && exitingKey === 'beatmaps';
   const isSettingsExiting = !isSettingsActive && exitingKey === 'settings';
   const isChangelogExiting = !isChangelogActive && exitingKey === 'changelog';
@@ -1041,7 +951,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
 
   const librarySlotClass = slotClassFor(isLibraryActive, isLibraryExiting, enteringKey === 'library');
   const editorSlotClass = slotClassFor(isEditorActive, isEditorExiting, enteringKey === 'editor');
-  const workshopSlotClass = slotClassFor(isWorkshopActive, isWorkshopExiting, enteringKey === 'workshop');
   const beatmapsSlotClass = slotClassFor(isBeatmapsActive, isBeatmapsExiting, enteringKey === 'beatmaps');
   const settingsSlotClass = slotClassFor(isSettingsActive, isSettingsExiting, enteringKey === 'settings');
   const changelogSlotClass = slotClassFor(isChangelogActive, isChangelogExiting, enteringKey === 'changelog');
@@ -1056,7 +965,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
   const isActiveKeepAlive =
     isLibraryActive ||
     isEditorActive ||
-    isWorkshopActive ||
     isBeatmapsActive ||
     isSettingsActive ||
     isChangelogActive ||
@@ -1081,7 +989,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
           dragSurfaceSelector=".hsb-stage-slot--edge.is-active .editor-main-header"
           pageTitle={
             view === 'library' ? '音效库'
-              : view === 'workshop' ? '音效工坊'
               : view === 'beatmaps' ? '本地谱面库'
               : view === 'modqueue' ? '活动'
               : view === 'changelog' ? '更新日志'
@@ -1110,16 +1017,6 @@ export function DesktopShell({ shownView, shownUserId }: DesktopShellProps) {
               <Suspense fallback={slotFallback}>
                 <EditorView />
                 {isEditorActive && bootMarker}
-              </Suspense>
-            </div>
-          )}
-
-          {/* Keep-Alive Workshop Slot */}
-          {workshopMounted && (
-            <div className={`hsb-stage-slot ${workshopSlotClass}`} aria-hidden={!isWorkshopActive || undefined}>
-              <Suspense fallback={slotFallback}>
-                <WorkshopPage />
-                {isWorkshopActive && bootMarker}
               </Suspense>
             </div>
           )}

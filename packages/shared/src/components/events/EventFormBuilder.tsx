@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppSelect, HsbCheckbox, HsbSwitch } from '../ui';
+import { HsbDateTimePicker } from '../ui/hsb-date-time-picker';
 import {
   EVENT_FORM_BLOCK_META,
   EVENT_FORM_BLOCK_TYPES,
@@ -283,11 +284,10 @@ export default function EventFormBuilder({
                   <X size={12} />
                 </button>
               </div>
-              <input
-                type="datetime-local"
-                className="mq-input"
+              <HsbDateTimePicker
                 value={deadlineStr}
-                onChange={(e) => onDeadlineStrChange(e.target.value)}
+                onChange={onDeadlineStrChange}
+                ariaLabel="截止时间"
               />
             </div>
           )}

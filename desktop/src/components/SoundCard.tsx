@@ -9,11 +9,9 @@ import { emitMascotSoundEvent } from '@/lib/mascotEditorBridge';
 import { formatBytes } from '@/lib/format';
 import { STABLE_BASE_URL, STABLE_INDEX_PREFIX } from '@/lib/officialStable';
 import { FavoriteButton } from '@/components/social/widgets';
-import { Download, Loader2, Play, Pause, SlidersHorizontal, Tag } from 'lucide-react';
+import { Download, Loader2, Play, Pause, Tag } from 'lucide-react';
 import FileTagDialog from './FileTagDialog';
 import SoundSourceAttribution from './SoundSourceAttribution';
-
-import { requestWorkshopEdit } from '@/workshop/libraryRequest';
 
 interface SoundCardProps {
   sound: SoundEntry;
@@ -265,7 +263,6 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
             <Tag size={15} />
           </button>
         )}
-        <button type="button" className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-[#FF66AB]/12 hover:text-[#FF66AB] active:scale-90" title="在音效工坊编辑副本" aria-label={`在工坊编辑 ${sound.name}`} onClick={event => { event.stopPropagation(); setSelectedSound(sound); requestWorkshopEdit(sound); useStore.getState().setView('workshop'); }}><SlidersHorizontal size={15} /></button>
         {favoriteTargetId !== null && (
           <span onClick={(event) => event.stopPropagation()} className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-[#FF66AB]/12 hover:text-[#FF66AB]" title="收藏此音效">
             <FavoriteButton targetType="file" targetId={favoriteTargetId} showCount={false} initialFavorited={!!favorite} onToggleConfirmed={favorite?.onChange} />

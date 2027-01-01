@@ -13,7 +13,7 @@ export interface MascotSettings {
 }
 
 export const DEFAULT_MASCOT_SETTINGS: MascotSettings = {
-  enabled: true,
+  enabled: false,
   scale: null,
   greetOnVisit: true,
   editorChecks: true,
@@ -70,7 +70,7 @@ export function loadMascotSettings(): MascotSettings {
         : 'normal';
     const hasCurrentBase = parsed.scaleBaseVersion === SCALE_BASE_VERSION;
     return {
-      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_MASCOT_SETTINGS.enabled,
       scale:
         hasCurrentBase && typeof parsed.scale === 'number' && Number.isFinite(parsed.scale)
           ? clampMascotScale(parsed.scale)

@@ -29,7 +29,6 @@ function lazyTarget(selector: string) {
 
 const mounts = {
   editor: lazyTarget('[data-tour="editor-file"]'),
-  workshop: lazyTarget('[data-tour="workshop-rack"]'),
   profile: lazyTarget('[data-tour="profile-info"]'),
   library: { ready: () => true, subscribe: () => () => {} },
 };
@@ -45,7 +44,7 @@ export default function TutorialGate({ activeView, blocked = false }: { activeVi
   const view = useStore((s) => s.view);
   const osuId = useStore((s) => s.user?.osu_id ?? null);
   const shownView = activeView ?? view;
-  const page: TutorialPageId | null = isTutorialPage(shownView) && (osuId !== null || shownView === 'editor' || shownView === 'workshop') ? shownView : null;
+  const page: TutorialPageId | null = isTutorialPage(shownView) && (osuId !== null || shownView === 'editor') ? shownView : null;
   const identity = osuId ?? 'guest';
   const sessionKey = page ? tutorialKey(identity, page) : null;
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);

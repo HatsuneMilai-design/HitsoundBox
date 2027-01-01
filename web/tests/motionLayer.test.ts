@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { CollapsePanel, PlayPauseMorphIcon } from '../../packages/shared/src/components/ui/motion';
+import { CollapsePanel, PlayPauseMorphIcon, SurfaceCard } from '../../packages/shared/src/components/ui/motion';
 import { playPauseMorphFrame } from '../../packages/shared/src/components/ui/playPauseMorph';
 
 const repoRoot = new URL('../../', import.meta.url);
@@ -223,5 +223,78 @@ describe('全站统一动效层 motion.css 双端一致与护栏', () => {
     expect(pauseHtml).toContain('opacity="1"');
     expect(pauseHtml).toContain('is-playing');
     expect(sharedMotion).not.toMatch(/\.hsb-play-morph-[ab]\s*\{[\s\S]*?d:\s*path\(/);
+  });
+
+  it('SurfaceCard 支持 variant 与 padding 变体并保持默认输出向后兼容', () => {
+    const defaultHtml = renderToStaticMarkup(createElement(SurfaceCard, null, 'plain'));
+    const bentoHtml = renderToStaticMarkup(
+      createElement(SurfaceCard, { variant: 'bento', padding: 'spacious', active: true }, 'bento'),
+    );
+    const glassNoMotionHtml = renderToStaticMarkup(
+      createElement(SurfaceCard, { variant: 'glass', padding: 'compact', disableMotion: true }, 'glass'),
+    );
+
+    expect(defaultHtml).toContain('hsb-motion-card');
+    expect(defaultHtml).toContain('data-hsb-card=""');
+    expect(defaultHtml).not.toContain('data-surface-variant');
+    expect(defaultHtml).not.toContain('hsb-surface-');
+
+    expect(bentoHtml).toContain('data-surface-variant="bento"');
+    expect(bentoHtml).toContain('hsb-surface-bento');
+    expect(bentoHtml).toContain('hsb-surface-pad-spacious');
+    expect(bentoHtml).toContain('is-active');
+
+    expect(glassNoMotionHtml).toContain('data-surface-variant="glass"');
+    expect(glassNoMotionHtml).toContain('hsb-surface-glass');
+    expect(glassNoMotionHtml).toContain('hsb-surface-pad-compact');
+    expect(glassNoMotionHtml).toContain('data-motion="none"');
+    expect(glassNoMotionHtml).not.toContain('hsb-motion-card');
+  });
+
+  it('motion.css 定义 Apple 基础 Token、排版与图标工具类，并为玻璃表面提供降级与列表排除规则', () => {
+    for (const token of [
+      '--hsb-radius-bento',
+      '--hsb-fill-1',
+      '--hsb-shadow-apple-card',
+      '--hsb-spring-snappy',
+      '--hsb-ink-1',
+      '--hsb-dur-hover-in',
+      '--hsb-dur-hover-out',
+    ]) {
+      expect(sharedMotion).toContain(token);
+    }
+
+    for (const cls of ['.hsb-card-title', '.hsb-num', '.hsb-icon-active', '.hsb-surface-solid', '.hsb-surface-bento', '.hsb-surface-glass']) {
+      expect(sharedMotion).toContain(cls);
+    }
+
+    const surfaceBaseRule = /:is\(\[data-surface-variant\]\):not\(([^)]*)\)\s*\{([^}]*)\}/.exec(sharedMotion);
+    const surfaceHoverRule = /:is\(\[data-surface-variant\]\):not\(([^)]*)\):hover:not\(:where\(\.is-active,\s*\.is-expanded,\s*:focus-within\)\)\s*\{([^}]*)\}/.exec(sharedMotion);
+    expect(surfaceBaseRule).not.toBeNull();
+    expect(surfaceHoverRule).not.toBeNull();
+    for (const excluded of [surfaceBaseRule![1], surfaceHoverRule![1]]) {
+      expect(excluded).toContain("[data-motion='none'],");
+      expect(excluded).toContain("[data-motion='none'] *");
+      expect(excluded).toContain('.editor-view *');
+      expect(excluded).toContain('.hsb-bml-list *');
+    }
+
+    const reducedTransparencyBlock = /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{([\s\S]*?)\n\}/.exec(sharedMotion);
+    expect(reducedTransparencyBlock).not.toBeNull();
+    expect(reducedTransparencyBlock![1]).toMatch(/\.hsb-surface-glass\s*\{[^}]*-webkit-backdrop-filter:\s*none\s*;[^}]*backdrop-filter:\s*none\s*;/);
+
+    const perfGlassRule = /:root\[data-performance-mode='true'\]\s*\.hsb-surface-glass\s*\{([^}]*)\}/.exec(sharedMotion);
+    expect(perfGlassRule).not.toBeNull();
+    expect(perfGlassRule![1]).toMatch(/-webkit-backdrop-filter:\s*none\s*!important\s*;/);
+    expect(perfGlassRule![1]).toMatch(/backdrop-filter:\s*none\s*!important\s*;/);
+
+    const reducedMotionSurfaceRuleIdx = sharedMotion.lastIndexOf('@media (prefers-reduced-motion: reduce)');
+    const surfaceBaseIdx = sharedMotion.indexOf(':is([data-surface-variant]):not(');
+    expect(reducedMotionSurfaceRuleIdx).toBeGreaterThan(surfaceBaseIdx);
+    const reducedMotionTail = sharedMotion.slice(reducedMotionSurfaceRuleIdx);
+    expect(reducedMotionTail).toContain(":is([data-surface-variant]):not([data-motion='none'], [data-motion='none'] *, .editor-view *, .hsb-bml-list *):hover:not(:where(.is-active, .is-expanded, :focus-within))");
+    expect(reducedMotionTail).toMatch(/transition:\s*none\s*;/);
+
+    expect(sharedMotion).toMatch(/--hsb-ink-3:\s*#938cbe\s*;/);
   });
 });

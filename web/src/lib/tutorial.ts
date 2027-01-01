@@ -13,7 +13,7 @@
 
 export const TUTORIAL_VERSION = 4;
 
-export type TutorialPageId = 'library' | 'profile' | 'editor' | 'workshop';
+export type TutorialPageId = 'library' | 'profile' | 'editor';
 export type TutorialIdentity = number | 'guest';
 /** 编辑器快捷键／滚轮监听在此元素存在时挂起，与窗口捕获器的注册顺序无关。 */
 export const TUTORIAL_ACTIVE_SELECTOR = '[data-tutorial-active="true"]';
@@ -69,7 +69,7 @@ export function tutorialKey(identity: TutorialIdentity, page: TutorialPageId): s
 }
 
 export function isTutorialPage(view: string): view is TutorialPageId {
-  return view === 'library' || view === 'profile' || view === 'editor' || view === 'workshop';
+  return view === 'library' || view === 'profile' || view === 'editor';
 }
 
 /** 测试或非浏览器环境下 localStorage 可能不存在，一律容错。 */
@@ -152,7 +152,7 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
     {
       target: '[data-tour="editor-navigation"]',
       title: '随时切换工作空间',
-      desc: '左上角导航可前往首页、工坊、队列、日志与客户端。「返回」回原页；有未保存修改时离开会先提示保存或放弃。',
+      desc: '左上角导航可前往首页、队列、日志与客户端。「返回」回原页；有未保存修改时离开会先提示保存或放弃。',
     },
     {
       target: '[data-tour="editor-link"]',
@@ -282,35 +282,6 @@ export const TUTORIAL_STEPS: Record<TutorialPageId, TutorialStep[]> = {
       target: '[data-tour="profile-recs"]',
       title: '推荐谱面',
       desc: '粘贴 osu! 谱面链接即可推荐谱面，推荐会显示在首页的「玩家推荐谱面」里；只有在这里才能添加和删除自己的推荐。',
-    },
-  ],
-
-  // ── 音效工坊：可匿名使用，首次进入时触发 ─────────────────────────────
-  workshop: [
-    {
-      target: null,
-      title: '欢迎使用音效工坊',
-      desc: '这里可以把多个音效组合成一条成品，调整音量、声像、音高与效果，再导出 WAV / ZIP / 混音。所有草稿先存本机。',
-    },
-    {
-      target: '[data-tour="workshop-rack"]',
-      title: '音效组合',
-      desc: '上方可以新增合成音效、添加音频或从素材库选音；每个音效都有独立参数，可勾选是否加入组合。',
-    },
-    {
-      target: '[data-tour="workshop-tracks"]',
-      title: '音效卡片与结构撤销',
-      desc: '点卡片切换当前音效；右上角的上下箭头调整顺序，复制保留独立参数，删除前请确认。顶部撤销结构操作只影响增删 / 顺序 / 加入组合。',
-    },
-    {
-      target: '[data-tour="workshop-keyboard"]',
-      title: '琴键与 MIDI',
-      desc: '电脑键盘或实体 MIDI 可以直接试听当前音效的不同音高；右侧同时显示当前音效的全部调音参数。',
-    },
-    {
-      target: '[data-tour="workshop-export"]',
-      title: '导出与云保存',
-      desc: '右上角可保存当前成品到自己的云端音效库；导出菜单支持单条 WAV、独立 WAV ZIP 和完整混音。',
     },
   ],
 };

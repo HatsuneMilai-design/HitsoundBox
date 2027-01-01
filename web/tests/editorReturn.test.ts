@@ -35,14 +35,14 @@ describe('编辑器返回原页面', () => {
     current = new URL('https://local.test/?library=7&category=drums&q=snare&format=wav#library');
     expect(consumeEditorReturn()).toBe(true);
   });
-  it.each(['/workshop', '/user/42', '/me', '/admin/files'])('保留具体站内来源 %s', pathname => {
+  it.each(['/changelog', '/user/42', '/me', '/admin/files'])('保留具体站内来源 %s', pathname => {
     current = new URL(pathname, current); state = editorReturnHistoryState();
     current = new URL('https://local.test/editor'); requestEditorReturn(vi.fn());
     current = new URL(pathname, current); expect(consumeEditorReturn()).toBe(true);
   });
   it('其它 popstate 不能复用已经通过的返回许可', () => {
     state = editorReturnHistoryState(); current = new URL('https://local.test/editor');
-    requestEditorReturn(vi.fn()); current = new URL('https://local.test/workshop');
+    requestEditorReturn(vi.fn()); current = new URL('https://local.test/me');
     expect(consumeEditorReturn()).toBe(false);
     current = new URL('https://local.test/changelog'); expect(consumeEditorReturn()).toBe(false);
   });

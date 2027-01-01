@@ -1,12 +1,11 @@
 import { useState } from 'react';
-import { BookOpen, ChevronDown, House, SlidersHorizontal, Sparkles, ArrowUpRight } from 'lucide-react';
+import { BookOpen, ChevronDown, House, Sparkles, ArrowUpRight } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu';
 
-type Destination = 'home' | 'workshop' | 'modqueue' | 'changelog';
+type Destination = 'home' | 'modqueue' | 'changelog';
 const DESTINATIONS = [
   { view: 'home', label: '首页', description: '返回首页与玩家推荐', icon: House },
-  { view: 'workshop', label: '音效工坊', description: '制作、混合与导出音效', icon: SlidersHorizontal },
   { view: 'modqueue', label: '活动', description: '活动动态、谱面审核与投稿队列', icon: Sparkles },
   { view: 'changelog', label: '更新日志', description: '查看最新功能与改进', icon: BookOpen },
 ] as const;
@@ -17,7 +16,7 @@ export function EditorAppNavigation({ onNavigate }: { onNavigate: (destination: 
   return <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
     <DropdownMenuTrigger asChild>
       <button type="button" className="editor-app-trigger" aria-label="站内导航：编辑器"
-        title="前往首页、音效工坊、活动或更新日志" data-testid="editor-app-navigation" data-tour="editor-navigation"
+        title="前往首页、活动或更新日志" data-testid="editor-app-navigation" data-tour="editor-navigation"
         onKeyDown={event => { if (event.key === ' ' || event.key === 'Enter') event.stopPropagation(); }}>
         <BrandLogo wordmarkClassName="editor-app-wordmark" />
         <span className="editor-app-compact-label">导航</span><ChevronDown size={12} aria-hidden="true" />

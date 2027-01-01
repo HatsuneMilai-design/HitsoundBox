@@ -263,7 +263,10 @@ export default function ChangelogPage() {
     <main className="changelog-scroll" ref={main} onScroll={onScroll}>
       <div className="changelog-content">
         <header className="changelog-heading">
-          <div className="changelog-intro"><h1>更新日志</h1></div>
+          <div className="changelog-intro">
+            <span className="hsb-card-eyebrow changelog-eyebrow">RELEASE NOTES</span>
+            <h1>更新日志</h1>
+          </div>
           <div className="changelog-find">
             <div className="changelog-search"><Search size={18} aria-hidden="true" />
               <label htmlFor="changelog-search" className="changelog-sr-only">搜索更新</label>

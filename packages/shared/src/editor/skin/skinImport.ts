@@ -3,7 +3,7 @@ import { DEFAULT_SKIN_CONFIG, LATEST_LEGACY_SKIN_VERSION, SKIN_LIMITS, type Impo
 
 const IMAGE = /\.(png|jpe?g|webp)$/;
 const SOUND = /^(?:(?:normal|soft|drum)-(?:hitnormal|hitwhistle|hitfinish|hitclap|slidertick|sliderslide|sliderwhistle)|spinnerspin|spinnerbonus)\.(wav|ogg|mp3)$/;
-const ELEMENT = /^(hitcircle|hitcircleoverlay|approachcircle|sliderstartcircle|sliderstartcircleoverlay|sliderendcircle|sliderendcircleoverlay|reversearrow|sliderfollowcircle|sliderb|sliderb-?0|sliderscorepoint)(?:@2x)?\.(png|jpe?g|webp)$/;
+const ELEMENT = /^(hitcircle|hitcircleoverlay|approachcircle|sliderstartcircle|sliderstartcircleoverlay|sliderendcircle|sliderendcircleoverlay|reversearrow|sliderfollowcircle|sliderb|sliderb-nd|sliderb-spec|sliderb[0-9]+|sliderb-0|sliderscorepoint)(?:@2x)?\.(png|jpe?g|webp)$/;
 
 interface ZipEntry { name: string; size: number; packedSize: number; payload: number; method: number; crc: number }
 const cleanLabel = (value: string) => [...value].filter(char => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127).join('').slice(0, 120);
@@ -144,6 +144,7 @@ export function parseSkinIni(text: string | null): { name: string; author: strin
   }
   config.sliderBorder = rgb(colours.sliderborder);
   config.sliderTrackOverride = rgb(colours.slidertrackoverride);
+  config.sliderBallColour = rgb(colours.sliderball);
   if (sections.mania || sections.catchthebeat || sections.taiko) warnings.push('仅应用 osu!standard 元素，其他游戏模式配置已忽略');
   return { name: cleanLabel(general.name ?? ''), author: cleanLabel(general.author ?? ''), config, warnings };
 }
@@ -246,7 +247,7 @@ export async function importSkin(file: File): Promise<ImportedSkin> {
   }
   const ignored = relative.filter(entry => entry.name !== 'skin.ini' && !candidateNames.has(entry.name));
   if (ignored.length || entries.some(entry => !entry.name.startsWith(prefix))) warnings.push(`已忽略 ${ignored.length + entries.filter(entry => !entry.name.startsWith(prefix)).length} 个非标准物件资源；菜单、HUD、光标、转盘图片及其他模式不应用`);
-  if (relative.some(entry => /(?:-\d+|sliderb\d+)(?:@2x)?\.(png|jpe?g|webp)$/.test(entry.name) && !isDigit(entry.name))) warnings.push('动画帧不播放；滑条球仅使用静态图片或第 0 帧');
+  if (relative.some(entry => /-\d+(?:@2x)?\.(png|jpe?g|webp)$/.test(entry.name) && !isDigit(entry.name) && !candidateNames.has(entry.name))) warnings.push('动画帧不播放；滑条球仅使用静态图片或第 0 帧');
   warnings.push('仅应用编辑器内支持的静态物件、数字、配色和游戏音效；菜单、HUD、光标、转盘图片与其他模式保持默认');
   return {
     id: crypto.randomUUID(),
