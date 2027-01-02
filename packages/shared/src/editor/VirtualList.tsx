@@ -23,6 +23,7 @@ export function VirtualList<T>(props: {
     if (!el) return;
     const update = () => setViewportHeight(el.clientHeight);
     update();
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();

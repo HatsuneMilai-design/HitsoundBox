@@ -4,7 +4,8 @@
 // - 批量区：多选时统一修改 SV、音效组、序号、音量、Kiai 与时间偏移 ±ms；
 // - 底栏：谱面预览点（PreviewTime）查看 / 设为当前时间 / 跳转 / 清除。
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { VirtualList } from './VirtualList';
+import { memo, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Clock, Crosshair, MousePointerClick, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import {
   EmptyState,
@@ -211,6 +212,103 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
+const TimingPointListRow = memo(function TimingPointListRow({
+  item, selected, active, handleRowClick, onSeekToTime, getPanel, focusedRowIdRef,
+}: {
+  getPanel: () => HTMLDivElement | null;
+  focusedRowIdRef: React.RefObject<string | null>;
+  item: TimingListItem;
+  selected: boolean;
+  active: boolean;
+  handleRowClick: (item: TimingListItem, e: React.MouseEvent<HTMLButtonElement>) => void;
+  onSeekToTime: (time: number) => void;
+}) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    if (!button) return;
+    if (focusedRowIdRef.current === item.id && button.ownerDocument.activeElement === getPanel()) {
+      button.focus({ preventScroll: true });
+    }
+    return () => {
+      if (button.ownerDocument.activeElement === button) getPanel()?.focus({ preventScroll: true });
+    };
+  }, [item.id, getPanel, focusedRowIdRef]);
+  const isRed = item.kind === 'red';
+  const accent = isRed ? '#ff6666' : '#66cc66';
+  return (
+    <button
+      ref={buttonRef}
+      onFocus={() => { focusedRowIdRef.current = item.id; }}
+      type="button"
+      onClick={(e) => handleRowClick(item, e)}
+      onDoubleClick={() => onSeekToTime(item.row.time)}
+      aria-selected={selected}
+      data-testid={`tp-panel-row-${item.id}`}
+      title="单击选中（Ctrl/Shift 多选），双击跳到该时间"
+      className={`relative flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-md border px-2.5 text-left transition-colors ${
+        selected
+          ? 'border-transparent bg-[#ff66ab]/12 text-zinc-100'
+          : active
+            ? 'border-[#3c375b] bg-[#1c192d] text-zinc-100 hover:bg-[#231f38]'
+            : 'border-transparent bg-transparent text-zinc-300 hover:bg-[#1b182b]'
+      }`}
+    >
+      {selected && (
+        <span
+          aria-hidden="true"
+          className="absolute bottom-1 left-0 top-1 w-[3px] rounded-full bg-[#ff66ab]"
+        />
+      )}
+      <span
+        className="h-2 w-2 shrink-0 rounded-full"
+        style={{
+          background: accent,
+          boxShadow: active ? `0 0 8px ${accent}` : undefined,
+        }}
+      />
+      <span className="w-[70px] shrink-0 font-mono text-[11px] tabular-nums text-zinc-200">
+        {formatTime(item.row.time)}
+      </span>
+      <span
+        className="min-w-0 flex-1 truncate font-medium tabular-nums"
+        style={{ color: isRed ? '#ffb3b3' : '#a8e6a8' }}
+      >
+        {isRed
+          ? `${Number((item.bpm ?? 60).toFixed(2))} BPM · ${item.meter}/4`
+          : `${(item.sv ?? 1).toFixed(2)}×`}
+      </span>
+      <span className="w-[72px] shrink-0 text-right text-[10px] tabular-nums text-zinc-500">
+        {BANK_SHORT[item.row.sampleSet]}#{item.row.sampleIndex} · {item.row.volume}%
+      </span>
+      <span className="flex w-[52px] shrink-0 items-center justify-end gap-1">
+        {item.kiai && (
+          <StatusBadge
+            tone="warning"
+            size="sm"
+            className="h-[18px] px-1 text-[9px]"
+            title="Kiai Time"
+          >
+            K
+          </StatusBadge>
+        )}
+        {active && (
+          <StatusBadge
+            tone="accent"
+            size="sm"
+            className="h-[18px] px-1 text-[9px]"
+            title="当前播放头正在生效"
+          >
+            生效
+          </StatusBadge>
+        )}
+      </span>
+    </button>
+  );
+});
+
+const timingListClass = "osu-scroll min-h-0 flex-[1_1_46%] overflow-y-auto border-b border-[#28243c] p-2 @min-[520px]:w-[46%] @min-[520px]:flex-none @min-[520px]:border-b-0 @min-[520px]:border-r";
+
 export function TimingPointsPanel(props: TimingPointsPanelProps) {
   const {
     visible,
@@ -233,6 +331,9 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
     readOnly,
   } = props;
 
+  const panelRef = useRef<HTMLDivElement>(null);
+  const focusedRowIdRef = useRef<string | null>(null);
+  const getPanel = useCallback(() => panelRef.current, []);
   const [activeTab, setActiveTab] = useState<TimingPanelTab>('points');
   const [filter, setFilter] = useState<TimingFilter>('all');
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -379,15 +480,21 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
     if (created) pendingSelectRowRef.current = created;
   };
 
-  const handleRowClick = (item: TimingListItem, e: React.MouseEvent<HTMLButtonElement>) => {
-    const visibleIds = visibleItems.map((it) => it.id);
+  const visibleIds = useMemo(() => visibleItems.map(item => item.id), [visibleItems]);
+  const rowActions = useRef({ visibleIds, selectedIds, anchorId, onSeekToTime });
+  useLayoutEffect(() => {
+    rowActions.current = { visibleIds, selectedIds, anchorId, onSeekToTime };
+  }, [visibleIds, selectedIds, anchorId, onSeekToTime]);
+  const seekRow = useCallback((time: number) => rowActions.current.onSeekToTime(time), []);
+  const handleRowClick = useCallback((item: TimingListItem, e: React.MouseEvent<HTMLButtonElement>) => {
+    const { visibleIds, selectedIds, anchorId } = rowActions.current;
     const next = resolveTimingSelectionClick(visibleIds, selectedIds, anchorId, item.id, {
       ctrl: e.ctrlKey || e.metaKey,
       shift: e.shiftKey,
     });
     setSelectedIds(next.selected);
     setAnchorId(next.anchorId);
-  };
+  }, []);
 
   const removeSelected = () => {
     rememberSelection([], new Set(selectedRows));
@@ -399,7 +506,7 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
       e.preventDefault();
       e.stopPropagation();
-      const next = selectAllVisibleTimings(visibleItems.map((it) => it.id));
+      const next = selectAllVisibleTimings(visibleIds);
       setSelectedIds(next.selected);
       setAnchorId(next.anchorId);
       return;
@@ -422,7 +529,11 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
 
   return (
     <div
+      ref={panelRef}
       tabIndex={-1}
+      onBlur={e => {
+        if (e.relatedTarget !== e.currentTarget) focusedRowIdRef.current = null;
+      }}
       onKeyDown={handlePanelKeyDown}
       className="@container flex min-h-0 flex-1 flex-col text-xs outline-none"
       data-testid="timing-points-panel"
@@ -519,11 +630,8 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
           {/* 主体：窄屏上下堆叠，宽屏（≥520px）左右分栏 */}
           <div className="flex min-h-0 flex-1 flex-col @min-[520px]:flex-row">
             {/* 红绿线列表 */}
-            <div
-              className="osu-scroll flex min-h-0 flex-[1_1_46%] flex-col gap-px overflow-y-auto border-b border-[#28243c] p-2 @min-[520px]:w-[46%] @min-[520px]:flex-none @min-[520px]:border-b-0 @min-[520px]:border-r"
-              data-testid="tp-panel-list"
-            >
-              {visibleItems.length === 0 ? (
+            {visibleItems.length === 0 ? (
+              <div className={timingListClass} data-testid="tp-panel-list">
                 <EmptyState
                   icon={<Clock size={18} aria-hidden="true" />}
                   title={rows.length === 0 ? '暂无时间点' : '当前筛选无匹配时间点'}
@@ -531,84 +639,27 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
                   className="py-6"
                   data-testid="tp-panel-empty"
                 />
-              ) : (
-                visibleItems.map((item) => {
-                  const selected = selectedIds.has(item.id);
-                  const isRed = item.kind === 'red';
-                  const isActiveRed = item.id === activeIds.red;
-                  const isActiveEffect = item.id === activeIds.effect;
-                  const accent = isRed ? '#ff6666' : '#66cc66';
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={(e) => handleRowClick(item, e)}
-                      onDoubleClick={() => onSeekToTime(item.row.time)}
-                      aria-selected={selected}
-                      data-testid={`tp-panel-row-${item.id}`}
-                      title="单击选中（Ctrl/Shift 多选），双击跳到该时间"
-                      className={`relative flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-md border px-2.5 text-left transition-colors ${
-                        selected
-                          ? 'border-transparent bg-[#ff66ab]/12 text-zinc-100'
-                          : isActiveRed || isActiveEffect
-                            ? 'border-[#3c375b] bg-[#1c192d] text-zinc-100 hover:bg-[#231f38]'
-                            : 'border-transparent bg-transparent text-zinc-300 hover:bg-[#1b182b]'
-                      }`}
-                    >
-                      {selected && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute bottom-1 left-0 top-1 w-[3px] rounded-full bg-[#ff66ab]"
-                        />
-                      )}
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{
-                          background: accent,
-                          boxShadow: isActiveRed || isActiveEffect ? `0 0 8px ${accent}` : undefined,
-                        }}
-                      />
-                      <span className="w-[70px] shrink-0 font-mono text-[11px] tabular-nums text-zinc-200">
-                        {formatTime(item.row.time)}
-                      </span>
-                      <span
-                        className="min-w-0 flex-1 truncate font-medium tabular-nums"
-                        style={{ color: isRed ? '#ffb3b3' : '#a8e6a8' }}
-                      >
-                        {isRed
-                          ? `${Number((item.bpm ?? 60).toFixed(2))} BPM · ${item.meter}/4`
-                          : `${(item.sv ?? 1).toFixed(2)}×`}
-                      </span>
-                      <span className="w-[72px] shrink-0 text-right text-[10px] tabular-nums text-zinc-500">
-                        {BANK_SHORT[item.row.sampleSet]}#{item.row.sampleIndex} · {item.row.volume}%
-                      </span>
-                      <span className="flex w-[52px] shrink-0 items-center justify-end gap-1">
-                        {item.kiai && (
-                          <StatusBadge
-                            tone="warning"
-                            size="sm"
-                            className="h-[18px] px-1 text-[9px]"
-                            title="Kiai Time"
-                          >
-                            K
-                          </StatusBadge>
-                        )}
-                        {(isActiveRed || isActiveEffect) && (
-                          <StatusBadge
-                            tone="accent"
-                            size="sm"
-                            className="h-[18px] px-1 text-[9px]"
-                            title="当前播放头正在生效"
-                          >
-                            生效
-                          </StatusBadge>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
+              </div>
+            ) : (
+              <VirtualList
+                className={timingListClass}
+                testId="tp-panel-list"
+                items={visibleItems}
+                rowHeight={33}
+                getKey={item => item.id}
+                renderRow={item => (
+                  <TimingPointListRow
+                    getPanel={getPanel}
+                    focusedRowIdRef={focusedRowIdRef}
+                    item={item}
+                    selected={selectedIds.has(item.id)}
+                    active={item.id === activeIds.red || item.id === activeIds.effect}
+                    handleRowClick={handleRowClick}
+                    onSeekToTime={seekRow}
+                  />
+                )}
+              />
+            )}
 
             {/* 右侧 / 下方：详情 / 批量编辑区 */}
             <div

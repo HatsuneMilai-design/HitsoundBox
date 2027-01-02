@@ -368,6 +368,7 @@ import { TIMELINE_COMPACT_BELOW, TimelineRow } from './layout/TimelineRow';
 import { TimelineVolumeLane } from './layout/TimelineVolumeLane';
 import { FooterDock } from './layout/FooterDock';
 import { resolveOverviewLength } from './timeline/overviewMapping';
+import { useBlurredBackground } from './blurredBackground';
 import './EditorView.css';
 import { EditorModeBar } from './ui/EditorModeBar';
 import { DifficultyStarPill } from './ui/DifficultyStarPill';
@@ -495,6 +496,7 @@ export default function EditorView() {
   const editorActive = useStore((s) => s.view === 'editor');
   const editorActiveRef = useRef(editorActive);
   const playfieldCanvasRef = useRef<PlayfieldCanvas | null>(null);
+  const playfieldOccludedRef = useRef(false);
   const timelineCanvasRef = useRef<TimelineCanvas | null>(null);
   const overviewCanvasRef = useRef<OverviewCanvas | null>(null);
   const offscreenObjectIdSetRef = useRef<ReadonlySet<string>>(new Set());
@@ -768,6 +770,9 @@ export default function EditorView() {
   const [embeddedNames, setEmbeddedNames] = useState<string[]>([]);
   /** 页面级背景（.osz 导入）：ObjectURL state 驱动 <img> 背景层（cover+blur+黑罩）；ref 同步供卸载 revoke。 */
   const [bgUrl, setBgUrl] = useState<string | null>(null);
+  const [bgBlob, setBgBlob] = useState<Blob | null>(null);
+  const bgBlurSeqRef = useRef(0);
+  const blurredBgUrl = useBlurredBackground(bgBlob, bgBlurSeqRef);
   /** 最近一次 load / error 的背景图 URL（跳转加载动画等它，2026-10-09）。 */
   const [bgLoadedUrl, setBgLoadedUrl] = useState<string | null>(null);
   // 跳转加载动画：本机缓存恢复完，且谱面背景图已加载出来（没有背景则不等）才算好
@@ -1615,6 +1620,8 @@ export default function EditorView() {
 
   /** 设置页面级背景（blob → ObjectURL；null 清除）。旧 URL 立即 revoke（工程切换无残留）。 */
   const setBackgroundBlob = (blob: Blob | null) => {
+    if (!editorAliveRef.current) return;
+    setBgBlob(blob);
     if (bgUrlRef.current) {
       URL.revokeObjectURL(bgUrlRef.current);
       bgUrlRef.current = null;
@@ -2774,6 +2781,7 @@ export default function EditorView() {
     timelineHostRef,
     overviewHostRef,
     playfieldCanvasRef,
+    playfieldOccludedRef,
     timelineCanvasRef,
     overviewCanvasRef,
     playfieldInteractionRef,
@@ -4365,6 +4373,11 @@ export default function EditorView() {
   /** 谱面有内容（物件或红绿线）；还没导入 = false（菜单可点判定 / 空状态提示）。 */
   const hasContent = beatmap.objects.length > 0 || beatmap.data.timingPoints.length > 0;
   const midiVisible = midiOpen && editMode === 'sound' && hasContent;
+  useLayoutEffect(() => {
+    const wasOccluded = playfieldOccludedRef.current;
+    playfieldOccludedRef.current = midiVisible;
+    if (wasOccluded && !midiVisible) playfieldCanvasRef.current?.invalidate();
+  }, [midiVisible]);
   /** 菜单可点判定（2026-10-08：点了也没用的项灰掉，见 toolbarLayout.menuItemDisabledReason）。 */
   const menuState: MenuState = {
     hasContent,
@@ -4602,6 +4615,32 @@ export default function EditorView() {
   const exportP = usePresence(exportReport);
   const exportShown = exportP.value;
   const warningsP = usePresence(warningsDialog);
+  const closeVolumeLane = useCallback(() => dispatchLayout({ type: 'timeline', volumeLane: false }), [dispatchLayout]);
+  const laneVisibleRange = useCallback(() => ({ start: viewport.visibleStart, end: viewport.visibleEnd }), [viewport]);
+  const laneCenterTime = useCallback(() => viewport.centerTime, [viewport]);
+  const laneTimelineRect = useCallback(() => {
+    const r = timelineHostRef.current?.getBoundingClientRect();
+    return r && r.width > 1 ? { left: r.left, width: r.width } : null;
+  }, [timelineHostRef]);
+  const laneCurrentTime = useCallback(() => clock.currentTime, [clock]);
+  const subscribeLaneViewport = useCallback((fn: () => void) => viewport.subscribe(fn), [viewport]);
+  const subscribeLaneClock = useCallback((fn: () => void) => clock.subscribe(fn), [clock]);
+  const subscribeLaneData = useCallback((fn: () => void) => {
+    const u1 = beatmap.subscribe(() => fn());
+    const u2 = selection.subscribe(() => fn());
+    const u3 = derived.subscribe(fn);
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, [beatmap, selection, derived]);
+  const laneInheritedVolume = useCallback((time: number) =>
+    beatmap.controlPoints.samplePointAt(time + CONTROL_POINT_LENIENCY, {
+      sampleSet: beatmap.data.general.sampleSet,
+      sampleVolume: beatmap.data.general.sampleVolume,
+    }).volume, [beatmap]);
+
   const warningsShown = warningsP.value;
   const helpP = usePresence(helpOpen);
   const skinP = usePresence(skinOpen);
@@ -4645,11 +4684,11 @@ export default function EditorView() {
       {bgUrl && (
         <>
           <img
-            src={bgUrl}
+            src={blurredBgUrl ?? bgUrl}
+            data-preblurred={blurredBgUrl ? 'true' : 'false'}
             alt=""
             data-testid="editor-bg-layer"
             className="pointer-events-none absolute inset-0 z-0 h-full w-full object-cover"
-            style={{ filter: 'blur(24px)', transform: 'scale(1.1)' }}
           />
           <div className="pointer-events-none absolute inset-0 z-0 bg-black/75" data-testid="editor-bg-dim" />
         </>
@@ -4925,33 +4964,16 @@ export default function EditorView() {
         cancelSeq={volumeCancelSeq}
         visible={layout.timeline.volumeLane}
         compact={tlHeight < TIMELINE_COMPACT_BELOW}
-        onClose={() => dispatchLayout({ type: 'timeline', volumeLane: false })}
-        getVisibleRange={() => ({ start: viewport.visibleStart, end: viewport.visibleEnd })}
-        getCenterTime={() => viewport.centerTime}
-        getTimelineRect={() => {
-          const r = timelineHostRef.current?.getBoundingClientRect();
-          return r && r.width > 1 ? { left: r.left, width: r.width } : null;
-        }}
-        getCurrentTime={() => clock.currentTime}
-        subscribeViewport={(fn) => viewport.subscribe(fn)}
-        subscribeClock={(fn) => clock.subscribe(fn)}
-        subscribeData={(fn) => {
-          const u1 = beatmap.subscribe(() => fn());
-          const u2 = selection.subscribe(() => fn());
-          const u3 = derived.subscribe(fn);
-          return () => {
-            u1();
-            u2();
-            u3();
-          };
-        }}
+        onClose={closeVolumeLane}
+        getVisibleRange={laneVisibleRange}
+        getCenterTime={laneCenterTime}
+        getTimelineRect={laneTimelineRect}
+        getCurrentTime={laneCurrentTime}
+        subscribeViewport={subscribeLaneViewport}
+        subscribeClock={subscribeLaneClock}
+        subscribeData={subscribeLaneData}
         getObjects={volumeLane.getObjects}
-        getInheritedVolume={(time) =>
-          beatmap.controlPoints.samplePointAt(time + CONTROL_POINT_LENIENCY, {
-            sampleSet: beatmap.data.general.sampleSet,
-            sampleVolume: beatmap.data.general.sampleVolume,
-          }).volume
-        }
+        getInheritedVolume={laneInheritedVolume}
         onDragBegin={beginObjectVolumeDrag}
         onSetVolumes={applyObjectVolumes}
         onDragEnd={endObjectVolumeDrag}
@@ -5047,7 +5069,7 @@ export default function EditorView() {
                 setEditMode('objects');
                 return editModeRef.current === 'objects';
               }}
-              visible={panelPlace(shownLayout, 'timing') !== 'closed'}
+              visible={editorActive && panelPlace(shownLayout, 'timing') !== 'closed'}
               rows={timingRows}
               hitObjects={timingHitObjects}
               beatDivisor={divisor}

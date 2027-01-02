@@ -1596,22 +1596,14 @@ async fn query_local_beatmap_page<G: From<Arc<IndexedBeatmapSet>> + Send + 'stat
         };
 
         let _kind = state_arc.resolve_configured_beatmap_root(&root_clean)?;
-        let query = |conn: Option<&rusqlite::Connection>| {
-            catalog.query_page(
-                conn,
-                &expression,
-                mode_filter,
-                status_filter,
-                sort_key,
-                offset,
-                limit,
-            )
-        };
-        let out = if expression.trim().is_empty() {
-            query(None)
-        } else {
-            catalog.with_reader(query)
-        }?;
+        let out = catalog.query_page_with_reader(
+            &expression,
+            mode_filter,
+            status_filter,
+            sort_key,
+            offset,
+            limit,
+        )?;
         let db_ready = catalog.db_ready();
 
         if publish {

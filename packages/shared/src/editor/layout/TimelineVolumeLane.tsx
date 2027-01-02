@@ -1,3 +1,4 @@
+import { effectiveCanvasDpr, minCanvasFrameIntervalMs, observeCanvasBudget } from '../core/renderBudget';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { TIMELINE_VOLUME_LANE_HEIGHT } from './panelLayout';
@@ -66,10 +67,9 @@ interface LaneReadout {
   count: number;
 }
 
-function syncCanvasSize(canvas: HTMLCanvasElement): { w: number; h: number; dpr: number } | null {
-  const rect = canvas.getBoundingClientRect();
+function syncCanvasSize(canvas: HTMLCanvasElement, rect: DOMRect): { w: number; h: number; dpr: number } | null {
   if (rect.width <= 1 || rect.height <= 1) return null;
-  const dpr = typeof window !== 'undefined' ? Math.max(1, window.devicePixelRatio || 1) : 1;
+  const dpr = effectiveCanvasDpr('volume-lane');
   const pw = Math.max(1, Math.round(rect.width * dpr));
   const ph = Math.max(1, Math.round(rect.height * dpr));
   if (canvas.width !== pw || canvas.height !== ph) {
@@ -83,11 +83,14 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
   const { visible, compact, onClose, subscribeViewport, subscribeData, viewRev } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const markerRef = useRef<HTMLDivElement | null>(null);
+  const lastMarkerLeftRef = useRef<string | null>(null);
   const controlsRef = useRef<HTMLDivElement | null>(null);
   const [stepPct, setStepPct] = useState(readVolumeStep);
   const stepPctRef = useRef(stepPct);
   const dragPointer = useRef<number | null>(null);
   const activeTargetIdsRef = useRef<Set<string>>(new Set());
+  const paintedRangeRef = useRef<{ start: number; end: number } | null>(null);
+  const lastDrawAtRef = useRef(-Infinity);
   const drawRafRef = useRef(0);
   const [readout, setReadout] = useState<LaneReadout | null>(null);
 
@@ -96,12 +99,10 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
     latestRef.current = props;
   });
 
-  const getRange = useCallback((canvas: HTMLCanvasElement) => {
+  const getRange = useCallback((rect: DOMRect, tlRect: ReturnType<TimelineVolumeLaneProps['getTimelineRect']>) => {
     const cur = latestRef.current;
     const { start, end } = cur.getVisibleRange();
     const visibleDuration = Math.max(1, end - start);
-    const rect = canvas.getBoundingClientRect();
-    const tlRect = cur.getTimelineRect();
     return resolveAlignedTimeRange(cur.getCenterTime(), visibleDuration, rect, tlRect);
   }, []);
 
@@ -110,15 +111,18 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
     if (!cur.visible) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const size = syncCanvasSize(canvas);
+    const rect = canvas.getBoundingClientRect();
+    const size = syncCanvasSize(canvas, rect);
     const ctx = size ? canvas.getContext('2d') : null;
     if (!size || !ctx) return;
 
-    const { start, end } = getRange(canvas);
+    const tlRect = cur.getTimelineRect();
+    const range = getRange(rect, tlRect);
+    paintedRangeRef.current = range;
+    const { start, end } = range;
     const marker = markerRef.current;
     if (marker) {
-      const rect = canvas.getBoundingClientRect();
-      const tlRect = cur.getTimelineRect();
+      let left = '';
       if (
         tlRect &&
         tlRect.width > 1 &&
@@ -132,12 +136,12 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
           tlCenterX <= rect.left + rect.width &&
           Math.abs(tlCenterX - (rect.left + rect.width / 2)) >= 0.01
         ) {
-          marker.style.left = `${tlCenterX - rect.left}px`;
-        } else {
-          marker.style.left = '';
+          left = `${tlCenterX - rect.left}px`;
         }
-      } else {
-        marker.style.left = '';
+      }
+      if (lastMarkerLeftRef.current !== left) {
+        marker.style.left = left;
+        lastMarkerLeftRef.current = left;
       }
     }
     const objects = cur.getObjects();
@@ -202,10 +206,18 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
   const scheduleDraw = useCallback(() => {
     if (!latestRef.current.visible) return;
     if (drawRafRef.current) return;
-    drawRafRef.current = requestAnimationFrame(() => {
+    const tick = (timestamp: number) => {
+      const now = timestamp === 0 && lastDrawAtRef.current >= 0 ? performance.now() : timestamp;
       drawRafRef.current = 0;
+      if (!latestRef.current.visible) return;
+      if (dragPointer.current === null && now - lastDrawAtRef.current < minCanvasFrameIntervalMs('volume-lane')) {
+        drawRafRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      lastDrawAtRef.current = now;
       draw();
-    });
+    };
+    drawRafRef.current = requestAnimationFrame(tick);
   }, [draw]);
 
   useEffect(() => {
@@ -217,19 +229,30 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
     if (!visible) return;
     const unsubViewport = subscribeViewport(scheduleDraw);
     const unsubData = subscribeData?.(scheduleDraw);
-    const canvas = canvasRef.current;
-    const ro = canvas && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleDraw) : null;
-    if (canvas && ro) ro.observe(canvas);
     return () => {
       unsubViewport();
       unsubData?.();
+    };
+  }, [visible, subscribeViewport, subscribeData, scheduleDraw]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const canvas = canvasRef.current;
+    const ro = canvas && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleDraw) : null;
+    if (canvas && ro) ro.observe(canvas);
+    const unsubscribe = observeCanvasBudget(scheduleDraw);
+    return () => {
+      lastMarkerLeftRef.current = null;
+      unsubscribe();
+      lastDrawAtRef.current = -Infinity;
+      paintedRangeRef.current = null;
       ro?.disconnect();
       if (drawRafRef.current) {
         cancelAnimationFrame(drawRafRef.current);
         drawRafRef.current = 0;
       }
     };
-  }, [visible, subscribeViewport, subscribeData, scheduleDraw]);
+  }, [visible, scheduleDraw]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -267,7 +290,7 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
     return () => controls.removeEventListener('wheel', onWheel);
   }, [visible]);
 
-  const applyVolumeAtPointer = (clientX: number, clientY: number) => {
+  const applyVolumeAtPointer = (clientX: number, clientY: number, press = false) => {
     const cur = latestRef.current;
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -275,7 +298,7 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
     if (rect.width <= 1 || rect.height <= 1) return;
     const x = clientX - rect.left;
     const y = clientY - rect.top;
-    const { start, end } = getRange(canvas);
+    const { start, end } = press && paintedRangeRef.current ? paintedRangeRef.current : getRange(rect, cur.getTimelineRect());
     const msPerPx = (end - start) / rect.width;
     const tolMs = Math.max(12, Math.abs(msPerPx) * 10);
     const targetTime = xToTime(x, start, end, rect.width);
@@ -311,7 +334,7 @@ export const TimelineVolumeLane: React.FC<TimelineVolumeLaneProps> = (props) => 
     if (!latestRef.current.onDragBegin(e.pointerId)) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     dragPointer.current = e.pointerId;
-    applyVolumeAtPointer(e.clientX, e.clientY);
+    applyVolumeAtPointer(e.clientX, e.clientY, true);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {

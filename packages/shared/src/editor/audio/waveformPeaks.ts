@@ -5,8 +5,6 @@ export interface WaveformPeaks {
   durationMs: number;
 }
 
-const CHUNK_BUCKETS = 4096;
-
 /** 全曲 1ms 桶 min/max（跨声道合并）。尾桶无样本 → 0。 */
 export function computeWaveformPeaksFromChannels(
   channels: readonly Float32Array[],
@@ -17,30 +15,38 @@ export function computeWaveformPeaksFromChannels(
   const bucketCount = Math.max(1, Math.ceil(durationMs));
   const min = new Float32Array(bucketCount);
   const max = new Float32Array(bucketCount);
-  const samplesPerBucket = sampleRate / 1000;
-
-  for (let b0 = 0; b0 < bucketCount; b0 += CHUNK_BUCKETS) {
-    const b1 = Math.min(bucketCount, b0 + CHUNK_BUCKETS);
-    for (let b = b0; b < b1; b++) {
-      const s0 = Math.floor(b * samplesPerBucket);
-      const s1 = Math.max(s0 + 1, Math.floor((b + 1) * samplesPerBucket));
-      let lo = Number.POSITIVE_INFINITY;
-      let hi = Number.NEGATIVE_INFINITY;
-      for (const data of channels) {
-        const end = Math.min(data.length, s1);
-        for (let i = s0; i < end; i++) {
-          const v = data[i];
-          if (v < lo) lo = v;
-          if (v > hi) hi = v;
-        }
-      }
-      if (lo === Number.POSITIVE_INFINITY) {
-        lo = 0;
-        hi = 0;
-      }
-      min[b] = lo;
-      max[b] = hi;
-    }
-  }
+  fillWaveformPeaksRange(channels, sampleRate, 0, bucketCount, 0, min, max);
   return { min, max, durationMs };
+}
+
+export function fillWaveformPeaksRange(
+  channels: readonly Float32Array[],
+  sampleRate: number,
+  startBucket: number,
+  endBucket: number,
+  sampleOffset: number,
+  min: Float32Array,
+  max: Float32Array,
+): void {
+  const samplesPerBucket = sampleRate / 1000;
+  for (let b = startBucket; b < endBucket; b++) {
+    const s0 = Math.floor(b * samplesPerBucket) - sampleOffset;
+    const s1 = Math.max(s0 + 1, Math.floor((b + 1) * samplesPerBucket) - sampleOffset);
+    let lo = Number.POSITIVE_INFINITY;
+    let hi = Number.NEGATIVE_INFINITY;
+    for (const data of channels) {
+      const end = Math.min(data.length, s1);
+      for (let i = s0; i < end; i++) {
+        const v = data[i];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    if (lo === Number.POSITIVE_INFINITY) {
+      lo = 0;
+      hi = 0;
+    }
+    min[b] = lo;
+    max[b] = hi;
+  }
 }

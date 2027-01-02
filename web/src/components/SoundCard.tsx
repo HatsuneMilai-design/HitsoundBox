@@ -20,6 +20,20 @@ interface SoundCardProps {
   favorite?: { targetId: string; libraryName: string | null; onOpen: () => void; onChange: (favorited: boolean) => void };
 }
 
+const MAX_IDLE_AUDIO_CARDS = 6;
+const mountedAudio = new Map<HTMLAudioElement, { key: string; release: () => void }>();
+
+function trimIdleAudio() {
+  if (mountedAudio.size <= MAX_IDLE_AUDIO_CARDS) return;
+  const { playingPath } = useStore.getState();
+  for (const [media, card] of mountedAudio) {
+    if (card.key === playingPath) continue;
+    mountedAudio.delete(media);
+    card.release();
+    if (mountedAudio.size <= MAX_IDLE_AUDIO_CARDS) break;
+  }
+}
+
 function clampMediaVolume(value: number): number {
   if (!Number.isFinite(value)) return 1;
   return Math.max(0, Math.min(1, value));
@@ -37,24 +51,24 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
   const [tagsOverride, setTagsOverride] = useState<{ source: typeof sound.tags; value: string[] } | null>(null);
   const tags = tagsOverride && tagsOverride.source === sound.tags ? tagsOverride.value : (sound.tags ?? []);
   const [tagOpen, setTagOpen] = useState(false);
-  const selectedSound = useStore((s) => s.selectedSound);
   const setSelectedSound = useStore((s) => s.setSelectedSound);
-  const playingPath = useStore((s) => s.playingPath);
   const setPlayingPath = useStore((s) => s.setPlayingPath);
   const requestPlay = useStore((s) => s.requestPlay);
-  const playRequest = useStore((s) => s.playRequest);
-  const volume = useStore((s) => s.volume);
-  const libraries = useStore((s) => s.communityLibraries);
-  const user = useStore((s) => s.user);
   const sourceKey = entryKey(sound);
   // 旧路径别名可能指向同一静态文件；每条收藏仍有独立试听归属，避免两行一起起播。
   const myKey = favorite ? `favorite:${favorite.targetId}` : sourceKey;
-  const isPlaying = playingPath === myKey;
-  const audioActive = audioMounted || isPlaying || playRequest?.path === myKey;
-  const officialLibraryId = libraries.find((l) => l.is_system)?.id ?? null;
+  const selected = useStore((s) => s.selectedSound !== null && entryKey(s.selectedSound) === sourceKey);
+  const isPlaying = useStore((s) => s.playingPath === myKey);
+  const reqTs = useStore((s) => (s.playRequest?.path === myKey ? s.playRequest.ts : undefined));
+  const activeVolume = useStore((s) => (s.playingPath === myKey ? s.volume : -1));
+  const audioActive = audioMounted || isPlaying || reqTs !== undefined;
+  const officialLibraryId = useStore((s) => s.communityLibraries.find((l) => l.is_system)?.id ?? null);
   const libraryId = soundLibraryId(sound, officialLibraryId);
-  const library = libraryId !== null ? libraries.find((l) => l.id === libraryId) : undefined;
-  const canTag = !!user && !!library && (user.id === library.owner_id || user.role !== 'user');
+  const canTag = useStore((s) => {
+    if (!s.user || libraryId === null) return false;
+    const library = s.communityLibraries.find((l) => l.id === libraryId);
+    return !!library && (s.user.id === library.owner_id || s.user.role !== 'user');
+  });
   const favoriteTargetId = favorite?.targetId ?? soundFavoriteTargetId(sound, officialLibraryId);
 
   const applyTags = (next: string[]) => {
@@ -93,7 +107,9 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
       },
     });
     audioRef.current = audio;
+    mountedAudio.set(media, { key: myKey, release: () => setAudioMounted(false) });
     return () => {
+      mountedAudio.delete(media);
       audio.dispose();
       audioRef.current = null;
       media.pause();
@@ -111,20 +127,26 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
   }, [myKey, sourceKey, setPlayingPath, audioActive]);
 
   useEffect(() => {
-    if (playingPath !== myKey) {
+    if (!isPlaying) {
       mediaRef.current?.pause();
       setLoading(false);
       musicDucking.releaseDuck(`sound-card:${myKey}`);
     }
-  }, [playingPath, myKey]);
+    trimIdleAudio();
+  }, [isPlaying, myKey]);
 
-  const reqTs = playRequest?.path === myKey ? playRequest.ts : undefined;
   useEffect(() => {
     if (reqTs === undefined || reqTs === lastReqTs.current) return;
     const media = mediaRef.current;
     const audio = audioRef.current;
     if (!media || !audio) return;
     lastReqTs.current = reqTs;
+    setAudioMounted(true);
+    const card = mountedAudio.get(media);
+    if (card) {
+      mountedAudio.delete(media);
+      mountedAudio.set(media, card);
+    }
     let live = true;
     const duckAbort = new AbortController();
     const current = () => {
@@ -177,8 +199,8 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
   }, [reqTs, myKey, sound.baseUrl, sound.path, setPlayingPath, audioActive]);
 
   useEffect(() => {
-    if (mediaRef.current) mediaRef.current.volume = clampMediaVolume(volume * normGainRef.current);
-  }, [volume]);
+    if (activeVolume >= 0 && mediaRef.current) mediaRef.current.volume = clampMediaVolume(activeVolume * normGainRef.current);
+  }, [activeVolume]);
 
   const togglePlay = (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -195,7 +217,6 @@ export default function SoundCard({ sound, favorite }: SoundCardProps) {
     requestPlay(myKey);
     emitMascotSoundEvent({ name: sound.name, category: sound.category, action: 'audition' });
   };
-  const selected = selectedSound !== null && entryKey(selectedSound) === sourceKey;
 
   return (
     <>

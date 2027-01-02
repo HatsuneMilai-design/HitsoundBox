@@ -6,6 +6,8 @@
 /** 兜底重画间隔（ms）。 */
 export const FRAME_GATE_MAX_IDLE_MS = 500;
 
+export type FrameGateDecision = 'draw' | 'idle' | 'throttled';
+
 export class FrameGate {
   private lastSignature: string | null = null;
   private lastDrawAt = -Infinity;
@@ -17,10 +19,21 @@ export class FrameGate {
 
   /** 这一帧要不要画（要画时同时记下签名与时刻）。now = performance.now()。 */
   shouldDraw(signature: string, now: number): boolean {
-    if (signature === this.lastSignature && now - this.lastDrawAt < this.maxIdleMs) return false;
+    return this.evaluate(signature, now) === 'draw';
+  }
+
+  evaluate(signature: string, now: number, minIntervalMs = 0): FrameGateDecision {
+    if (this.lastSignature !== null) {
+      const elapsed = now - this.lastDrawAt;
+      if (signature === this.lastSignature) {
+        if (elapsed < this.maxIdleMs) return 'idle';
+      } else if (minIntervalMs > 0 && elapsed < minIntervalMs) {
+        return 'throttled';
+      }
+    }
     this.lastSignature = signature;
     this.lastDrawAt = now;
-    return true;
+    return 'draw';
   }
 
   /** 下一帧无条件重画。 */

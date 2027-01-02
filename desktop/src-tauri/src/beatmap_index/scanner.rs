@@ -3,9 +3,14 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+};
 
 use super::db::{self, DbDelta, DbLoadState, StoredRow};
 use super::parser::{
@@ -15,6 +20,53 @@ use super::parser::{
 
 const BATCH_SIZE: usize = 128;
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(750);
+
+#[cfg(windows)]
+struct ScanPriority(i32);
+
+#[cfg(windows)]
+impl ScanPriority {
+    fn lower() -> Option<Self> {
+        unsafe {
+            let thread = GetCurrentThread();
+            let previous = GetThreadPriority(thread);
+            if previous == i32::MAX || previous <= THREAD_PRIORITY_BELOW_NORMAL {
+                return None;
+            }
+            if SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL) == 0 {
+                return None;
+            }
+            Some(Self(previous))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ScanPriority {
+    fn drop(&mut self) {
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), self.0);
+        }
+    }
+}
+
+static SCAN_POOL: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    let builder = rayon::ThreadPoolBuilder::new().num_threads((available / 2).clamp(1, 4));
+    #[cfg(windows)]
+    let builder = builder.start_handler(|_| unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    });
+    builder.build().ok()
+});
+
+fn scan_map<T: Send, R: Send>(items: Vec<T>, process: impl Fn(T) -> R + Send + Sync) -> Vec<R> {
+    if let Some(pool) = SCAN_POOL.as_ref() {
+        pool.install(|| items.into_par_iter().map(process).collect())
+    } else {
+        items.into_iter().map(process).collect()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct StableCacheRecord {
@@ -366,7 +418,7 @@ fn process_batch(
     // Only engage the rayon thread pool when there are dirty files to read/parse/hash.
     // Warm batches stay zero-overhead on the coordinator thread.
     if dirty_count >= 2 {
-        items.into_par_iter().map(process_one).collect()
+        scan_map(items, process_one)
     } else {
         items.into_iter().map(process_one).collect()
     }
@@ -422,6 +474,8 @@ where
     FProgress: FnMut(usize),
     FPreview: FnMut(&[DifficultyRow]),
 {
+    #[cfg(windows)]
+    let _priority = ScanPriority::lower();
     let mut output = ScanOutput {
         rows: Vec::new(),
         skipped: 0,
@@ -623,12 +677,9 @@ where
             let take_n = directories.len().min(PARALLEL_DIR_CHUNK);
             let start = directories.len() - take_n;
             let chunk: Vec<(String, Option<i64>, usize)> = directories.drain(start..).collect();
-            let scanned: Vec<_> = chunk
-                .into_par_iter()
-                .map(|(folder, dir_added_ms, depth)| {
-                    scan_single_dir(&folder, dir_added_ms, depth, &root_prefix, &cancel_flag)
-                })
-                .collect();
+            let scanned = scan_map(chunk, |(folder, dir_added_ms, depth)| {
+                scan_single_dir(&folder, dir_added_ms, depth, &root_prefix, &cancel_flag)
+            });
 
             for result in scanned {
                 let (child_dirs, files) = match result {

@@ -20,6 +20,7 @@
 import type { EditorBeatmap } from '../beatmap/editorBeatmap';
 import type { HitObject, TimingPointRow } from '../beatmap/types';
 import type { EditorClockLike } from '../core/editorClock';
+import { effectiveCanvasDpr, minCanvasFrameIntervalMs } from '../core/renderBudget';
 import { FrameGate } from '../core/frameGate';
 import { formatTime } from '../core/formatTime';
 import type { EditorSelection } from '../core/selection';
@@ -42,7 +43,10 @@ import {
   COLOURS,
   LAYOUT,
   OBJECT_ROW_RADIUS,
-  kiaiIntervals,
+  buildKiaiIntervals,
+  firstMatchingIndex,
+  queryKiaiIntervals,
+  type PreparedKiaiIntervals,
   queryObjectsTouchingWindow,
   waveformBand,
   type WaveformSource,
@@ -50,6 +54,7 @@ import {
 import { pickQuickTarget, QUICK_ADD_TOLERANCE_PX, quickMatchMs, type QuickAddHit } from './quickTiming';
 import { remapTimingMarks, timingMarkRuns, type TimingMarks } from './timingMarks';
 import {
+  buildTimingDragCollisionIndex, type TimingDragCollisionIndex,
   buildGreenLineMoves, collectDraggableTimingLines, collectRedLineSegmentScope, resolveTimingLineDragDelta, type GreenLineMove,
 } from './greenLineDrag';
 import { drawTimelineObjectRow } from './objectRowRender';
@@ -58,6 +63,9 @@ import {
   approachHover,
   hexToRgb,
   layoutTimingMarkers,
+  LEFT_MARGIN_PX,
+  prepareTimingRows,
+  type PreparedTimingRows,
   MARKER,
   markerInk,
   pickTimingMarker,
@@ -190,15 +198,6 @@ function partFocusSignature(focus: PartFocus | null | undefined): string {
   return acc;
 }
 
-function timingMarksSignature(marks: TimingMarks | undefined): string {
-  if (!marks) return '';
-  let acc = `${marks.marked.size}/${marks.pending ?? ''}`;
-  if (marks.marked.size > 0) {
-    for (const k of marks.marked) acc += `,${k}`;
-  }
-  return acc;
-}
-
 interface GreenTimingPreview {
   rows: readonly TimingPointRow[];
   hasRed: boolean;
@@ -215,8 +214,10 @@ type DragState =
       startTime: number; anchorRow: TimingPointRow; movingRows: readonly TimingPointRow[];
       modelRevision: number; lastDelta: number; blocked: boolean; shiftWholeMap?: boolean; fineStep?: boolean;
       movingObjectIds?: readonly string[] | null; movingObjectIdSet?: ReadonlySet<string>;
+      collisionIndex?: TimingDragCollisionIndex; minObjectTime?: number; maxObjectTime?: number;
+      movingObjects?: readonly HitObject[]; refreshObjects?: boolean; lastInput?: string;
       prevRedTime?: number; nextRedTime?: number; initialRowCount?: number }
-  | { mode: 'scrub'; startX: number; startY: number; startLocalY: number; moved: boolean; grabbedTime: number; wasPlaying: boolean }
+  | { mode: 'scrub'; startX: number; startY: number; startedOnObject: boolean; moved: boolean; grabbedTime: number; wasPlaying: boolean }
   /** startTime 固定为按下时的时间（ppy TimelineDragBox），startX/Y 只用于区分点击与拖动；
    *  beforeIds = Ctrl/Cmd 起拖前的选择集，逐帧实时并入，否则实时替换。 */
   | { mode: 'box'; startX: number; startY: number; startTime: number; moved: boolean; additive: boolean; curX: number; beforeIds: readonly string[] | null }
@@ -224,7 +225,7 @@ type DragState =
   | { mode: 'tail'; pointerId: number; startX: number; startY: number; startLocalY: number; startTime: number; moved: boolean; curX: number; objectId: string; startSpan: number; lastSpan: number; wasSoleSelected: boolean }
   | { mode: 'time'; startX: number; startY: number; moved: boolean; curX: number; pointerId: number;
       startTime: number; anchorTime: number; earliestTime: number; originals: readonly HitObject[];
-      hit: PartHit; wasSoleSelected: boolean; modelRevision: number; selectionRevision: number; lastDelta: number };
+      hit: PartHit; wasSoleSelected: boolean; modelRevision: number; selectionRevision: number; lastDelta: number; lastInput?: string };
 
 export class TimelineCanvas {
   private readonly surface: HTMLDivElement;
@@ -253,7 +254,8 @@ export class TimelineCanvas {
   private hoverMarkerKey: string | null = null;
   /** 各标签的悬停 / 打开动画进度（0..1；approachHover 逐帧推进）。 */
   private readonly markerAnim = new Map<string, { hover: number; active: number }>();
-  private lastRenderAt = 0;
+  private lastRenderAt: number | null = null;
+  private paintedViewport: { centerTime: number; visibleDuration: number; viewWidth: number } | null = null;
   /** 指针位置（画布内 CSS px；离开 = null）——细分线快速加线每帧据此重算。 */
   private pointer: { x: number; y: number } | null = null;
   /** 上次上报的细分线命中键（去重）。 */
@@ -270,7 +272,22 @@ export class TimelineCanvas {
   private geometryPreviewObjects: readonly DerivedObject[] | null = null;
   private geometryPreviewMaxDuration = 0;
   private releaseDragCursor: (() => void) | null = null;
-  private redLinesRevision = -1;
+  private lastSkinRevision = 0;
+  private lastMarked?: ReadonlySet<string>;
+  private marksVersion = 0;
+  private timingRevision = -1;
+  private timingRows?: readonly TimingPointRow[];
+  private preparedTimingRows?: PreparedTimingRows;
+  private preparedKiai?: PreparedKiaiIntervals;
+  private cachedValidReds?: TimingPointRow[];
+  private markCache?: {
+    rows: readonly TimingPointRow[];
+    revision: number;
+    marked: ReadonlySet<string>;
+    pending: string | null;
+    pendingRow?: TimingPointRow;
+    layout: ReturnType<typeof timingMarkRuns>;
+  };
   private cachedRedLines: TimingPointRow[] = [];
   private readonly idleStemGradients = new Map<string, CanvasGradient>();
   private readonly hostDocument: Document | null;
@@ -362,7 +379,7 @@ export class TimelineCanvas {
         return this.updateTailDrag(drag, drag.curX);
       }
       if (drag.mode === 'green-timing') {
-        const segmentObjectsChanged = drag.movingObjectIds != null &&
+        const segmentObjectsChanged = drag.shiftWholeMap &&
           (event.type === 'objects-added' || event.type === 'objects-removed' || event.type === 'objects-updated');
         if ((event.type === 'control-points-changed' || segmentObjectsChanged) && !this.rebindGreenDrag(drag)) {
           return this.cancelInputDrag();
@@ -474,13 +491,14 @@ export class TimelineCanvas {
   private resize(): void {
     const parent = this.surface.parentElement;
     if (!parent) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = effectiveCanvasDpr('timeline', window.devicePixelRatio || 1, this.hostDocument);
     this.lastDpr = dpr;
     const w = parent.clientWidth;
     const h = parent.clientHeight;
     this.canvas.width = Math.max(1, Math.round(w * dpr));
     this.canvas.height = Math.max(1, Math.round(h * dpr));
     this.idleStemGradients.clear();
+    this.paintedViewport = null;
     this.viewport.setWidth(w);
     this.gate.invalidate();
   }
@@ -533,7 +551,7 @@ export class TimelineCanvas {
       bodyRadiusPx,
       spinnerBodyHalfHeightPx: this.options.getSkin?.() ? bodyRadiusPx : OBJECT_ROW_RADIUS * 0.62 + 1,
     };
-    const objects = this.derived.objects;
+    const objects = queryObjectsTouchingWindow(this.derived.objects, time, time, this.derived.maxDuration, Math.max(radiusMs, tolMs));
     if (preferred && preferred.size > 0) {
       for (let i = objects.length - 1; i >= 0; i--) {
         if (!preferred.has(objects[i].object.id)) continue;
@@ -548,10 +566,34 @@ export class TimelineCanvas {
     return null;
   }
 
+  private getRedLines(): TimingPointRow[] {
+    const rows = this.beatmap.controlPoints.rows;
+    if (this.timingRevision !== this.derived.revision || this.timingRows !== rows) {
+      this.timingRows = rows;
+      this.timingRevision = this.derived.revision;
+      this.cachedRedLines = rows.filter(row => row.uninherited);
+      this.cachedValidReds = undefined;
+      this.preparedTimingRows = undefined;
+      this.preparedKiai = undefined;
+    }
+    return this.cachedRedLines;
+  }
+
   private validRedLines(): TimingPointRow[] {
-    return this.beatmap.controlPoints.rows.filter(row => row.uninherited &&
+    const reds = this.getRedLines();
+    return this.cachedValidReds ??= reds.filter(row =>
       Number.isFinite(row.time) && Number.isFinite(row.beatLength) && row.beatLength > 0)
       .sort((a, b) => a.time - b.time);
+  }
+
+  private getPreparedKiai(): PreparedKiaiIntervals {
+    this.getRedLines();
+    return this.preparedKiai ??= buildKiaiIntervals(this.beatmap.controlPoints.rows);
+  }
+
+  private getPreparedTimingRows(): PreparedTimingRows {
+    this.getRedLines();
+    return this.preparedTimingRows ??= prepareTimingRows(this.beatmap.controlPoints.rows);
   }
 
   private nextRedLineTimeAfter(start: number, reds: readonly TimingPointRow[]): number {
@@ -570,11 +612,23 @@ export class TimelineCanvas {
     return endTime <= next + tolerance && object.spanCount <= upper ? { next, upper } : null;
   }
 
-  private pointerTarget(x: number, y: number, additive: boolean, shift: boolean, press = false) {
+  private paintedTimeOffset(): number {
+    const painted = this.paintedViewport;
+    const { centerTime, visibleDuration, viewWidth } = this.viewport;
+    if (!this.clock.isPlaying || !painted || painted.visibleDuration !== visibleDuration || painted.viewWidth !== viewWidth) return 0;
+    return painted.centerTime - centerTime;
+  }
+
+  private pressTime(x: number): number {
+    return this.viewport.xToTime(x) + this.paintedTimeOffset();
+  }
+
+  private pointerTarget(x: number, y: number, additive: boolean, shift: boolean, pressTime?: number) {
     const inRow = y >= Math.max(LAYOUT.controlRowHeight, this.canvas.clientHeight - LAYOUT.objectRowHeight);
     // Selection works across the timeline. Only the object row owns geometry drags.
     const editing = inRow && !additive && !!this.options.isObjectEditing?.();
-    const hit = press || editing ? this.pickObjectPart(this.viewport.xToTime(x), y, additive ? undefined : this.selection.ids) : null;
+    const hit = pressTime !== undefined || editing
+      ? this.pickObjectPart(pressTime ?? this.viewport.xToTime(x), y, additive ? undefined : this.selection.ids) : null;
     const rangeSelect = shift && !additive && !!hit;
     const editable = editing && !shift && !!hit;
     const tailItem = editable && hit?.part.kind === 'tail' && this.options.onSliderTailAdjust
@@ -599,7 +653,7 @@ export class TimelineCanvas {
       if (!this.options.isQuickHitsoundEnabled?.()) {
         const y = this.localY(e);
         if (y >= Math.max(LAYOUT.controlRowHeight, this.canvas.getBoundingClientRect().height - LAYOUT.objectRowHeight)) {
-          const hit = this.pickObjectPart(this.viewport.xToTime(this.localX(e)), y);
+          const hit = this.pickObjectPart(this.pressTime(this.localX(e)), y);
           if (hit) this.options.onDeleteObject?.(hit.objectId);
         }
         return;
@@ -611,7 +665,7 @@ export class TimelineCanvas {
         // 合成事件的 pointerId 可能不支持 capture
       }
       const x = this.localX(e);
-      this.drag = { mode: 'quick', startX: x, startY: e.clientY, startLocalY: this.localY(e), startTime: this.viewport.xToTime(x), moved: false, curX: x };
+      this.drag = { mode: 'quick', startX: x, startY: e.clientY, startLocalY: this.localY(e), startTime: this.pressTime(x), moved: false, curX: x };
       return;
     }
     if (e.button !== 0) return;
@@ -642,7 +696,7 @@ export class TimelineCanvas {
           : null;
         this.drag = {
           mode: 'green-timing', startX: x, startY: e.clientY, moved: false, curX: x, pointerId: e.pointerId,
-          startTime: this.viewport.xToTime(x), anchorRow: marker.row,
+          startTime: this.pressTime(x), anchorRow: marker.row,
           modelRevision: this.derived.revision, lastDelta: 0, blocked: false,
           ...(segment ? {
             movingRows: segment.movingRows, movingObjectIds: segment.movingObjectIds,
@@ -650,6 +704,7 @@ export class TimelineCanvas {
             initialRowCount: rows.length, shiftWholeMap: true, fineStep: e.ctrlKey || e.metaKey,
           } : { movingRows: collectDraggableTimingLines(marker.row, rows, this.options.getTimingMarks?.()) }),
         };
+        this.prepareGreenDrag(this.drag);
         return;
       }
       this.options.onTimingClick?.({ row: marker.row, anchor: this.timingAnchor(marker.row.time) });
@@ -662,10 +717,11 @@ export class TimelineCanvas {
     } catch {
       // 合成事件的 pointerId 可能不支持 capture；不影响后续监听。
     }
-    const time = this.viewport.xToTime(x);
+    const time = this.pressTime(x);
     const additive = e.ctrlKey || e.metaKey;
-    const { hit, tail, tailItem, canMoveTime, rangeSelect, scrub } = this.pointerTarget(x, y, additive, e.shiftKey, true);
+    const { hit, tail, tailItem, canMoveTime, rangeSelect, scrub } = this.pointerTarget(x, y, additive, e.shiftKey, time);
     if (scrub) {
+      this.paintedViewport = null;
       this.options.onUserScrub?.();
       const wasPlaying = this.clock.isPlaying;
       this.clock.pause();
@@ -674,7 +730,7 @@ export class TimelineCanvas {
         mode: 'scrub',
         startX: x,
         startY: e.clientY,
-        startLocalY: y,
+        startedOnObject: !!hit,
         moved: false,
         grabbedTime: this.viewport.xToTime(x),
         wasPlaying,
@@ -790,7 +846,7 @@ export class TimelineCanvas {
   private timingAnchor(time: number): TimingAnchor {
     const rect = this.canvas.getBoundingClientRect();
     return {
-      x: rect.left + this.viewport.timeToX(time),
+      x: rect.left + this.viewport.timeToX(time - this.paintedTimeOffset()),
       top: rect.top + LAYOUT.controlRowHeight,
       minX: rect.left,
       maxX: rect.right,
@@ -986,6 +1042,21 @@ export class TimelineCanvas {
   }
 
   // Even identical lines at one timestamp have independent live identities.
+  private prepareGreenDrag(drag: Extract<DragState, { mode: 'green-timing' }>): void {
+    drag.lastInput = undefined;
+    drag.collisionIndex = buildTimingDragCollisionIndex(drag.movingRows, this.beatmap.controlPoints.rows);
+    if (!drag.shiftWholeMap) return;
+    const objects = this.beatmap.data.hitObjects;
+    const ids = drag.movingObjectIds == null ? null : (drag.movingObjectIdSet ??= new Set(drag.movingObjectIds));
+    drag.movingObjects = ids ? objects.filter(object => ids.has(object.id)) : objects;
+    drag.minObjectTime = Infinity;
+    drag.maxObjectTime = -Infinity;
+    for (const object of drag.movingObjects) {
+      drag.minObjectTime = Math.min(drag.minObjectTime, object.time);
+      drag.maxObjectTime = Math.max(drag.maxObjectTime, object.time);
+    }
+  }
+
   private rebindGreenDrag(drag: Extract<DragState, { mode: 'green-timing' }>): boolean {
     const rows = this.beatmap.controlPoints.rows;
     if (drag.initialRowCount !== undefined && rows.length !== drag.initialRowCount) return false;
@@ -1008,17 +1079,20 @@ export class TimelineCanvas {
       const ids = drag.movingObjectIdSet ??= new Set(drag.movingObjectIds);
       if (scope.movingObjectIds?.length !== ids.size || scope.movingObjectIds.some(id => !ids.has(id))) return false;
     }
-    if (drag.lastDelta !== 0 && moving.length < rows.length) {
+    drag.anchorRow = anchor;
+    drag.movingRows = moving;
+    this.prepareGreenDrag(drag);
+    drag.refreshObjects = drag.shiftWholeMap && drag.lastDelta !== 0;
+    if (drag.lastDelta !== 0) {
       // 把上次位移当作一个完整步长，原样复查落点，避免重新吸附或回退到已被占用的位置。
       const { blocked, delta } = resolveTimingLineDragDelta({
-        anchorRow: anchor, movingRows: moving, allRows: rows,
+        anchorRow: anchor, movingRows: moving, allRows: rows, collisionIndex: drag.collisionIndex,
+        minObjectTime: drag.minObjectTime, maxObjectTime: drag.maxObjectTime,
         pointerDeltaMs: drag.lastDelta, stepMs: Math.abs(drag.lastDelta), lastValidDelta: 0,
         redLines: [], divisor: this.divisor, prevRedTime: drag.prevRedTime, nextRedTime: drag.nextRedTime,
       });
       if (blocked || delta !== drag.lastDelta) return false;
     }
-    drag.anchorRow = anchor;
-    drag.movingRows = moving;
     return true;
   }
 
@@ -1029,33 +1103,33 @@ export class TimelineCanvas {
       (!movesObjects || !!this.options.isObjectEditing?.()) && this.derived.revision === drag.modelRevision;
   }
 
+  private dragInputChanged(drag: Extract<DragState, { mode: 'time' | 'green-timing' }>): boolean {
+    const { centerTime, visibleDuration, viewWidth } = this.viewport;
+    const key = [drag.curX, centerTime, visibleDuration, viewWidth, drag.mode === 'green-timing' && drag.fineStep,
+      this.divisor, this.derived.revision].join('|');
+    if (key === drag.lastInput) return false;
+    drag.lastInput = key;
+    return true;
+  }
+
   private updateGreenTimingDrag(drag: Extract<DragState, { mode: 'green-timing' }>): void {
+    if (!this.dragInputChanged(drag)) return;
     const allRows = this.beatmap.controlPoints.rows;
-    let objects = drag.shiftWholeMap ? this.beatmap.data.hitObjects : null;
-    if (objects && drag.movingObjectIds != null) {
-      const ids = drag.movingObjectIdSet ??= new Set(drag.movingObjectIds);
-      objects = objects.filter(object => ids.has(object.id));
-    }
-    let minObjectTime = Infinity, maxObjectTime = -Infinity;
-    if (objects) {
-      for (const object of objects) {
-        minObjectTime = Math.min(minObjectTime, object.time);
-        maxObjectTime = Math.max(maxObjectTime, object.time);
-      }
-    }
+    const { movingObjects: objects, minObjectTime, maxObjectTime, collisionIndex } = drag;
     const prevDelta = drag.lastDelta;
     const { delta, blocked } = resolveTimingLineDragDelta({
       anchorRow: drag.anchorRow, movingRows: drag.movingRows, allRows,
       pointerDeltaMs: this.viewport.xToTime(drag.curX) - drag.startTime,
-      redLines: allRows.filter(row => row.uninherited), divisor: this.divisor, lastValidDelta: drag.lastDelta,
+      redLines: this.getRedLines(), divisor: this.divisor, lastValidDelta: drag.lastDelta, collisionIndex,
       ...(objects?.length ? { minObjectTime, maxObjectTime } : {}),
       prevRedTime: drag.prevRedTime, nextRedTime: drag.nextRedTime,
       ...(drag.fineStep ? { stepMs: 1 } : {}),
     });
     drag.lastDelta = delta;
     drag.blocked = blocked;
-    if (objects?.length && delta !== prevDelta) {
-      this.options.onGeometryPreview?.(delta === 0 && drag.movingObjectIds == null
+    if (objects && (drag.refreshObjects || (objects.length && delta !== prevDelta))) {
+      drag.refreshObjects = false;
+      this.options.onGeometryPreview?.(!objects.length || (delta === 0 && drag.movingObjectIds == null)
         ? null
         : { objects: previewObjectTimes(objects, delta), timeShiftDelta: delta });
     }
@@ -1067,8 +1141,9 @@ export class TimelineCanvas {
   }
 
   private updateTimeDrag(drag: Extract<DragState, { mode: 'time' }>): void {
+    if (!this.dragInputChanged(drag)) return;
     const delta = objectTimeDragDelta(drag.anchorTime, drag.earliestTime,
-      this.viewport.xToTime(drag.curX) - drag.startTime, this.beatmap.controlPoints.rows.filter(row => row.uninherited), this.divisor);
+      this.viewport.xToTime(drag.curX) - drag.startTime, this.getRedLines(), this.divisor);
     if (delta === drag.lastDelta) return;
     drag.lastDelta = delta;
     this.options.onGeometryPreview?.(delta === 0 ? null : { objects: previewObjectTimes(drag.originals, delta) });
@@ -1134,7 +1209,7 @@ export class TimelineCanvas {
       this.options.onEmptyClick?.();
     }
     if (drag.mode === 'scrub') {
-      if (!this.pickObjectPart(drag.grabbedTime, drag.startLocalY)) this.options.onEmptyClick?.();
+      if (!drag.startedOnObject) this.options.onEmptyClick?.();
       if (drag.wasPlaying) this.clock.play();
     }
   }
@@ -1199,7 +1274,7 @@ export class TimelineCanvas {
     ) {
       const tolMs = QUICK_ADD_TOLERANCE_PX / this.viewport.pxPerMs;
       const t = this.viewport.xToTime(p.x);
-      const reds = this.beatmap.controlPoints.rows.filter((r) => r.uninherited);
+      const reds = this.getRedLines();
       const ticks = generateGridTicks(t - tolMs, t + tolMs, reds, this.divisor);
       // 红绿线（上一帧的标签布局）优先：靠近哪条就对着它出「−」；否则吸附细分线出「+」。
       const target = pickQuickTarget(p.x, this.markers, ticks, (tt) => this.viewport.timeToX(tt), QUICK_ADD_TOLERANCE_PX);
@@ -1244,7 +1319,7 @@ export class TimelineCanvas {
     if (this.hostDocument?.hidden) return;
     if (!this.drag && this.options.isActive?.() === false) return;
     const now = performance.now();
-    let didDraw = false;
+    let activeFrame = false;
 
     // 同 ppy Timeline：拖动时内容决定时间；其他时候内容跟随时钟，标记始终不动。
     if (this.drag?.mode === 'scrub') {
@@ -1270,12 +1345,13 @@ export class TimelineCanvas {
 
     try {
       this.updatePlacementPreview();
-      if (this.gate.shouldDraw(this.frameSignature(frameTime), now)) {
-        didDraw = true;
+      const decision = this.gate.evaluate(this.frameSignature(frameTime), now, this.drag ? 0 : minCanvasFrameIntervalMs('timeline', this.hostDocument));
+      activeFrame = decision !== 'idle';
+      if (decision === 'draw') {
         this.render();
       } else {
         // 跳过的帧：动画计时跟上（下次悬停从当下开始，不一次跳 100ms）；打开中的浮窗照常跟线（布局可能挪动）。
-        this.lastRenderAt = now;
+        if (decision === 'idle') this.lastRenderAt = now;
         const active = this.options.getActiveTiming?.() ?? null;
         if (active) this.options.onActiveTimingAnchor?.(this.timingAnchor(active.time));
       }
@@ -1291,7 +1367,7 @@ export class TimelineCanvas {
       const activeKey = activeTiming ? activeTiming.id ?? timingMarkerKey(activeTiming) : null;
       const liveOverlay = this.options.getLiveOverlay?.() ?? null;
       const busy =
-        didDraw ||
+        activeFrame ||
         this.clock.isPlaying ||
         this.clock.seekAnimating ||
         Boolean(this.drag) ||
@@ -1330,6 +1406,15 @@ export class TimelineCanvas {
     const active = o.getActiveTiming?.() ?? null;
     const activeKey = active ? active.id ?? timingMarkerKey(active) : null;
     const marks = o.getTimingMarks?.();
+    if (this.lastMarked !== marks?.marked) {
+      this.lastMarked = marks?.marked;
+      this.marksVersion++;
+    }
+    const skinRevision = o.getSkin?.()?.revision ?? 0;
+    if (skinRevision !== this.lastSkinRevision) {
+      this.lastSkinRevision = skinRevision;
+      this.gate.invalidate();
+    }
     const drag = this.drag;
     const liveOverlay = o.getLiveOverlay?.() ?? null;
     const liveActive = Boolean(liveOverlay?.active);
@@ -1337,7 +1422,7 @@ export class TimelineCanvas {
     return [
       this.canvas.width,
       this.canvas.height,
-      window.devicePixelRatio || 1,
+      effectiveCanvasDpr('timeline', window.devicePixelRatio || 1, this.hostDocument),
       this.viewport.centerTime,
       this.viewport.visibleDuration,
       frameTime,
@@ -1350,20 +1435,20 @@ export class TimelineCanvas {
       rangeHighlightsSignature(o.getRangeHighlights?.()),
       partFocusSignature(o.getPartFocus?.() ?? null),
       o.getNumberFont?.() ? 1 : 0,
-      o.getSkin?.()?.revision ?? 0,
+      skinRevision,
       this.hoverMarkerKey,
       activeKey,
       this.markerAnimSettled(activeKey) ? 'settled' : performance.now(),
       drag ? `${drag.mode},${drag.moved},${drag.mode === 'scrub' ? '' : drag.curX},${'startTime' in drag ? drag.startTime : ''},${drag.mode === 'time' ? drag.lastDelta : ''}` : '',
       drag?.mode === 'green-timing' ? `${drag.lastDelta},${drag.blocked},${!!drag.fineStep}` : '',
-      timingMarksSignature(marks),
+      this.marksVersion, marks?.pending,
       this.placementPreview ? `${this.placementPreview.startTime},${this.placementPreview.endTime},${this.placementPreview.valid}` : '',
       liveActive ? (liveAnimating ? `live:${performance.now()}` : `live:${liveOverlay!.version}`) : '',
     ].join('|');
   }
 
   private render(): void {
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = effectiveCanvasDpr('timeline', window.devicePixelRatio || 1, this.hostDocument);
     if (dpr !== this.lastDpr) this.resize();
     const ctx = this.canvas.getContext('2d');
     if (!ctx) return;
@@ -1376,6 +1461,8 @@ export class TimelineCanvas {
     ctx.fillRect(0, 0, w, h);
 
     const viewport = this.viewport;
+    const { centerTime, visibleDuration, viewWidth } = viewport;
+    this.paintedViewport = { centerTime, visibleDuration, viewWidth };
     const t0 = viewport.visibleStart;
     const t1 = viewport.visibleEnd;
     const toX = (t: number) => viewport.timeToX(t);
@@ -1432,7 +1519,7 @@ export class TimelineCanvas {
       ctx.fillStyle = COLOURS.breakBand;
       ctx.fillRect(toX(b.start), 0, toX(b.end) - toX(b.start), h);
     }
-    for (const k of kiaiIntervals(this.beatmap.controlPoints.rows, t0, t1)) {
+    for (const k of queryKiaiIntervals(this.getPreparedKiai(), t0, t1)) {
       ctx.fillStyle = COLOURS.kiaiBand;
       ctx.fillRect(toX(k.start), 0, toX(k.end) - toX(k.start), h);
     }
@@ -1449,14 +1536,10 @@ export class TimelineCanvas {
     preview: GreenTimingPreview | null,
   ): void {
     // osu! stable 风格底部对齐阶梯（grid.tickStyle：大白线全高，小白线/红蓝线从底边向上逐级缩短）。
-    if (this.redLinesRevision !== this.derived.revision) {
-      this.redLinesRevision = this.derived.revision;
-      this.cachedRedLines = this.beatmap.controlPoints.rows.filter((r) => r.uninherited);
-    }
     // 预览红线可能跨过其他红线。吸附仍以原网格为准，临时排序不写回缓存。
     const previewReds = preview?.hasRed
       ? preview.rows.filter(row => row.uninherited).sort((a, b) => a.time - b.time)
-      : this.cachedRedLines;
+      : this.getRedLines();
     const ticks = generateGridTicks(t0, t1, previewReds, this.divisor);
     const gridH = Math.max(0, h - controlH);
     const y1 = h;
@@ -1583,13 +1666,19 @@ export class TimelineCanvas {
       toX,
       viewW: w,
       measure: (text) => this.measureMarkerText(ctx, text),
+      ...(!timingPreviewRows ? {
+        prepared: this.getPreparedTimingRows(),
+        visibleStartMs: this.viewport.xToTime(0),
+        visibleEndMs: this.viewport.xToTime(w),
+        leftMarginMs: LEFT_MARGIN_PX / this.viewport.pxPerMs,
+      } : {}),
     });
     if (!preview) {
       this.markers = timingPreviewRows ? [] : markers;
     }
 
     const now = performance.now();
-    const dt = this.lastRenderAt ? Math.min(100, now - this.lastRenderAt) : 0;
+    const dt = this.lastRenderAt !== null ? Math.min(100, now - this.lastRenderAt) : 0;
     this.lastRenderAt = now;
     const active = this.options.getActiveTiming?.() ?? null;
     this.stepMarkerAnim(dt, active ? active.id ?? timingMarkerKey(active) : null);
@@ -1728,7 +1817,7 @@ export class TimelineCanvas {
     t1: number,
     objectRowTop: number,
     toX: (t: number) => number,
-    canvasHeight = this.canvas.height / (window.devicePixelRatio || 1),
+    canvasHeight = this.canvas.height / (effectiveCanvasDpr('timeline', window.devicePixelRatio || 1, this.hostDocument)),
   ): void {
     const laneCy = (objectRowTop + canvasHeight) / 2;
     // 物件样式/选中复刻 Playfield（objectRowRender 纯函数；2026-10-07 用户定）。
@@ -1791,21 +1880,32 @@ export class TimelineCanvas {
     if (!marks || marks.marked.size === 0) return;
     if (preview?.keyMap.size) marks = remapTimingMarks(marks, preview.keyMap);
     const rows = preview?.rows ?? this.beatmap.controlPoints.rows;
-    const { runs, points } = timingMarkRuns(rows, marks.marked);
+    let cache = this.markCache;
+    const { marked, pending: pendingKey } = marks;
+    if (preview || !cache || cache.rows !== rows || cache.revision !== this.derived.revision ||
+        cache.marked !== marked || cache.pending !== pendingKey) {
+      cache = {
+        rows, revision: this.derived.revision, marked, pending: pendingKey, layout: timingMarkRuns(rows, marked),
+        pendingRow: pendingKey && marked.has(pendingKey)
+          ? rows.find(r => !r.uninherited && timingMarkerKey(r) === pendingKey) : undefined,
+      };
+      if (!preview) this.markCache = cache;
+    }
+    const { layout: { runs, points }, pendingRow: pending } = cache;
     if (points.length === 0) return;
     const { barH, pegH, pegW, pendingH, pendingW } = LAYOUT.timingMark;
     ctx.fillStyle = COLOURS.timingMark;
-    for (const r of runs) {
-      if (r.end < t0 || r.start > t1) continue;
+    for (let i = firstMatchingIndex(runs, r => r.end >= t0); i < runs.length; i++) {
+      const r = runs[i];
+      if (r.start > t1) break;
       const x0 = Math.round(toX(r.start));
       ctx.fillRect(x0, h - barH, Math.round(toX(r.end)) - x0, barH);
     }
-    for (const t of points) {
-      if (t < t0 || t > t1) continue;
+    for (let i = firstMatchingIndex(points, t => t >= t0); i < points.length; i++) {
+      const t = points[i];
+      if (t > t1) break;
       ctx.fillRect(Math.round(toX(t)) - pegW / 2, h - pegH, pegW, pegH);
     }
-    const pendingKey = marks.pending !== null && marks.marked.has(marks.pending) ? marks.pending : null;
-    const pending = pendingKey ? rows.find((r) => !r.uninherited && timingMarkerKey(r) === pendingKey) : undefined;
     if (pending && pending.time >= t0 && pending.time <= t1) {
       ctx.fillRect(Math.round(toX(pending.time)) - pendingW / 2, h - pendingH, pendingW, pendingH);
     }

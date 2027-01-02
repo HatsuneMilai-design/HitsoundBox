@@ -364,12 +364,24 @@ export function MascotWidgetCore({
   }, [dragging]);
 
   useEffect(() => {
-    const checkModal = () => setModalOpen(Boolean(document.querySelector(MODAL_SELECTOR)));
+    let queued = false;
+    let stopped = false;
+    const checkModal = () => {
+      if (queued || stopped) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (!stopped) setModalOpen(settings.enabled && Boolean(document.querySelector(MODAL_SELECTOR)));
+      });
+    };
     checkModal();
-    const observer = new MutationObserver(checkModal);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-editor-modal', 'data-slot'] });
-    return () => observer.disconnect();
-  }, []);
+    const observer = settings.enabled ? new MutationObserver(checkModal) : null;
+    observer?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-editor-modal', 'data-slot'] });
+    return () => {
+      stopped = true;
+      observer?.disconnect();
+    };
+  }, [settings.enabled]);
 
   const lastBeatmapKeyRef = useRef(editorState.beatmapKey);
   useEffect(() => {

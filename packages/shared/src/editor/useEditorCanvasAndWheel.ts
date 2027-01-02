@@ -77,6 +77,7 @@ export interface UseEditorCanvasAndWheelParams {
   timelineHostRef: MutableRefObject<HTMLDivElement | null>;
   overviewHostRef: MutableRefObject<HTMLDivElement | null>;
   playfieldCanvasRef: MutableRefObject<PlayfieldCanvas | null>;
+  playfieldOccludedRef?: MutableRefObject<boolean>;
   timelineCanvasRef: MutableRefObject<TimelineCanvas | null>;
   overviewCanvasRef: MutableRefObject<OverviewCanvas | null>;
   playfieldInteractionRef: MutableRefObject<PlayfieldInteraction | null>;
@@ -150,6 +151,7 @@ export function useEditorCanvasAndWheel({
   timelineHostRef,
   overviewHostRef,
   playfieldCanvasRef,
+  playfieldOccludedRef,
   timelineCanvasRef,
   overviewCanvasRef,
   playfieldInteractionRef,
@@ -247,6 +249,7 @@ export function useEditorCanvasAndWheel({
       },
       {
         selection,
+        isVisuallyOccluded: () => playfieldOccludedRef?.current === true,
         ghostProvider: () => placement.getGhost(),
         getEditMode: () => placement.editMode,
         getPositionGrid: () => positionGridRef.current,

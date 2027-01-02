@@ -14,6 +14,7 @@ export class CustomSkinRenderer {
   private readonly ballFrames: readonly string[];
   private readonly tinted = new Map<string, HTMLCanvasElement>();
   private readonly tintSizes = new WeakMap<HTMLCanvasElement, number>();
+  private readonly lostCanvases = new WeakSet<HTMLCanvasElement>();
   private tintPixels = 0;
   private sliderSpecNeedsConversion: boolean | null = null;
 
@@ -24,6 +25,11 @@ export class CustomSkinRenderer {
     const frames: string[] = [];
     for (let i = 0; this.images[`sliderb${i}`]; i++) frames.push(`sliderb${i}`);
     this.ballFrames = frames.length ? frames : this.images['sliderb-0'] ? ['sliderb-0'] : this.images.sliderb ? ['sliderb'] : [];
+  }
+
+  prewarm(): void {
+    const spec = this.images['sliderb-spec'];
+    if (spec && typeof document !== 'undefined') this.prepareAdditiveSpec(spec);
   }
 
   has(key: string): boolean { return !!this.images[key.toLowerCase()]; }
@@ -46,7 +52,8 @@ export class CustomSkinRenderer {
   private cachedTint(cacheKey: string): HTMLCanvasElement | undefined {
     const cached = this.tinted.get(cacheKey);
     if (!cached) return;
-    if (!cached.width || !cached.height || cached.getContext('2d')?.isContextLost?.()) {
+    if (!cached.width || !cached.height || this.lostCanvases.has(cached) ||
+        (typeof cached.addEventListener !== 'function' && cached.getContext('2d')?.isContextLost?.())) {
       this.evictTint(cacheKey, cached);
       return;
     }
@@ -66,7 +73,10 @@ export class CustomSkinRenderer {
     this.tintSizes.set(canvas, pixels);
     this.tintPixels += pixels;
     if (typeof canvas.addEventListener === 'function') {
-      canvas.addEventListener('contextlost', () => this.evictTint(cacheKey, canvas), { once: true });
+      canvas.addEventListener('contextlost', () => {
+        this.lostCanvases.add(canvas);
+        this.evictTint(cacheKey, canvas);
+      }, { once: true });
     }
   }
 
@@ -151,7 +161,7 @@ export class CustomSkinRenderer {
     canvas.width = Math.max(1, Math.floor(width * reduction));
     canvas.height = Math.max(1, Math.floor(height * reduction));
     const pixels = canvas.width * canvas.height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true }) ?? canvas.getContext('2d');
+    const ctx = canvas.getContext('2d');
     if (!ctx) return image;
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     // Multiply RGB, then restore the original alpha. Transparent skin artwork stays transparent.

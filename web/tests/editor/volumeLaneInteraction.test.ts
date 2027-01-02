@@ -374,6 +374,9 @@ it('renders a fixed-center DOM playhead overlay aligned to the main timeline cen
   };
   const rafQueue: FrameRequestCallback[] = [];
   let canvasWidth = 200;
+  const disconnect = vi.fn();
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect = disconnect; });
+  const getTimelineRect = vi.fn(() => ({ left: 0, width: 200 }));
   const viewportListeners = new Set<() => void>();
   const origRaf = globalThis.requestAnimationFrame;
   const origCaf = globalThis.cancelAnimationFrame;
@@ -398,7 +401,7 @@ it('renders a fixed-center DOM playhead overlay aligned to the main timeline cen
     onClose: vi.fn(),
     getVisibleRange: () => ({ start: 0, end: 1000 }),
     getCenterTime: () => 500,
-    getTimelineRect: () => ({ left: 0, width: 200 }),
+    getTimelineRect,
     getCurrentTime,
     subscribeViewport: (fn: () => void) => {
       viewportListeners.add(fn);
@@ -431,6 +434,12 @@ it('renders a fixed-center DOM playhead overlay aligned to the main timeline cen
     // Equal widths (200 vs 200): falls back to CSS left-1/2.
     expect(rafQueue.length).toBeGreaterThan(0);
     while (rafQueue.length > 0) rafQueue.shift()!(0);
+    expect(dom.window.HTMLCanvasElement.prototype.getBoundingClientRect).toHaveBeenCalledOnce();
+    expect(getTimelineRect).toHaveBeenCalledOnce();
+    flushSync(() => root.render(createElement(TimelineVolumeLane, {
+      ...props, subscribeViewport: fn => props.subscribeViewport(fn), subscribeData: () => () => {},
+    })));
+    expect(disconnect).not.toHaveBeenCalled();
     expect(marker.style.left).toBe('');
     expect(ctx.stroke).toHaveBeenCalledTimes(4); // 3 guide lines + 1 volume stem.
     expect(arcX[0]).toBe(100);
@@ -450,6 +459,7 @@ it('renders a fixed-center DOM playhead overlay aligned to the main timeline cen
     expect(getCurrentTime).not.toHaveBeenCalled();
   } finally {
     root.unmount();
+    vi.stubGlobal('ResizeObserver', undefined);
     globalThis.requestAnimationFrame = origRaf;
     globalThis.cancelAnimationFrame = origCaf;
     dom.window.HTMLCanvasElement.prototype.getContext = origGetContext;

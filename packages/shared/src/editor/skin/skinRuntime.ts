@@ -111,8 +111,10 @@ export async function prepareSkinRuntime(skin: ImportedSkin): Promise<{ skin: Im
     }
     if (!Object.keys(files).length) throw new Error('皮肤中没有可以正常读取的物件图片、数字或游戏音效');
     let disposed = false;
+    const renderer = new CustomSkinRenderer(images, skin.config, densities);
+    renderer.prewarm();
     const runtime: CustomSkinRuntime = {
-      renderer: new CustomSkinRenderer(images, skin.config, densities),
+      renderer,
       sampleUrl: (bank, name) => disposed ? null : samples.get(`${bank}-${name}`.toLowerCase()) ?? samples.get(name.toLowerCase()) ?? null,
       decoded,
       dispose() {

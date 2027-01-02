@@ -106,6 +106,35 @@ export function kiaiIntervals(rows: readonly TimingPointRow[], t0: number, t1: n
   return out;
 }
 
+export interface PreparedKiaiIntervals {
+  readonly intervals: readonly KiaiInterval[];
+}
+
+export function buildKiaiIntervals(rows: readonly TimingPointRow[]): PreparedKiaiIntervals {
+  return { intervals: kiaiIntervals(rows, -Infinity, Number.POSITIVE_INFINITY) };
+}
+
+export function firstMatchingIndex<T>(items: readonly T[], matches: (item: T) => boolean): number {
+  let lo = 0, hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (matches(items[mid])) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
+export function queryKiaiIntervals({ intervals }: PreparedKiaiIntervals, t0: number, t1: number): KiaiInterval[] {
+  const result: KiaiInterval[] = [];
+  const lo = firstMatchingIndex(intervals, interval => interval.end > t0);
+  for (let i = lo; i < intervals.length; i++) {
+    const { start, end } = intervals[i];
+    if (start > t0 && start >= t1) break;
+    result.push({ start: Math.max(start, t0), end: Math.min(end, t1) });
+  }
+  return result;
+}
+
 export interface TimelineObjectLike {
   time: number;
   endTime: number;

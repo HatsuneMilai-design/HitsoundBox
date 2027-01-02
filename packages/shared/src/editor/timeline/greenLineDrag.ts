@@ -1,6 +1,7 @@
 import { DEFAULT_BEAT_LENGTH, DEFAULT_METER } from '../beatmap/controlPoints';
 import type { HitObject, TimingPointRow } from '../beatmap/types';
 import { activeRedLineIndex, type GridRedLine } from './grid';
+import { firstMatchingIndex } from './lanes';
 import { timingMarkerKey } from './timingMarkers';
 import type { TimingMarks } from './timingMarks';
 
@@ -59,6 +60,34 @@ export function collectDraggableGreenLines(
   return moving;
 }
 
+export interface TimingDragCollisionIndex {
+  readonly staticRedTimes: readonly number[];
+  readonly staticGreenTimes: readonly number[];
+}
+
+export function buildTimingDragCollisionIndex(
+  movingRows: readonly TimingPointRow[], allRows: readonly TimingPointRow[],
+): TimingDragCollisionIndex {
+  const moving = new Set(movingRows.map(row => row.id ?? row));
+  const staticRedTimes: number[] = [], staticGreenTimes: number[] = [];
+  for (const row of allRows) {
+    if (moving.has(row.id ?? row) || !Number.isFinite(row.time)) continue;
+    (row.uninherited ? staticRedTimes : staticGreenTimes).push(row.time);
+  }
+  staticRedTimes.sort((a, b) => a - b);
+  staticGreenTimes.sort((a, b) => a - b);
+  return { staticRedTimes, staticGreenTimes };
+}
+
+function collides(times: readonly number[], time: number, prevRedTime?: number, nextRedTime?: number): boolean {
+  const i = firstMatchingIndex(times, t => t >= time);
+  const blocks = (t: number) => {
+    const distance = Math.abs(time - t);
+    return t === prevRedTime || t === nextRedTime ? distance < GREEN_LINE_COLLISION_MS : distance <= GREEN_LINE_COLLISION_MS;
+  };
+  return (i > 0 && blocks(times[i - 1])) || (i < times.length && blocks(times[i]));
+}
+
 export function resolveGreenLineDragDelta(params: {
   anchorTime: number;
   movingRows: readonly TimingPointRow[];
@@ -67,6 +96,7 @@ export function resolveGreenLineDragDelta(params: {
   redLines: readonly GridRedLine[];
   divisor: number;
   lastValidDelta: number;
+  collisionIndex?: TimingDragCollisionIndex;
 }): { delta: number; blocked: boolean } {
   const { anchorTime, movingRows, allRows, pointerDeltaMs, redLines, divisor, lastValidDelta } = params;
   if (!movingRows.length) return { delta: 0, blocked: false };
@@ -77,11 +107,9 @@ export function resolveGreenLineDragDelta(params: {
   if (candidateDelta === 0) return { delta: 0, blocked: false };
 
   // 只检查落点，允许越过已占用的细分线。用原始行身份排除组内成员。
-  const movingSet = new Set(movingRows.map(row => row.id ?? row));
-  const staticGreens = allRows.filter(row => !row.uninherited && !movingSet.has(row.id ?? row));
+  const { staticGreenTimes } = params.collisionIndex ?? buildTimingDragCollisionIndex(movingRows, allRows);
   for (const moving of movingRows) {
-    const time = moving.time + candidateDelta;
-    if (staticGreens.some(row => Math.abs(time - row.time) <= GREEN_LINE_COLLISION_MS)) {
+    if (collides(staticGreenTimes, moving.time + candidateDelta)) {
       return { delta: lastValidDelta, blocked: true };
     }
   }
@@ -133,6 +161,7 @@ export function resolveTimingLineDragDelta(params: {
   redLines: readonly GridRedLine[];
   divisor: number;
   lastValidDelta: number;
+  collisionIndex?: TimingDragCollisionIndex;
   minObjectTime?: number;
   maxObjectTime?: number;
   prevRedTime?: number;
@@ -170,22 +199,10 @@ export function resolveTimingLineDragDelta(params: {
   }
   if (candidateDelta === 0) return { delta: 0, blocked: false };
 
-  const movingSet = new Set(movingRows.map(row => row.id ?? row));
-  const staticReds: TimingPointRow[] = [];
-  const staticGreens: TimingPointRow[] = [];
-  for (const row of allRows) {
-    if (movingSet.has(row.id ?? row)) continue;
-    (row.uninherited ? staticReds : staticGreens).push(row);
-  }
+  const index = params.collisionIndex ?? buildTimingDragCollisionIndex(movingRows, allRows);
   for (const moving of movingRows) {
-    const time = moving.time + candidateDelta;
-    const sameKind = moving.uninherited ? staticReds : staticGreens;
-    if (sameKind.some(row => {
-      const distance = Math.abs(time - row.time);
-      // 相邻段分界处恰好留出 1ms 是合法落点，其他同类线沿用原碰撞容差。
-      if (row.time === prevRedTime || row.time === nextRedTime) return distance < GREEN_LINE_COLLISION_MS;
-      return distance <= GREEN_LINE_COLLISION_MS;
-    })) {
+    const times = moving.uninherited ? index.staticRedTimes : index.staticGreenTimes;
+    if (collides(times, moving.time + candidateDelta, prevRedTime, nextRedTime)) {
       return { delta: lastValidDelta, blocked: true };
     }
   }

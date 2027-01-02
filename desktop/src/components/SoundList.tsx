@@ -1,5 +1,5 @@
 import { Pagination } from '@/components/ui';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SoundEntry } from '@/types';
 import { useStore } from '@/store';
 import { Input } from '@/components/ui/input';
@@ -8,6 +8,7 @@ import SoundCard from './SoundCard';
 import { Filter, AlertTriangle, Info, ArrowUpDown } from 'lucide-react';
 import { AppSelect } from '@/components/ui/app-select';
 
+const MemoSoundCard = memo(SoundCard);
 const PAGE = 80;
 
 interface SoundListProps {
@@ -176,7 +177,7 @@ export default function SoundList({ sounds, error }: SoundListProps) {
         <div ref={scrollRootRef} data-tour="sound-list" className="flex-1 min-h-0 overflow-y-auto osu-scroll">
           <div className="home-sound-rows p-3 space-y-1.5">
             {shown.map((s) => (
-              <SoundCard key={entryKey(s)} sound={s} />
+              <MemoSoundCard key={entryKey(s)} sound={s} />
             ))}
             {selectedCategory === null && !officialOverview && (
               <div className="py-20 text-center">

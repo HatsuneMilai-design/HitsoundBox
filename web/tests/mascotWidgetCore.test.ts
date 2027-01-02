@@ -299,3 +299,34 @@ describe('MascotWidgetCore 轻量品牌吉祥物交互', () => {
     expect(document.querySelector('.hsb-mascot-stage')).toBeNull();
   });
 });
+
+it('observes modals only while enabled and merges queued checks', async () => {
+  setMascotEnabled(false);
+  const observe = vi.fn();
+  const disconnect = vi.fn();
+  let notify = () => {};
+  vi.stubGlobal('MutationObserver', class {
+    constructor(cb: () => void) { notify = cb; }
+    observe = observe;
+    disconnect = disconnect;
+  });
+  const query = vi.spyOn(document, 'querySelector');
+  try {
+    await act(async () => root.render(h(MascotWidgetCore, {
+      platform: 'web', view: 'editor', userId: 42, username: 'Alice', previousSeenAt: null,
+      meChecked: true, assets: MASCOT_ASSETS, editorBridge: makeBridge().bridge,
+      onNavigateLink: vi.fn(), onOpenPageHelp: vi.fn(), isEditorPlaying: false,
+    })));
+    expect(observe).not.toHaveBeenCalled();
+    await act(async () => setMascotEnabled(true));
+    expect(observe).toHaveBeenCalledOnce();
+    query.mockClear();
+    await act(async () => { notify(); notify(); });
+    expect(query).toHaveBeenCalledOnce();
+    await act(async () => setMascotEnabled(false));
+    expect(disconnect).toHaveBeenCalledOnce();
+  } finally {
+    query.mockRestore();
+    vi.stubGlobal('MutationObserver', window.MutationObserver);
+  }
+});

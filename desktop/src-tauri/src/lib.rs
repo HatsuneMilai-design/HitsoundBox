@@ -188,6 +188,21 @@ const WINDOWS_WEBVIEW2_BROWSER_ARGS: &str = concat!(
     " --disable-direct-composition-video-overlays",
 );
 
+#[cfg(any(windows, test))]
+const WINDOWS_WEBVIEW2_BROWSER_ARGS_WITH_DCOMP: &str = concat!(
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CustomCursorViewportContainment",
+    " --autoplay-policy=no-user-gesture-required",
+);
+
+#[cfg(any(windows, test))]
+fn resolve_windows_webview2_browser_args(enable_dcomp: bool) -> &'static str {
+    if enable_dcomp {
+        WINDOWS_WEBVIEW2_BROWSER_ARGS_WITH_DCOMP
+    } else {
+        WINDOWS_WEBVIEW2_BROWSER_ARGS
+    }
+}
+
 #[cfg(windows)]
 #[cfg_attr(debug_assertions, allow(dead_code))]
 fn disable_webview2_browser_accelerators(window: &tauri::WebviewWindow) {
@@ -645,7 +660,12 @@ pub fn run() {
                 });
 
             #[cfg(windows)]
-            let win_builder = win_builder.additional_browser_args(WINDOWS_WEBVIEW2_BROWSER_ARGS);
+            let win_builder = {
+                let enable_dcomp = std::env::var("HSB_WEBVIEW2_ENABLE_DCOMP")
+                    .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+                win_builder
+                    .additional_browser_args(resolve_windows_webview2_browser_args(enable_dcomp))
+            };
 
             let window = win_builder.build()?;
             #[cfg(all(windows, not(debug_assertions)))]
@@ -808,6 +828,21 @@ fn is_app_document_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_composition_requires_an_explicit_opt_in() {
+        assert_eq!(
+            resolve_windows_webview2_browser_args(false),
+            WINDOWS_WEBVIEW2_BROWSER_ARGS
+        );
+        assert_eq!(
+            resolve_windows_webview2_browser_args(true),
+            WINDOWS_WEBVIEW2_BROWSER_ARGS
+                .replace(",DCompPresenter", "")
+                .replace(" --disable-direct-composition-video-overlays", "")
+                .replace(" --disable-direct-composition", "")
+        );
+    }
 
     #[test]
     fn single_instance_wake_during_window_creation_is_replayed_once() {

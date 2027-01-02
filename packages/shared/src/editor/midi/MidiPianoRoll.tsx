@@ -1,3 +1,4 @@
+import { effectiveCanvasDpr, minCanvasFrameIntervalMs, observeCanvasBudget } from '../core/renderBudget';
 import { confirmChannelDeletion } from './confirmChannelDeletion';
 import * as React from 'react';
 import {
@@ -25,7 +26,9 @@ import {
   MIN_MIDI_PITCH,
   addNote,
   addSynthChannel,
-  collectGhostMidiNotes,
+  getCachedGhostMidiNotes,
+  getMidiNotesMaxLength,
+  visibleMidiNotesBounds,
   getActiveMidiChannel,
   isBuiltinMidiTimbre,
   midiNoteName,
@@ -168,9 +171,12 @@ function writeObjectSnapPref(enabled: boolean): void {
   }
 }
 
+type PaintedRange = { start: number; end: number };
+
 type RollDragState =
   | {
       kind: 'pending-empty';
+      pressRange: PaintedRange | null;
       startX: number;
       startY: number;
       shiftKey: boolean;
@@ -224,12 +230,20 @@ type RollDragState =
 
 type NoteDrag = Extract<RollDragState, { kind: 'move' | 'resize' }>;
 
-function syncCanvasSize(canvas: HTMLCanvasElement): { w: number; h: number; dpr: number } | null {
-  const rect = canvas.getBoundingClientRect();
+interface MidiFrame {
+  gridRect?: DOMRect;
+  laneRect?: DOMRect;
+  keysRect?: DOMRect;
+  tl: TimelineAlignmentRect | null;
+  nowTime: number;
+  dur: number;
+}
+
+function syncCanvasSize(canvas: HTMLCanvasElement, rect: DOMRect): { w: number; h: number; dpr: number } | null {
   const w = Math.max(1, Math.floor(rect.width));
   const h = Math.max(1, Math.floor(rect.height));
   if (w <= 1 || h <= 1) return null;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = effectiveCanvasDpr('midi');
   const pxW = Math.round(w * dpr);
   const pxH = Math.round(h * dpr);
   if (canvas.width !== pxW || canvas.height !== pxH) {
@@ -351,7 +365,10 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
   const lanePreDragTrackRef = React.useRef<MidiTrack | null>(null);
   const laneResizerCleanupRef = React.useRef<(() => void) | null>(null);
   const altUsedRef = React.useRef(false);
-  const drawScheduledRef = React.useRef(0);
+  const paintedGridRangeRef = React.useRef<PaintedRange | null>(null);
+  const paintedLaneRangeRef = React.useRef<PaintedRange | null>(null);
+  const lastDrawAtRef = React.useRef(-Infinity);
+  const projectDragRef = React.useRef<(drag: NoteDrag, frame: MidiFrame) => void>(() => {});
   const animLoopRafRef = React.useRef(0);
   const settleUntilRef = React.useRef(0);
   const forceDrawRef = React.useRef(true);
@@ -410,23 +427,27 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     return snapped === null ? null : Math.max(0, snapped);
   }, []);
 
-  const getRangeForCanvas = React.useCallback((canvas: HTMLCanvasElement, nowTime: number) => {
+  const getRangeForCanvas = React.useCallback((rect: DOMRect, nowTime: number) => {
     const cur = latestPropsRef.current;
     const { start, end } = cur.getVisibleRange();
-    const visibleDuration = Math.max(1, end - start);
-    const rect = canvas.getBoundingClientRect();
-    const tlRect = cur.getTimelineRect?.() ?? null;
-    return resolveAlignedTimeRange(nowTime, visibleDuration, rect, tlRect);
+    return resolveAlignedTimeRange(nowTime, Math.max(1, end - start), rect, cur.getTimelineRect?.() ?? null);
   }, []);
 
-  const computeFrameSignature = React.useCallback(() => {
+  const measureFrame = React.useCallback((): MidiFrame => {
     const cur = latestPropsRef.current;
-    const nowTime = cur.getCurrentTime();
     const { start, end } = cur.getVisibleRange();
-    const dur = Math.max(1, end - start);
-    const tl = cur.getTimelineRect?.();
-    const gridRect = gridCanvasRef.current?.getBoundingClientRect();
-    const laneRect = cur.track.laneVisible ? laneCanvasRef.current?.getBoundingClientRect() : null;
+    return {
+      nowTime: cur.getCurrentTime(),
+      dur: Math.max(1, end - start),
+      tl: cur.getTimelineRect?.() ?? null,
+      gridRect: gridCanvasRef.current?.getBoundingClientRect(),
+      laneRect: cur.track.laneVisible ? laneCanvasRef.current?.getBoundingClientRect() : undefined,
+      keysRect: keysCanvasRef.current?.getBoundingClientRect(),
+    };
+  }, []);
+
+  const computeFrameSignature = React.useCallback(({ nowTime, dur, tl, gridRect, laneRect, keysRect }: MidiFrame) => {
+    const cur = latestPropsRef.current;
     const activeMidi = keyAuditionRef.current ? `k${keyAuditionRef.current.pitch}` : '';
     const marquee = marqueeRectRef.current;
     let selSig = '';
@@ -439,6 +460,8 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     }
     return [
       nowTime.toFixed(3),
+      effectiveCanvasDpr('midi'),
+      keysRect?.width, keysRect?.height,
       dur.toFixed(3),
       tl ? `${tl.left.toFixed(1)}:${tl.width.toFixed(1)}` : 'no-tl',
       gridRect ? `${gridRect.left.toFixed(1)}:${gridRect.width.toFixed(1)}:${gridRect.height.toFixed(1)}` : 'no-grid',
@@ -459,19 +482,19 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     ].join('|');
   }, []);
 
-  const drawAll = React.useCallback(() => {
+  const drawAll = React.useCallback((frame: MidiFrame) => {
     const cur = latestPropsRef.current;
-    const nowTime = cur.getCurrentTime();
+    const { nowTime, dur, tl, gridRect, keysRect, laneRect } = frame;
     const activeCh = getActiveMidiChannel(cur.track);
     const notes = activeCh?.notes ?? [];
-    const ghostNotes = collectGhostMidiNotes(cur.track);
+    const ghostNotes = getCachedGhostMidiNotes(cur.track);
     const hover = cur.hoverInfo;
     const activeMidiPitches = keyAuditionRef.current ? new Set<number>([keyAuditionRef.current.pitch]) : new Set<number>();
 
     // 1. Draw piano keys column
     const keysCanvas = keysCanvasRef.current;
-    if (keysCanvas) {
-      const size = syncCanvasSize(keysCanvas);
+    if (keysCanvas && keysRect) {
+      const size = syncCanvasSize(keysCanvas, keysRect);
       const ctx = size ? keysCanvas.getContext('2d') : null;
       if (size && ctx) {
         const scrollTop = clampScrollTop(scrollTopRef.current, size.h);
@@ -516,11 +539,13 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
 
     // 2. Draw main piano roll grid + notes
     const gridCanvas = gridCanvasRef.current;
-    if (gridCanvas) {
-      const size = syncCanvasSize(gridCanvas);
+    if (gridCanvas && gridRect) {
+      const size = syncCanvasSize(gridCanvas, gridRect);
       const ctx = size ? gridCanvas.getContext('2d') : null;
       if (size && ctx) {
-        const { start, end } = getRangeForCanvas(gridCanvas, nowTime);
+        const range = resolveAlignedTimeRange(nowTime, dur, gridRect, tl);
+        paintedGridRangeRef.current = range;
+        const { start, end } = range;
         const scrollTop = clampScrollTop(scrollTopRef.current, size.h);
         scrollTopRef.current = scrollTop;
         ctx.save();
@@ -570,7 +595,9 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
         ctx.globalAlpha = 1;
 
         // Ghost notes from other enabled synths (non-interactive background reference)
-        for (const ghost of ghostNotes) {
+        const ghosts = visibleMidiNotesBounds(ghostNotes.notes, start, end, ghostNotes.maxLength);
+        for (let i = ghosts.lo; i < ghosts.hi; i++) {
+          const ghost = ghostNotes.notes[i];
           if (ghost.time + ghost.length < start || ghost.time > end) continue;
           const gy = pitchToY(ghost.pitch, scrollTop, DEFAULT_ROW_HEIGHT);
           if (gy + DEFAULT_ROW_HEIGHT < 0 || gy > size.h) continue;
@@ -587,7 +614,9 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
         }
 
         // Notes
-        for (const note of notes) {
+        const visible = visibleMidiNotesBounds(notes, start, end, getMidiNotesMaxLength(notes));
+        for (let i = visible.lo; i < visible.hi; i++) {
+          const note = notes[i];
           if (note.time + note.length < start || note.time > end) continue;
           const y = pitchToY(note.pitch, scrollTop, DEFAULT_ROW_HEIGHT);
           if (y + DEFAULT_ROW_HEIGHT < 0 || y > size.h) continue;
@@ -690,11 +719,13 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
 
     // 3. Draw Vocaloid velocity lane
     const laneCanvas = laneCanvasRef.current;
-    if (laneCanvas && cur.track.laneVisible) {
-      const size = syncCanvasSize(laneCanvas);
+    if (laneCanvas && laneRect) {
+      const size = syncCanvasSize(laneCanvas, laneRect);
       const ctx = size ? laneCanvas.getContext('2d') : null;
       if (size && ctx) {
-        const { start, end } = getRangeForCanvas(laneCanvas, nowTime);
+        const range = resolveAlignedTimeRange(nowTime, dur, laneRect, tl);
+        paintedLaneRangeRef.current = range;
+        const { start, end } = range;
         ctx.save();
         ctx.scale(size.dpr, size.dpr);
         ctx.clearRect(0, 0, size.w, size.h);
@@ -712,8 +743,9 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
 
         const pad = 8;
         const usable = Math.max(8, size.h - pad * 2);
-        for (const note of notes) {
-          if (note.time < start - 40 || note.time > end + 40) continue;
+        const stems = visibleMidiNotesBounds(notes, start - 40, end + 40, 0);
+        for (let i = stems.lo; i < stems.hi; i++) {
+          const note = notes[i];
           const x = timeToX(note.time, start, end, size.w);
           const stemTop = size.h - pad - note.velocity * usable;
           const isSelected = cur.selectedIds.has(note.id);
@@ -758,21 +790,44 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       }
     }
     forceDrawRef.current = false;
-    lastFrameSigRef.current = computeFrameSignature();
-  }, [computeFrameSignature, getRangeForCanvas]);
+    lastFrameSigRef.current = computeFrameSignature(frame);
+  }, [computeFrameSignature]);
+
+  const stopAnimLoop = React.useCallback(() => {
+    if (animLoopRafRef.current) cancelAnimationFrame(animLoopRafRef.current);
+    animLoopRafRef.current = 0;
+  }, []);
+
+  const ensureAnimLoop = React.useCallback(() => {
+    const cur = latestPropsRef.current;
+    if (!cur.open || !cur.active || document.hidden || animLoopRafRef.current) return;
+    const tick = (now: number) => {
+      animLoopRafRef.current = 0;
+      const latest = latestPropsRef.current;
+      if (!latest.open || !latest.active || document.hidden) return;
+      const drag = rollDragRef.current;
+      const dragging = drag !== null || laneDraggingRef.current || laneResizerCleanupRef.current !== null;
+      if (!dragging && now - lastDrawAtRef.current < minCanvasFrameIntervalMs('midi')) {
+        animLoopRafRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      const frame = measureFrame();
+      if (forceDrawRef.current || computeFrameSignature(frame) !== lastFrameSigRef.current) {
+        if ((drag?.kind === 'move' || drag?.kind === 'resize') && drag.moved) projectDragRef.current(drag, frame);
+        drawAll(frame);
+        lastDrawAtRef.current = now;
+      }
+      if (!animLoopRafRef.current && (latest.isPlaying?.() || dragging || performance.now() < settleUntilRef.current)) {
+        animLoopRafRef.current = requestAnimationFrame(tick);
+      }
+    };
+    animLoopRafRef.current = requestAnimationFrame(tick);
+  }, [computeFrameSignature, drawAll, measureFrame]);
 
   const scheduleDraw = React.useCallback(() => {
-    const cur = latestPropsRef.current;
-    if (!cur.open || !cur.active) return;
     forceDrawRef.current = true;
-    if (drawScheduledRef.current) return;
-    drawScheduledRef.current = requestAnimationFrame(() => {
-      drawScheduledRef.current = 0;
-      if (!latestPropsRef.current.open || !latestPropsRef.current.active) return;
-      if (typeof document !== 'undefined' && document.hidden) return;
-      drawAll();
-    });
-  }, [drawAll]);
+    ensureAnimLoop();
+  }, [ensureAnimLoop]);
 
   const setSnapPreview = React.useCallback((time: number | null) => {
     if (objectSnapPreviewTimeRef.current === time) return;
@@ -782,7 +837,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
 
   // One projection from the original snapshots for pointer, viewport and release events.
   // A stationary press may preview a snap, but only a real drag can change the track.
-  const updateNoteDragProjection = React.useCallback((drag: NoteDrag) => {
+  const updateNoteDragProjection = React.useCallback((drag: NoteDrag, frame?: MidiFrame) => {
     const cur = latestPropsRef.current;
     const canvas = gridCanvasRef.current;
     const ptr = lastGridPointerClientRef.current;
@@ -791,9 +846,10 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       return;
     }
     if (!ptr) return;
-    const rect = canvas.getBoundingClientRect();
+    const rect = frame?.gridRect ?? canvas.getBoundingClientRect();
     const width = Math.max(1, rect.width);
-    const { start, end } = getRangeForCanvas(canvas, cur.getCurrentTime());
+    const { start, end } = frame ? resolveAlignedTimeRange(frame.nowTime, frame.dur, rect, frame.tl)
+      : getRangeForCanvas(rect, cur.getCurrentTime());
     const pointerTime = xToTime(ptr.x - rect.left, start, end, width);
     const pitch = yToPitch(ptr.y - rect.top, scrollTopRef.current, DEFAULT_ROW_HEIGHT);
     const { anchorId, anchorStartTime, targetIds, snapshots } = drag;
@@ -845,49 +901,9 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     }
   }, [findObjectSnapAt, getRangeForCanvas, setHoverInfo, setSnapPreview]);
 
-  const stopAnimLoop = React.useCallback(() => {
-    if (animLoopRafRef.current) {
-      cancelAnimationFrame(animLoopRafRef.current);
-      animLoopRafRef.current = 0;
-    }
-  }, []);
-
-  const ensureAnimLoop = React.useCallback(() => {
-    const cur = latestPropsRef.current;
-    if (!cur.open || !cur.active) {
-      stopAnimLoop();
-      return;
-    }
-    if (typeof document !== 'undefined' && document.hidden) {
-      stopAnimLoop();
-      return;
-    }
-    if (animLoopRafRef.current) return;
-
-    const tick = () => {
-      animLoopRafRef.current = 0;
-      const latest = latestPropsRef.current;
-      if (!latest.open || !latest.active) return;
-      if (typeof document !== 'undefined' && document.hidden) return;
-      const sig = computeFrameSignature();
-      if (forceDrawRef.current || sig !== lastFrameSigRef.current) {
-        // Smooth seeking can advance the viewport between clock notifications.
-        const drag = rollDragRef.current;
-        if ((drag?.kind === 'move' || drag?.kind === 'resize') && drag.moved) updateNoteDragProjection(drag);
-        drawAll();
-      }
-      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const shouldContinue =
-        Boolean(latest.isPlaying?.()) ||
-        rollDragRef.current !== null ||
-        laneDraggingRef.current ||
-        nowPerf < settleUntilRef.current;
-      if (shouldContinue) {
-        animLoopRafRef.current = requestAnimationFrame(tick);
-      }
-    };
-    animLoopRafRef.current = requestAnimationFrame(tick);
-  }, [computeFrameSignature, drawAll, stopAnimLoop, updateNoteDragProjection]);
+  React.useLayoutEffect(() => {
+    projectDragRef.current = updateNoteDragProjection;
+  }, [updateNoteDragProjection]);
 
   const bumpSettleLoop = React.useCallback(
     (ms = 380) => {
@@ -914,7 +930,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       const x = ptr.x - rect.left;
       const y = ptr.y - rect.top;
       if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
-        const { start, end } = getRangeForCanvas(canvas, cur.getCurrentTime());
+        const { start, end } = getRangeForCanvas(rect, cur.getCurrentTime());
         const ch = getActiveMidiChannel(cur.track);
         const notes = ch?.notes ?? [];
         const hit = hitTestNote(notes, x, y, {
@@ -935,12 +951,11 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
   // Draw on state / view updates
   React.useEffect(() => {
     refreshObjectSnapPreview();
+    if (!track.laneVisible) paintedLaneRangeRef.current = null;
     if (!open || !active) {
+      paintedGridRangeRef.current = null;
+      paintedLaneRangeRef.current = null;
       stopAnimLoop();
-      if (drawScheduledRef.current) {
-        cancelAnimationFrame(drawScheduledRef.current);
-        drawScheduledRef.current = 0;
-      }
       return;
     }
     scheduleDraw();
@@ -976,6 +991,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       }
     };
     const unsub = subscribeClock(onClockEvent);
+    const unobserve = observeCanvasBudget(scheduleDraw);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
@@ -983,6 +999,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     if (isPlaying?.() || rollDragRef.current) ensureAnimLoop();
     return () => {
       unsub();
+      unobserve();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
@@ -1125,10 +1142,6 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
 
   React.useEffect(
     () => () => {
-      if (drawScheduledRef.current) {
-        cancelAnimationFrame(drawScheduledRef.current);
-        drawScheduledRef.current = 0;
-      }
       if (animLoopRafRef.current) {
         cancelAnimationFrame(animLoopRafRef.current);
         animLoopRafRef.current = 0;
@@ -1210,7 +1223,8 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const { start, end } = getRangeForCanvas(canvas, getCurrentTime());
+    const pressRange = isPlaying?.() ? paintedGridRangeRef.current : null;
+    const { start, end } = pressRange ?? getRangeForCanvas(rect, getCurrentTime());
     const width = Math.max(1, rect.width);
 
     const hit = hitTestNote(activeNotes, x, y, {
@@ -1416,6 +1430,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
 
     rollDragRef.current = {
       kind: 'pending-empty',
+      pressRange,
       startX: x,
       startY: y,
       shiftKey,
@@ -1442,7 +1457,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const { start, end } = getRangeForCanvas(canvas, getCurrentTime());
+    const { start, end } = getRangeForCanvas(rect, getCurrentTime());
     const width = Math.max(1, rect.width);
     const pitch = yToPitch(y, scrollTopRef.current, DEFAULT_ROW_HEIGHT);
 
@@ -1566,7 +1581,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
       const width = Math.max(1, rect.width);
-      const { start, end } = getRangeForCanvas(canvas, getCurrentTime());
+      const { start, end } = drag.pressRange ?? getRangeForCanvas(rect, getCurrentTime());
       const rawTime = xToTime(drag.startX, start, end, width);
       const objSnap = findObjectSnapAt(rawTime, start, end, width);
       const snappedT = resolveSnappedNoteTime(rawTime, snapTime, objSnap);
@@ -1648,14 +1663,15 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
   });
 
   // Velocity lane drag handlers
-  const applyVelocityAtPointer = (clientX: number, clientY: number) => {
+  const applyVelocityAtPointer = (clientX: number, clientY: number, press = false) => {
     if (!activeChannel) return;
     const canvas = laneCanvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
-    const { start, end } = getRangeForCanvas(canvas, getCurrentTime());
+    const pressRange = press && isPlaying?.() ? paintedLaneRangeRef.current : null;
+    const { start, end } = pressRange ?? getRangeForCanvas(rect, getCurrentTime());
     const width = Math.max(1, rect.width);
     const msPerPx = (end - start) / width;
     const tolMs = Math.max(10, Math.abs(msPerPx) * 8);
@@ -1700,7 +1716,7 @@ const MidiPianoRollContent: React.FC<MidiPianoRollProps> = ({
     lanePreDragTrackRef.current = track;
     laneDraggingRef.current = true;
     ensureAnimLoop();
-    applyVelocityAtPointer(e.clientX, e.clientY);
+    applyVelocityAtPointer(e.clientX, e.clientY, true);
   };
 
   const handleLanePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {

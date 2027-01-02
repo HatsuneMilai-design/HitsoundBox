@@ -18,9 +18,7 @@
 }
 
 .hsb-sidebar.has-anim {
-  transition:
-    width 220ms cubic-bezier(0.645, 0.045, 0.355, 1),
-    box-shadow 220ms cubic-bezier(0.645, 0.045, 0.355, 1);
+  transition: width 220ms cubic-bezier(0.645, 0.045, 0.355, 1);
 }
 
 .hsb-sidebar.is-expanded {
@@ -28,14 +26,15 @@
   background:
     linear-gradient(180deg, rgb(255 102 171 / 6%) 0%, transparent 30%),
     linear-gradient(180deg, rgb(30 27 52 / 88%) 0%, rgb(17 15 30 / 92%) 100%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
-  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  backdrop-filter: blur(14px) saturate(145%);
   box-shadow:
     1px 0 0 rgb(200 190 255 / 10%),
     16px 0 48px -8px rgb(4 3 12 / 75%);
 }
 
 .hsb-sidebar-scroll {
+  contain: layout style;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -426,9 +425,7 @@
   width: 320px;
   border-radius: 14px;
   border: 1px solid rgb(200 190 255 / 11%);
-  background: rgb(22 19 38 / 90%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  backdrop-filter: blur(18px) saturate(150%);
+  background: rgb(20 18 34 / 96%);
   color: #e5e3f0;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%), 0 18px 48px -12px rgb(0 0 0 / 75%);
   overflow: hidden;
@@ -574,9 +571,7 @@
   padding: 5px;
   border-radius: 12px;
   border: 1px solid rgb(200 190 255 / 11%);
-  background: rgb(22 19 38 / 90%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  backdrop-filter: blur(18px) saturate(150%);
+  background: rgb(20 18 34 / 96%);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%), 0 18px 48px -12px rgb(0 0 0 / 75%);
 }
 
@@ -653,8 +648,8 @@
 }
 .hsb-sidebar.is-expanded {
   background: linear-gradient(180deg, rgb(22 20 36 / 84%) 0%, rgb(14 13 24 / 90%) 100%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  backdrop-filter: blur(14px) saturate(145%);
   box-shadow: 1px 0 0 rgb(255 255 255 / 8%), 18px 0 48px -12px rgb(4 3 12 / 78%);
 }
 .hsb-nav-item {
@@ -676,9 +671,7 @@
 .hsb-account-menu {
   border-color: var(--hsb-border-subtle);
   border-radius: 14px;
-  background: rgb(20 18 34 / 88%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
+  background: rgb(20 18 34 / 96%);
   box-shadow: var(--hsb-shadow-apple-glass);
 }
 .hsb-account-menu-sep {

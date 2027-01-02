@@ -589,6 +589,51 @@ export function clampLaneHeight(height: number): number {
 }
 
 /** Sort MIDI notes deterministically by time, then pitch, then ID. */
+export interface MidiNotesRangeIndex<T extends MidiNote = MidiNote> {
+  readonly notes: readonly T[];
+  readonly maxLength: number;
+}
+
+const ghostNotesCache = new WeakMap<MidiTrack, MidiNotesRangeIndex<ScheduledMidiNote>>();
+const maxLengthCache = new WeakMap<readonly MidiNote[], number>();
+
+export function getMidiNotesMaxLength(notes: readonly MidiNote[]): number {
+  const cached = maxLengthCache.get(notes);
+  if (cached !== undefined) return cached;
+  let maxLength = 0;
+  for (const note of notes) maxLength = Math.max(maxLength, note.length);
+  maxLengthCache.set(notes, maxLength);
+  return maxLength;
+}
+
+export function getCachedGhostMidiNotes(track: MidiTrack): MidiNotesRangeIndex<ScheduledMidiNote> {
+  const cached = ghostNotesCache.get(track);
+  if (cached) return cached;
+  const notes = collectGhostMidiNotes(track);
+  const index = { notes, maxLength: getMidiNotesMaxLength(notes) };
+  ghostNotesCache.set(track, index);
+  return index;
+}
+
+export function visibleMidiNotesBounds<T extends Pick<MidiNote, 'time' | 'length'>>(
+  notes: readonly T[], start: number, end: number, maxLength: number,
+): { lo: number; hi: number } {
+  const earliest = start - maxLength;
+  let lo = 0, hi = notes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (notes[mid].time < earliest) lo = mid + 1;
+    else hi = mid;
+  }
+  let right = notes.length;
+  while (hi < right) {
+    const mid = (hi + right) >>> 1;
+    if (notes[mid].time <= end) hi = mid + 1;
+    else right = mid;
+  }
+  return { lo, hi };
+}
+
 export function sortMidiNotes(notes: readonly MidiNote[]): MidiNote[] {
   return [...notes].sort((a, b) => a.time - b.time || a.pitch - b.pitch || a.id.localeCompare(b.id));
 }

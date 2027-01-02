@@ -165,25 +165,25 @@ html:not([data-custom-cursor="true"]) :where(
   cursor: pointer !important;
 }
 
-html[data-custom-cursor="true"][data-custom-cursor-pressed="true"]:not([data-hsb-drag-cursor]),
-html[data-custom-cursor="true"][data-custom-cursor-pressed="true"]:not([data-hsb-drag-cursor]) * {
+html[data-custom-cursor="true"]:not([data-hsb-drag-cursor]) [data-hsb-cursor-pressed="true"],
+html[data-custom-cursor="true"]:not([data-hsb-drag-cursor]) :where(button, a, [role="button"], label, [data-interactive], [data-hsb-cursor="pointer"])[data-hsb-cursor-pressed="true"] * {
   cursor: var(--hsb-cursor-pressed, default) !important;
 }
 
-html[data-custom-cursor="true"][data-custom-cursor-pressed="true"]:not([data-hsb-drag-cursor]) :where(
+html[data-custom-cursor="true"]:not([data-hsb-drag-cursor]) :where(
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="color"]):not([type="image"]),
   textarea,
   [contenteditable="true"],
   [contenteditable=""],
   [contenteditable="plaintext-only"],
   [data-hsb-cursor="text"]
-),
-html[data-custom-cursor="true"][data-custom-cursor-pressed="true"]:not([data-hsb-drag-cursor]) :where(
+)[data-hsb-cursor-pressed="true"],
+html[data-custom-cursor="true"]:not([data-hsb-drag-cursor]) :where(
   [contenteditable="true"],
   [contenteditable=""],
   [contenteditable="plaintext-only"],
   [data-hsb-cursor="text"]
-) * {
+)[data-hsb-cursor-pressed="true"] * {
   cursor: var(--hsb-cursor-text-pressed, text) !important;
 }
 
@@ -324,7 +324,6 @@ html:not([data-custom-cursor="true"])[data-hsb-drag-cursor="grabbing"] * {
   cursor: default !important;
 }
 
-/* ── 4. Click ripple canvas overlay ────────────────────────────────────────────────────────── */
 .hsb-custom-cursor-layer {
   position: fixed;
   inset: 0;
@@ -333,10 +332,22 @@ html:not([data-custom-cursor="true"])[data-hsb-drag-cursor="grabbing"] * {
   overflow: hidden;
 }
 
-.hsb-cursor-ripples {
+.hsb-cursor-ripple {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  box-sizing: border-box;
+  width: 58px;
+  height: 58px;
+  border: 2px solid;
+  border-radius: 50%;
   pointer-events: none;
+  animation: hsb-cursor-ripple 340ms cubic-bezier(0.215, 0.61, 0.355, 1) forwards;
+}
+
+@keyframes hsb-cursor-ripple {
+  from { transform: translate(-50%, -50%) scale(0.17); opacity: 0.62; }
+  to { transform: translate(-50%, -50%) scale(1); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hsb-cursor-ripple { display: none; animation: none; }
 }

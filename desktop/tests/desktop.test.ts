@@ -433,7 +433,9 @@ describe('desktop popup positioning and custom cursor capture regressions', () =
 
   it('uses hardware CSS cursors without cursor:none software lag and tracks click events in capture phase', () => {
     const wrapperSrc = readFileSync(resolve(__dirname, '../src/desktop/CustomCursor.tsx'), 'utf8');
-    const layerSrc = readFileSync(resolve(__dirname, '../src/components/CustomCursorLayer.tsx'), 'utf8');
+    const shim = readFileSync(resolve(__dirname, '../src/components/CustomCursorLayer.tsx'), 'utf8');
+    expect(shim.trim()).toBe("export * from '../../../packages/shared/src/components/CustomCursorLayer';");
+    const layerSrc = readFileSync(resolve(__dirname, '../../packages/shared/src/components/CustomCursorLayer.tsx'), 'utf8');
     const cursorLibSrc = readFileSync(resolve(__dirname, '../../packages/shared/src/lib/customCursors.ts'), 'utf8');
     const desktopCss = readFileSync(resolve(__dirname, '../src/desktop/CustomCursor.css'), 'utf8');
     const sharedCss = readFileSync(resolve(__dirname, '../../packages/shared/src/styles/customCursors.css'), 'utf8');

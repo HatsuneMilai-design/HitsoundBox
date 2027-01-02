@@ -9,7 +9,7 @@
 
 import type { SampleSetName, TimingPointRow } from '../beatmap/types';
 import { bpmFromBeatLength } from '../timing/timingPanelModel';
-import { COLOURS } from './lanes';
+import { COLOURS, firstMatchingIndex } from './lanes';
 
 /** 标签几何（控制条高见 lanes.LAYOUT.controlRowHeight = 32：红线道 3..15、绿线道 17..29）。 */
 export const MARKER = {
@@ -94,14 +94,30 @@ export interface TimingMarker {
   flipped: boolean;
 }
 
+export interface PreparedTimingRows {
+  readonly rows: readonly TimingPointRow[];
+}
+
+function compareTimingRows(a: TimingPointRow, b: TimingPointRow): number {
+  return a.time - b.time || Number(b.uninherited) - Number(a.uninherited);
+}
+
+export function prepareTimingRows(rows: readonly TimingPointRow[]): PreparedTimingRows {
+  return { rows: [...rows].sort(compareTimingRows) };
+}
+
 export interface MarkerLayoutOptions {
+  visibleStartMs?: number;
+  visibleEndMs?: number;
+  leftMarginMs?: number;
+  prepared?: PreparedTimingRows;
   toX: (time: number) => number;
   viewW: number;
   measure: (text: string) => number;
 }
 
 /** 视图左侧余量（标签可能从左缘外伸进来）。 */
-const LEFT_MARGIN_PX = 120;
+export const LEFT_MARGIN_PX = 120;
 
 export type MarkerRow = keyof typeof MARKER.rowY;
 
@@ -124,10 +140,24 @@ function stackRows(group: readonly { row: TimingPointRow }[]): MarkerRow[] {
  * 可用宽度 = 到后面第一个「纵向会撞」的标签为止（同一行或正中行；上下两行互不挤）。
  */
 export function layoutTimingMarkers(rows: readonly TimingPointRow[], opts: MarkerLayoutOptions): TimingMarker[] {
-  const items = rows
-    .map((row) => ({ row, x: opts.toX(row.time) }))
-    .filter((m) => m.x >= -LEFT_MARGIN_PX && m.x <= opts.viewW)
-    .sort((a, b) => a.x - b.x || a.row.time - b.row.time || Number(b.row.uninherited) - Number(a.row.uninherited));
+  const prepared = opts.prepared ?? (opts.visibleStartMs !== undefined || opts.visibleEndMs !== undefined
+    ? prepareTimingRows(rows) : undefined);
+  const source = prepared?.rows ?? rows;
+  const start = (opts.visibleStartMs ?? -Infinity) - (opts.leftMarginMs ?? 0) - 1e-6;
+  const end = (opts.visibleEndMs ?? Infinity) + 1e-6;
+  const lo = prepared ? firstMatchingIndex(source, row => row.time >= start) : 0;
+  const hi = prepared ? firstMatchingIndex(source, row => row.time > end) : source.length;
+  const items: { row: TimingPointRow; x: number }[] = [];
+  let ordered = !!prepared;
+  for (let i = lo; i < hi; i++) {
+    const row = source[i];
+    const x = opts.toX(row.time);
+    if (x >= -LEFT_MARGIN_PX && x <= opts.viewW) {
+      if (items.length && x < items[items.length - 1].x) ordered = false;
+      items.push({ row, x });
+    }
+  }
+  if (!ordered) items.sort((a, b) => a.x - b.x || compareTimingRows(a.row, b.row));
 
   const lanes: MarkerRow[] = items.map(() => 'center');
   for (let start = 0, i = 1; i <= items.length; i++) {

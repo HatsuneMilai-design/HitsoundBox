@@ -5,9 +5,12 @@
 import type { WaveformSource } from '../timeline/lanes';
 import type { AudioBufferLike } from './trackPlayer';
 import { computeWaveformPeaksFromChannels, type WaveformPeaks } from './waveformPeaks';
-import type { WaveformWorkerResponse } from './waveform.worker';
+import type { WaveformWorkerRequest, WaveformWorkerResponse } from './waveform.worker';
 
 export type { WaveformPeaks } from './waveformPeaks';
+
+const WAVEFORM_CHUNK_BUCKETS = 15_000;
+const waveformPeaksCache = new WeakMap<AudioBufferLike, WaveformPeaks>();
 
 /** 全曲 1ms 桶 min/max（跨声道合并）。尾桶无样本 → 0。 */
 export function computeWaveformPeaks(buffer: AudioBufferLike): WaveformPeaks {
@@ -29,6 +32,7 @@ export class EditorWaveform implements WaveformSource {
   private _revision = 0;
   private jobSerial = 0;
   private worker: Worker | null = null;
+  private chunkTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** 数据 / 偏移变化计数（时间轴空闲跳帧签名用）。 */
   get revision(): number {
@@ -36,6 +40,10 @@ export class EditorWaveform implements WaveformSource {
   }
 
   private cancelWorker(): void {
+    if (this.chunkTimer !== null) {
+      clearTimeout(this.chunkTimer);
+      this.chunkTimer = null;
+    }
     if (!this.worker) return;
     this.worker.terminate();
     this.worker = null;
@@ -45,6 +53,7 @@ export class EditorWaveform implements WaveformSource {
     this.jobSerial++;
     this.cancelWorker();
     this.data = data;
+    if (this.buffer !== null) waveformPeaksCache.delete(this.buffer);
     this.buffer = null;
     this._revision++;
   }
@@ -54,58 +63,73 @@ export class EditorWaveform implements WaveformSource {
    * 浏览器端放入 Worker 计算（只传声道拷贝，不 detach 正在播放的 AudioBuffer）。
    */
   setBuffer(buffer: AudioBufferLike | null): void {
-    if (
-      buffer === this.buffer &&
-      ((buffer === null && this.data === null) || this.data !== null || this.worker !== null)
-    ) {
-      return;
-    }
+    if (buffer === this.buffer && (this.worker || (buffer ? this.data !== null : this.data === null))) return;
+    const cached = buffer && waveformPeaksCache.get(buffer);
     const serial = ++this.jobSerial;
     this.cancelWorker();
     this.buffer = buffer;
-    if (!buffer) {
-      this.data = null;
+    if (!buffer || cached) {
+      this.data = cached ?? null;
       this._revision++;
       return;
     }
-    if (typeof Worker === 'undefined') {
-      this.data = computeWaveformPeaks(buffer);
+    const complete = (peaks: WaveformPeaks) => {
+      this.cancelWorker();
+      waveformPeaksCache.set(buffer, peaks);
+      this.data = peaks;
       this._revision++;
+    };
+    if (typeof Worker === 'undefined') {
+      complete(computeWaveformPeaks(buffer));
       return;
     }
     this.data = null;
     this._revision++;
+    const fallback = () => {
+      if (serial !== this.jobSerial || this.data) return;
+      this.cancelWorker();
+      complete(computeWaveformPeaks(buffer));
+    };
     try {
-      const channels: Float32Array[] = [];
-      for (let c = 0; c < buffer.numberOfChannels; c++) {
-        channels.push(new Float32Array(buffer.getChannelData(c)));
-      }
+      const { sampleRate } = buffer;
       const rawDurationMs = buffer.duration * 1000;
       const durationMs = Number.isFinite(rawDurationMs) && rawDurationMs > 0 ? rawDurationMs : 0;
+      const bucketCount = Math.max(1, Math.ceil(durationMs));
+      const samplesPerBucket = sampleRate / 1000;
       const worker = new Worker(new URL('./waveform.worker.ts', import.meta.url), { type: 'module' });
       this.worker = worker;
       worker.onmessage = ({ data }: MessageEvent<WaveformWorkerResponse>) => {
-        if (this.worker === worker) this.worker = null;
-        worker.terminate();
-        if (serial !== this.jobSerial || !data) return;
-        this.data = { min: data.min, max: data.max, durationMs: data.durationMs };
-        this._revision++;
+        if (this.worker !== worker || serial !== this.jobSerial || data?.id !== serial) return;
+        complete({ min: data.min, max: data.max, durationMs: data.durationMs });
       };
-      worker.onerror = () => {
-        if (this.worker === worker) this.worker = null;
-        worker.terminate();
-        if (serial !== this.jobSerial) return;
-        this.data = computeWaveformPeaks(buffer);
-        this._revision++;
+      worker.onerror = fallback;
+      worker.onmessageerror = fallback;
+      const post = (message: WaveformWorkerRequest, transfer: ArrayBuffer[] = []) => worker.postMessage(message, transfer);
+      post({ type: 'init', id: serial, sampleRate, durationMs, bucketCount });
+      let startBucket = 0;
+      const pump = () => {
+        if (serial !== this.jobSerial || this.worker !== worker) return;
+        this.chunkTimer = null;
+        try {
+          const endBucket = Math.min(bucketCount, startBucket + WAVEFORM_CHUNK_BUCKETS);
+          const sampleOffset = Math.floor(startBucket * samplesPerBucket);
+          const end = Math.max(Math.floor(endBucket * samplesPerBucket), Math.floor((endBucket - 1) * samplesPerBucket) + 1);
+          const channels: Float32Array[] = [];
+          for (let c = 0; c < buffer.numberOfChannels; c++) {
+            channels.push(buffer.getChannelData(c).subarray(sampleOffset, end).slice());
+          }
+          post({ type: 'chunk', id: serial, startBucket, endBucket, sampleOffset, channels },
+            channels.map(channel => channel.buffer as ArrayBuffer));
+          startBucket = endBucket;
+          if (startBucket < bucketCount) this.chunkTimer = setTimeout(pump, 0);
+          else post({ type: 'finish', id: serial });
+        } catch {
+          fallback();
+        }
       };
-      const transfer = channels.map((c) => c.buffer as ArrayBuffer);
-      worker.postMessage({ id: serial, channels, sampleRate: buffer.sampleRate, durationMs }, transfer);
+      pump();
     } catch {
-      this.cancelWorker();
-      if (serial === this.jobSerial) {
-        this.data = computeWaveformPeaks(buffer);
-        this._revision++;
-      }
+      fallback();
     }
   }
 

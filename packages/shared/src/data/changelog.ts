@@ -3,6 +3,26 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "dual-platform-performance-and-editor-smoothness",
+    "title": "大幅提升桌面端与网页端整体流畅度，优化高分屏、高刷屏与长曲编辑体验",
+    "items": [
+      "重构双端自定义光标、音效卡片列表、音量条与悬浮提示的渲染触发路径，大幅减少点击、悬停与滚动时的卡顿和重排开销。",
+      "优化编辑器主画布、时间轴、缩略总览、音量轨与 MIDI 钢琴卷帘的帧率预算与绘制算法，高分屏与高刷新率显示器下拖动滑条、绿线和编辑物件更跟手。",
+      "编辑器背景模糊、MIDI 面板切换以及桌面端侧栏与退出浮层改用更轻量的合成策略；在打开 MIDI 钢琴卷帘时自动暂停底层画面绘制并保持音画同步。",
+      "长曲波形加载升级为分块异步计算与结果复用，打开较长音频时不再卡住界面。",
+      "桌面端本地谱面库检索、封面缩略图并发加载与后台扫描全面提速并降低资源抢占，日常浏览与编辑更轻快。"
+    ],
+    "date": "2027-01-02",
+    "time": "14:06:00",
+    "timeSource": "record",
+    "kind": "improvement",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "skin-render-stability-tokyo-mirror-and-editor-ux",
     "title": "修复皮肤圆圈偶发透明与测速对齐错位，新增东京云端镜像选项与编辑模式记忆",
     "items": [

@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
@@ -290,6 +290,7 @@ pub struct BeatmapCatalog {
     // scan may have advanced SQLite beyond these rows. Never reopen by root alone.
     reader: Mutex<Option<Connection>>,
     all_sets: Vec<Arc<IndexedBeatmapSet>>,
+    path_index: HashMap<String, Vec<(usize, usize)>>,
     total_diffs: usize,
     sorted_orders: Mutex<HashMap<SortKey, Arc<Vec<usize>>>>,
     last_filtered: Mutex<Option<CachedFilteredResult>>,
@@ -321,6 +322,16 @@ impl BeatmapCatalog {
 
         // Pre-sort by default Title order so the initial warm page needs zero extra sort work.
         all_sets.sort_by(|a, b| a.cmp_by(b, SortKey::Title));
+        let mut path_index: HashMap<String, Vec<(usize, usize)>> =
+            HashMap::with_capacity(total_diffs);
+        for (set_idx, set) in all_sets.iter().enumerate() {
+            for (diff_idx, diff) in set.difficulties.iter().enumerate() {
+                path_index
+                    .entry(diff.path.clone())
+                    .or_default()
+                    .push((set_idx, diff_idx));
+            }
+        }
         let default_order: Arc<Vec<usize>> = Arc::new((0..all_sets.len()).collect());
         let mut orders = HashMap::with_capacity(4);
         orders.insert(SortKey::Title, default_order);
@@ -331,6 +342,7 @@ impl BeatmapCatalog {
             is_preview,
             reader: Mutex::new(None),
             all_sets,
+            path_index,
             total_diffs,
             sorted_orders: Mutex::new(orders),
             last_filtered: Mutex::new(None),
@@ -452,6 +464,78 @@ impl BeatmapCatalog {
         arc
     }
 
+    fn group_paths(
+        &self,
+        paths: &[String],
+        sort_by: SortKey,
+    ) -> (Vec<Arc<IndexedBeatmapSet>>, usize) {
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+        for path in paths {
+            if let Some(positions) = self.path_index.get(path) {
+                for &(set_idx, diff_idx) in positions {
+                    groups.entry(set_idx).or_default().push(diff_idx);
+                }
+            }
+        }
+        let mut filtered = Vec::with_capacity(groups.len());
+        let mut count = 0;
+        for (set_idx, mut indices) in groups {
+            let set = &self.all_sets[set_idx];
+            indices.sort_unstable();
+            indices.dedup();
+            count += indices.len();
+            if indices.len() == set.difficulties.len() {
+                filtered.push(Arc::clone(set));
+            } else {
+                let matches = indices
+                    .into_iter()
+                    .map(|i| Arc::clone(&set.difficulties[i]))
+                    .collect();
+                filtered.push(Arc::new(IndexedBeatmapSet::from_sorted(
+                    set.set_key.clone(),
+                    matches,
+                )));
+            }
+        }
+        filtered.sort_by(|a, b| a.cmp_by(b, sort_by));
+        (filtered, count)
+    }
+
+    pub fn query_page_with_reader(
+        &self,
+        expression: &str,
+        mode_filter: i32,
+        status_filter: u8,
+        sort_by: SortKey,
+        offset: usize,
+        limit: usize,
+    ) -> Result<CatalogPageOutput, String> {
+        if expression.trim().is_empty() {
+            return self.query_page(
+                None,
+                expression,
+                mode_filter,
+                status_filter,
+                sort_by,
+                offset,
+                limit,
+            );
+        }
+        self.page_with_query(
+            expression,
+            mode_filter,
+            status_filter,
+            sort_by,
+            (offset, limit),
+            |term| {
+                let result = self.with_reader(|conn| {
+                    conn.map(|db| execute_query(db, term, mode_filter, status_filter))
+                });
+                result.unwrap_or_else(|| self.query_paths(None, term, mode_filter, status_filter))
+            },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn query_page(
         &self,
@@ -462,6 +546,25 @@ impl BeatmapCatalog {
         sort_by: SortKey,
         offset: usize,
         limit: usize,
+    ) -> Result<CatalogPageOutput, String> {
+        self.page_with_query(
+            expression,
+            mode_filter,
+            status_filter,
+            sort_by,
+            (offset, limit),
+            |term| self.query_paths(conn, term, mode_filter, status_filter),
+        )
+    }
+
+    fn page_with_query(
+        &self,
+        expression: &str,
+        mode_filter: i32,
+        status_filter: u8,
+        sort_by: SortKey,
+        (offset, limit): (usize, usize),
+        query: impl FnOnce(&str) -> Result<QueryOutput, String>,
     ) -> Result<CatalogPageOutput, String> {
         let trimmed = expression.trim();
         let clamped_limit = limit.clamp(1, 200);
@@ -531,7 +634,7 @@ impl BeatmapCatalog {
             (filtered, diffs_count, false)
         } else {
             // Text / osu! syntax expression: use SQLite FTS5 when available, else exact in-memory fallback.
-            let qout = self.query_paths(conn, trimmed, mode_filter, status_filter)?;
+            let qout = query(trimmed)?;
             if !qout.error.is_empty() {
                 return Ok(CatalogPageOutput {
                     sets: Vec::new(),
@@ -551,35 +654,7 @@ impl BeatmapCatalog {
                 });
             }
 
-            let path_set: HashSet<&str> = qout.paths.iter().map(|s| s.as_str()).collect();
-            let mut filtered = Vec::new();
-            let mut diffs_count = 0usize;
-            for set in &self.all_sets {
-                let match_count = set
-                    .difficulties
-                    .iter()
-                    .filter(|d| path_set.contains(d.path.as_str()))
-                    .count();
-                if match_count == 0 {
-                    continue;
-                }
-                diffs_count += match_count;
-                if match_count == set.difficulties.len() {
-                    filtered.push(set.clone());
-                } else {
-                    let matching: Vec<_> = set
-                        .difficulties
-                        .iter()
-                        .filter(|d| path_set.contains(d.path.as_str()))
-                        .cloned()
-                        .collect();
-                    filtered.push(Arc::new(IndexedBeatmapSet::from_sorted(
-                        set.set_key.clone(),
-                        matching,
-                    )));
-                }
-            }
-            filtered.sort_by(|a, b| a.cmp_by(b, sort_by));
+            let (filtered, diffs_count) = self.group_paths(&qout.paths, sort_by);
             (filtered, diffs_count, qout.used_fts)
         };
 
@@ -611,6 +686,57 @@ impl BeatmapCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_search_keeps_all_sets_sharing_a_path() {
+        let first = make_row("a", "Shared", "Easy", 0, Some(1.0));
+        let mut second = make_row("b", "Shared", "Hard", 0, Some(4.0));
+        second.path.clone_from(&first.path);
+        let cat = BeatmapCatalog::from_rows("Songs".into(), 1, false, vec![first, second]);
+        let page = cat
+            .query_page_with_reader("Shared", -1, 0, SortKey::Title, 0, 10)
+            .unwrap();
+        assert_eq!(page.total_diffs, 2);
+        assert_eq!(page.total_sets, 2);
+        assert_eq!(page.sets[0].set_key, "a");
+        assert_eq!(page.sets[1].set_key, "b");
+    }
+
+    #[test]
+    fn indexed_paths_preserve_sorted_difficulties_and_cover() {
+        let mut hard = make_row("z", "Zebra", "Hard", 0, Some(5.0));
+        hard.background_path = "cover.jpg".into();
+        let cat = BeatmapCatalog::from_rows(
+            "Songs".into(),
+            1,
+            false,
+            vec![
+                hard,
+                make_row("z", "Zebra", "Easy", 0, Some(1.0)),
+                make_row("a", "Apple", "Other", 0, None),
+                make_row("z", "Zebra", "Normal", 0, Some(3.0)),
+            ],
+        );
+        let diffs = &cat.all_sets[1].difficulties;
+        let (sets, count) = cat.group_paths(
+            &[
+                diffs[2].path.clone(),
+                diffs[1].path.clone(),
+                diffs[2].path.clone(),
+                "missing".into(),
+            ],
+            SortKey::Title,
+        );
+        assert_eq!(count, 2);
+        assert_eq!(sets.len(), 1);
+        assert!(Arc::ptr_eq(&sets[0].difficulties[0], &diffs[1]));
+        assert_eq!(sets[0].cover_diff().version, "Hard");
+        let page = cat
+            .query_page_with_reader("Zebra", -1, 0, SortKey::Title, 0, 10)
+            .unwrap();
+        assert_eq!(page.total_diffs, 3);
+        assert!(Arc::ptr_eq(&page.sets[0], &cat.all_sets[1]));
+    }
 
     fn make_row(
         set_key: &str,
@@ -692,6 +818,12 @@ mod tests {
             .with_reader(|conn| fresh.query_paths(conn, "After", -1, 0))
             .unwrap();
         assert_eq!(matches.paths.len(), 1);
+        let page = fresh
+            .query_page_with_reader("After", -1, 0, SortKey::Title, 0, 10)
+            .unwrap();
+        assert_eq!(page.used_fts, matches.used_fts);
+        assert_eq!(page.total_diffs, 1);
+        assert_eq!(page.sets[0].representative().path, matches.paths[0]);
     }
 
     /// Reproduce with cargo test catalog_scale_query -- --ignored --nocapture.

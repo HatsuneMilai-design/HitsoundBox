@@ -18,7 +18,7 @@ use percent_encoding::percent_decode_str;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 use crate::auth::{AuthManager, ProxySession};
 use crate::files::{
@@ -41,6 +41,9 @@ const LOCAL_IMPORT_TTL_MS: u64 = 120_000;
 const LOCAL_IMPORT_MAX_ENTRIES: usize = 16;
 const LOCAL_IMPORT_MAX_TOTAL_BYTES: usize = 1536 * 1024 * 1024;
 const MAX_THUMB_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_THUMB_FALLBACK_BYTES: u64 = 8 * 1024 * 1024;
+const THUMB_NEG_TTL_MS: u64 = 60_000;
+const THUMB_NEG_MAX_ENTRIES: usize = 512;
 const THUMB_MEM_MAX_ENTRIES: usize = 256;
 const THUMB_MEM_MAX_BYTES: usize = 16 * 1024 * 1024;
 const THUMB_DISK_MAX_FILES: usize = 2000;
@@ -158,6 +161,146 @@ impl ThumbMemoryCache {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.len());
             }
         }
+    }
+}
+
+struct ThumbnailCache {
+    dir: PathBuf,
+    thumb_mem: Mutex<ThumbMemoryCache>,
+    thumb_sem: Arc<Semaphore>,
+    thumb_in_flight: Mutex<HashMap<String, Arc<Notify>>>,
+    thumb_neg: Mutex<HashMap<String, u64>>,
+}
+
+struct ThumbnailFlight {
+    cache: Arc<ThumbnailCache>,
+    key: String,
+}
+
+impl Drop for ThumbnailFlight {
+    fn drop(&mut self) {
+        let notify = self
+            .cache
+            .thumb_in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+        if let Some(notify) = notify {
+            notify.notify_waiters();
+        }
+    }
+}
+
+impl ThumbnailCache {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            thumb_mem: Mutex::new(ThumbMemoryCache::new()),
+            thumb_sem: Arc::new(Semaphore::new(THUMB_DECODE_CONCURRENCY)),
+            thumb_in_flight: Mutex::new(HashMap::new()),
+            thumb_neg: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn record_failure(&self, key: String) {
+        let now = now_ms();
+        let mut failures = self.thumb_neg.lock().unwrap_or_else(|e| e.into_inner());
+        if failures.len() >= THUMB_NEG_MAX_ENTRIES {
+            failures.retain(|_, expires| *expires > now);
+            if failures.len() >= THUMB_NEG_MAX_ENTRIES {
+                if let Some(oldest) = failures
+                    .iter()
+                    .min_by_key(|(_, expires)| **expires)
+                    .map(|(k, _)| k.clone())
+                {
+                    failures.remove(&oldest);
+                }
+            }
+        }
+        failures.insert(key, now.saturating_add(THUMB_NEG_TTL_MS));
+    }
+
+    async fn get_or_render(
+        self: &Arc<Self>,
+        key: &str,
+        render: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+    ) -> Option<Vec<u8>> {
+        let flight = loop {
+            let wait = {
+                let mut flights = self
+                    .thumb_in_flight
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(notify) = flights.get(key) {
+                    Arc::clone(notify).notified_owned()
+                } else {
+                    if let Some(bytes) = self
+                        .thumb_mem
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(key)
+                    {
+                        return Some(bytes);
+                    }
+                    if self
+                        .thumb_neg
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(key)
+                        .is_some_and(|expiry| *expiry > now_ms())
+                    {
+                        return None;
+                    }
+                    flights.insert(key.to_owned(), Arc::new(Notify::new()));
+                    break ThumbnailFlight {
+                        cache: Arc::clone(self),
+                        key: key.to_owned(),
+                    };
+                }
+            };
+            wait.await;
+        };
+
+        let dst = self.dir.join(format!("{key}.jpg"));
+        if let Ok(bytes) = tokio::fs::read(&dst).await {
+            if !bytes.is_empty() {
+                self.thumb_mem
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .put(key.to_owned(), bytes.clone());
+                return Some(bytes);
+            }
+        }
+        let permit = self.thumb_sem.clone().acquire_owned().await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let cache = &flight.cache;
+            let key = &flight.key;
+            let Some(bytes) = render() else {
+                cache.record_failure(key.clone());
+                return None;
+            };
+            let _ = fs::create_dir_all(&cache.dir);
+            let seq = THUMB_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = cache
+                .dir
+                .join(format!("{key}.tmp.{}.{seq}", std::process::id()));
+            if fs::write(&tmp, &bytes).is_ok() && atomic_replace_thumb(&tmp, &dst).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+            if seq.is_multiple_of(200) {
+                prune_thumb_cache_dir(&cache.dir);
+            }
+            cache
+                .thumb_mem
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .put(key.clone(), bytes.clone());
+            Some(bytes)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 }
 
@@ -285,9 +428,7 @@ pub struct LocalServerState {
     // Publish the configured path and its canonical media prefix together.
     songs: RwLock<(String, Option<String>)>,
     saved_songs: RwLock<(String, Option<String>)>,
-    thumb_cache_dir: PathBuf,
-    thumb_mem: Mutex<ThumbMemoryCache>,
-    thumb_sem: Arc<Semaphore>,
+    thumbnails: Arc<ThumbnailCache>,
     local_imports: Mutex<HashMap<String, LocalImportEntry>>,
     pub local_sound_cache: Arc<LocalSoundCache>,
     asset_lookup: AssetLookupFn,
@@ -449,9 +590,7 @@ pub async fn start_local_server(
         local_skins_folder: RwLock::new(initial_skins),
         songs: RwLock::new((initial_songs, initial_prefix)),
         saved_songs: RwLock::new((initial_saved_songs, initial_saved_prefix)),
-        thumb_cache_dir,
-        thumb_mem: Mutex::new(ThumbMemoryCache::new()),
-        thumb_sem: Arc::new(Semaphore::new(THUMB_DECODE_CONCURRENCY)),
+        thumbnails: Arc::new(ThumbnailCache::new(thumb_cache_dir)),
         local_imports: Mutex::new(HashMap::new()),
         local_sound_cache,
         asset_lookup,
@@ -460,7 +599,7 @@ pub async fn start_local_server(
         auth_refresh_in_flight: AtomicBool::new(false),
     });
 
-    let thumb_dir_bg = state.thumb_cache_dir.clone();
+    let thumb_dir_bg = state.thumbnails.dir.clone();
     tokio::task::spawn_blocking(move || prune_thumb_cache_dir(&thumb_dir_bg));
 
     let weak = Arc::downgrade(&state);
@@ -837,31 +976,18 @@ fn sized_response(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+enum DiskFileMode {
+    Standard,
+    Sandboxed,
+    ThumbnailFallback,
+}
+
 async fn serve_disk_file(
     method: &Method,
     file_path: &Path,
     req_headers: &axum::http::HeaderMap,
     cache_control: &str,
-    sandbox_csp: bool,
-) -> Response {
-    serve_disk_file_with_headers(
-        method,
-        file_path,
-        req_headers,
-        cache_control,
-        sandbox_csp,
-        &[],
-    )
-    .await
-}
-
-async fn serve_disk_file_with_headers(
-    method: &Method,
-    file_path: &Path,
-    req_headers: &axum::http::HeaderMap,
-    cache_control: &str,
-    sandbox_csp: bool,
-    extra_headers: &[(&str, String)],
+    mode: DiskFileMode,
 ) -> Response {
     let Ok(file) = tokio::fs::File::open(file_path).await else {
         return build_response(
@@ -877,8 +1003,8 @@ async fn serve_disk_file_with_headers(
         file_path,
         req_headers,
         cache_control,
-        sandbox_csp,
-        extra_headers,
+        mode,
+        &[],
         file,
     )
     .await
@@ -889,7 +1015,7 @@ async fn serve_open_disk_file(
     file_path: &Path,
     req_headers: &axum::http::HeaderMap,
     cache_control: &str,
-    sandbox_csp: bool,
+    mode: DiskFileMode,
     extra_headers: &[(&str, String)],
     mut file: tokio::fs::File,
 ) -> Response {
@@ -902,13 +1028,22 @@ async fn serve_open_disk_file(
             &[],
         );
     };
+    if matches!(mode, DiskFileMode::ThumbnailFallback) && meta.len() > MAX_THUMB_FALLBACK_BYTES {
+        return build_response(
+            method,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "text/plain; charset=utf-8",
+            Vec::new(),
+            &[("Cache-Control", "private, max-age=60".to_string())],
+        );
+    }
     let total_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
     let mime = mime_type_for_path(&file_path.to_string_lossy());
     let mut extra = Vec::with_capacity(3 + extra_headers.len());
     if !cache_control.is_empty() {
         extra.push(("Cache-Control", cache_control.to_string()));
     }
-    if sandbox_csp {
+    if !matches!(mode, DiskFileMode::Standard) {
         extra.push((
             "Content-Security-Policy",
             "sandbox; default-src 'none'".to_string(),
@@ -1336,7 +1471,7 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
         };
 
         if let Some(raw_w) = req_width {
-            if method == Method::GET && is_thumb_image_path(&resolved) {
+            if (method == Method::GET || method == Method::HEAD) && is_thumb_image_path(&resolved) {
                 let bucket_w = snap_thumb_width(raw_w);
                 if let Ok(meta) = tokio::fs::metadata(&resolved).await {
                     let len = meta.len();
@@ -1349,79 +1484,12 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
                             .unwrap_or(0);
                         let key = thumb_cache_key(&resolved, len, mtime_ms, bucket_w);
 
-                        // L1 in-memory LRU cache hit (<0.2ms)
-                        if let Ok(mut mem) = state.thumb_mem.lock() {
-                            if let Some(hit) = mem.get(&key) {
-                                return build_response(
-                                    &method,
-                                    StatusCode::OK,
-                                    "image/jpeg",
-                                    hit,
-                                    &[("Cache-Control", "private, max-age=3600".to_string())],
-                                );
-                            }
-                        }
-
-                        // L2 disk cache hit
-                        let disk_path = state.thumb_cache_dir.join(format!("{key}.jpg"));
-                        if let Ok(bytes) = tokio::fs::read(&disk_path).await {
-                            if !bytes.is_empty() {
-                                if let Ok(mut mem) = state.thumb_mem.lock() {
-                                    mem.put(key, bytes.clone());
-                                }
-                                return build_response(
-                                    &method,
-                                    StatusCode::OK,
-                                    "image/jpeg",
-                                    bytes,
-                                    &[("Cache-Control", "private, max-age=3600".to_string())],
-                                );
-                            }
-                        }
-
-                        // Cache miss: decode & resize under bounded concurrency semaphore
-                        let _permit = state.thumb_sem.acquire().await.ok();
-                        // Re-check L1 after acquiring permit in case an identical request just finished
-                        if let Ok(mut mem) = state.thumb_mem.lock() {
-                            if let Some(hit) = mem.get(&key) {
-                                return build_response(
-                                    &method,
-                                    StatusCode::OK,
-                                    "image/jpeg",
-                                    hit,
-                                    &[("Cache-Control", "private, max-age=3600".to_string())],
-                                );
-                            }
-                        }
-
-                        let src_path = resolved.clone();
-                        let cache_dir = state.thumb_cache_dir.clone();
-                        let key_for_write = key.clone();
-                        let rendered = tokio::task::spawn_blocking(move || {
-                            let bytes = render_thumbnail_jpeg(&src_path, bucket_w)?;
-                            let _ = fs::create_dir_all(&cache_dir);
-                            let seq = THUMB_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-                            let tmp = cache_dir
-                                .join(format!("{key_for_write}.tmp.{}.{seq}", std::process::id()));
-                            let dst = cache_dir.join(format!("{key_for_write}.jpg"));
-                            if fs::write(&tmp, &bytes).is_ok()
-                                && atomic_replace_thumb(&tmp, &dst).is_err()
-                            {
-                                let _ = fs::remove_file(&tmp);
-                            }
-                            if seq.is_multiple_of(200) {
-                                prune_thumb_cache_dir(&cache_dir);
-                            }
-                            Some(bytes)
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-
-                        if let Some(bytes) = rendered {
-                            if let Ok(mut mem) = state.thumb_mem.lock() {
-                                mem.put(key, bytes.clone());
-                            }
+                        let src = resolved.clone();
+                        if let Some(bytes) = state
+                            .thumbnails
+                            .get_or_render(&key, move || render_thumbnail_jpeg(&src, bucket_w))
+                            .await
+                        {
                             return build_response(
                                 &method,
                                 StatusCode::OK,
@@ -1432,10 +1500,25 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
                         }
                     }
                 }
+                return serve_disk_file(
+                    &method,
+                    &resolved,
+                    &headers,
+                    "private, max-age=600",
+                    DiskFileMode::ThumbnailFallback,
+                )
+                .await;
             }
         }
 
-        return serve_disk_file(&method, &resolved, &headers, "private, max-age=600", true).await;
+        return serve_disk_file(
+            &method,
+            &resolved,
+            &headers,
+            "private, max-age=600",
+            DiskFileMode::Sandboxed,
+        )
+        .await;
     }
 
     // 2. Bundled offline official hitsounds (/samples/official/v2/*)
@@ -1450,8 +1533,14 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
             );
         }
         if let Some(resolved) = safe_resolve_under(&state.resources_root.join("official"), rel) {
-            return serve_disk_file(&method, &resolved, &headers, "public, max-age=3600", false)
-                .await;
+            return serve_disk_file(
+                &method,
+                &resolved,
+                &headers,
+                "public, max-age=3600",
+                DiskFileMode::Standard,
+            )
+            .await;
         }
         return build_response(
             &method,
@@ -1475,8 +1564,14 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
         }
         let rel = &path["/samples/".len()..];
         if let Some(resolved) = safe_resolve_under(&state.resources_root.join("samples"), rel) {
-            return serve_disk_file(&method, &resolved, &headers, "public, max-age=3600", false)
-                .await;
+            return serve_disk_file(
+                &method,
+                &resolved,
+                &headers,
+                "public, max-age=3600",
+                DiskFileMode::Standard,
+            )
+            .await;
         }
         if !is_authorized_proxy_request(&state, &method, &headers) {
             return build_response(
@@ -1503,7 +1598,14 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
             );
         }
         if let Some(resolved) = safe_resolve_under(&state.midi_timbres_root, rel) {
-            return serve_disk_file(&method, &resolved, &headers, "no-store", false).await;
+            return serve_disk_file(
+                &method,
+                &resolved,
+                &headers,
+                "no-store",
+                DiskFileMode::Standard,
+            )
+            .await;
         }
         return build_response(
             &method,
@@ -1556,7 +1658,7 @@ async fn dispatch_request(State(state): State<Arc<LocalServerState>>, req: Reque
                     &disk_path,
                     &headers,
                     "no-store",
-                    true,
+                    DiskFileMode::Sandboxed,
                     &[("X-HSB-Local-Hit", "1".to_string())],
                     tokio::fs::File::from_std(file),
                 )
@@ -2224,6 +2326,119 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn thumbnail_requests_share_one_decode_and_cache_failures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Arc::new(ThumbnailCache::new(tmp.path().to_owned()));
+        let calls = Arc::new(AtomicU64::new(0));
+        for (key, result) in [("good", Some(vec![7])), ("bad", None)] {
+            let mut tasks = Vec::new();
+            for _ in 0..12 {
+                let cache = cache.clone();
+                let calls = calls.clone();
+                let value = result.clone();
+                tasks.push(tokio::spawn(async move {
+                    cache
+                        .get_or_render(key, move || {
+                            calls.fetch_add(1, Ordering::Relaxed);
+                            std::thread::sleep(Duration::from_millis(20));
+                            value
+                        })
+                        .await
+                }));
+            }
+            for task in tasks {
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(3), task)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    result
+                );
+            }
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert!(cache.thumb_in_flight.lock().unwrap().is_empty());
+        assert!(cache.get_or_render("bad", || panic!()).await.is_none());
+        cache.thumb_neg.lock().unwrap().insert("bad".into(), 0);
+        assert_eq!(
+            cache.get_or_render("bad", || Some(vec![8])).await,
+            Some(vec![8])
+        );
+        for i in 0..520 {
+            cache.record_failure(i.to_string());
+        }
+        assert_eq!(cache.thumb_neg.lock().unwrap().len(), 512);
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_keeps_running_decode_singleflight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Arc::new(ThumbnailCache::new(tmp.path().to_owned()));
+        let leader = cache.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        let task = tokio::spawn(async move {
+            leader
+                .get_or_render("active", move || {
+                    started.send(()).unwrap();
+                    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Some(vec![4])
+                })
+                .await
+        });
+        ready.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(cache.thumb_in_flight.lock().unwrap().contains_key("active"));
+        let other = cache.clone();
+        let follower =
+            tokio::spawn(async move { other.get_or_render("active", || Some(vec![5])).await });
+        tokio::task::yield_now().await;
+        resume.send(()).unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), follower)
+                .await
+                .unwrap()
+                .unwrap(),
+            Some(vec![4])
+        );
+        assert!(cache.thumb_in_flight.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn thumbnail_panic_and_cancel_release_the_flight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Arc::new(ThumbnailCache::new(tmp.path().to_owned()));
+        assert!(cache
+            .get_or_render("panic", || panic!("decode"))
+            .await
+            .is_none());
+        assert!(cache.thumb_in_flight.lock().unwrap().is_empty());
+        let permits = cache
+            .thumb_sem
+            .acquire_many(THUMB_DECODE_CONCURRENCY as u32)
+            .await
+            .unwrap();
+        let leader = cache.clone();
+        let job = tokio::spawn(async move { leader.get_or_render("retry", || None).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while cache.thumb_in_flight.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        job.abort();
+        assert!(job.await.unwrap_err().is_cancelled());
+        drop(permits);
+        assert!(cache.thumb_in_flight.lock().unwrap().is_empty());
+        assert_eq!(
+            cache.get_or_render("retry", || Some(vec![1])).await,
+            Some(vec![1])
+        );
+    }
+
+    #[tokio::test]
     async fn upstream_proxy_replay_preserves_request_and_honors_session_changes() {
         use crate::net_proxy::{ProxyAwareClientPool, ProxyConfig};
         use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -2679,7 +2894,14 @@ mod tests {
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-5"));
         for method in [Method::HEAD, Method::GET] {
-            let res = serve_disk_file(&method, &path, &headers, "no-store", true).await;
+            let res = serve_disk_file(
+                &method,
+                &path,
+                &headers,
+                "no-store",
+                DiskFileMode::Sandboxed,
+            )
+            .await;
             assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
             assert_eq!(res.headers()[header::CONTENT_LENGTH], "4");
             assert_eq!(res.headers()[header::CONTENT_RANGE], "bytes 2-5/8");
@@ -2696,7 +2918,7 @@ mod tests {
             );
         }
         fs::write(&path, []).unwrap();
-        let res = serve_disk_file(&Method::GET, &path, &headers, "", false).await;
+        let res = serve_disk_file(&Method::GET, &path, &headers, "", DiskFileMode::Standard).await;
         assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
         assert_eq!(res.headers()[header::CONTENT_RANGE], "bytes */0");
     }
@@ -2988,6 +3210,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp2.bytes().await.unwrap(), bytes);
+
+        for len in [
+            8 * 1024 * 1024,
+            8 * 1024 * 1024 + 1,
+            MAX_THUMB_SOURCE_BYTES + 1,
+        ] {
+            fs::File::create(&bg).unwrap().set_len(len).unwrap();
+            let failed = client
+                .get(&url)
+                .header(
+                    "Cookie",
+                    format!("hsb_local_token={}", server.session_token),
+                )
+                .send()
+                .await
+                .unwrap();
+            let head = client
+                .head(&url)
+                .header(
+                    "Cookie",
+                    format!("hsb_local_token={}", server.session_token),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(head.status(), failed.status());
+            assert_eq!(
+                head.headers()["cache-control"],
+                failed.headers()["cache-control"]
+            );
+            assert!(head.bytes().await.unwrap().is_empty());
+            if len <= 8 * 1024 * 1024 {
+                assert_eq!(failed.status(), reqwest::StatusCode::OK);
+                assert_eq!(failed.bytes().await.unwrap().len() as u64, len);
+            } else {
+                assert_eq!(failed.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+                assert_eq!(failed.headers()["cache-control"], "private, max-age=60");
+            }
+        }
     }
 
     #[tokio::test]
@@ -3230,7 +3491,14 @@ mod tests {
             header::RANGE,
             format!("bytes=0-{}", MAX_DISK_SERVE_BYTES).parse().unwrap(),
         );
-        let resp = serve_disk_file(&Method::GET, &big, &headers, "no-store", false).await;
+        let resp = serve_disk_file(
+            &Method::GET,
+            &big,
+            &headers,
+            "no-store",
+            DiskFileMode::Standard,
+        )
+        .await;
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 

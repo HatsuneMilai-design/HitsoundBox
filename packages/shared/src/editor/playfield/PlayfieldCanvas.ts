@@ -4,6 +4,7 @@
 // ghost 预览（ghostProvider）+ 播尾自动暂停（getContentEndTime 可注入，含轨长）。
 
 import type { EditorClockLike } from '../core/editorClock';
+import { effectiveCanvasDpr, minCanvasFrameIntervalMs } from '../core/renderBudget';
 import { FrameGate } from '../core/frameGate';
 import type { EditorSelection } from '../core/selection';
 import type { HitObject, PathPoint } from '../beatmap/types';
@@ -40,6 +41,7 @@ export interface PlayfieldCanvasCallbacks {
 }
 
 export interface PlayfieldCanvasOptions {
+  isVisuallyOccluded?: () => boolean;
   getSkin?: () => CustomSkinRenderer | null;
   /** 选中高亮（可选）。 */
   selection?: EditorSelection;
@@ -153,6 +155,7 @@ export class PlayfieldCanvas {
   private previewOffscreenIds: ReadonlySet<string> | null = null;
   private readonly resizeObserver: ResizeObserver;
   private readonly unsubscribeDerived: () => void;
+  private readonly unsubscribeClock?: () => void;
 
   private rafId: number | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -241,6 +244,12 @@ export class PlayfieldCanvas {
     // 滑条身子贴图按路径对象 / 半径 / 颜色自行判断是否过期（2026-10-10），派生数据变化不再整体清空；
     // 只为空闲跳帧标脏（签名里也有 derived.revision，这里是双保险）。
     this.unsubscribeDerived = derived.subscribe(() => this.gate.invalidate());
+    this.unsubscribeClock = clock.subscribe?.(() => {
+      if (this.clock.isPlaying || this.clock.seekAnimating) {
+        this.lastActiveAt = performance.now();
+        this.scheduleFrame();
+      }
+    });
     this.ensureArrowAtlas();
 
     this.scheduleFrame();
@@ -307,6 +316,7 @@ export class PlayfieldCanvas {
       this.idleTimer = null;
     }
     this.resizeObserver.disconnect();
+    this.unsubscribeClock?.();
     this.unsubscribeDerived();
     this.bodyCache.invalidate();
     this.offscreenHighlighter.dispose();
@@ -326,7 +336,7 @@ export class PlayfieldCanvas {
   private resize(): void {
     const parent = this.canvas.parentElement;
     if (!parent) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = effectiveCanvasDpr('playfield', window.devicePixelRatio || 1, this.hostDocument);
     this.lastDpr = dpr;
     const w = parent.clientWidth;
     const h = parent.clientHeight;
@@ -339,9 +349,6 @@ export class PlayfieldCanvas {
     if (this.disposed) return;
     if (this.hostDocument?.hidden) return;
     if (this.options.isActive?.() === false) return;
-    const now = performance.now();
-    let didDraw = false;
-    this.ensureArrowAtlas();
 
     this.time = this.clock.currentTime;
     this.callbacks.onTimeChange?.(this.time);
@@ -351,9 +358,20 @@ export class PlayfieldCanvas {
       if (this.time >= contentEnd + 700) this.clock.pause();
     }
 
+    if (this.options.isVisuallyOccluded?.() === true) {
+      this.gate.invalidate();
+      if (this.clock.isPlaying || this.clock.seekAnimating) this.scheduleFrame();
+      else this.scheduleIdlePoll();
+      return;
+    }
+
+    const now = performance.now();
+    let activeFrame = false;
     try {
-      if (this.gate.shouldDraw(this.frameSignature(), now)) {
-        didDraw = true;
+      this.ensureArrowAtlas();
+      const decision = this.gate.evaluate(this.frameSignature(), now, minCanvasFrameIntervalMs('playfield', this.hostDocument));
+      activeFrame = decision !== 'idle';
+      if (decision === 'draw') {
         this.render();
         this.renderErrorLogged = false;
       }
@@ -364,7 +382,7 @@ export class PlayfieldCanvas {
         console.error('[PlayfieldCanvas] render failed', err);
       }
     } finally {
-      const busy = didDraw || this.clock.isPlaying || this.clock.seekAnimating;
+      const busy = activeFrame || this.clock.isPlaying || this.clock.seekAnimating;
       if (busy) {
         this.lastActiveAt = now;
         this.scheduleFrame();
@@ -393,7 +411,7 @@ export class PlayfieldCanvas {
       this.time,
       this.canvas.width,
       this.canvas.height,
-      window.devicePixelRatio || 1,
+      effectiveCanvasDpr('playfield', window.devicePixelRatio || 1, this.hostDocument),
       o.getRenderMode?.() ?? 'gameplay',
       editMode,
       positionGridSignature(o.getPositionGrid?.()),
@@ -413,7 +431,7 @@ export class PlayfieldCanvas {
   }
 
   private render(): void {
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = effectiveCanvasDpr('playfield', window.devicePixelRatio || 1, this.hostDocument);
     if (dpr !== this.lastDpr) this.resize();
     const ctx = this.canvas.getContext('2d');
     if (!ctx) return;

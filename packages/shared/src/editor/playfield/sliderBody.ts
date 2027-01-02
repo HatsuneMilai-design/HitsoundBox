@@ -129,7 +129,10 @@ export const SLIDER_BODY_CACHE_MAX_ENTRIES = 512;
 
 function bodyCacheKey(key: string, rimStyle: string | undefined, trackStyle: string | undefined, material: SliderBodyMaterial, options?: LegacyBodyRasterOptions): string {
   const base = `${key}::${rimStyle ?? ''}${trackStyle === undefined ? '' : `::${trackStyle}`}`;
-  return material === 'flat' ? base : `${base}::${material}::${JSON.stringify(options ?? null)}`;
+  if (material === 'flat') return base;
+  const clip = options?.clip;
+  const bounds = clip ? [clip.minX, clip.minY, clip.maxX, clip.maxY].join(',') : '';
+  return [base, material, options?.density ?? '', bounds].join('::');
 }
 
 type BodyRenderer = typeof renderSliderBody;
@@ -141,6 +144,22 @@ interface BodyCacheEntry {
   path: readonly Vec2[];
   radius: number;
   colour: [number, number, number];
+}
+
+function translatedSprite(hit: BodyCacheEntry, path: readonly Vec2[], clip?: LegacyBodyRasterOptions['clip']): SliderBodySprite | null {
+  const { sprite, path: previous } = hit;
+  if (!sprite || previous.length !== path.length || path.length < 2) return null;
+  const dx = path[0].x - previous[0].x, dy = path[0].y - previous[0].y;
+  if (!(Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6)) return null;
+  const { minX, minY, width, height } = sprite;
+  if (clip) {
+    const inside = (x: number, y: number) => x > clip.minX + 1 && y > clip.minY + 1 &&
+      x + width < clip.maxX - 1 && y + height < clip.maxY - 1;
+    if (!inside(minX, minY) || !inside(minX + dx, minY + dy)) return null;
+  }
+  if (!path.every((p, i) => Math.abs(p.x - previous[i].x - dx) <= 1e-4 &&
+      Math.abs(p.y - previous[i].y - dy) <= 1e-4)) return null;
+  return { canvas: sprite.canvas, minX: minX + dx, minY: minY + dy, width, height };
 }
 
 const sameColour = (a: readonly number[], b: readonly number[]) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
@@ -176,9 +195,12 @@ export class SliderBodyCache {
     const hit = this.cache.get(cacheKey);
     if (hit) {
       this.cache.delete(cacheKey);
-      if (hit.path === path && hit.radius === radius && sameColour(hit.colour, colour)) {
-        this.cache.set(cacheKey, hit);
-        return hit.sprite;
+      if (hit.radius === radius && sameColour(hit.colour, colour)) {
+        const sprite = hit.path === path ? hit.sprite : translatedSprite(hit, path, options?.clip);
+        if (hit.path === path || sprite) {
+          this.cache.set(cacheKey, hit);
+          return sprite;
+        }
       }
       this.total -= spritePixels(hit.sprite); // 几何 / 半径 / 颜色变了：丢掉旧图重画
     }

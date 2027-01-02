@@ -26,6 +26,7 @@ const primary = 'h-9 cursor-pointer rounded-md bg-[#ff66ab] px-4 text-[13px] fon
 const dateText = (time: number) => new Date(time).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const sizeText = (size: number) => size >= 1024 * 1024 ? `${(size / (1024 * 1024)).toFixed(1)} MiB` : `${Math.max(1, Math.ceil(size / 1024))} KiB`;
 const serverNotBlocked = () => false;
+const noopSubscribe = () => () => {};
 const serverNoRequest = () => null;
 type DialogModel = { kind: 'inbox' } | { kind: 'incoming'; transfer: EditorTransfer };
 const INBOX_MODEL: DialogModel = { kind: 'inbox' };
@@ -60,10 +61,15 @@ function TransferSessionGate({ userId, api, onAccept }: EditorTransferGateProps 
   const inboxRequest = useSyncExternalStore(subscribeTransferInbox, getTransferInboxRequest, serverNoRequest);
   const loadRequest = useSyncExternalStore(subscribeTransferRequest, getTransferRequest, serverNoRequest);
   const previousLoadRequest = useRef(loadRequest);
-  const overlayBlocked = useSyncExternalStore(subscribeTransferOverlay, getTransferOverlayBlocked, serverNotBlocked);
   const inboxOpen = inboxRequest !== null && (inboxRequest.userId === null || inboxRequest.userId === userId);
   const waitingForLoad = loadRequest?.userId === userId;
   const incoming = session.nextPopup();
+  const needsOverlayCheck = inboxOpen || incoming !== null;
+  const overlayBlocked = useSyncExternalStore(
+    needsOverlayCheck ? subscribeTransferOverlay : noopSubscribe,
+    needsOverlayCheck ? getTransferOverlayBlocked : serverNotBlocked,
+    serverNotBlocked,
+  );
   const model = useMemo<DialogModel | null>(() => overlayBlocked || waitingForLoad ? null
     : inboxOpen ? INBOX_MODEL : incoming ? { kind: 'incoming', transfer: incoming } : null,
   [overlayBlocked, waitingForLoad, inboxOpen, incoming]);

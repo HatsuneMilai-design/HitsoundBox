@@ -370,6 +370,8 @@ describe('osu! 自定义皮肤静态渲染', () => {
     const opaqueMock = makeCanvasMock([0, 0, 0, 255, 68, 68, 68, 255]);
     const opaqueSpec = image('opaque-spec', 2, 1);
     const opaqueSkin = new CustomSkinRenderer({ 'sliderb-spec': opaqueSpec }, config());
+    opaqueSkin.prewarm();
+    expect(opaqueMock.getPutCount()).toBe(1);
     const opaqueResult = context();
     opaqueSkin.draw(opaqueResult.ctx, 'sliderb-spec', 0, 0, 32);
     opaqueSkin.draw(opaqueResult.ctx, 'sliderb-spec', 0, 0, 32);
@@ -439,9 +441,12 @@ it.each(['hitcircle', 'sliderb-spec'])('rebuilds lost %s textures without double
     return calls.at(-1)!.args[0] as ReturnType<typeof makeCanvas>;
   };
   const first = draw();
-  expect(first.getContext.mock.calls.slice(0, 2)).toEqual([['2d', { willReadFrequently: true }], ['2d']]);
+  expect(first.getContext.mock.calls).toEqual(key === 'hitcircle' ? [['2d']] : [['2d', { willReadFrequently: true }], ['2d']]);
   expect(draw()).toBe(first);
   first.ctx.isContextLost.mockReturnValue(true);
+  expect(draw()).toBe(first);
+  expect(first.ctx.isContextLost).not.toHaveBeenCalled();
+  first.dispatchEvent(new Event('contextlost'));
   const second = draw();
   expect(second).not.toBe(first);
   first.dispatchEvent(new Event('contextlost'));
@@ -461,4 +466,16 @@ it.each(['hitcircle', 'sliderb-spec'])('rebuilds lost %s textures without double
   skin.dispose();
   replacement.dispatchEvent(new Event('contextlost'));
   expect(skin).toHaveProperty('tintPixels', 0);
+});
+
+it('checks loss directly on canvases without event listeners', () => {
+  const isContextLost = vi.fn(() => true);
+  const createElement = vi.fn(() => ({
+    width: 0, height: 0, getContext: () => ({ drawImage() {}, fillRect() {}, isContextLost }),
+  }));
+  vi.stubGlobal('document', { createElement });
+  const skin = new CustomSkinRenderer({ hitcircle: image('circle', 8, 4) }, config());
+  for (let i = 0; i < 2; i++) skin.draw(context().ctx, 'hitcircle', 0, 0, 32, [1, 2, 3]);
+  expect(isContextLost).toHaveBeenCalledOnce();
+  expect(createElement).toHaveBeenCalledTimes(2);
 });

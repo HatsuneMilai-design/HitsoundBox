@@ -153,7 +153,9 @@ it('locates a closed interval including ties without scanning 200k nodes', () =>
 
 it('queries inherited volume at the fractional slider node time plus leniency', () => {
   const source = readFileSync(new URL('../../src/editor/EditorView.tsx', import.meta.url), 'utf8');
-  const callback = source.split('getInheritedVolume={')[1].split('onDragBegin=')[0].trim().slice(0, -1);
+  expect(source).toContain('getInheritedVolume={laneInheritedVolume}');
+  const callback = source.split('const laneInheritedVolume = useCallback(')[1]
+    .split(', [beatmap]);')[0].replace('(time: number)', '(time)');
   const beatmap = { data: { general: {} }, controlPoints: { samplePointAt: (t: number) => ({ volume: t < 106 ? 35 : 90 }) } };
   const getVolume = new Function('beatmap', 'CONTROL_POINT_LENIENCY', 'return ' + callback)(beatmap, 5);
   expect(getVolume(100.75)).toBe(35);

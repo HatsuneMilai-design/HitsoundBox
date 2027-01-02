@@ -6,6 +6,7 @@
 // 滚轮不自带监听——编辑器根的全局滚轮统一调时间（上滚=往前，下滚=往后）。
 
 import type { EditorClockLike } from '../core/editorClock';
+import { effectiveCanvasDpr, minCanvasFrameIntervalMs } from '../core/renderBudget';
 import { FrameGate } from '../core/frameGate';
 import type { EditorDerivedState } from '../playfield/derivedState';
 import { COLOURS, kiaiIntervals } from './lanes';
@@ -34,6 +35,8 @@ export interface OverviewCanvasOptions {
   isActive?: () => boolean;
 }
 
+const IDLE_AFTER_MS = 300;
+
 function hashBookmarks(bookmarks: readonly number[]): number {
   let h = bookmarks.length;
   for (let i = 0; i < bookmarks.length; i++) {
@@ -61,7 +64,11 @@ export class OverviewCanvas {
   private readonly canvas: HTMLCanvasElement;
   private readonly options: OverviewCanvasOptions;
   private readonly resizeObserver: ResizeObserver;
+  private readonly unsubscribers: Array<() => void> = [];
   private rafId: number | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastActiveAt = 0;
+  private bookmarkCache: { revision: number; length: number; hash: number } | null = null;
   private disposed = false;
   private renderErrorLogged = false;
   private drag: OverviewDrag | null = null;
@@ -105,15 +112,35 @@ export class OverviewCanvas {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
     }
 
+    const wake = () => this.invalidate();
+    if (typeof options.clock.subscribe === 'function') this.unsubscribers.push(options.clock.subscribe(wake));
+    if (typeof options.viewport?.subscribe === 'function') this.unsubscribers.push(options.viewport.subscribe(() => this.scheduleFrame()));
+    if (typeof options.derived.subscribe === 'function') this.unsubscribers.push(options.derived.subscribe(wake));
+
     this.scheduleFrame();
   }
 
   invalidate(): void {
     this.gate.invalidate();
+    this.lastActiveAt = performance.now();
     this.scheduleFrame();
   }
 
+  private clearIdlePoll(): void {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  private scheduleIdlePoll(): void {
+    if (this.disposed || this.rafId !== null || this.idleTimer !== null) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.scheduleFrame();
+    }, 150);
+  }
+
   private scheduleFrame(): void {
+    this.clearIdlePoll();
     if (this.disposed || this.rafId !== null || this.options.isActive?.() === false) return;
     if (typeof document !== 'undefined' && document.hidden) return;
     this.rafId = requestAnimationFrame(() => this.frame());
@@ -122,18 +149,21 @@ export class OverviewCanvas {
   private onVisibilityChange = (): void => {
     if (typeof document === 'undefined') return;
     if (document.hidden) {
+      this.clearIdlePoll();
       if (this.rafId !== null) {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
       }
     } else {
-      this.gate.invalidate();
-      this.scheduleFrame();
+      this.invalidate();
     }
   };
 
   dispose(): void {
     this.disposed = true;
+    this.clearIdlePoll();
+    for (const unsub of this.unsubscribers) unsub();
+    this.unsubscribers.length = 0;
     this.releaseDragCursor?.();
     this.releaseDragCursor = null;
     if (this.rafId !== null) {
@@ -158,10 +188,11 @@ export class OverviewCanvas {
   private resize(): void {
     const parent = this.canvas.parentElement;
     if (!parent) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = effectiveCanvasDpr('overview', window.devicePixelRatio || 1, typeof document !== 'undefined' ? document : null);
+    this.lastDpr = dpr;
     this.canvas.width = Math.max(1, Math.round(parent.clientWidth * dpr));
     this.canvas.height = Math.max(1, Math.round(parent.clientHeight * dpr));
-    this.gate.invalidate();
+    this.invalidate();
   }
 
   /** 书签也属于全览内容；无音轨或物件之后的标准书签仍保留准确时间比例。 */
@@ -182,6 +213,7 @@ export class OverviewCanvas {
   }
 
   private onKeyDown = (event: KeyboardEvent): void => {
+    this.invalidate();
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const length = this.length();
     if (length <= 0) return;
@@ -211,6 +243,7 @@ export class OverviewCanvas {
   }
 
   private onPointerDown = (e: PointerEvent): void => {
+    this.invalidate();
     if (e.button !== 0) return;
     this.resolvedLength = this.length();
     if (this.resolvedLength <= 0) return; // 零长度防御：无内容不可交互
@@ -269,11 +302,18 @@ export class OverviewCanvas {
     this.rafId = null;
     if (this.disposed) return;
     if (typeof document !== 'undefined' && document.hidden) return;
-    this.scheduleFrame();
     if (this.options.isActive?.() === false) return;
+    const now = performance.now();
+    let activeFrame = false;
+    let liveAnimating = false;
     try {
       this.resolvedLength = this.length();
-      if (this.gate.shouldDraw(this.frameSignature(), performance.now())) this.render();
+      const overlay = this.options.getLiveOverlay?.();
+      liveAnimating = overlay?.active ? overlay.tick(now) : false;
+      const liveKey = overlay?.active ? 'live:' + (liveAnimating ? now : overlay.version) : '';
+      const decision = this.gate.evaluate(this.frameSignature(liveKey), now, this.drag ? 0 : minCanvasFrameIntervalMs('overview'));
+      activeFrame = decision !== 'idle';
+      if (decision === 'draw') this.render();
       this.renderErrorLogged = false;
     } catch (err) {
       if (!this.renderErrorLogged) {
@@ -281,25 +321,34 @@ export class OverviewCanvas {
         console.error('[OverviewCanvas] render failed', err);
       }
     }
+    if (activeFrame || this.options.clock.isPlaying || this.options.clock.seekAnimating || this.drag !== null || liveAnimating) this.lastActiveAt = now;
+    if (now - this.lastActiveAt < IDLE_AFTER_MS) this.scheduleFrame();
+    else this.scheduleIdlePoll();
+  }
+
+  private bookmarkHash(): number {
+    const { revision, beatmap } = this.options.derived;
+    const { bookmarks } = beatmap.data.editor;
+    if (!this.bookmarkCache || this.bookmarkCache.revision !== revision || this.bookmarkCache.length !== bookmarks.length) {
+      this.bookmarkCache = { revision, length: bookmarks.length, hash: hashBookmarks(bookmarks) };
+    }
+    return this.bookmarkCache.hash;
   }
 
   /** 影响画面的全部输入（空闲跳帧签名）：尺寸、长度、谱面数据版本、可见窗、播放头。 */
-  private frameSignature(): string {
+  private frameSignature(liveKey: string): string {
     const viewport = this.options.viewport;
-    const liveOverlay = this.options.getLiveOverlay?.() ?? null;
-    const liveActive = Boolean(liveOverlay?.active);
-    const liveAnimating = liveActive ? liveOverlay!.tick(performance.now()) : false;
     return [
       this.canvas.width,
       this.canvas.height,
-      window.devicePixelRatio || 1,
+      effectiveCanvasDpr('overview', window.devicePixelRatio || 1, typeof document !== 'undefined' ? document : null),
       this.resolvedLength,
       this.options.derived.revision,
       rangeHighlightsSignature(this.options.getRangeHighlights?.()),
       viewport ? `${viewport.visibleStart},${viewport.visibleEnd}` : '',
       this.options.clock.currentTime,
-      hashBookmarks(this.options.derived.beatmap.data.editor.bookmarks),
-      liveActive ? (liveAnimating ? `live:${performance.now()}` : `live:${liveOverlay!.version}`) : '',
+      this.bookmarkHash(),
+      liveKey,
     ].join('|');
   }
 
@@ -390,7 +439,7 @@ export class OverviewCanvas {
     length: number,
   ): HTMLCanvasElement | null {
     if (typeof document === 'undefined') return null;
-    const bmHash = hashBookmarks(this.options.derived.beatmap.data.editor.bookmarks);
+    const bmHash = this.bookmarkHash();
     const key = `${this.canvas.width}|${this.canvas.height}|${dpr}|${length}|${this.options.derived.revision}|${bmHash}`;
     if (this.staticCanvas && this.staticKey === key) return this.staticCanvas;
 
@@ -408,7 +457,7 @@ export class OverviewCanvas {
   }
 
   private render(): void {
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = effectiveCanvasDpr('overview', window.devicePixelRatio || 1, typeof document !== 'undefined' ? document : null);
     if (dpr !== this.lastDpr) {
       this.lastDpr = dpr;
       this.resize();

@@ -17,14 +17,16 @@ afterEach(() => {
 function fixture(options: Partial<OverviewCanvasOptions> = {}) {
   let width = 1000, height = 32, duration = 10_000, dpr = 1, now = 0;
   const left = 40, top = 500;
+  const clockListeners = new Set<() => void>();
+  const emitClock = () => { for (const fn of clockListeners) fn(); };
   const clock: EditorClockLike & { time: number } = {
     time: 1000,
     get currentTime() { return this.time; },
     isPlaying: true,
-    play() { this.isPlaying = true; },
-    pause() { this.isPlaying = false; },
-    seek(t: number) { this.time = t; },
-    subscribe: () => () => {},
+    play() { this.isPlaying = true; emitClock(); },
+    pause() { this.isPlaying = false; emitClock(); },
+    seek(t: number) { this.time = t; emitClock(); },
+    subscribe: (fn) => { clockListeners.add(fn); return () => clockListeners.delete(fn); },
   };
   const strokes: Array<{ colour: string; width: number; path: Array<[number, number]> }> = [];
   function makeContext() {
@@ -99,12 +101,63 @@ function fixture(options: Partial<OverviewCanvasOptions> = {}) {
     s.path.flatMap((point, i) => i % 2 === 0 && point[1] === 0 && s.path[i + 1]?.[1] === height
       ? [{ ...s, path: [point, s.path[i + 1]] }] : []));
   return {
-    beatmap, clock, viewport, canvas, ctx, frame, pointer, bookmarkLines, strokes, onScrub, frames, listeners, disconnect,
+    overview, beatmap, clock, viewport, canvas, ctx, frame, pointer, bookmarkLines, strokes, onScrub, frames, listeners, disconnect,
     setDuration: (value: number) => { duration = value; },
     resize: (w: number, h: number, ratio = 1) => { width = w; height = h; dpr = ratio; resize(); },
     dispose: () => overview.dispose(),
   };
 }
+
+it('backs off after 300ms and wakes immediately on input or invalidation', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const f = fixture();
+    f.clock.pause();
+    const idle = () => {
+      f.frame();
+      for (let i = 0; i < 19; i++) f.frame();
+      expect(f.frames.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(1);
+    };
+    idle();
+    vi.advanceTimersByTime(149);
+    expect(f.frames.size).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(f.frames.size).toBe(1);
+    f.frame();
+    expect(f.frames.size).toBe(0);
+    f.overview.invalidate();
+    expect(vi.getTimerCount()).toBe(0);
+    idle();
+    f.resize(900, 32);
+    idle();
+    f.pointer('pointerdown', 300);
+    expect(f.frames.size).toBe(1);
+    f.pointer('pointerup', 300);
+    idle();
+    f.clock.seek(4000);
+    expect(f.frames.size).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    idle();
+    f.viewport.setVisibleMs(1500);
+    expect(f.frames.size).toBe(1);
+    idle();
+    f.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('updates same-length in-place bookmark edits', () => {
+  const f = fixture();
+  f.frame();
+  const before = f.beatmap.data.editor.bookmarks;
+  f.beatmap.setBookmarks([4500]);
+  expect(f.beatmap.data.editor.bookmarks).toBe(before);
+  f.frame();
+  expect(f.bookmarkLines().at(-1)?.path[0][0]).toBe(450);
+});
 
 describe('底部整曲全览标准书签（对齐 ppy）', () => {
   it('标准书签只画整曲蓝线，点击和拖动始终按比例 seek 并恢复播放状态', () => {

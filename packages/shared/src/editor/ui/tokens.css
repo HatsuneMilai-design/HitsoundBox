@@ -48,3 +48,13 @@
 @media (prefers-reduced-motion: reduce) {
   .editor-view *, .editor-view *::before, .editor-view *::after, .editor-app-menu { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+[data-testid='editor-bg-layer'][data-preblurred='false'] {
+  filter: blur(24px);
+  transform: scale(1.1);
+}
+
+:root[data-performance-mode='true'] [data-testid='editor-bg-layer'] {
+  filter: none !important;
+  transform: none !important;
+}

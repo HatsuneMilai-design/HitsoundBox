@@ -203,6 +203,8 @@ export function GlobalVolumeHud({ isEditor, allowBackgroundTransport = false }: 
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
       if (e.defaultPrevented) return;
+      const isAltOnly = e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+      if (!isAltOnly && !visibleRef.current) return;
       if (document.querySelector(TUTORIAL_ACTIVE_SELECTOR)) return;
       const pill = (e.target as Element | null)?.closest?.('[data-volume-channel]');
       const overChannel = (pill?.getAttribute('data-volume-channel') as VolumeChannel | null) ?? null;
@@ -217,7 +219,7 @@ export function GlobalVolumeHud({ isEditor, allowBackgroundTransport = false }: 
         return;
       }
 
-      if (!e.altKey || e.ctrlKey || e.shiftKey || e.metaKey) return;
+      if (!isAltOnly) return;
       const objectsPlayfieldWrap = isEditorRef.current
         ? (e.target as Element | null)?.closest?.('[data-playfield-edit-mode="objects"]') ?? null
         : null;

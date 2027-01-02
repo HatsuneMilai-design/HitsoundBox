@@ -134,3 +134,10 @@ describe('customCursors', () => {
     }
   });
 });
+
+it('requires a local press for every text cursor variant', () => {
+  const css = readFileSync(new URL('../../packages/shared/src/styles/customCursors.css', import.meta.url), 'utf8');
+  expect(css).not.toContain('data-custom-cursor-pressed');
+  const rule = css.split('cursor: var(--hsb-cursor-text-pressed')[0].split('}').at(-1)!;
+  expect(rule.match(/^\)\[data-hsb-cursor-pressed="true"\]/gm)).toHaveLength(2);
+});

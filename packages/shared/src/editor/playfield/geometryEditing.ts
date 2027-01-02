@@ -227,11 +227,20 @@ export function resizeSliderSpanArrays(slider: Slider, spanCount: number): void 
 export const MAX_SLIDER_SPAN_COUNT = 100;
 
 /** Compute just the previewed objects; playback, autosave and the actual model stay untouched. */
+const geometryPreviewCache = new WeakMap<EditorDerivedState, {
+  revision: number;
+  preview: GeometryPreview;
+  objects: DerivedObject[];
+}>();
+
 export function applyGeometryPreview(
   derived: EditorDerivedState,
   preview: GeometryPreview | null,
 ): readonly DerivedObject[] {
   if (!preview) return derived.objects;
+  const cached = geometryPreviewCache.get(derived);
+  if (cached?.revision === derived.revision && cached.preview === preview) return cached.objects;
+  let needsSort = preview.timeShiftDelta !== undefined || !!preview.added?.length;
   const replacements = new Map(preview.objects.map((object) => [object.id, object]));
   const removed = preview.removedIds?.length ? new Set(preview.removedIds) : null;
   const difficulty = derived.beatmap.data.difficulty;
@@ -263,6 +272,18 @@ export function applyGeometryPreview(
         spanDuration: 0,
       };
     }
+    if (base?.object.kind === 'slider' && base.path && !preview.controlPoints &&
+        object.time === base.object.time && object.pixelLength === base.object.pixelLength && object.spanCount === base.object.spanCount) {
+      const from = base.object.curvePoints, to = object.curvePoints;
+      if (from.length && from.length === to.length) {
+        const dx = to[0].x - from[0].x, dy = to[0].y - from[0].y;
+        if (to.every((p, i) => p.type === from[i].type && Math.abs(p.x - from[i].x - dx) <= 1e-6 &&
+            Math.abs(p.y - from[i].y - dy) <= 1e-6)) {
+          const path = { ...base.path, path: base.path.path.map(p => ({ x: p.x + dx, y: p.y + dy })) };
+          return { ...base, object, path, endX: base.endX + dx, endY: base.endY + dy };
+        }
+      }
+    }
     const path = computeSliderPath(object.curvePoints, {
       expectedDistance: object.pixelLength,
       formatVersion: derived.formatVersion,
@@ -290,6 +311,7 @@ export function applyGeometryPreview(
   for (const item of derived.objects) {
     if (removed?.has(item.object.id)) continue;
     const replacement = replacements.get(item.object.id);
+    if (replacement && replacement.time !== item.time) needsSort = true;
     const refreshSlider = preview.controlPoints && item.object.kind === 'slider';
     next.push(replacement || refreshSlider ? toDerived(replacement ?? item.object, item) : item);
   }
@@ -298,7 +320,9 @@ export function applyGeometryPreview(
       next.push(toDerived(added));
     }
   }
-  return next.sort((a, b) => a.object.time - b.object.time);
+  if (needsSort) next.sort((a, b) => a.object.time - b.object.time);
+  geometryPreviewCache.set(derived, { revision: derived.revision, preview, objects: next });
+  return next;
 }
 
 /** 选区变换命令（翻转 / 旋转 / 缩放 / 反选）：整批一次撤销，构造时深拷防外部改动。 */
