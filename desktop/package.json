@@ -1,7 +1,7 @@
 {
   "name": "hitsoundbox-desktop",
   "private": true,
-  "version": "2027.1.0",
+  "version": "2027.1.1",
   "type": "module",
   "engines": {
     "node": "^24.0.0"

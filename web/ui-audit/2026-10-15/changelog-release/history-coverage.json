@@ -2,9 +2,37 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 344,
+  "publicEntries": 345,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "skin-render-stability-tokyo-mirror-and-editor-ux",
+      "sources": [
+        "packages/shared/src/editor/skin/skinRenderer.ts",
+        "packages/shared/src/editor/skin/skinRuntime.ts",
+        "packages/shared/src/lib/beatmapDownload.ts",
+        "packages/shared/src/editor/TimingPointsPanel.tsx",
+        "packages/shared/src/editor/timing/TimingAnalyzerPanel.tsx",
+        "packages/shared/src/editor/timing/timingPanelModel.ts",
+        "packages/shared/src/editor/useTimingPointOps.ts",
+        "packages/shared/src/editor/editorModePrefs.ts",
+        "desktop/src-tauri/src/beatmap_download.rs",
+        "desktop/src-tauri/src/settings.rs",
+        "desktop/src/desktop/ClientSettingsPage.tsx",
+        "desktop/src/desktop/DesktopShell.tsx",
+        "desktop/src/desktop/Sidebar.tsx",
+        "desktop/src/desktop/sidebarHoverGuard.ts",
+        "desktop/src/desktop/tauriApi.ts",
+        "desktop/src/editor/BeatmapLinkInput.tsx",
+        "desktop/src/editor/EditorView.tsx",
+        "web/src/components/WebSettingsDialog.tsx",
+        "web/src/editor/BeatmapLinkInput.tsx",
+        "web/src/editor/EditorView.tsx"
+      ],
+      "basis": "Hardened offscreen tinted skin canvas recovery and image decode readiness, exposed Tokyo cloud relay as a selectable beatmap download source preference on desktop and web, fixed desktop sidebar hover expansion recovery after dropdown or drag interactions, made timing analyzer red-line sync atomic with auto-switch to object editing mode and slider-tail boundary checks, and persisted editor editMode and renderMode preferences.",
+      "evidence": "修复皮肤圆圈偶发透明与测速对齐错位，新增东京云端镜像选项与编辑模式记忆",
+      "sourceTimestamp": "2027-01-02T02:58:00.000Z"
+    },
     {
       "id": "timeline-hit-precision-queue-progress-and-cloud-mirror",
       "sources": [

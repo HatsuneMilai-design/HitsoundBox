@@ -493,11 +493,13 @@ describe('red line synchronization', () => {
     expect(buildRedLineSyncPlan([red, point(-1, false)], [], red, { ...red, time: -1 }).hasBoundaryCrossing).toBe(false);
   });
 
-  it('allows existing cross-segment tails and checks only new spinner crossings', () => {
+  it('allows existing cross-segment tails and blocks new slider or spinner crossings', () => {
     const rows = [red, point(1000, true)];
     const spin = { id: 'sp', kind: 'spinner' as const, time: 200, endTime: 1100 };
     const objects = [spin, { ...slider, time: 300, endTime: 990 }];
-    const plan = buildRedLineSyncPlan(rows, objects, red, red);
+    expect(buildRedLineSyncPlan(rows, objects, red, red))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    const plan = buildRedLineSyncPlan(rows, [spin, { ...slider, time: 300, endTime: 1100 }], red, red);
     expect(plan.hasBoundaryCrossing).toBe(false);
     expect(plan.objectChanges).toEqual([{ id: 'sp', time: 225, endTime: 1125 }, { id: 's', time: 325 }]);
     expect(buildRedLineSyncPlan(rows, [{ ...spin, endTime: 975 }], red, red))

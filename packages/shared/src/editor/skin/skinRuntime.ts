@@ -29,11 +29,20 @@ function loadImage(blob: Blob): Promise<{ image: HTMLImageElement; url: string }
     const url = URL.createObjectURL(blob);
     const image = new Image();
     const timer = setTimeout(() => fail('图片读取超时'), 15000);
-    const clean = () => { clearTimeout(timer); image.onload = null; image.onerror = null; };
-    const fail = (message: string) => { clean(); image.removeAttribute('src'); URL.revokeObjectURL(url); reject(new Error(message)); };
-    image.onload = () => {
+    let settled = false;
+    const clean = () => { settled = true; clearTimeout(timer); image.onload = null; image.onerror = null; };
+    const fail = (message: string) => {
+      if (settled) return;
+      clean();
+      image.removeAttribute('src');
+      URL.revokeObjectURL(url);
+      reject(new Error(message));
+    };
+    image.onload = async () => {
       const width = image.naturalWidth, height = image.naturalHeight;
       if (!width || !height || width > SKIN_LIMITS.maxImageSide || height > SKIN_LIMITS.maxImageSide) { fail('图片尺寸超过限制或无法读取'); return; }
+      await Promise.resolve().then(() => image.decode?.()).catch(() => undefined);
+      if (settled) return;
       clean(); resolve({ image, url });
     };
     image.onerror = () => fail('浏览器无法解码这张图片');

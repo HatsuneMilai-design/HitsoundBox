@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { toast } from 'sonner';
-import type { EditorBeatmap } from './beatmap/editorBeatmap';
+import { validObjectTime, type EditorBeatmap } from './beatmap/editorBeatmap';
 import type { TimingPointRow } from './beatmap/types';
 import type { EditorSelection } from './core/selection';
 import {
@@ -341,20 +341,29 @@ export function useTimingPointOps({
     updates: readonly { before: TimingPointRowLike; after: TimingPointRowLike }[],
     label: string,
     objectChanges?: readonly TimingObjectTimeChange[],
-  ) => {
-    if (liveReadOnlyRef.current) {
+  ): boolean => {
+    if (liveReadOnlyRef.current || history.readOnly) {
       if (!timingVolumeTxnRef.current) toast.info(liveReadOnlyMessage());
-      return;
+      return false;
     }
+    const revBefore = history.revision;
     const cmds: EditorCommand[] = updates.map(
       ({ before, after }) => new UpdateTimingPointCommand(before as TimingPointRow, after as TimingPointRow),
     );
     if (objectChanges && objectChanges.length > 0) {
+      for (const { before } of updates) {
+        const current = before.id && beatmap.getTimingPointById(before.id);
+        if (!current || current.time !== before.time || current.beatLength !== before.beatLength) return false;
+      }
+      for (const { id, time, endTime } of objectChanges) {
+        const obj = beatmap.getObject(id);
+        if (!obj || !validObjectTime(obj, time, endTime)) return false;
+      }
       cmds.push(new MoveObjectTimesCommand(beatmap, objectChanges));
-    }
-    if (cmds.length === 0) return;
-    if (timingVolumeTxnRef.current) history.executeBatch(cmds);
-    else applyOpsAsTransaction(history, label, cmds);
+      history.executeBatch([new CommandGroup(label, cmds)]);
+    } else if (timingVolumeTxnRef.current) history.executeBatch(cmds);
+    else if (cmds.length) applyOpsAsTransaction(history, label, cmds);
+    return history.revision !== revBefore;
   };
 
   const doSetPreviewTime = (timeMs: number) => {

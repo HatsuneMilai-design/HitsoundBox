@@ -13,6 +13,7 @@ export class CustomSkinRenderer {
   private readonly densities: Record<string, number>;
   private readonly ballFrames: readonly string[];
   private readonly tinted = new Map<string, HTMLCanvasElement>();
+  private readonly tintSizes = new WeakMap<HTMLCanvasElement, number>();
   private tintPixels = 0;
   private sliderSpecNeedsConversion: boolean | null = null;
 
@@ -36,27 +37,44 @@ export class CustomSkinRenderer {
     return { image, width: (image.naturalWidth || image.width) / density, height: (image.naturalHeight || image.height) / density };
   }
 
+  private evictTint(cacheKey: string, canvas: HTMLCanvasElement): void {
+    if (this.tinted.get(cacheKey) !== canvas) return;
+    this.tinted.delete(cacheKey);
+    this.tintPixels = Math.max(0, this.tintPixels - (this.tintSizes.get(canvas) ?? 0));
+  }
+
+  private cachedTint(cacheKey: string): HTMLCanvasElement | undefined {
+    const cached = this.tinted.get(cacheKey);
+    if (!cached) return;
+    if (!cached.width || !cached.height || cached.getContext('2d')?.isContextLost?.()) {
+      this.evictTint(cacheKey, cached);
+      return;
+    }
+    this.tinted.delete(cacheKey);
+    this.tinted.set(cacheKey, cached);
+    return cached;
+  }
+
   private storeTinted(cacheKey: string, canvas: HTMLCanvasElement, pixels: number): void {
     for (const [oldKey, old] of this.tinted) {
       if (this.tintPixels + pixels <= MAX_TINT_PIXELS) break;
-      this.tinted.delete(oldKey);
-      this.tintPixels -= old.width * old.height;
+      this.evictTint(oldKey, old);
       old.width = 0;
       old.height = 0;
     }
     this.tinted.set(cacheKey, canvas);
+    this.tintSizes.set(canvas, pixels);
     this.tintPixels += pixels;
+    if (typeof canvas.addEventListener === 'function') {
+      canvas.addEventListener('contextlost', () => this.evictTint(cacheKey, canvas), { once: true });
+    }
   }
 
   private prepareAdditiveSpec(image: HTMLImageElement): CanvasImageSource {
     if (this.sliderSpecNeedsConversion === false) return image;
     const cacheKey = 'sliderb-spec:additive';
-    const cached = this.tinted.get(cacheKey);
-    if (cached) {
-      this.tinted.delete(cacheKey);
-      this.tinted.set(cacheKey, cached);
-      return cached;
-    }
+    const cached = this.cachedTint(cacheKey);
+    if (cached) return cached;
     const width = image.naturalWidth || image.width;
     const height = image.naturalHeight || image.height;
     if (!width || !height) return image;
@@ -64,7 +82,7 @@ export class CustomSkinRenderer {
     const reduction = Math.min(1, Math.sqrt(MAX_TINT_PIXELS / (width * height)));
     canvas.width = Math.max(1, Math.floor(width * reduction));
     canvas.height = Math.max(1, Math.floor(height * reduction));
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true }) ?? canvas.getContext('2d');
     if (!ctx || typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') {
       this.sliderSpecNeedsConversion = false;
       canvas.width = 0;
@@ -124,12 +142,8 @@ export class CustomSkinRenderer {
     if (key === 'sliderb-spec' && !colour && typeof document !== 'undefined') return this.prepareAdditiveSpec(image);
     if (!colour || colour.every(channel => channel === 255) || typeof document === 'undefined') return image;
     const cacheKey = `${key}:${colour.join(',')}`;
-    const cached = this.tinted.get(cacheKey);
-    if (cached) {
-      this.tinted.delete(cacheKey);
-      this.tinted.set(cacheKey, cached);
-      return cached;
-    }
+    const cached = this.cachedTint(cacheKey);
+    if (cached) return cached;
     const canvas = document.createElement('canvas');
     const width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
     // Extremely large accepted textures still receive their combo tint, using a bounded bitmap.
@@ -137,7 +151,7 @@ export class CustomSkinRenderer {
     canvas.width = Math.max(1, Math.floor(width * reduction));
     canvas.height = Math.max(1, Math.floor(height * reduction));
     const pixels = canvas.width * canvas.height;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true }) ?? canvas.getContext('2d');
     if (!ctx) return image;
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     // Multiply RGB, then restore the original alpha. Transparent skin artwork stays transparent.

@@ -232,6 +232,11 @@ pub fn build_source_plan(mode: BeatmapDownloadSourceMode) -> Vec<BeatmapDownload
             BeatmapDownloadSource::CloudRelay,
             BeatmapDownloadSource::OsuDirect,
         ],
+        BeatmapDownloadSourceMode::CloudRelayFirst => vec![
+            BeatmapDownloadSource::CloudRelay,
+            BeatmapDownloadSource::Sayobot,
+            BeatmapDownloadSource::OsuDirect,
+        ],
         BeatmapDownloadSourceMode::OsuDirectFirst => vec![
             BeatmapDownloadSource::OsuDirect,
             BeatmapDownloadSource::CloudRelay,
@@ -1442,6 +1447,14 @@ mod tests {
 
     #[test]
     fn source_plan_respects_mode() {
+        assert_eq!(
+            build_source_plan(BeatmapDownloadSourceMode::CloudRelayFirst),
+            vec![
+                BeatmapDownloadSource::CloudRelay,
+                BeatmapDownloadSource::Sayobot,
+                BeatmapDownloadSource::OsuDirect,
+            ]
+        );
         assert_eq!(
             build_source_plan(BeatmapDownloadSourceMode::Auto),
             vec![

@@ -421,3 +421,44 @@ describe('osu! 自定义皮肤静态渲染', () => {
     expect(taintedResult.calls[1].args[0]).toBe(taintedSpec);
   });
 });
+
+it.each(['hitcircle', 'sliderb-spec'])('rebuilds lost %s textures without double charging the cache', key => {
+  const makeCanvas = () => {
+    const ctx = { drawImage: vi.fn(), fillRect: vi.fn(), isContextLost: vi.fn(() => false),
+      getImageData: () => ({ data: [0, 0, 0, 255] }), putImageData: vi.fn() };
+    return Object.assign(new EventTarget(), { width: 0, height: 0, ctx,
+      getContext: vi.fn((_type: string, options?: unknown) => options ? null : ctx) });
+  };
+  const createElement = vi.fn(makeCanvas);
+  vi.stubGlobal('document', { createElement });
+  const skin = new CustomSkinRenderer({ [key]: image(key, 8, 4) }, config());
+  const { ctx, calls } = context();
+  const draw = () => {
+    skin.draw(ctx, key, 0, 0, 32, key === 'hitcircle' ? [1, 2, 3] : undefined);
+    expect(skin).toHaveProperty('tintPixels', 32);
+    return calls.at(-1)!.args[0] as ReturnType<typeof makeCanvas>;
+  };
+  const first = draw();
+  expect(first.getContext.mock.calls.slice(0, 2)).toEqual([['2d', { willReadFrequently: true }], ['2d']]);
+  expect(draw()).toBe(first);
+  first.ctx.isContextLost.mockReturnValue(true);
+  const second = draw();
+  expect(second).not.toBe(first);
+  first.dispatchEvent(new Event('contextlost'));
+  expect(draw()).toBe(second);
+  second.width = 0;
+  const third = draw();
+  expect(third).not.toBe(second);
+  third.height = 0;
+  const fourth = draw();
+  expect(fourth).not.toBe(third);
+  fourth.dispatchEvent(new Event('contextlost'));
+  expect(skin).toHaveProperty('tintPixels', 0);
+  const replacement = draw();
+  expect(replacement).not.toBe(fourth);
+  second.dispatchEvent(new Event('contextlost'));
+  expect(draw()).toBe(replacement);
+  skin.dispose();
+  replacement.dispatchEvent(new Event('contextlost'));
+  expect(skin).toHaveProperty('tintPixels', 0);
+});

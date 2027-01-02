@@ -120,12 +120,13 @@ describe('谱面下载链接', () => {
     'https://osu.ppy.sh/beatmapsets/39804#osu/9007199254740992',
   ])('拒绝不合法或不安全链接：%s', (url) => expect(() => parseBeatmapDownloadLink(url)).toThrow());
 
-  it('默认下载主源为 Sayo，并支持构造直连源链接与双源优先级序列', () => {
+  it('默认下载主源为 Sayo，并支持构造直连源链接与三源优先级序列', () => {
     expect(beatmapDownloadUrl(target())).toBe(sayoUrl);
     expect(beatmapDownloadUrl(target(), 'sayobot')).toBe(sayoUrl);
     expect(beatmapDownloadUrl(target(), 'cloud_relay')).toBe(cloudRelayUrl);
     expect(beatmapDownloadUrl(target(), 'osu_direct')).toBe(osuDirectUrl);
     expect(buildWebSourcePlan('auto')).toEqual(['sayobot', 'cloud_relay', 'osu_direct']);
+    expect(buildWebSourcePlan('cloud_relay_first')).toEqual(['cloud_relay', 'sayobot', 'osu_direct']);
     expect(buildWebSourcePlan('osu_direct_first')).toEqual(['osu_direct', 'cloud_relay', 'sayobot']);
     expect(beatmapDownloadSourceLabel('sayobot')).toBe('Sayo');
     expect(beatmapDownloadSourceLabel('cloud_relay')).toBe('云端镜像');
@@ -163,6 +164,8 @@ describe('谱面下载链接', () => {
     }
     expect(writeWebBeatmapSourcePref('osu_direct_first', storage)).toBe('osu_direct_first');
     expect(readWebBeatmapSourcePref(storage)).toBe('osu_direct_first');
+    expect(writeWebBeatmapSourcePref('cloud_relay_first', storage)).toBe('cloud_relay_first');
+    expect(readWebBeatmapSourcePref(storage)).toBe('cloud_relay_first');
     expect(writeWebBeatmapSourcePref('auto', storage)).toBe('auto');
     expect(readWebBeatmapSourcePref(storage)).toBe('auto');
   });
@@ -201,9 +204,9 @@ describe('谱面下载链接', () => {
     expect(uiListener).toHaveBeenCalledTimes(3);
 
     // 外部（如客户端设置页）变更也同步通知订阅者
-    current = 'osu_direct_first';
+    current = 'cloud_relay_first';
     storeListeners.forEach((fn) => fn());
-    expect(readNativeBeatmapSourcePref()).toBe('osu_direct_first');
+    expect(readNativeBeatmapSourcePref()).toBe('cloud_relay_first');
     expect(uiListener).toHaveBeenCalledTimes(4);
 
     registerNativeBeatmapSourcePrefController(null);
@@ -248,6 +251,20 @@ describe('多镜像优先级、IDM 分段并发下载与自动回退', () => {
     expect(calls).toEqual([sayoUrl, cloudRelayUrl, osuDirectUrl]);
     expect(result.source).toBe('osu_direct');
     expect(new Uint8Array(await result.blob.arrayBuffer())).toEqual(archive);
+  });
+
+  it('东京镜像优先失败后回退 Sayo', async () => {
+    const calls: string[] = [];
+    const result = await downloadBeatmapArchive(target(), {
+      sourcePref: 'cloud_relay_first',
+      fetcher: async input => {
+        const url = String(input);
+        calls.push(url);
+        return url === sayoUrl ? responseAt(url, archive, {}) : responseAt(url, new Uint8Array(), {}, 503);
+      },
+    });
+    expect(calls).toEqual([cloudRelayUrl, sayoUrl]);
+    expect(result.source).toBe('sayobot');
   });
 
   it('Sayo 失败时优先自动回退至东京云端镜像中继', async () => {

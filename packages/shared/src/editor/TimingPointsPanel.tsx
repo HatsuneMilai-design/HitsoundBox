@@ -66,7 +66,7 @@ export interface TimingPointsPanelProps {
     updates: readonly { before: TimingPointRowLike; after: TimingPointRowLike }[],
     label: string,
     objectChanges?: readonly TimingObjectTimeChange[],
-  ) => void;
+  ) => boolean | void;
   onDragBegin: (label: string) => void;
   onDragEnd: () => void;
   onSetPreviewTime: (timeMs: number) => void;
@@ -74,6 +74,8 @@ export interface TimingPointsPanelProps {
   audioGeneration?: number;
   audioOffsetMs?: number;
   readOnly?: boolean;
+  editMode?: 'sound' | 'objects';
+  onSwitchToObjectsMode?: () => boolean;
   getActiveSvAt?: (timeMs: number) => number;
 }
 
@@ -339,10 +341,10 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
     label: string,
     objectChanges?: readonly TimingObjectTimeChange[],
   ) => {
-    if (readOnly) return;
-    if (updates.length === 0 && (!objectChanges || objectChanges.length === 0)) return;
-    if (updates.length > 0) rememberSelection(updates);
-    onUpdateTimings(updates, label, objectChanges);
+    if (readOnly || (!updates.length && !objectChanges?.length)) return false;
+    const applied = onUpdateTimings(updates, label, objectChanges);
+    if (applied !== false && updates.length > 0) rememberSelection(updates);
+    return applied;
   };
 
   const applySinglePatch = (patch: TimingSinglePatch, label: string) => {
@@ -507,9 +509,9 @@ export function TimingPointsPanel(props: TimingPointsPanelProps) {
           if (created) pendingSelectRowRef.current = created;
           return created;
         }}
-        onUpdateRedTiming={(updates, label, objectChanges) => {
-          commitUpdates(updates, label, objectChanges);
-        }}
+        editMode={props.editMode}
+        onSwitchToObjectsMode={props.onSwitchToObjectsMode}
+        onUpdateRedTiming={commitUpdates}
       />
 
       {activeTab === 'points' && (

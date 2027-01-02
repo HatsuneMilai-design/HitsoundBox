@@ -205,7 +205,7 @@ export function WebSettingsDialog({ open, onOpenChange }: WebSettingsDialogProps
               <div className="hsb-web-settings-info">
                 <strong>下载源偏好</strong>
                 <span>
-                  选择默认优先使用的谱面下载源；过慢或异常时自动切换另一源（Sayo / 直连），与编辑器同步生效。
+                  选择默认优先使用的谱面下载源；过慢或异常时自动切换备用源（Sayo / 云端镜像（东京）/ 直连），与编辑器同步生效。
                 </span>
               </div>
               <AppSelect
@@ -218,6 +218,7 @@ export function WebSettingsDialog({ open, onOpenChange }: WebSettingsDialogProps
                 }
               >
                 <option value="auto">Sayo</option>
+                <option value="cloud_relay_first">云端镜像（东京）</option>
                 <option value="osu_direct_first">直连（osu.direct）</option>
               </AppSelect>
             </div>

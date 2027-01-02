@@ -240,6 +240,7 @@ import {
   type ShortcutBinding,
   type TransformKind,
 } from './input/shortcutManager';
+import { loadEditorEditMode, loadEditorRenderMode, saveEditorEditMode, saveEditorRenderMode } from './editorModePrefs';
 import { PlacementController, REPLACE_LENIENCY_MS, type EditorTool, type EditorEditMode } from './input/tools';
 import { clampSeekTime } from './input/wheelSeek';
 import { ShortcutsPanel } from './ShortcutsPanel';
@@ -611,9 +612,10 @@ export default function EditorView() {
     return v;
   });
   const [selection] = useState(() => new EditorSelection(beatmap));
+  const [editMode, setEditModeState] = useState<EditorEditMode>(() => loadEditorEditMode());
   const [history] = useState(() => {
     const next = new EditorHistory(beatmap);
-    next.setObjectEditingEnabled(false);
+    next.setObjectEditingEnabled(editMode === 'objects');
     return next;
   });
   const [quickHitsoundToggle] = useState(() => new QuickHitsoundToggle());
@@ -1077,7 +1079,6 @@ export default function EditorView() {
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [tool, setToolState] = useState<EditorTool>('select');
-  const [editMode, setEditModeState] = useState<EditorEditMode>('sound');
   const [rate, setRateState] = useState(1);
   const [looping, setLooping] = useState(false);
   const rangeHighlightsRef = useRef<readonly RangeHighlight[]>([]);
@@ -1122,7 +1123,7 @@ export default function EditorView() {
     updatePositionGrid({ ...current,
       spacing: GRID_SPACINGS[(GRID_SPACINGS.indexOf(current.spacing) + 1) % GRID_SPACINGS.length] });
   };
-  const editModeRef = useRef<EditorEditMode>('sound');
+  const editModeRef = useRef<EditorEditMode>(editMode);
   const [distanceSnapEnabled, setDistanceSnapEnabled] = useState<boolean>(() => loadDistanceSnapEnabled());
   const distanceSnapEnabledRef = useRef(distanceSnapEnabled);
   const [distanceSpacing, setDistanceSpacingState] = useState<number>(() => normalizeDistanceSpacing(beatmap.data.editor.distanceSpacing));
@@ -1241,11 +1242,12 @@ export default function EditorView() {
   // ---- 渲染模式（2026-10-05 双模式规格：gameplay 游玩动画 / editor 物件常显 + 编辑装饰）----
   // 默认 editor（音效编辑器主模式）；状态会话内保留。PlayfieldCanvas/interaction 每帧
   // 经 ref 读取（两者所在 effect 不随模式切换重建）。
-  const [renderMode, setRenderModeState] = useState<RenderMode>(TOOL_RAIL_MODE_TOGGLE.defaultMode);
-  const renderModeRef = useRef<RenderMode>(TOOL_RAIL_MODE_TOGGLE.defaultMode);
+  const [renderMode, setRenderModeState] = useState<RenderMode>(() => loadEditorRenderMode());
+  const renderModeRef = useRef<RenderMode>(renderMode);
   const setRenderMode = (m: RenderMode) => {
     renderModeRef.current = m;
     setRenderModeState(m);
+    saveEditorRenderMode(m);
   };
 
   // ---- combo 数字位图字体：挂载后异步加载一次，未就绪回退 fillText。 ----
@@ -1375,8 +1377,8 @@ export default function EditorView() {
 
   const [objectSnapper] = useState(() => new ObjectSnapProvider(derived, selection));
   const [placement] = useState(
-    () =>
-      new PlacementController({
+    () => {
+      const next = new PlacementController({
         beatmap,
         history,
         getDivisor: () => 4,
@@ -1389,7 +1391,10 @@ export default function EditorView() {
         onObjectPlaced: (obj) => {
           selection.select(obj.id);
         },
-      }),
+      });
+      next.setEditMode(editMode);
+      return next;
+    },
   );
   useLayoutEffect(() => {
     placement.setHooks({
@@ -1492,7 +1497,7 @@ export default function EditorView() {
         : '当前为只读观看模式，请联系主播授予编辑权限';
 
   const setEditMode = (mode: EditorEditMode) => {
-    if (mode === 'objects' && liveReadOnlyRef.current) {
+    if (mode === 'objects' && (history.readOnly || liveReadOnlyRef.current)) {
       toast.info(liveReadOnlyMessage());
       return;
     }
@@ -1510,6 +1515,7 @@ export default function EditorView() {
     placement.setEditMode(mode);
     history.setObjectEditingEnabled(mode === 'objects');
     setEditModeState(mode);
+    if (!history.readOnly && !liveReadOnlyRef.current) saveEditorEditMode(mode);
     setToolState(placement.activeTool);
   };
 
@@ -5036,6 +5042,11 @@ export default function EditorView() {
           ),
           timing: (
             <TimingPointsPanel
+              editMode={editMode}
+              onSwitchToObjectsMode={() => {
+                setEditMode('objects');
+                return editModeRef.current === 'objects';
+              }}
               visible={panelPlace(shownLayout, 'timing') !== 'closed'}
               rows={timingRows}
               hitObjects={timingHitObjects}

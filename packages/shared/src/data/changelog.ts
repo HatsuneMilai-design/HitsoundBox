@@ -3,6 +3,26 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "skin-render-stability-tokyo-mirror-and-editor-ux",
+    "title": "修复皮肤圆圈偶发透明与测速对齐错位，新增东京云端镜像选项与编辑模式记忆",
+    "items": [
+      "修复桌面端内置与自定义皮肤在长时间使用或窗口切换后偶发物件圆圈变透明的问题，并确保贴图完全解码后再绘制，渲染更稳定。",
+      "双端设置页与编辑器谱面下载栏新增「云端镜像（东京）」首选下载源，可在 Sayo、东京云端镜像与直连之间自由切换。",
+      "修复桌面端左侧导航栏在关闭下拉框或拖拽结束后悬停无法展开的问题，鼠标在栏内移动即可正常恢复展开。",
+      "修复测速分析器「应用并对齐绿线和物件」在音效模式下绿线错位的问题：需要移动物件时会自动切换至物件编辑模式并同步生效，同时补充滑条尾部跨红线检测。",
+      "双端编辑器新增模式偏好记忆，重新进入编辑器时自动保留上次选择的「音效专注 / 物件编辑」与「编辑 / 游玩」视角。"
+    ],
+    "date": "2027-01-02",
+    "time": "10:58:00",
+    "timeSource": "record",
+    "kind": "fix",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "timeline-hit-precision-queue-progress-and-cloud-mirror",
     "title": "优化时间轴物件点击精准度与队列打开进度，新增谱面云端镜像中继下载",
     "items": [

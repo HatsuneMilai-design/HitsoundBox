@@ -22,8 +22,8 @@ const WEB_SOURCE_PREF_STORAGE_KEY = 'hsb.beatmapDownload.webSourcePref.v1';
 
 export type BeatmapDownloadSource = 'sayobot' | 'cloud_relay' | 'osu_direct';
 export type WebBeatmapDownloadSource = 'sayobot' | 'cloud_relay' | 'osu_direct';
-export type WebBeatmapDownloadSourcePref = 'auto' | 'osu_direct_first';
-export type NativeBeatmapDownloadSourcePref = 'auto' | 'osu_direct_first';
+export type WebBeatmapDownloadSourcePref = 'auto' | 'cloud_relay_first' | 'osu_direct_first';
+export type NativeBeatmapDownloadSourcePref = 'auto' | 'cloud_relay_first' | 'osu_direct_first';
 
 export const BEATMAP_DOWNLOAD_SOURCES: readonly BeatmapDownloadSource[] = [
   'sayobot',
@@ -42,14 +42,14 @@ export function isBeatmapDownloadSource(value: unknown): value is BeatmapDownloa
 }
 
 export function normalizeWebBeatmapSourcePref(value: unknown): WebBeatmapDownloadSourcePref {
-  if (value === 'osu_direct_first') {
+  if (value === 'cloud_relay_first' || value === 'osu_direct_first') {
     return value;
   }
   return 'auto';
 }
 
 export function normalizeNativeBeatmapSourcePref(value: unknown): NativeBeatmapDownloadSourcePref {
-  if (value === 'osu_direct_first') {
+  if (value === 'cloud_relay_first' || value === 'osu_direct_first') {
     return value;
   }
   return 'auto';
@@ -292,6 +292,7 @@ export function beatmapDownloadUrl(
 }
 
 export function buildWebSourcePlan(pref: WebBeatmapDownloadSourcePref): WebBeatmapDownloadSource[] {
+  if (pref === 'cloud_relay_first') return ['cloud_relay', 'sayobot', 'osu_direct'];
   return pref === 'osu_direct_first'
     ? ['osu_direct', 'cloud_relay', 'sayobot']
     : ['sayobot', 'cloud_relay', 'osu_direct'];

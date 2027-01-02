@@ -83,6 +83,7 @@ const NATIVE_PREF_TO_SETTINGS_MODE: Record<
   BeatmapDownloadSourceMode
 > = {
   auto: 'auto',
+  cloud_relay_first: 'cloudRelayFirst',
   osu_direct_first: 'osuDirectFirst',
 };
 
@@ -91,6 +92,7 @@ const SETTINGS_MODE_TO_NATIVE_PREF: Record<
   NativeBeatmapDownloadSourcePref
 > = {
   auto: 'auto',
+  cloudRelayFirst: 'cloud_relay_first',
   osuDirectFirst: 'osu_direct_first',
 };
 

@@ -455,6 +455,9 @@ export function Sidebar({ defaultMenuOpen = false }: { defaultMenuOpen?: boolean
     <aside
       ref={sidebarRef}
       className={`hsb-sidebar ${expanded ? 'is-expanded' : ''} ${animations ? 'has-anim' : ''}`}
+      onMouseMove={(e) => {
+        if (!hovered && hoverGuardRef.current.canExpandOnMouseMove(e.buttons)) setHovered(true);
+      }}
       onMouseEnter={(e) => {
         if (hoverGuardRef.current.canExpandOnMouseEnter(e.buttons)) setHovered(true);
       }}

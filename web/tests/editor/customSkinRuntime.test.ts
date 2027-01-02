@@ -92,3 +92,33 @@ describe('custom skin runtime', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each(['success', 'reject', 'timeout', 'error'])('waits for image.decode and settles only once on %s', async outcome => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    let finish!: () => void, fail!: () => void;
+    const decode = vi.fn(() => new Promise<void>((resolve, reject) => {
+      finish = () => outcome === 'reject' ? reject(new Error('decode')) : resolve();
+    }));
+    vi.stubGlobal('Image', class extends Image {
+      decode = decode;
+      constructor() { super(); fail = () => this.onerror?.(new Event('error')); }
+    });
+    const settled = vi.fn();
+    const pending = prepareSkinRuntime(skin({ 'hitcircle.png': png() })).then(result => {
+      settled(); return result.runtime;
+    }, () => { settled(); return null; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(decode).toHaveBeenCalledOnce();
+    expect(settled).not.toHaveBeenCalled();
+    if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(15000);
+    if (outcome === 'error') { fail(); await vi.advanceTimersByTimeAsync(0); }
+    const failed = outcome === 'timeout' || outcome === 'error';
+    if (failed) expect(settled).toHaveBeenCalledOnce();
+    finish();
+    const runtime = await pending;
+    expect(runtime?.renderer.has('hitcircle') ?? false).toBe(!failed);
+    runtime?.dispose();
+    expect(URL.revokeObjectURL).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});

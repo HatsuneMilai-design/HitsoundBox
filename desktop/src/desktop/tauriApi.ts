@@ -6,7 +6,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import type { CommunityLibrary, SoundEntry, User } from '@/types';
 
 export type DisplayMode = 'windowed' | 'maximized' | 'borderlessFullscreen';
-export type BeatmapDownloadSourceMode = 'auto' | 'osuDirectFirst';
+export type BeatmapDownloadSourceMode = 'auto' | 'cloudRelayFirst' | 'osuDirectFirst';
 
 export interface NativeBeatmapDownloadProgressEvent {
   downloadId: string;

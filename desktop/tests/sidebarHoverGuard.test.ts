@@ -90,3 +90,15 @@ describe('sidebar hover guard', () => {
     expect(guard.isDragActive()).toBe(true);
   });
 });
+
+it.each(['internal', 'external'])('recovers stale %s drag only on button-free movement', kind => {
+  const guard = createSidebarHoverGuard();
+  guard.onPointerDown();
+  if (kind === 'internal') guard.onDragStart();
+  else { guard.onDragEnter(); guard.onDragEnter(); }
+  expect(guard.canExpandOnMouseMove(1)).toBe(false);
+  expect(guard.canExpandOnMouseEnter(0)).toBe(false);
+  expect(guard.canExpandOnMouseMove(0)).toBe(true);
+  expect(guard.isDragActive()).toBe(false);
+  expect(guard.canExpandOnMouseEnter(0)).toBe(true);
+});

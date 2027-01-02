@@ -39,6 +39,8 @@ export interface TimingAnalyzerPanelProps {
   audioGeneration?: number;
   audioOffsetMs?: number;
   readOnly?: boolean;
+  editMode?: 'sound' | 'objects';
+  onSwitchToObjectsMode?: () => boolean;
   onAddRedTiming: (
     timeMs: number,
     bpm: number,
@@ -48,7 +50,7 @@ export interface TimingAnalyzerPanelProps {
     updates: readonly { before: TimingPointRowLike; after: TimingPointRowLike }[],
     label: string,
     objectChanges?: readonly TimingObjectTimeChange[],
-  ) => void;
+  ) => boolean | void;
 }
 
 function formatBpm3(bpm: number): string {
@@ -70,6 +72,8 @@ export function TimingAnalyzerPanel({
   audioGeneration = 0,
   audioOffsetMs = 0,
   readOnly = false,
+  editMode,
+  onSwitchToObjectsMode,
   onAddRedTiming,
   onUpdateRedTiming,
 }: TimingAnalyzerPanelProps) {
@@ -278,14 +282,24 @@ export function TimingAnalyzerPanel({
         setActionHint('当前红线与时间轴已对齐，无需修改。');
         return;
       }
-      onUpdateRedTiming(
+      const autoSwitch = plan.objectChanges.length > 0 && editMode === 'sound';
+      if (autoSwitch && onSwitchToObjectsMode?.() !== true) {
+        setActionHint('无法切换至物件编辑模式，请检查是否处于只读状态。未应用同步。');
+        return;
+      }
+      const applied = onUpdateRedTiming(
         timingUpdates,
         '应用测速结果',
         plan.objectChanges.length > 0 ? plan.objectChanges : undefined,
       );
+      if (applied === false) {
+        setActionHint('未应用同步，请检查编辑权限和时间点是否已变更。');
+        return;
+      }
       setActionHint(
         `已应用 ${formatBpm3(effectiveBpm)} BPM @ ${plan.adjustedRedTime}ms${pullBackHint(plan.redPulledBack)}，` +
-        `绿线和物件按 1/${plan.divisor} 细分平移 ${plan.deltaMs}ms。`,
+        `绿线和物件按 1/${plan.divisor} 细分平移 ${plan.deltaMs}ms。` +
+        (autoSwitch ? '（已自动切换至物件编辑模式）' : ''),
       );
       return;
     }
@@ -300,7 +314,10 @@ export function TimingAnalyzerPanel({
       setActionHint('目标 Offset 会跨越或重叠相邻红线，请先调整相邻红线。');
       return;
     }
-    onUpdateRedTiming([upd], '应用测速结果');
+    if (onUpdateRedTiming([upd], '应用测速结果') === false) {
+      setActionHint('未应用测速结果，请检查编辑权限和时间点是否已变更。');
+      return;
+    }
     setActionHint(`已应用到当前红线：${formatBpm3(effectiveBpm)} BPM @ ${adjustedRedTime}ms${pullBackHint(adjustedRedTime !== roundedOffset)}`);
   };
 

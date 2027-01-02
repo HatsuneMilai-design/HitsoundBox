@@ -42,6 +42,7 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   label: string;
 }> = [
   { value: 'auto', label: 'Sayo' },
+  { value: 'cloud_relay_first', label: '东京镜像' },
   { value: 'osu_direct_first', label: '直连' },
 ];
 

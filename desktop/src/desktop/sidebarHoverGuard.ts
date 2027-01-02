@@ -32,6 +32,11 @@ export function createSidebarHoverGuard() {
     onWindowBlur: reset,
     reset,
     isDragActive,
+    canExpandOnMouseMove(buttons: number) {
+      if (buttons !== 0) return false;
+      reset();
+      return true;
+    },
     canExpandOnMouseEnter(buttons: number) {
       if (buttons === 0) releasePointer();
       return !isDragActive(buttons);

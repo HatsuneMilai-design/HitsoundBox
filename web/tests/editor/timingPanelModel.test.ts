@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, createRef, useImperativeHandle } from 'react';
 import { createRoot } from 'react-dom/client';
+import { useTimingPointOps, type UseTimingPointOpsParams } from '@/editor/useTimingPointOps';
 import { TimingPointsPanel } from '@/editor/TimingPointsPanel';
 import { describe, expect, it, vi } from 'vitest';
 import { EditorBeatmap } from '@/editor/beatmap/editorBeatmap';
@@ -606,11 +607,13 @@ describe('red line synchronization', () => {
     expect(buildRedLineSyncPlan([red, point(-1, false)], [], red, { ...red, time: -1 }).hasBoundaryCrossing).toBe(false);
   });
 
-  it('allows existing cross-segment tails and checks only new spinner crossings', () => {
+  it('allows existing cross-segment tails and blocks new slider or spinner crossings', () => {
     const rows = [red, point(1000, true)];
     const spin = { id: 'sp', kind: 'spinner' as const, time: 200, endTime: 1100 };
     const objects = [spin, { ...slider, time: 300, endTime: 990 }];
-    const plan = buildRedLineSyncPlan(rows, objects, red, red);
+    expect(buildRedLineSyncPlan(rows, objects, red, red))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    const plan = buildRedLineSyncPlan(rows, [spin, { ...slider, time: 300, endTime: 1100 }], red, red);
     expect(plan.hasBoundaryCrossing).toBe(false);
     expect(plan.objectChanges).toEqual([{ id: 'sp', time: 225, endTime: 1125 }, { id: 's', time: 325 }]);
     expect(buildRedLineSyncPlan(rows, [{ ...spin, endTime: 975 }], red, red))
@@ -656,6 +659,80 @@ describe('red line synchronization', () => {
       .toMatchObject({ linkedGreenCount: 0, linkedObjectCount: 0, deltaMs: 0 });
   });
 
+  it.each([[979, false], [980, true], [990, true], [1001, false]] as const)('checks a translated slider tail at %s against the next red', (endTime, crossed) => {
+    const start = point(0, true);
+    const plan = buildRedLineSyncPlan([start, point(1000, true)],
+      [{ id: 'slider', kind: 'slider', time: 750, endTime }], start, { ...start, time: 20 }, 4);
+    expect(plan).toMatchObject({ deltaMs: 20, hasBoundaryCrossing: crossed, crossedCount: Number(crossed) });
+  });
+
+  it('scales slider tail duration by updated BPM and counts each crossing slider once', () => {
+    const start = point(0, true, { beatLength: 500 });
+    const next = point(1000, true, { beatLength: 500 });
+    expect(buildRedLineSyncPlan([start, next],
+      [{ id: 'slow', kind: 'slider', time: 500, endTime: 800 }], start, { ...start, beatLength: 1000 }, 4))
+      .toMatchObject({ hasBoundaryCrossing: true, crossedCount: 1 });
+    expect(buildRedLineSyncPlan([start, next],
+      [{ id: 'fast', kind: 'slider', time: 750, endTime: 990 }], start, { ...start, time: 20, beatLength: 250 }, 4))
+      .toMatchObject({ deltaMs: 20, hasBoundaryCrossing: false, crossedCount: 0 });
+    expect(buildRedLineSyncPlan([start, next],
+      [{ id: 'both', kind: 'slider', time: 980, endTime: 990 }], start, { ...start, time: 20 }, 4))
+      .toMatchObject({ deltaMs: 40, hasBoundaryCrossing: true, crossedCount: 1 });
+  });
+
+  it.each([false, true])('commits linked changes as one guarded history entry (volume transaction %s)', inDrag => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.createElement('div'));
+    const data = createEmptyBeatmapData();
+    data.timingPoints = [point(0, true), point(100, false)];
+    data.hitObjects = [{ id: 'c', kind: 'circle', time: 100, x: 0, y: 0, newCombo: false, comboOffset: 0,
+      hitSound: { whistle: false, finish: false, clap: false },
+      hitSample: { normalSet: 'normal', additionSet: 'normal', customIndex: 0, volume: 0 } }];
+    const beatmap = new EditorBeatmap(data);
+    const history = new EditorHistory(beatmap);
+    const subscriber = { subscribe: () => () => {} };
+    const ops = createRef<ReturnType<typeof useTimingPointOps>>();
+    function Harness() {
+      const value = useTimingPointOps({
+        beatmap, history, selection: subscriber, derived: subscriber,
+        timingVolumeTxnRef: { current: inDrag }, liveReadOnlyRef: { current: false },
+        moveGreenTimingRef: {}, timingClickRef: {}, endVolumeDragsRef: {},
+      } as unknown as UseTimingPointOpsParams);
+      useImperativeHandle(ops, () => value);
+      return null;
+    }
+    try {
+      act(() => root.render(createElement(Harness)));
+      const commit = ops.current!.doUpdateTimingsFromPanel;
+      const updates = beatmap.controlPoints.rows.map(before => ({ before, after: { ...before, time: before.time + 20 } }));
+      const sync = () => commit(updates, 'sync', [{ id: 'c', time: 120 }]);
+      const times = () => [...beatmap.controlPoints.rows.map(row => row.time), beatmap.objects[0].time];
+      history.setObjectEditingEnabled(false);
+      if (inDrag) history.begin('drag');
+      const blocked = sync();
+      expect(times()).toEqual([0, 100, 100]);
+      expect(blocked).toBe(false);
+      expect(history.revision).toBe(0);
+      history.setObjectEditingEnabled(true);
+      expect(commit(updates, 'missing', [{ id: 'missing', time: 120 }])).toBe(false);
+      expect(commit(updates, 'invalid', [{ id: 'c', time: NaN }])).toBe(false);
+      expect(commit([{ ...updates[0], before: { ...updates[0].before, time: -50 } }], 'stale', [{ id: 'c', time: 120 }])).toBe(false);
+      expect(times()).toEqual([0, 100, 100]);
+      expect(sync()).toBe(true);
+      expect(history.revision).toBe(1);
+      if (inDrag) history.end();
+      expect(times()).toEqual([20, 120, 120]);
+      history.undo();
+      expect(times()).toEqual([0, 100, 100]);
+      expect(history.canUndo).toBe(false);
+      history.redo();
+      expect(times()).toEqual([20, 120, 120]);
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('undoes and redoes the red, green and object edits as one transaction', () => {
     const data = createEmptyBeatmapData();
     data.timingPoints = [{ ...red }, { ...green }];
@@ -699,6 +776,7 @@ describe('red line synchronization', () => {
     const root = createRoot(div);
     const pcm = new Float32Array(48000 * 6);
     for (let i = 0; i < pcm.length; i += 24000) pcm[i] = 1;
+    const onSwitchToObjectsMode = vi.fn(() => true).mockReturnValueOnce(false);
     const redRow = point(100, true, { beatLength: 500 }); // 120 BPM
     const greenRow = point(300, false, { beatLength: -50 });
     const otherRedRow = point(1000, true, { beatLength: 400 });
@@ -719,6 +797,8 @@ describe('red line synchronization', () => {
     try {
       act(() => root.render(createElement(TimingPointsPanel, {
         visible: true,
+        editMode: 'sound',
+        onSwitchToObjectsMode,
         rows: [redRow, greenRow, otherRedRow, otherGreenRow],
         hitObjects,
         beatDivisor: 8,
@@ -749,6 +829,15 @@ describe('red line synchronization', () => {
       });
 
       act(() => byId('ta-apply-update-sync').click());
+      expect(onSwitchToObjectsMode).toHaveBeenCalledOnce();
+      expect(onUpdateTimings).not.toHaveBeenCalled();
+      expect(byId('ta-action-hint').textContent).toContain('只读');
+      onUpdateTimings.mockReturnValueOnce(false);
+      act(() => byId('ta-apply-update-sync').click());
+      expect(byId('ta-action-hint').textContent).toContain('未应用');
+      onUpdateTimings.mockClear();
+      act(() => byId('ta-apply-update-sync').click());
+      expect(byId('ta-action-hint').textContent).toContain('已自动切换至物件编辑模式');
       expect(onUpdateTimings).toHaveBeenCalledTimes(1);
       const [updates1, label1, objChanges1] = onUpdateTimings.mock.calls[0];
       expect(label1).toBe('应用测速结果');

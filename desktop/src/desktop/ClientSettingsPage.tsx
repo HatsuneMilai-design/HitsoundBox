@@ -394,12 +394,13 @@ export function ClientSettingsPage() {
               <div className="hsb-settings-row-info">
                 <strong>下载源偏好</strong>
                 <span>
-                  选择默认优先使用的谱面下载源；当首选源连不上或下载过慢时自动切换另一源（Sayo / 直连）。
+                  选择默认优先使用的谱面下载源；当首选源连不上或下载过慢时自动切换备用源（Sayo / 云端镜像（东京）/ 直连）。
                 </span>
               </div>
               <div className="hsb-settings-control-cell">
                 <Select
-                  value={settings.beatmapDownloadSourceMode === 'osuDirectFirst' ? 'osuDirectFirst' : 'auto'}
+                  value={settings.beatmapDownloadSourceMode === 'cloudRelayFirst' || settings.beatmapDownloadSourceMode === 'osuDirectFirst'
+                    ? settings.beatmapDownloadSourceMode : 'auto'}
                   disabled={saving}
                   onValueChange={(v) => handleDownloadSourceMode(v as BeatmapDownloadSourceMode)}
                 >
@@ -408,6 +409,7 @@ export function ClientSettingsPage() {
                   </SelectTrigger>
                   <SelectContent className="hsb-settings-select-content" position="popper">
                     <SelectItem value="auto" className="hsb-settings-select-item">Sayo</SelectItem>
+                    <SelectItem value="cloudRelayFirst" className="hsb-settings-select-item">云端镜像（东京）</SelectItem>
                     <SelectItem value="osuDirectFirst" className="hsb-settings-select-item">直连（osu.direct）</SelectItem>
                   </SelectContent>
                 </Select>

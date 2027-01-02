@@ -540,7 +540,19 @@ export function buildRedLineSyncPlan<T extends TimingPointRowLike>(
         objectChanges.push({ id: obj.id, time: nextTime, endTime: nextEnd });
       }
     } else {
-      if (rawNextTime < 0 || outside(rawNextTime)) crossedCount++;
+      const durationScale =
+        finite(beforeRed.beatLength) && beforeRed.beatLength > 0
+          ? beatLength / beforeRed.beatLength
+          : 1;
+      const projectedSliderEnd =
+        obj.kind === 'slider' && finite(obj.endTime) && obj.endTime >= obj.time
+          ? rawNextTime + (obj.endTime - obj.time) * durationScale
+          : null;
+      const sliderTailCrossed =
+        projectedSliderEnd !== null &&
+        obj.endTime! < nextRedTime &&
+        (projectedSliderEnd < 0 || outside(projectedSliderEnd));
+      if (rawNextTime < 0 || outside(rawNextTime) || sliderTailCrossed) crossedCount++;
       if (nextTime !== obj.time) objectChanges.push({ id: obj.id, time: nextTime });
     }
   }

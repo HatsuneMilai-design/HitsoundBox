@@ -28,6 +28,7 @@ pub enum BeatmapDownloadSourceMode {
         alias = "beatconnectFirst"
     )]
     Auto,
+    CloudRelayFirst,
     OsuDirectFirst,
 }
 
@@ -435,7 +436,13 @@ mod tests {
             let parsed: BeatmapDownloadSourceMode = serde_json::from_str(legacy).unwrap();
             assert_eq!(parsed, BeatmapDownloadSourceMode::Auto);
         }
+        let relay = BeatmapDownloadSourceMode::CloudRelayFirst;
+        assert_eq!(
+            serde_json::to_string(&relay).unwrap(),
+            r#""cloudRelayFirst""#
+        );
         for mode in [
+            relay,
             BeatmapDownloadSourceMode::Auto,
             BeatmapDownloadSourceMode::OsuDirectFirst,
         ] {
