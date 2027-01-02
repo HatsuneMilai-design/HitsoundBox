@@ -6,6 +6,7 @@ import { loginUrlFor } from '../../lib/route';
 import { EDITOR_MODAL_ATTR, useModalEscape } from '../editorModal';
 import { useViewportPopup } from '../useViewportPopup';
 import type { LiveSession, LiveUiSnapshot } from './liveSession';
+import { formatLiveLatency, getLiveLatencyLevel } from './liveLatency';
 import { parseLiveRoomCodeFromInput } from './protocol';
 import './LiveRoom.css';
 
@@ -121,6 +122,12 @@ export function LiveTopBarControl({
   };
 
   const isReplaced = snapshot.phase === 'closed' && snapshot.closedReason === 'replaced';
+  const latencyMs =
+    snapshot.phase === 'connected' && typeof snapshot.latencyMs === 'number' && Number.isFinite(snapshot.latencyMs)
+      ? Math.max(0, Math.round(snapshot.latencyMs))
+      : null;
+  const latencyLevel = latencyMs !== null ? getLiveLatencyLevel(latencyMs) : null;
+  const latencyText = latencyMs !== null ? formatLiveLatency(latencyMs) : null;
   const pillText =
     snapshot.phase === 'starting'
       ? '开启直播…'
@@ -165,6 +172,15 @@ export function LiveTopBarControl({
       >
         <span className="live-dot" aria-hidden="true" />
         <span className="max-w-[136px] truncate">{pillText}</span>
+        {latencyText !== null && latencyLevel !== null && (
+          <span
+            className={`live-latency-badge is-${latencyLevel}`}
+            data-testid="live-latency-pill"
+            title={`直播服务器延迟 ${latencyText}（WS 往返）`}
+          >
+            {latencyText}
+          </span>
+        )}
         {snapshot.uploadProgress && (
           <span className="text-[10px] text-zinc-300 tabular-nums">
             {snapshot.uploadProgress.mode === 'mirror-download'
@@ -270,17 +286,42 @@ export function LiveTopBarControl({
             </div>
           )}
 
-          <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-400">
+          <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-zinc-400">
             <span className="inline-flex items-center gap-1">
               <Users size={12} />
               在线 {count} / 16
             </span>
-            <span>
-              {snapshot.rtcOpenCount > 0
-                ? `直连通道 (${snapshot.rtcOpenCount} P2P)`
-                : count > 1
-                  ? '中继通道'
-                  : '等待观众加入'}
+            <span className="inline-flex items-center gap-1.5">
+              {snapshot.phase === 'connected' && (
+                <>
+                  <span
+                    className="inline-flex items-center gap-1"
+                    title="与直播服务器的 WebSocket 往返延迟"
+                  >
+                    <span>服务器</span>
+                    {latencyText !== null && latencyLevel !== null ? (
+                      <span
+                        className={`live-latency-text is-${latencyLevel}`}
+                        data-testid="live-latency-popover"
+                      >
+                        {latencyText}
+                      </span>
+                    ) : (
+                      <span className="text-zinc-500" data-testid="live-latency-popover">
+                        测速中…
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-zinc-600" aria-hidden="true">·</span>
+                </>
+              )}
+              <span>
+                {snapshot.rtcOpenCount > 0
+                  ? `直连通道 (${snapshot.rtcOpenCount} P2P)`
+                  : count > 1
+                    ? '中继通道'
+                    : '等待观众加入'}
+              </span>
             </span>
           </div>
 

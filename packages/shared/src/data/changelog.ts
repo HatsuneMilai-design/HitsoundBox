@@ -3,6 +3,24 @@ import type { ChangelogEntry } from '../lib/changelog';
 
 export const CHANGELOG: readonly ChangelogEntry[] = [
   {
+    "id": "live-latency-ms-indicator",
+    "title": "协同直播新增实时网络延迟（毫秒）显示",
+    "items": [
+      "开启或加入协同直播后，顶部直播状态胶囊与展开后的直播面板都会实时显示当前与直播服务器的延迟毫秒数，主播与观众均可一眼查看网络状态。",
+      "延迟数值支持按低、中、高三档自动变色提示（绿色 / 黄色 / 红色），连接刚建立时立即测速并每 5 秒自动刷新。",
+      "遇到网络波动、长时间无响应、断线重连或结束直播时会自动清除旧的延迟读数，恢复连接后重新更新，避免显示过时数据。"
+    ],
+    "date": "2027-01-02",
+    "time": "17:20:00",
+    "timeSource": "record",
+    "kind": "feature",
+    "areas": [
+      "编辑器",
+      "桌面端",
+      "网页端"
+    ]
+  },
+  {
     "id": "dual-platform-performance-and-editor-smoothness",
     "title": "大幅提升桌面端与网页端整体流畅度，优化高分屏、高刷屏与长曲编辑体验",
     "items": [

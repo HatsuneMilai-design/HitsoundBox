@@ -2,9 +2,23 @@
   "baseline": "ff682f2e70ff29d74348bebd64fa3ad54c3a365d",
   "timezone": "Asia/Shanghai",
   "sourceRecords": 344,
-  "publicEntries": 346,
+  "publicEntries": 347,
   "sourceBoundaries": "No in-flight unrelated changes; no commit IDs, internal paths or account data in shipped records",
   "entries": [
+    {
+      "id": "live-latency-ms-indicator",
+      "sources": [
+        "packages/shared/src/editor/live/liveLatency.ts",
+        "packages/shared/src/editor/live/LiveRoom.css",
+        "web/src/editor/live/liveSession.ts",
+        "web/src/editor/live/LiveTopBarControl.tsx",
+        "desktop/src/editor/live/liveSession.ts",
+        "desktop/src/editor/live/LiveTopBarControl.tsx"
+      ],
+      "basis": "Added real-time live room server latency (ms) probing on connect and every 5 seconds with color-coded badges in both the top bar status pill and expanded live popover across desktop and web.",
+      "evidence": "协同直播新增实时网络延迟（毫秒）显示",
+      "sourceTimestamp": "2027-01-02T09:20:00.000Z"
+    },
     {
       "id": "dual-platform-performance-and-editor-smoothness",
       "sources": [

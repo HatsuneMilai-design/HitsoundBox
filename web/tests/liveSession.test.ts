@@ -752,6 +752,163 @@ describe('LiveSession & LiveRtcMesh performance optimizations', () => {
     return MockWebSocket.instances[1];
   }
 
+  describe('heartbeat RTT', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      vi.stubGlobal('window', { ...window, setInterval, clearInterval });
+      vi.spyOn(Date, 'now').mockReturnValue(123456);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    function pings(ws: MockWebSocket): number[] {
+      return ws.sent.map(line => JSON.parse(line)).filter(msg => msg.type === 'ping').map(msg => msg.t);
+    }
+
+    it('probes on open and every five seconds, publishing only changed rounded RTTs', async () => {
+      const { session, ws } = await editableRoom(false);
+      expect(session.getSnapshot().latencyMs).toBeNull();
+      expect(pings(ws)).toEqual([]);
+      ws.onopen?.();
+      expect(pings(ws)).toEqual([expect.any(Number)]);
+      const [first] = pings(ws);
+      const listener = vi.fn();
+      session.subscribe(listener);
+      ws.receive({ type: 'pong', t: first + 1 });
+      ws.onmessage?.({ data: JSON.stringify({ type: 'pong', t: String(first) }) });
+      expect(listener).not.toHaveBeenCalled();
+      nowMs += 79.6;
+      ws.receive({ type: 'pong', t: first });
+      expect(session.getSnapshot().latencyMs).toBe(80);
+      nowMs += 100;
+      ws.receive({ type: 'pong', t: first });
+      vi.advanceTimersByTime(4999);
+      expect(pings(ws)).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(pings(ws)).toHaveLength(2);
+      const second = pings(ws)[1];
+      expect(second).not.toBe(first);
+      nowMs += 80;
+      ws.receive({ type: 'pong', t: second });
+      expect(listener).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(5000);
+      expect(pings(ws)).toHaveLength(3);
+      nowMs += 181;
+      ws.receive({ type: 'pong', t: pings(ws)[2] });
+      expect(session.getSnapshot().latencyMs).toBe(181);
+      expect(listener).toHaveBeenCalledTimes(2);
+      session.dispose();
+    });
+
+    it('bounds unanswered probes and ignores evicted, out-of-order and non-finite samples', async () => {
+      const { session, ws } = await editableRoom(false);
+      ws.onopen?.();
+      vi.advanceTimersByTime(10 * 5000);
+      const sent = pings(ws);
+      expect(new Set(sent).size).toBe(11);
+      expect(session['pendingPings'].size).toBeLessThanOrEqual(8);
+      nowMs += 50;
+      ws.receive({ type: 'pong', t: sent[0] });
+      expect(session.getSnapshot().latencyMs).toBeNull();
+      ws.receive({ type: 'pong', t: sent[10] });
+      nowMs += 50;
+      ws.receive({ type: 'pong', t: sent[9] });
+      expect(session.getSnapshot().latencyMs).toBe(50);
+      vi.advanceTimersByTime(5000);
+      nowMs = NaN;
+      ws.receive({ type: 'pong', t: pings(ws)[11] });
+      expect(session.getSnapshot().latencyMs).toBe(50);
+      expect(session['pendingPings'].size).toBe(0);
+      session.dispose();
+    });
+
+    it('clears stale latency after unanswered heartbeats and restores it on recovery', async () => {
+      const { session, ws } = await editableRoom(false);
+      ws.onopen?.();
+      nowMs += 20;
+      ws.receive({ type: 'pong', t: pings(ws)[0] });
+      expect(session.getSnapshot().latencyMs).toBe(20);
+      vi.advanceTimersByTime(3 * 5000);
+      expect(session.getSnapshot().latencyMs).toBe(20);
+      vi.advanceTimersByTime(5000);
+      expect(session.getSnapshot().latencyMs).toBeNull();
+      nowMs += 35;
+      ws.receive({ type: 'pong', t: pings(ws).at(-1)! });
+      expect(session.getSnapshot().latencyMs).toBe(35);
+      session.dispose();
+    });
+
+    it('does not track a failed send and retries on the next tick', async () => {
+      const { session, ws } = await editableRoom(false);
+      vi.spyOn(ws, 'send').mockImplementationOnce(() => { throw new Error('send failed'); });
+      ws.onopen?.();
+      expect(session['pendingPings'].size).toBe(0);
+      vi.advanceTimersByTime(5000);
+      ws.receive({ type: 'pong', t: pings(ws)[0] });
+      expect(session.getSnapshot().latencyMs).toBe(0);
+      session.dispose();
+    });
+
+    it.each(['disconnect', 'resync'])('isolates probes across %s even with a frozen clock', async reason => {
+      const { session, ws, welcome } = await editableRoom(false);
+      ws.onopen?.();
+      nowMs += 42;
+      ws.receive({ type: 'pong', t: pings(ws)[0] });
+      expect(session.getSnapshot().latencyMs).toBe(42);
+      vi.advanceTimersByTime(5000);
+      const stale = pings(ws)[1];
+      const next = await reconnect(ws, reason === 'resync' ? () => session['requestAuthoritativeMap']() : undefined);
+      expect(session.getSnapshot()).toMatchObject({ phase: 'reconnecting', latencyMs: null });
+      expect(session['pendingPings'].size).toBe(0);
+      next.onopen?.();
+      next.receive(welcome);
+      const [current] = pings(next);
+      expect(current).toEqual(expect.any(Number));
+      expect(current).not.toBe(stale);
+      ws.receive({ type: 'pong', t: current });
+      next.receive({ type: 'pong', t: stale });
+      expect(session.getSnapshot()).toMatchObject({ phase: 'connected', latencyMs: null });
+      nowMs += 25;
+      next.receive({ type: 'pong', t: current });
+      expect(session.getSnapshot().latencyMs).toBe(25);
+      vi.advanceTimersByTime(5000);
+      expect(pings(next)).toHaveLength(2);
+      session.dispose();
+    });
+
+    it.each(['join', 'host'])('clears the previous room RTT when switching directly via %s', async mode => {
+      const { session, ws, snapshot } = await editableRoom(false);
+      ws.onopen?.();
+      nowMs += 32;
+      ws.receive({ type: 'pong', t: pings(ws)[0] });
+      expect(session.getSnapshot().latencyMs).toBe(32);
+      if (mode === 'join') await session.joinRoom('abc123');
+      else await session.startHosting(snapshot, { audio: null, background: null, embeddedSamples: [] });
+      expect(session.getSnapshot()).toMatchObject({ phase: mode === 'join' ? 'joining' : 'starting', latencyMs: null });
+      session.dispose();
+    });
+
+    it.each(['stop', 'room-closed'])('clears latency and stops probing on %s', async reason => {
+      const { session, ws } = await editableRoom(false);
+      ws.onopen?.();
+      nowMs += 23;
+      ws.receive({ type: 'pong', t: pings(ws)[0] });
+      expect(session.getSnapshot().latencyMs).toBe(23);
+      vi.advanceTimersByTime(5000);
+      if (reason === 'stop') await session.stop();
+      else ws.receive({ type: 'room-closed', reason: 'host-timeout' });
+      ws.receive({ type: 'pong', t: pings(ws)[1] });
+      vi.advanceTimersByTime(5000);
+      expect(pings(ws)).toHaveLength(2);
+      expect(session['pendingPings'].size).toBe(0);
+      expect(session.getSnapshot()).toMatchObject({ phase: reason === 'stop' ? 'idle' : 'closed', latencyMs: null });
+      session.dispose();
+    });
+  });
+
   it.each([true, false])('makes the editor read-only until reconnect welcome (host=%s)', async isHost => {
     const { session, callbacks, ws, welcome } = await editableRoom(isHost);
     const next = await reconnect(ws);

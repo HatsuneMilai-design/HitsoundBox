@@ -12,6 +12,7 @@ import {
 import type { EditorBeatmapData, HitObject, TimingPointRow } from '../beatmap/types';
 import type { LiveViewerAssetStore } from './liveViewerAssets';
 import { prepareHostRejoinAssets } from './liveHostRejoin';
+import { normalizeLiveLatencyMs } from './liveLatency';
 import {
   LiveApiError,
   checkLiveBlobs,
@@ -703,6 +704,7 @@ export type LivePenMode = 'off' | 'hold' | 'pinned';
 
 export interface LiveUiSnapshot {
   phase: LivePhase;
+  latencyMs: number | null;
   code: string | null;
   shareUrl: string | null;
   self: LiveParticipant | null;
@@ -801,7 +803,9 @@ const RTC_BRUSH_INTERVAL_MS = 28;
 const WS_BRUSH_INTERVAL_MS = 140;
 const RTC_PREVIEW_INTERVAL_MS = 45;
 const WS_PREVIEW_INTERVAL_MS = 200;
-const HEARTBEAT_MS = 25_000;
+const HEARTBEAT_MS = 5_000;
+const MAX_PENDING_PINGS = 8;
+const STALE_LATENCY_MISSES = 3;
 const GUEST_NAME_STORAGE_KEY = 'hsb_live_guest_name';
 const GUEST_ID_STORAGE_KEY = 'hsb_live_guest_id';
 let fallbackMemoryGuestId: string | null = null;
@@ -963,6 +967,8 @@ export class LiveSession {
   private editToken: string | null = null;
   private currentMapId: string | null = null;
   private heartbeatTimer: number | null = null;
+  private readonly pendingPings = new Map<number, number>();
+  private lastPingT = 0;
   private reconnectTimer: number | null = null;
   private reconnectAttempts = 0;
   private uploadAbort: AbortController | null = null;
@@ -1087,6 +1093,7 @@ export class LiveSession {
   private penMode: LivePenMode = 'off';
   private ui: LiveUiSnapshot = {
     phase: 'idle',
+    latencyMs: null,
     code: null,
     shareUrl: null,
     self: null,
@@ -1183,6 +1190,7 @@ export class LiveSession {
   private emitUi(patch: Partial<LiveUiSnapshot>): void {
     const previousDifficulty = this.ui.viewingDifficultyId;
     this.ui = { ...this.ui, ...patch };
+    if (patch.phase !== undefined && patch.phase !== 'connected') this.ui.latencyMs = null;
     // 所有重置路径在通知订阅者前同步画笔模式，包括断线、切换难度和权限变更。
     if (this.ui.penActive && (!this.canDraw || patch.phase === 'reconnecting' ||
         this.ui.viewingDifficultyId !== previousDifficulty)) {
@@ -2865,12 +2873,25 @@ export class LiveSession {
 
   private startHeartbeat(): void {
     this.stopHeartbeat();
-    this.heartbeatTimer = window.setInterval(() => {
-      this.sendWs({ type: 'ping', t: Date.now() });
-    }, HEARTBEAT_MS);
+    const ping = () => {
+      if (this.pendingPings.size >= STALE_LATENCY_MISSES && this.ui.latencyMs !== null) {
+        this.emitUi({ latencyMs: null });
+      }
+      const t = Math.max(Date.now(), this.lastPingT + 1);
+      this.lastPingT = t;
+      const sentAt = performance.now();
+      if (!this.sendWs({ type: 'ping', t })) return;
+      this.pendingPings.set(t, sentAt);
+      if (this.pendingPings.size > MAX_PENDING_PINGS) {
+        this.pendingPings.delete(this.pendingPings.keys().next().value!);
+      }
+    };
+    ping();
+    this.heartbeatTimer = window.setInterval(ping, HEARTBEAT_MS);
   }
 
   private stopHeartbeat(): void {
+    this.pendingPings.clear();
     if (this.heartbeatTimer !== null) {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -3734,8 +3755,18 @@ export class LiveSession {
         break;
       }
 
-      case 'pong':
+      case 'pong': {
+        if (typeof msg.t !== 'number') break;
+        const sentAt = this.pendingPings.get(msg.t);
+        if (sentAt === undefined) break;
+        for (const t of this.pendingPings.keys()) {
+          if (t > msg.t) break;
+          this.pendingPings.delete(t);
+        }
+        const latencyMs = normalizeLiveLatencyMs(performance.now() - sentAt);
+        if (latencyMs !== null && latencyMs !== this.ui.latencyMs) this.emitUi({ latencyMs });
         break;
+      }
     }
   }
 

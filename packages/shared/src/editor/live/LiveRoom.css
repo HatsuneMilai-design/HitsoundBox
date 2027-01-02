@@ -53,6 +53,37 @@
   box-shadow: 0 0 8px #fbbf24;
 }
 
+.live-latency-badge {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 6px;
+  border-left: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.live-latency-text {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-latency-badge.is-good,
+.live-latency-text.is-good {
+  color: #34d399;
+}
+
+.live-latency-badge.is-warn,
+.live-latency-text.is-warn {
+  color: #fbbf24;
+}
+
+.live-latency-badge.is-bad,
+.live-latency-text.is-bad {
+  color: #fb7185;
+}
+
 @keyframes liveDotPulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.84); }
