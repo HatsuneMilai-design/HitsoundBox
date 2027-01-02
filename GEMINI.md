@@ -43,4 +43,4 @@
 - **桌面端**：纯前端改完跑 `verify:desktop` 即可；仅改原生层或明确要求打包时才跑 `tauri:build`。
 - **网页端**：**未获用户明确发布指令禁止部署**（分流与更新日志细则见 `.agents/rules/release-and-changelog.md`）。
 
-> 模块规则：UI 组件库与动效见 `.agents/rules/ui-and-motion.md`；打包分流、发版与公开更新日志见 `.agents/rules/release-and-changelog.md`；自验证闭环见 `.agents/rules/self-verification.md`；全量问题扫描见 `.agents/skills/full-audit/SKILL.md`。
+> 模块规则：UI 组件库与动效见 `.agents/rules/ui-and-motion.md`；打包分流、发版与公开更新日志见 `.agents/rules/release-and-changelog.md`；自验证闭环见 `.agents/rules/self-verification.md`；全量问题扫描见 `.agents/skills/full-audit/SKILL.md`；AOCI 默认按需读取策略（禁止新会话自动全量 `aoci_overview`）见 `AGENTS.md` 顶部覆写区块。

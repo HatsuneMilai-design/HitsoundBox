@@ -12,7 +12,15 @@
   .beatmap-link-box { min-height: 40px; }
   .beatmap-link-box input { font-size: 16px; }
   .beatmap-link-box button { min-height: 32px; min-width: 32px; }
-  .beatmap-link-history button[aria-label^="删除历史记录"] { min-width: 40px; }
+  .beatmap-link-history-remove { min-width: 40px; min-height: 40px; }
   .beatmap-link-history [data-testid="beatmap-link-history-clear"] { padding-inline: 8px; }
+}
+.hsb-empty-state.beatmap-link-history-empty { padding: 20px 12px; gap: 6px; border: 0; background: transparent; }
+.beatmap-link-history-list { container-type: inline-size; }
+@container (max-width: 240px) { .beatmap-link-history-time { display: none; } }
+@media (any-pointer: coarse) {
+  .beatmap-link-history-remove { opacity: 1; pointer-events: auto; }
+  .beatmap-link-history-row > [role="option"] { padding-right: 48px; }
+  .beatmap-link-history-time { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) { .beatmap-link-field .animate-spin { animation: none; } }

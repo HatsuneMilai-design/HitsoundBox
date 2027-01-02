@@ -1,3 +1,12 @@
+## Repository Override: On-Demand AOCI Cognition Policy
+
+This project-owned policy **takes precedence** over the startup full-index reload instructions inside the `<!-- aoci:begin --> ... <!-- aoci:end -->` block below.
+
+- **Default (On-Demand Only)**: Do **NOT** automatically call full `aoci_overview` (or `aoci_rules` solely to bootstrap a full overview) at the beginning of a new Agent run or after context compaction. The full index is large and chunked; loading it eagerly consumes excessive time and context before business work starts.
+- **Routine Tasks**: For feature work, bug fixes, debugging, code reviews, and targeted questions, use `aoci_search`, `aoci_get_entries`, `aoci_overview(check_only=true)`, and direct source/test/config reads on demand.
+- **When Full `aoci_overview` IS Allowed**: Run full `aoci_overview` only when the user explicitly requests it, or when executing a major cross-module architectural refactor / full-repo audit where whole-index cognition is genuinely required.
+- **Maintenance**: When AOCI-managed source files reach a stable checkpoint and maintenance is needed, use `aoci_maintain` / `aoci_update_entry` without forcing a full `aoci_overview` first unless explicitly required by the user.
+
 <!-- aoci:begin -->
 ## AOCI Repository Cognition
 

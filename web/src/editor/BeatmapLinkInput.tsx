@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
-import { Download, History, LoaderCircle, Trash2, X } from 'lucide-react';
+import { Download, LoaderCircle, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   beatmapDownloadSourceLabel,
@@ -14,14 +14,13 @@ import {
   subscribeWebBeatmapSourcePref,
   writeNativeBeatmapSourcePref,
   writeWebBeatmapSourcePref,
-  type NativeBeatmapDownloadSourcePref,
-  type WebBeatmapDownloadSourcePref,
 } from '../lib/beatmapDownload';
 import { clearBeatmapDownloadHistory, readBeatmapDownloadHistory, recordBeatmapDownloadHistory, removeBeatmapDownloadHistory } from '../lib/beatmapDownloadHistory';
 import { clearBeatmapEditorIntent, getEditorIntentForAccount, type BeatmapEditorIntent } from '../lib/beatmapLinkIntent';
 import { apiSessionVersion } from '../lib/api';
 import { usePresence } from '../lib/usePresence';
 import { useStore } from '../store';
+import { BeatmapLinkHistoryPanel } from './BeatmapLinkHistoryPanel';
 import { BeatmapLinkCache, type BeatmapLinkImportContext, type BeatmapLinkImportResult } from './beatmapLinkCache';
 import { parseLiveRoomCodeFromInput } from './live/protocol';
 import { useViewportPopup } from './useViewportPopup';
@@ -37,14 +36,6 @@ interface Props {
 }
 const bytesLabel = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
-const SOURCE_OPTIONS: ReadonlyArray<{
-  value: WebBeatmapDownloadSourcePref & NativeBeatmapDownloadSourcePref;
-  label: string;
-}> = [
-  { value: 'auto', label: 'Sayo' },
-  { value: 'cloud_relay_first', label: '东京镜像' },
-  { value: 'osu_direct_first', label: '直连' },
-];
 
 export function BeatmapLinkInput({ ready, onImport, onImportBusyChange, onIntentStart, onSeekToTime }: Props) {
   const deviceAdaptation = useDeviceAdaptation();
@@ -232,42 +223,22 @@ export function BeatmapLinkInput({ ready, onImport, onImportBusyChange, onIntent
       </div>
       <span role="status" aria-live="polite" className="sr-only" data-testid="beatmap-link-status">{status}</span>
       {(invalid || state.error) && <div className="pointer-events-none absolute left-0 top-full z-40 mt-1 max-w-full rounded border border-red-400/60 bg-[#151322] px-2 py-1 text-[11px] text-[#fecaca]" role="alert">{invalid ?? state.error}</div>}
-      {presence.value && <div ref={historyRef} className={`${deviceAdaptation ? 'beatmap-link-history editor-viewport-popup' : 'absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden'} anim-menu rounded-lg border border-[#3c375b] bg-[#151322] shadow-xl shadow-black/60`} data-state={presence.state} data-testid="beatmap-link-history" data-wheel-scroll>
-        <div className="flex items-center justify-between gap-2 border-b border-[#28243c] px-3 py-2 text-[11px] text-zinc-400"><span className="inline-flex items-center gap-1.5"><History size={12} />最近调取</span>
-          <button type="button" disabled={!history.length} className="cursor-pointer text-zinc-400 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:text-red-300 enabled:active:scale-95 disabled:cursor-default disabled:opacity-40" onClick={() => { clearBeatmapDownloadHistory(); setHistory([]); setActive(-1); }} data-testid="beatmap-link-history-clear">清空</button></div>
-        <div id="beatmap-link-history" role="listbox" aria-label="曾经调取的谱面链接" className={`${deviceAdaptation ? 'min-h-0 ' : ''}max-h-64 overflow-y-auto p-1`} data-wheel-scroll>
-          {!presence.value.length && <div className="px-2 py-3 text-[12px] text-zinc-500">还没有调取记录</div>}
-          {presence.value.map((entry, index) => <div key={entry.url} className={`flex items-center rounded transition-colors ${index === active ? 'bg-[#26233a]' : 'hover:bg-[#28243c]'}`}>
-            <button type="button" role="option" aria-selected={index === active} id={`beatmap-link-history-${index}`} className="min-w-0 flex-1 cursor-pointer rounded px-2 py-2 text-left transition-colors enabled:active:bg-[#2f2c49]" title={entry.url} onClick={() => void fetchLink(entry.url)} disabled={busy}>
-              <div className="truncate text-[12px] text-zinc-200">{entry.url}</div><time dateTime={new Date(entry.downloadedAt).toISOString()} className="text-[10px] text-zinc-500">{new Date(entry.downloadedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</time>
-            </button><button type="button" className="mr-1 flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-zinc-500 transition-[background-color,border-color,color,box-shadow,opacity,transform] hover:bg-white/5 hover:text-red-300 active:scale-90" aria-label={`删除历史记录 ${entry.url}`} onClick={() => { setHistory(removeBeatmapDownloadHistory(entry.url)); setActive(-1); }}><X size={12} /></button>
-          </div>)}
-        </div>
-        {showSourceBar && (
-          <div className="flex items-center justify-between gap-2 border-t border-[#28243c] bg-[#12101d] px-3 py-1.5 text-[11px] text-zinc-400" data-testid="beatmap-link-source-bar">
-            <span className="shrink-0 text-zinc-400">下载源</span>
-            <div className="flex flex-wrap items-center justify-end gap-1" role="group" aria-label={showNativeSourceBar ? '客户端谱面下载源偏好' : '网页端谱面下载源偏好'}>
-              {SOURCE_OPTIONS.map((opt) => {
-                const activePref = showNativeSourceBar ? nativeSourcePref === opt.value : webSourcePref === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    aria-pressed={activePref}
-                    className={`cursor-pointer rounded px-1.5 py-0.5 text-[10px] transition-[background-color,border-color,color,box-shadow,opacity,transform] active:scale-95 ${activePref ? 'bg-[#ff66ab]/20 text-[#ff8cc0]' : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'}`}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      if (showNativeSourceBar) writeNativeBeatmapSourcePref(opt.value);
-                      else writeWebBeatmapSourcePref(opt.value);
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+      {presence.value && <div ref={historyRef} className={`${deviceAdaptation ? 'beatmap-link-history editor-viewport-popup' : 'absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden'} anim-menu rounded-lg border border-[#2f2c49] bg-[#151322] shadow-xl shadow-black/60`} data-state={presence.state} data-testid="beatmap-link-history" data-wheel-scroll>
+        <BeatmapLinkHistoryPanel
+          entries={presence.value}
+          activeIndex={active}
+          busy={busy}
+          canClear={history.length > 0}
+          compact={deviceAdaptation}
+          source={showSourceBar ? {
+            value: showNativeSourceBar ? nativeSourcePref : webSourcePref,
+            ariaLabel: showNativeSourceBar ? '客户端谱面下载源偏好' : '网页端谱面下载源偏好',
+            onChange: (value) => { if (showNativeSourceBar) writeNativeBeatmapSourcePref(value); else writeWebBeatmapSourcePref(value); },
+          } : null}
+          onPick={(url) => void fetchLink(url)}
+          onRemove={(url) => { setHistory(removeBeatmapDownloadHistory(url)); setActive(-1); }}
+          onClear={() => { clearBeatmapDownloadHistory(); setHistory([]); setActive(-1); }}
+        />
       </div>}
     </div>
   );
