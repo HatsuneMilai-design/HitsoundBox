@@ -89,6 +89,7 @@ OSU_SUPER_ADMINS = "3045895"
 # osu! OAuth（client secret 已通过 wrangler secret put 配置为机密）
 OSU_CLIENT_ID = "70202"
 OSU_REDIRECT_URI = "https://hitsoundbox.com/api/auth/osu/callback"
+LIVE_SERVER_ORIGIN = "https://live.hitsoundbox.com"
 # 注意：OSU_MOCK_AUTH 只允许本地 wrangler dev 临时使用，绝不写进本文件（公网会暴露假登录）
 # 限流（2026-10-08 安全自检 M1）：D1 固定窗口计数，默认 写 60 / 内容创建 10 / 播放计数 10 次每分钟（2026-10-09 前端攒批后一次请求最多 30 条）/ 编辑器文件上传 600，
 # 在代码里（rateLimit.ts）；需要调整时在这里加 RATE_LIMIT_WRITE / RATE_LIMIT_CONTENT / RATE_LIMIT_PLAY / RATE_LIMIT_EDITOR。
